@@ -2489,3 +2489,7 @@ CI의 `macOS-only gates`는 세 worker의 manifest와 실행 receipt를 검증�
 연결 번호의 미설정/PID 재사용 모델/다른 launch 대조를 검사한다. gate는 7개(행동 3개와 초기화
 4개)를 강제한다. 숫자 발급·고갈·일치는 `mise exec -- zig test src/session/editor/ops/lsp_response_owner.zig`로
 검사한다. [정책과 증거 경계](plans/lsp-code-action-restart-data.md)를 따른다.
+
+### MCP 세션 조회·호출 수명
+
+`zig build test-mcp-session-metadata`는 조회·취소의 독립 가설 10묶음(등록 20개 중 선언 재고 7개)과 실제 MCP 프로세스·격리 Unix 소켓 14건을 검사한다. [검증 범위](plans/mcp-session-tools.md).

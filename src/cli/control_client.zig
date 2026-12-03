@@ -154,7 +154,8 @@ fn connectSendAs(io: std.Io, allocator: std.mem.Allocator, request_bytes: []cons
     // ── connect(L4 syscall — 1b가 std.c로 소켓을 쓰는 선례) ──
     const fd = c.socket(posix.AF.UNIX, posix.SOCK.STREAM, 0);
     if (fd < 0) return noInstance(stderr, "cannot create the socket");
-    errdefer _ = c.close(fd); // 에러 반환 시 닫는다 — 성공 반환(return fd) 시엔 caller가 소유·close
+    errdefer closeConnection(fd); // 에러 반환 시 닫는다 — 성공 반환(return fd) 시엔 caller가 소유·close
+    if (call_cancellation) |token| if (!token.attach(fd)) return error.CallCancelled;
     var addr = posix.sockaddr.un{ .family = posix.AF.UNIX, .path = undefined };
     @memset(&addr.path, 0);
     if (socket_path.len >= addr.path.len) return noInstance(stderr, null); // 경로가 sun_path 초과(비정상) → graceful
@@ -162,6 +163,10 @@ fn connectSendAs(io: std.Io, allocator: std.mem.Allocator, request_bytes: []cons
     // 서버 부재(ENOENT)·stale 소켓(ECONNREFUSED) 등은 전부 graceful "인스턴스 없음"으로 접는다(crash·트레이스 금지).
     if (c.connect(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un)) != 0)
         return noInstance(stderr, null);
+
+    // Cancellation can win before connect completed, when shutdown had no connected
+    // socket to wake. Recheck the latched state before sending any authentication/request.
+    if (call_cancellation) |token| if (!token.attach(fd)) return error.CallCancelled;
 
     // ── A2b auth 셀렉터 전송(§8.4 1단계): caller가 자기 surface를 주장한다. maru 팬 셸엔 MARU_PANE_ID=<surface.id>가
     // 주입돼 있으므로(pty/macos appendParentEnv) 그 값을 self 셀렉터로 보낸다. maru 밖 shell엔 없어 null. cap_nonce=null:
@@ -206,7 +211,7 @@ pub fn fetchResponse(io: std.Io, allocator: std.mem.Allocator, request_bytes: []
 pub fn fetchResponseAs(io: std.Io, allocator: std.mem.Allocator, request_bytes: []const u8, stderr: *std.Io.Writer, anchor: Anchor) ![]u8 {
     const c = std.c;
     const fd = try connectSendAs(io, allocator, request_bytes, stderr, anchor);
-    defer _ = c.close(fd);
+    defer closeConnection(fd);
 
     var framer: cp.Framer = .{};
     defer framer.deinit(allocator);
@@ -256,4 +261,81 @@ test "W9f 적대 리뷰 5 회차: 프레임 상한(1 MiB)을 넘는 요청은 �
     try std.testing.expectEqual(@as(usize, 0), w.buffered().len);
     try std.testing.expect(requestTooLarge(big, &w));
     try std.testing.expect(std.mem.startsWith(u8, w.buffered(), "request too large: 1048577 bytes"));
+}
+
+/// Shared CLI/MCP metadata path: keeps pane authentication and the server's scope decisions.
+/// Inspection is intentionally separate because it uses an anchor-free connection.
+pub fn runSessionMetadata(io: std.Io, allocator: std.mem.Allocator, req: sessions.Request, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !void {
+    if (req == .get and (req.get.inspect or req.get.anonymize)) return error.InspectionNotSupported;
+    const bytes = try sessions.buildRequestBytes(allocator, req, .{ .number = 1 });
+    defer allocator.free(bytes);
+    const response = try fetchResponse(io, allocator, bytes, stderr);
+    defer allocator.free(response);
+    const kind: sessions.ResponseKind = if (req == .list) .list else .get;
+    if (!try sessions.renderResponse(allocator, response, kind, stdout)) return error.UnknownCommand;
+    try stdout.flush();
+}
+
+/// One MCP call owns its socket. Cancellation only shuts it down, never closes a
+/// borrowed descriptor: close and deregistration share the lock, preventing fd reuse races.
+pub const CallCancellation = struct {
+    mutex: if (gate == null) std.c.pthread_mutex_t else struct {} = .{},
+    fd: ?std.c.fd_t = null,
+    cancelled: bool = false,
+
+    pub fn cancel(self: *CallCancellation) void {
+        if (comptime gate != null) {
+            self.cancelled = true;
+            return;
+        }
+        _ = std.c.pthread_mutex_lock(&self.mutex);
+        defer _ = std.c.pthread_mutex_unlock(&self.mutex);
+        self.cancelled = true;
+        if (self.fd) |fd| _ = std.c.shutdown(fd, std.c.SHUT.RDWR);
+    }
+
+    pub fn attach(self: *CallCancellation, fd: std.c.fd_t) bool {
+        if (comptime gate != null) return !self.cancelled;
+        _ = std.c.pthread_mutex_lock(&self.mutex);
+        defer _ = std.c.pthread_mutex_unlock(&self.mutex);
+        if (self.cancelled) return false;
+        self.fd = fd;
+        return true;
+    }
+
+    pub fn isCancelled(self: *CallCancellation) bool {
+        if (comptime gate != null) return self.cancelled;
+        _ = std.c.pthread_mutex_lock(&self.mutex);
+        defer _ = std.c.pthread_mutex_unlock(&self.mutex);
+        return self.cancelled;
+    }
+
+    pub fn deinit(self: *CallCancellation) void {
+        if (comptime gate != null) return;
+        _ = std.c.pthread_mutex_destroy(&self.mutex);
+    }
+};
+
+// Only the MCP worker installs this. Ordinary CLI calls retain their existing behavior.
+threadlocal var call_cancellation: ?*CallCancellation = null;
+pub fn setCallCancellation(token: ?*CallCancellation) void {
+    call_cancellation = token;
+}
+
+pub fn closeConnection(fd: std.c.fd_t) void {
+    if (comptime gate != null) {
+        _ = std.c.close(fd);
+        return;
+    }
+    if (call_cancellation) |token| {
+        _ = std.c.pthread_mutex_lock(&token.mutex);
+        defer _ = std.c.pthread_mutex_unlock(&token.mutex);
+        if (token.fd == fd) token.fd = null;
+        _ = std.c.close(fd);
+    } else _ = std.c.close(fd);
+}
+
+/// Cooperative checkpoint for local output publication after a socket call completed.
+pub fn checkCallCancellation() !void {
+    if (call_cancellation) |token| if (token.isCancelled()) return error.CallCancelled;
 }

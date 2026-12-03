@@ -81,7 +81,7 @@ const inventory = [_]Entry{
     .{
         .path = "mcp/run.zig",
         .expect = .exempt,
-        .why = "cli/의 의도된 impure 예외 — mcp.zig(순수)의 짝으로 표준 입력 fd 를 받아 줄을 읽고(시험이 파이프를 넘긴다) 도구 호출을 browser 러너로 돌린다(W9f)",
+        .why = "cli/의 의도된 impure 예외 — mcp.zig(순수)의 짝으로 표준 입력 fd·직렬 worker·취소·응답 동기화를 갖고 기존 CLI 러너로 도구를 실행한다",
     },
     .{
         .path = "incidents_run.zig",

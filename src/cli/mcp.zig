@@ -7,6 +7,7 @@
 //! 원격 디버깅 포트를 열지 않는다 — 요청은 같은 컨트롤 소켓으로 간다(pane 신원 1g 가 이 프로세스의 조상 사슬로 pane 을 찾는다).
 const std = @import("std");
 const cp = @import("../session/control_plane.zig");
+const sessions = @import("sessions.zig");
 
 /// 우리가 아는 MCP 판(새 것부터). 클라이언트가 청한 판이 이 안에 있으면 그것으로, 아니면 첫 것으로 답한다(스펙의 협상).
 /// 받는 MCP 판 — 2025-03-26 은 batch 받기를 요구해(이 서버는 받지 않는다) 알리지 않는다(W9f 적대 리뷰 1 회차). 클라이언트가 그 판을 청하면
@@ -78,8 +79,10 @@ pub const Arg = struct {
 };
 
 pub const Tool = struct {
+    /// Select the existing CLI parser and runner; never infer routing from untrusted arguments.
+    group: enum { browser, sessions, session } = .browser,
     name: []const u8,
-    /// `maru browser` 하위 명령.
+    /// 선택된 CLI group의 하위 명령.
     subcommand: []const u8,
     /// W9e②: 하위 명령 바로 뒤에 늘 붙는 낱말(`trace start` 의 `start`).
     fixed: []const []const u8 = &.{},
@@ -116,6 +119,12 @@ fn withSurface(comptime extra: []const Arg) []const Arg {
 }
 
 pub const tools = [_]Tool{
+    .{ .name = "sessions_list", .group = .sessions, .subcommand = "list", .description = "List session/surface metadata visible to the existing maru sessions CLI authorization. Optional window filters that visible list; it never expands access. Does not read terminal output or change sessions.", .args = &.{
+        .{ .key = "window", .kind = .int, .flag = "--window", .description = "window id to filter by", .max = 9_007_199_254_740_991 },
+    } },
+    .{ .name = "session_get", .group = .session, .subcommand = "get", .description = "Read one session/surface's metadata by id from sessions_list, using the existing maru session get authorization. Does not read terminal output, inspect private state, or change sessions.", .args = &.{
+        .{ .key = "id", .kind = .int, .description = "session surface id from sessions_list", .required = true, .max = 9_007_199_254_740_991 },
+    } },
     .{ .name = "browser_list", .subcommand = "list", .description = "List the browser tabs of this maru instance (id, url, title, engine, controllable methods). A tab whose line ends in [error page: ERR_…] (or net error -N) shows Chromium's error page — its last navigation failed and no page is loaded; the url is the address it tried.", .args = &.{} },
     .{ .name = "browser_open", .subcommand = "open", .description = "Open a Chromium tab behind the current one in this pane and wait for its first load. Returns the new tab id. If that load ended on an error page (failed or blocked), a 'warning: [error page: ERR_…]' line follows — no page loaded, and waiting will not help. Only from a maru pane; up to 8 agent tabs per pane (◈ — the tabs opened from it and the pages its clicks opened) — at that limit it fails and lists their ids. The tab uses the user's logged-in sites (maru does not ask the user).", .args = &.{
         .{ .key = "url", .kind = .string, .flag = "--url", .description = "http(s) address to load (omit for a blank tab)" },
@@ -284,7 +293,7 @@ pub const ask_wait_ms: u64 = @as(u64, ask_wait_minutes) * std.time.ms_per_min;
 
 pub const usage =
     \\usage: maru mcp
-    \\Serve the browser commands as MCP tools over stdio (one JSON-RPC message per line).
+    \\Serve browser commands and read-only session metadata as MCP tools over stdio (one JSON-RPC message per line).
     \\Add it to an agent, for example: claude mcp add maru -- maru mcp
     \\
 ++ "Set the agent's tool timeout for this server to at least " ++ ask_wait_text ++ ": a call such as a trace or a large upload takes that long.\n" ++
@@ -356,7 +365,10 @@ pub fn argv(arena: std.mem.Allocator, tool: *const Tool, arguments: ?std.json.Va
                         else => return error.WrongType,
                     };
                     if (n < 0) return error.WrongType;
-                    try out.append(arena, try std.fmt.allocPrint(arena, "{s}={d}", .{ spec.flag, n }));
+                    if (tool.group != .browser and (n < spec.min or (spec.max != null and n > spec.max.?))) return error.WrongType;
+                    if (spec.flag.len == 0) {
+                        positional = try std.fmt.allocPrint(arena, "{d}", .{n});
+                    } else try out.append(arena, try std.fmt.allocPrint(arena, "{s}={d}", .{ spec.flag, n }));
                 },
                 .number => switch (v) {
                     .integer => |n| try out.append(arena, try std.fmt.allocPrint(arena, "{s}={d}", .{ spec.flag, n })),
@@ -496,12 +508,58 @@ pub fn argv(arena: std.mem.Allocator, tool: *const Tool, arguments: ?std.json.Va
         if (!present) return error.MissingArgument;
     };
     // 위치 인자는 `--` 뒤에 — `-` 로 시작해도(`-1`·`-h`) 옵션·도움말로 읽히지 않는다.
-    if (positional) |p| try out.appendSlice(arena, &.{ "--", p });
+    if (positional) |p| {
+        if (tool.group == .browser) try out.append(arena, "--");
+        try out.append(arena, p);
+    }
     if (positional_list.len > 0) {
         try out.append(arena, "--");
         for (positional_list) |p| try out.append(arena, p.string);
     }
     return out.toOwnedSlice(arena);
+}
+
+/// Read-only metadata uses the CLI parser, including its duplicate/extra-argument checks.
+pub fn sessionRequest(tool: *const Tool, args: []const []const u8) !sessions.Request {
+    const command = switch (tool.group) {
+        .sessions => try sessions.parseSessions(args),
+        .session => try sessions.parseSession(args),
+        .browser => return error.NotSessionTool,
+    };
+    const req = switch (command) {
+        .request => |r| r,
+        .help => return error.UnexpectedHelp,
+    };
+    // MCP deliberately has no inspection/anchor-free route.
+    if (req == .get and (req.get.inspect or req.get.anonymize)) return error.InspectionNotExposed;
+    return req;
+}
+
+fn validateToolArgs(tool: *const Tool, args: []const []const u8) !void {
+    if (tool.group == .browser) {
+        _ = try browser.parse(args);
+    } else {
+        _ = try sessionRequest(tool, args);
+    }
+}
+
+/// MCP cancellation is a notification, never a request. Invalid/unknown ids are ignored.
+/// Derived from MCP 2025-06-18 basic/utilities/cancellation.
+pub fn cancelledRequestId(arena: std.mem.Allocator, line: []const u8) ?cp.Id {
+    const parsed = cp.parseMessage(arena, line) catch return null;
+    const n = switch (parsed.message) {
+        .notification => |n| n,
+        else => return null,
+    };
+    if (!std.mem.eql(u8, n.method, "notifications/cancelled")) return null;
+    const params = n.params orelse return null;
+    if (params != .object) return null;
+    const id = params.object.get("requestId") orelse return null;
+    return switch (id) {
+        .integer => |v| .{ .number = v },
+        .string => |v| .{ .string = v },
+        else => null,
+    };
 }
 
 /// 받은 한 줄이 무엇인가.
@@ -669,10 +727,12 @@ pub const agent_rules: []const u8 = blk: {
 /// 그 도구의 설명이 갖는다 — 설명은 그 도구를 불러올 때 실리고(tool search), instructions 는 4,096 자에서 잘리기 때문이다(`client_text_cap`).
 /// 시한은 모델이 할 수 있는 일로 쓴다(도구 시한은 사람이 클라이언트에 설정한다 — 그 안내는 `usage` 에, 사용자 결정 D5 「3 분」).
 pub const server_guidance =
-    "Using these tools: find tabs with browser_list, or open a hidden tab of your own behind the user's with browser_open " ++
+    "Read-only session metadata: sessions_list and session_get use the existing CLI authorization; they do not read terminal output. " ++
+    "Tool calls run one at a time; ping and discovery stay responsive. Cancel a pending call with notifications/cancelled and its exact requestId. " ++
+    "Cancellation stops waiting, not actions already sent to the app; a canceled call has no response. Browser tools: find tabs with browser_list, or open a hidden tab of your own behind the user's with browser_open " ++
     "(it uses the user's logged-in sites; up to 8 per pane), then act on a tab by its id (surface). Prefer locators (role, by_text, by_label) or refs " ++
     "from browser_snapshot over CSS selectors; snapshot again after a navigation. Requests come from the maru pane this server " ++
-    "runs in (tmux inside that pane counts too); from anywhere else every request except browser_list is refused. maru does not ask the user: " ++
+    "runs in (tmux inside that pane counts too); from anywhere else browser actions except browser_list are refused. maru does not ask the user: " ++
     "every tool works on every tab, the user's tabs too. Some calls take long (a trace, a large upload, a wait), so allow a call " ++ ask_wait_text ++ ". " ++
     "If your client gives up sooner, the call still finishes and the next call " ++
     "waits for it, so check the tab before you repeat anything. Calls run one at a time. After a click, wait for something only the " ++
@@ -917,7 +977,7 @@ test "W9f: 도구 표의 모든 도구는 CLI 하위 명령이고, 필수 인자
         else if (std.mem.eql(u8, t.subcommand, "wait")) "selector" else null;
         if (extra) |k| try obj.put(arena, k, .{ .string = "#a" });
         const a = try argv(arena, t, .{ .object = obj });
-        _ = browser.parse(a) catch |err| {
+        validateToolArgs(t, a) catch |err| {
             std.debug.print("tool {s} → {any}\n", .{ t.name, err });
             return err;
         };
@@ -1033,7 +1093,7 @@ test "M10(D5): 긴 호출의 시한 안내는 3 분(`ask_wait_text`) — instruc
     try testing.expect(std.mem.indexOf(u8, up, "allow the call " ++ ask_wait_text) != null);
     try testing.expect(std.mem.indexOf(u8, up, "asks the user") == null);
     // browser.list 는 ungated — tmux 안에서도 성공하므로 「모두 거절」 이 아니다.
-    try testing.expect(std.mem.indexOf(u8, served, "every request except browser_list is refused") != null);
+    try testing.expect(std.mem.indexOf(u8, served, "browser actions except browser_list are refused") != null);
     // 사람에게는 설정할 값을(도구 시한은 클라이언트 설정이다).
     try testing.expect(std.mem.indexOf(u8, usage, "tool timeout for this server to at least " ++ ask_wait_text ++ ": a call such as a trace") != null);
 }
@@ -1202,7 +1262,7 @@ test "W9f 적대 리뷰 1 회차: 아주 깊게 중첩된 exec args 는 서버�
     }
 }
 
-test "W9f 적대 리뷰 1 회차: 모든 도구의 선택 인자 하나하나가 browser.parse 를 지난다(스키마가 내보인 인자를 파서가 거절하지 않는다)" {
+test "W9f 적대 리뷰 1 회차: 모든 도구의 선택 인자 하나하나가 해당 CLI 파서를 지난다(스키마가 내보인 인자를 파서가 거절하지 않는다)" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1259,7 +1319,7 @@ test "W9f 적대 리뷰 1 회차: 모든 도구의 선택 인자 하나하나가
             else => .{ .string = if (std.mem.eql(u8, opt.key, "rect")) "0,0,10,10" else if (std.mem.eql(u8, opt.key, "role")) "button" else if (std.mem.eql(u8, opt.key, "url")) "https://e.test/" else if (std.mem.eql(u8, opt.key, "types")) "xhr,image" else if (std.mem.eql(u8, opt.key, "status")) "4xx" else if (std.mem.eql(u8, opt.key, "out")) "/tmp/body" else "x" },
         });
         const a = try argv(arena, t, .{ .object = obj });
-        _ = browser.parse(a) catch |err| {
+        validateToolArgs(t, a) catch |err| {
             std.debug.print("tool {s} arg {s} → {any}\n", .{ t.name, opt.key, err });
             return err;
         };
@@ -1409,8 +1469,11 @@ test "W9f 적대 리뷰 3 회차: 모든 정수 인자의 스키마 상한은 �
             if (std.mem.eql(u8, t.subcommand, "upload")) try obj.put(arena, "files", .{ .array = one_path });
             if ((std.mem.eql(u8, t.subcommand, "click") or std.mem.eql(u8, t.subcommand, "type") or std.mem.eql(u8, t.subcommand, "scroll") or std.mem.eql(u8, t.subcommand, "hover") or std.mem.eql(u8, t.subcommand, "upload")) and !obj.contains("role")) try obj.put(arena, "selector", .{ .string = "#a" });
             try obj.put(arena, arg.key, .{ .integer = value });
-            const a = try argv(arena, t, .{ .object = obj });
-            const ok = if (browser.parse(a)) |_| true else |_| false;
+            const ok = blk: {
+                const a = argv(arena, t, .{ .object = obj }) catch break :blk false;
+                validateToolArgs(t, a) catch break :blk false;
+                break :blk true;
+            };
             if (ok != (value == max)) {
                 std.debug.print("{s}.{s}={d}: parse ok={}\n", .{ t.name, arg.key, value, ok });
                 return error.TestUnexpectedResult;

@@ -5327,6 +5327,39 @@ pub fn build(b: *std.Build) void {
     const run_editor_open_tests = b.addRunArtifact(editor_open_tests);
     b.step("test-editor-open-cli", "Run one-file CLI arguments, URL encoding and allocation failure tests").dependOn(&run_editor_open_tests.step);
     test_step.dependOn(&run_editor_open_tests.step);
+    // MCP metadata and cancellation have a bounded OS-process gate as well as pure contracts.
+    const mcp_metadata_tests = addProjectTest(b, .{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/mcp_session_metadata_test.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = target.result.os.tag == .linux or target.result.os.tag == .macos,
+        }),
+        .filters = &.{ "MCP metadata", "MCP lifecycle" },
+    });
+    const run_mcp_metadata = b.addRunArtifact(mcp_metadata_tests);
+    run_mcp_metadata.addArg("--maru-expect-tests=20");
+    if (target.result.os.tag == .linux or target.result.os.tag == .macos) run_mcp_metadata.addArg("--maru-expect-passed=20");
+    // Seven imported declaration-inventory tests are infrastructure, not new attack cases.
+    const mcp_metadata_step = b.step("test-mcp-session-metadata", "Verify read-only MCP metadata and cancellable serialized tool calls");
+    mcp_metadata_step.dependOn(&run_mcp_metadata.step);
+    test_step.dependOn(&run_mcp_metadata.step);
+    if (target.result.os.tag == .macos) {
+        macos_only_test_step.dependOn(&run_mcp_metadata.step);
+    }
+    if (target.result.os.tag == .linux or target.result.os.tag == .macos) {
+        const mcp_probe = b.addExecutable(.{ .name = "maru-mcp-stdio-probe", .root_module = mcp_metadata_tests.root_module });
+        inline for (.{ "tools/test-mcp-session-metadata.py", "tools/test-mcp-lifecycle.py" }, 0..) |script, i| {
+            const process = b.addSystemCommand(&.{ "python3", script, "--output-dir", if (i == 0) "tests/artifacts/mcp-metadata" else "tests/artifacts/mcp-lifecycle", "--cli" });
+            process.addArtifactArg(mcp_probe);
+            process.setCwd(b.path("."));
+            process.has_side_effects = true;
+            mcp_metadata_step.dependOn(&process.step);
+            test_step.dependOn(&process.step);
+            macos_only_test_step.dependOn(&process.step);
+        }
+    }
+
     const cli_failure_tests = addProjectTest(b, .{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/cli_failure_contract_test.zig"),

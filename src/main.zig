@@ -16374,6 +16374,7 @@ fn runSessionRequest(
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
 ) !void {
+    if (req != .get or !req.get.inspect) return maru.cli.control_client.runSessionMetadata(io, allocator, req, stdout, stderr);
     // 응답 렌더 모양(list=배열, get=단건)은 요청 종류로 정해진다(1d ResponseKind).
     const kind: maru.cli.sessions.ResponseKind = switch (req) {
         .list => .list,
@@ -16519,7 +16520,7 @@ fn printUsage(writer: *std.Io.Writer) !void {
         \\  agent-events stream remote agent events over stdio
         \\  agent-hooks manage provider hooks and record native events (`agent-hooks --help`)
         \\  browser    control web surfaces, storage, input and captures (maru does not ask the user; `browser --help`)
-        \\  mcp        serve the browser commands as MCP tools over stdio (for agents: `claude mcp add maru -- maru mcp`)
+        \\  mcp        serve browser commands and read-only session metadata as MCP tools over stdio (for agents: `claude mcp add maru -- maru mcp`)
         \\  trace      anonymize a captured MARU_TRACE (paths/IPs/user@host/username) for fixture promotion
         \\  --version  print this build's version as one line, `maru <version>` (also `maru version`; no app needed)
         \\

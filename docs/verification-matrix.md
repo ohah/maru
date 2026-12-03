@@ -5645,3 +5645,7 @@ fork/helper 양쪽에서 대조한다. PID·rc·값·append 순서와 커널 크
 `mise exec -- zig build test-pty-stdio -j2`는 Debug·ReleaseFast 각각48조건을 검사한다.
 기존20조건과 실제 fork 자식의 오류·채널 경계·회수·동시 spawn28조건을 구분한다.
 [실제 전달 경계와 미검증 범위](plans/pty-fork-setup-status.md)를 따른다.
+
+## MCP 세션 조회와 호출 수명
+
+`test-mcp-session-metadata`: metadata 권한 상승 인자·숫자 경계·형별 취소 ID·큐/FD 소유권·EOF, 실제 stdio/소켓 응답 대기 취소와 복구. Mock peer의 auth 관측은 실제 앱 인가 증명이 아니다. [계약과 범위](plans/mcp-session-tools.md).

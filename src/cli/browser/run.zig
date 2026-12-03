@@ -566,6 +566,7 @@ fn openOut(io: std.Io, allocator: std.mem.Allocator, path: ?[]const u8, stderr: 
 /// 만들었으면(링크라도 — 따라가지 않는다) `OutputExists`, 끝까지 못 쓰면 이름이 생기지 않는다(부분 파일 없음).
 /// 0600 인 까닭: exec 결과·네트워크 본문·스크린샷에 쿠키·로그인한 페이지 내용이 들 수 있다(trace 와 같은 모드).
 fn writeOut(target: *const OutTarget, io: std.Io, bytes: []const u8) !void {
+    try control_client.checkCallCancellation();
     // **Windows에서는 도달할 수 없고, 도달해서도 안 된다** — `openOut` 이 컨트롤 소켓 게이트에서 먼저 끝난다. POSIX 의 0600 에
     // 해당하는 것이 Windows 에는 없고(`Permissions` 가 ACL 을 나르는 enum 이라 `fromMode` 가 없다) 무엇으로 대체할지가 미결정이다
     // (docs/windows-platform.md §8 "`publishBrowserResult`의 파일 권한"). 조용히 넓은 권한으로 쓰지 않고 여기서 시끄럽게 실패한다.
@@ -574,6 +575,7 @@ fn writeOut(target: *const OutTarget, io: std.Io, bytes: []const u8) !void {
     defer af.deinit(io);
     try af.file.writeStreamingAll(io, bytes);
     try af.file.sync(io);
+    try control_client.checkCallCancellation();
     af.link(io) catch |e| return if (e == error.PathAlreadyExists) error.OutputExists else e;
 }
 
@@ -790,7 +792,7 @@ fn runExecuteScript(
     var out = try openOut(io, allocator, exec_cmd.out, stderr, "exec", .cwd_or_temp);
     defer if (out) |*o| o.close(io);
     const fd = try control_client.connectSend(io, allocator, request_bytes, stderr);
-    defer _ = std.c.close(fd);
+    defer control_client.closeConnection(fd);
 
     var validator = browser.ExecuteScriptStreamValidator.init(allocator, request_id, exec_cmd.max_result_bytes);
     defer validator.deinit();
@@ -869,7 +871,7 @@ fn runWrappedResult(
     const request_bytes = try browser.buildRequestBytes(allocator, req, request_id);
     defer allocator.free(request_bytes);
     const fd = try control_client.connectSend(io, allocator, request_bytes, stderr);
-    defer _ = std.c.close(fd);
+    defer control_client.closeConnection(fd);
 
     var validator = browser.WrappedResultStreamValidator.init(allocator, request_id, chunk_method, max_bytes);
     var reassembled: std.ArrayList(u8) = .empty; // chunked면 재조립한 raw 값(트리/배열) JSON 바이트
@@ -937,7 +939,7 @@ fn runScreenshot(
     var out = try openOut(io, allocator, shot.out, stderr, "screenshot", .cwd_or_temp); // 앱에 닿기 전에(exec 와 같다)
     defer if (out) |*o| o.close(io);
     const fd = try control_client.connectSend(io, allocator, request_bytes, stderr);
-    defer _ = c.close(fd);
+    defer control_client.closeConnection(fd);
 
     const request_id: cp.Id = .{ .number = 1 };
     var validator = browser.ScreenshotStreamValidator.init(request_id);
@@ -1279,6 +1281,8 @@ test "validateJsonSlice: 완결 strict JSON만 통과하고 빈 입력·깊은 �
 pub const LineReader = struct {
     /// null 이면 표준 입력.
     fd: ?std.c.fd_t = null,
+    /// Optional owned wake pipe. The caller keeps both ends alive through the reader lifetime.
+    wake_fd: ?std.c.fd_t = null,
     max: usize,
     pending: std.ArrayList(u8) = .empty,
     /// 앞서 돌려준 줄의 바이트(다음 호출 때 버린다 — 돌려준 줄은 그때까지 유효).
@@ -1321,6 +1325,20 @@ pub const LineReader = struct {
             }
             var buf: [16 * 1024]u8 = undefined;
             const fd = self.fd orelse std.Io.File.stdin().handle;
+            if (comptime builtin.os.tag != .windows) {
+                if (self.wake_fd) |wake| {
+                    var fds = [_]std.c.pollfd{
+                        .{ .fd = fd, .events = std.c.POLL.IN, .revents = 0 },
+                        .{ .fd = wake, .events = std.c.POLL.IN, .revents = 0 },
+                    };
+                    while (true) {
+                        const rc = std.c.poll(&fds, fds.len, -1);
+                        if (rc >= 0) break;
+                        if (std.posix.errno(rc) != .INTR) return error.ReadFailed;
+                    }
+                    if (fds[1].revents != 0) return error.ReadInterrupted;
+                }
+            }
             const n = std.c.read(fd, &buf, buf.len);
             if (n < 0) {
                 switch (std.posix.errno(n)) {
@@ -2272,4 +2290,21 @@ test "M5: repl 도 --out 없는 screenshot 을 늘 거절한다(출력이 터미
     try std.testing.expect(!try replCommand(std.testing.io, std.testing.allocator, &.{ "screenshot", "--surface", "3" }, &current, &out.writer, &err.writer));
     try std.testing.expect(std.mem.startsWith(u8, err.written(), "error: needs --out <file>"));
     try std.testing.expectEqualStrings("", out.written());
+}
+
+test "MCP lifecycle output publication guard: canceled result never creates its output file" {
+    if (comptime builtin.os.tag == .windows) return error.SkipZigTest else {
+        const io = std.testing.io;
+        var root = try OutTestRoot.init(io);
+        defer root.deinit(io);
+        var target = try prepareOutIn(root.dir, io, "cancelled.json", .{ .cwd = root.canon() });
+        defer target.close(io);
+        var token: control_client.CallCancellation = .{};
+        defer token.deinit();
+        control_client.setCallCancellation(&token);
+        defer control_client.setCallCancellation(null);
+        token.cancel();
+        try std.testing.expectError(error.CallCancelled, writeOut(&target, io, "MUST NOT APPEAR"));
+        try expectNames(root.dir, io, &.{});
+    }
 }

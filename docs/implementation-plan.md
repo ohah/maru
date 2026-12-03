@@ -1823,3 +1823,5 @@ restore 설정 alias, 과거 hook/mapping cleanup과 전용 환경변수 차단�
 
 
 - [서버 재시작 뒤 코드 액션 resolve 데이터](plans/lsp-code-action-restart-data.md): 실제 토큰 충돌 재현·옛 lazy 항목의 실행 소유 검증과 전송 차단.
+
+- [MCP 세션 메타데이터와 취소·응답성](plans/mcp-session-tools.md) — 기존 CLI 인가 재사용과 직렬 worker의 취소 계약.

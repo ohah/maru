@@ -2493,3 +2493,25 @@ CI의 `macOS-only gates`는 세 worker의 manifest와 실행 receipt를 검증�
 ### MCP 세션 조회·호출 수명
 
 `zig build test-mcp-session-metadata`는 조회·취소의 독립 가설 10묶음(등록 20개 중 선언 재고 7개)과 실제 MCP 프로세스·격리 Unix 소켓 14건을 검사한다. [검증 범위](plans/mcp-session-tools.md).
+
+## CLI·MCP 앱 제어 집중 검증
+
+`zig build test-automation-control test-automation-host-contracts test-automation-mcp-contracts test-automation-native
+ test-automation-observer-attach -j2`는 공통 명령/키/캡처·raw ring, MCP 대응표, Native 어댑터,
+격리 daemon observer의 RPC 모드·읽기 전용 연결을 검사한다. 이 결과가 GUI 실행 증거는 아니다.
+`test-automation-host-contracts`는 중립 host 계약 전체 26개(런타임 제어 계약 2개 포함)를
+실행해 태그 번호·개수·요청 family와 capture codec의 정상/거부 경계를 검사한다.
+
+`python3 tools/test-automation-native-app.py --output /tmp/maru-automation-<고유값>
+ --app <검증용 maru-macos-app> --cli <같은 빌드의 maru> [--persistent]`는 별도 HOME·설정·
+host root의 실제 AppKit 앱과 foreground PTY에서 CLI·MCP를 실행한다. 전역 사용자 앱이나
+이름으로 찾은 프로세스를 종료하지 않는다. 실행별 driver.py와 요청/응답을 보존하며 자기 앱과
+자기 host lock으로 확인한 자식만 종료한다. 상세 계약과 남은 gate는
+[앱 제어 계획](plans/cli-mcp-app-control.md)을 따른다.
+
+`tools/test-automation-capture.py`·`tools/test-automation-output.py`·`tools/test-automation-events.py`는 `--cli <maru>
+ --output-dir <증거 폴더>`로 합성 peer의 잘못된 청크·길이·순서·취소 결과를 검사한다.
+이 테스트는 Native 출처 인증 증거가 아니며, 성공 시에만 완전한 결과를 내는 전송 계약을 고정한다.
+
+`zig build test-automation-transport -j2`는 위 세 합성 peer 검사를 같은 CLI 산출물로 실행하며
+기본 test와 macOS-only test에도 연결된다. 합성 전송 검사는 Native 앱 인증을 대신하지 않는다.

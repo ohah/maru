@@ -2077,6 +2077,18 @@ pub fn build(b: *std.Build) void {
         macos_app_host_abi_tests.root_module.linkFramework("CoreGraphics", .{});
         macos_app_host_abi_tests.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
     }
+    const automation_native_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{
+        "automation native",
+        "메뉴 Reload Config",
+        "잠든 wait 는 drain tick",
+        "전권(실제 배선 — drain)",
+        "W9b③ 적대 리뷰 1 회차: 탭 op",
+    } });
+    const run_automation_native = b.addRunArtifact(automation_native_tests);
+    run_automation_native.addArg("--maru-expect-tests=14");
+    if (target.result.os.tag == .macos) run_automation_native.addArg("--maru-expect-passed=14");
+    b.step("test-automation-native", "Verify automation against product AppSession owners").dependOn(&run_automation_native.step);
+
     // **AppSession 스위트는 같은 바이너리를 인덱스 mod N 샤드로 N 개 프로세스에 나눠 병렬로 돈다.** 4,557개를 한
     // 프로세스에서 직렬로 돌면 CI(macos-15, 3 vCPU)에서 355초였고 file explorer 잡의 임계 경로였다(실측 2026-09-06,
     // 3코어 CPU 상한은 118초). 컴파일은 한 번이고, 러너의 pid 루트 격리가 샤드마다 다른 session-host 네임스페이스를 준다.
@@ -2199,6 +2211,17 @@ pub fn build(b: *std.Build) void {
     const run_macos_external_attach_fresh_tests = b.addRunArtifact(macos_external_attach_fresh_tests);
     run_macos_external_attach_fresh_tests.addArg("--maru-expect-tests=1");
     run_macos_external_attach_fresh_tests.setCwd(b.path("."));
+
+    // Isolated daemon-only proof for the automation observer. Do not run the AppKit ABI suite
+    // against a user's live app; this fresh run has none of that suite's dependency chain.
+    if (builtin.os.tag == .macos and target.result.os.tag == .macos) {
+        const observer_attach = b.addRunArtifact(macos_external_attach_fresh_tests);
+        observer_attach.addArg("--maru-expect-tests=1");
+        observer_attach.addArg("--maru-expect-passed=1");
+        observer_attach.setCwd(b.path("."));
+        b.step("test-automation-observer-attach", "Verify a private read-only observer keeps RPC mode without taking terminal control").dependOn(&observer_attach.step);
+        macos_only_test_step.dependOn(&observer_attach.step);
+    }
 
     const macos_attach_resolver_fresh_tests = addProjectTest(b, .{
         .root_module = b.createModule(.{
@@ -3176,6 +3199,7 @@ pub fn build(b: *std.Build) void {
         macos_app_compile.setCwd(b.path("."));
         macos_app_compile.step.dependOn(&macos_app_mkdir.step);
         macos_app_compile.step.dependOn(&install_macos_app_host_abi_lib.step);
+        b.step("macos-app-executable", "Compile the native app executable without packaging resources").dependOn(&macos_app_compile.step);
 
         // CR6d가 SIGKILL/timeout으로 AppKit teardown을 건너뛰어도 system-global input source를
         // 원래 값으로 되돌리는 최소 실행파일이다. 일반 앱에는 진입점이 없고 opt-in harness만 호출한다.
@@ -5327,6 +5351,51 @@ pub fn build(b: *std.Build) void {
     const run_editor_open_tests = b.addRunArtifact(editor_open_tests);
     b.step("test-editor-open-cli", "Run one-file CLI arguments, URL encoding and allocation failure tests").dependOn(&run_editor_open_tests.step);
     test_step.dependOn(&run_editor_open_tests.step);
+    const automation_control_tests = addProjectTest(b, .{ .root_module = maru_mod, .filters = &.{"automation "} });
+    if (target.result.os.tag == .macos) {
+        test_step.dependOn(&run_automation_native.step);
+        macos_only_test_step.dependOn(&run_automation_native.step);
+    }
+    const run_automation_control = b.addRunArtifact(automation_control_tests);
+    run_automation_control.addArg("--maru-expect-tests=46");
+    run_automation_control.addArg("--maru-expect-passed=46");
+    b.step("test-automation-control", "Verify shared automation arguments, keys and read-only text capture").dependOn(&run_automation_control.step);
+    const automation_host_contracts = addProjectTest(b, .{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/platform/macos/session_host/generation_attachment_contract.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    const run_automation_host_contracts = b.addRunArtifact(automation_host_contracts);
+    run_automation_host_contracts.addArg("--maru-expect-tests=26");
+    run_automation_host_contracts.addArg("--maru-expect-passed=26");
+    b.step("test-automation-host-contracts", "Verify the full neutral host request vocabulary and raw capture codec").dependOn(&run_automation_host_contracts.step);
+    test_step.dependOn(&run_automation_host_contracts.step);
+    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_automation_host_contracts.step);
+    const automation_mcp_contracts = addProjectTest(b, .{
+        .root_module = maru_mod,
+        .filters = &.{"cli.mcp.test."},
+    });
+    const run_automation_mcp_contracts = b.addRunArtifact(automation_mcp_contracts);
+    run_automation_mcp_contracts.addArg("--maru-expect-tests=64");
+    run_automation_mcp_contracts.addArg("--maru-expect-passed=64");
+    b.step("test-automation-mcp-contracts", "Verify every existing and generated MCP tool signature").dependOn(&run_automation_mcp_contracts.step);
+    test_step.dependOn(&run_automation_mcp_contracts.step);
+    test_step.dependOn(&run_automation_control.step);
+    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_automation_control.step);
+
+    if (target.result.os.tag == .linux or target.result.os.tag == .macos) {
+        const transport_step = b.step("test-automation-transport", "Verify capture/output/event framing and refusal of incomplete batches against synthetic peers");
+        inline for (.{ "capture", "output", "events" }) |kind| {
+            const process = b.addSystemCommand(&.{ "python3", "tools/test-automation-" ++ kind ++ ".py", "--output-dir", "tests/artifacts/automation-" ++ kind, "--cli" });
+            process.addArtifactArg(exe);
+            process.setCwd(b.path("."));
+            process.has_side_effects = true;
+            transport_step.dependOn(&process.step);
+            test_step.dependOn(&process.step);
+            if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&process.step);
+        }
+    }
+
     // MCP metadata and cancellation have a bounded OS-process gate as well as pure contracts.
     const mcp_metadata_tests = addProjectTest(b, .{
         .root_module = b.createModule(.{
@@ -5338,9 +5407,9 @@ pub fn build(b: *std.Build) void {
         .filters = &.{ "MCP metadata", "MCP lifecycle" },
     });
     const run_mcp_metadata = b.addRunArtifact(mcp_metadata_tests);
-    run_mcp_metadata.addArg("--maru-expect-tests=20");
-    if (target.result.os.tag == .linux or target.result.os.tag == .macos) run_mcp_metadata.addArg("--maru-expect-passed=20");
-    // Seven imported declaration-inventory tests are infrastructure, not new attack cases.
+    run_mcp_metadata.addArg("--maru-expect-tests=21");
+    if (target.result.os.tag == .linux or target.result.os.tag == .macos) run_mcp_metadata.addArg("--maru-expect-passed=21");
+    // Eight imported declaration-inventory tests are infrastructure, not new attack cases.
     const mcp_metadata_step = b.step("test-mcp-session-metadata", "Verify read-only MCP metadata and cancellable serialized tool calls");
     mcp_metadata_step.dependOn(&run_mcp_metadata.step);
     test_step.dependOn(&run_mcp_metadata.step);

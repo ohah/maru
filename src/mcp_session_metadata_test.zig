@@ -44,7 +44,9 @@ test "MCP metadata round 3: metadata cannot select inspection or broader authori
         try t.expectError(error.UnknownArgument, request(a, "session_get", bad));
     try t.expectError(error.InspectionNotExposed, mcp.sessionRequest(mcp.findTool("session_get").?, &.{ "inspect", "1" }));
     try t.expectError(error.NotSessionTool, mcp.sessionRequest(mcp.findTool("browser_list").?, &.{"list"}));
-    try t.expect(mcp.findTool("session_capture") == null and mcp.findTool("session_end") == null);
+    // Automation is now explicit, but cannot be routed through the metadata-only adapter.
+    try t.expectError(error.NotSessionTool, mcp.sessionRequest(mcp.findTool("session_capture").?, &.{ "session", "capture", "1" }));
+    try t.expect(mcp.findTool("session_end") == null);
 }
 
 test "MCP metadata round 4: strict schemas and server failure propagation" {

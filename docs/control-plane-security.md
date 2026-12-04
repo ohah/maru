@@ -48,7 +48,7 @@ Phase 5 두 번째 슬라이스. §8.1 브리지 게이트를 **구현**한다: 
 - 같은 uid의 임의 프로세스가 모든 surface를 제어·열람하면 sudo 세션·다른 보안등급 탭에 대한 권한 상승이 된다. capability는 `metadata:self`(자기 surface 열거/조회), `metadata:window`(호출 surface가 현재 속한 window 안의 surface 열거/조회), `metadata:all`(primary+quick 포함 전체 열거/조회), `bind`(`panel.bindSession`), `read-output`(`capture`/`subscribeOutput`), `write`(`send*`), `lifecycle`(`spawn`/`close`/`resize`/`focus`/`panel.open`), `browser`(페이지 조작/관찰=`browser.getCookies` 외 `browser.*`), `browser-storage`(`browser.getCookies`/`setCookie`/`deleteCookie`/`clearStorage` — 쿠키/스토리지 **읽기·쓰기·comprehensive 삭제**, §9.4 D5로 `browser`에서 분리·`allowedViaInheritedFd=false`)로 나눈다(§6 매핑의 단일 출처).
 - unix socket path와 peer-cred는 "같은 사용자"와 "같은 인스턴스 발견"만 증명한다. 특정 surface 권한은 (a) capability fd(§8.5)로 받은 nonce, 또는 (b) `metadata:self`에 한정된 self-origin 증명(§8.4)으로만 생긴다. fd가 없거나 scope/generation/surface가 맞지 않으면 `unauthorized`다.
 - **authz 실패는 surface 존재 여부와 무관하게 균일한 `unauthorized`를 존재검사 이전에 반환한다.** `surface_id`가 monotonic u64라 추측 가능하므로(§3), "존재하나 unauthorized" vs "없음/`process-exited`"의 에러가 다르면 live surface·generation 열거 oracle이 된다. `session.get`/`capture` 등 surface-scoped 메서드는 scope 판정을 존재·generation 확인보다 먼저 수행한다. **`browser.*` 의 예외 둘**: 발견용 `browser.list` 는 ungated 라(control-plane-browser.md §9.6) 거기 나오는 web 탭은 이미 알려진 것이다. 그래서 (1) 그 탭에 대한 제어 요청은 cap 이 없으면 pane 이 확인될 때 전권 grant 를 받아 실행되고(§8.9 — 2026-11-16 전에는 확인 모달(needs_grant)이었다), (2) 그 탭의 엔진이 그 메서드를 지원하지 않거나 브라우저 탭이 아니면 인가 판정 **전에** `-32008 unsupported_by_engine` 으로 답한다(W9-0 — 목록의 `engine`·`controllable`·`methods` 가 이미 알려 준 것만 되풀이한다). 목록에 없는 id·터미널은 여전히 균일 unauthorized 다.
-- spawn profile의 기본 grant는 보수적으로 둔다. 일반 login shell 자식은 `$MARU_SESSION` 기반 발견과 self-origin 증명을 통과한 `metadata:self`까지만 기본으로 둔다. self-origin 증명이 구현·실측되지 않았거나 실패하면 일반 login shell CLI도 metadata를 열지 않는다. `read-output:self`는 capability fd 보존이 실측된 non-login trusted agent/control profile 또는 별도 one-shot grant UX에만 붙인다. `write`·`lifecycle`·`browser`·cross-surface 권한은 기본 거부 또는 사용자 확인이다.
+- **출처가 OS로 확인된 Maru pane의 CLI·MCP는 §8.10의 자동 전체 제어 정책을 따른다.** 아래 보수적 profile은 그 증명이 없는 경로에 관한 계약이다. 일반 login shell 자식은 `$MARU_SESSION` 기반 발견과 self-origin 증명을 통과한 `metadata:self`까지만 기본으로 둔다. self-origin 증명이 구현·실측되지 않았거나 실패하면 일반 login shell CLI도 metadata를 열지 않는다. `read-output:self`는 capability fd 보존이 실측된 non-login trusted agent/control profile 또는 별도 one-shot grant UX에만 붙인다. `write`·`lifecycle`·`browser`·cross-surface 권한은 기본 거부 또는 사용자 확인이다.
 - **`sessions.list`와 `events.subscribe`는 전역 표면이라 `metadata:self`만으로 다른 surface 상태(cwd·생성/종료)가 누설되면 안 된다.** `metadata:self`는 응답을 자기 `(surface_id, generation)` 하나로 필터링하고, `events.subscribe` filter도 self-surface로 강제한다. 같은 창 전체는 현재 WindowGraph membership에 대한 `metadata:window`, quick 포함 전체는 `metadata:all`이 필요하다(filter 스키마 §13).
 - **`lsp.trust.*`(언어 서버 신뢰 조회·철회·잊기, [워크스페이스 신뢰 계획](plans/workspace-trust.md) WT4b — 2026-10-09 사용자 결정; 감사 기록 조회 `lsp.trust.log` 도 같은 관문이다 — [계획](plans/workspace-trust-audit.md) TA2)는 scope 가 없다.** 셀렉터 없이 붙은 연결(같은 uid 의 그 사용자 자신 — §8.4 「셀렉터 없음」, SSH 로 붙은 폰 포함)이면 확인 없이 열고, 셀렉터를 댄 연결은 params 검사 이전에 균일 `unauthorized` 다(「나는 이 패인 하나」라고 주장한 연결이 앱 전역 표에 닿을 근거가 없다). 근거: 같은 uid 는 신뢰 파일(`~/Library/Application Support/maru/lsp-trust`)을 직접 고칠 수 있다(이 메서드가 그 사용자에게 없던 힘을 주지 않는다). 신뢰를 **주는** 메서드는 없다(부여는 앱 안 사용자 클릭으로만, 계획 WT2; 판정자 LSPB23 이 그 자리 수를 센다). 철회는 권한을 낮추기만 한다. **잊기는 거부를 「결정 없음」으로 되돌릴 수 있다** — 그 저장소의 파일을 다시 열면 시트가 다시 뜨므로, 패인 안 에이전트가 거부를 잊힌 뒤 사용자에게 허용 클릭을 유도하는 흐름이 생긴다. 이 위험을 알고 「같은 사용자면 확인 없이」를 택했다(사용자 결정 — 대안 「잊기만 앱 안 확인」을 함께 보였다). 완화: 잊기는 곧바로 묻지 않고 「결정 없음 — 묻기」로 두며, 시트는 처음 포커스가 거부고 키보드 허용은 재확인 뒤 ⌘⏎ 뿐이다(tooling §8.2a). **셀렉터 거절은 방어 경계가 아니다** — 셀렉터는 클라이언트의 주장이라 같은 uid 는 빼고 붙으면 된다(§8.4). 「자기 패인 하나」라고 주장한 연결을 앱 전역 표에서 일관되게 떼어 두는 정리일 뿐이다. maru 패인 안의 CLI 도 이 명령에서는 셀렉터를 보내지 않는다(`control_client.Anchor.none`).
 - **`browser.upload`(W9c③) — 2026-11-16 부터 확인 모달이 없다(§8.9).** 앱이 파일을 열고(연 파일과 페이지가 받는 바이트가 같다는 사본 규칙은
@@ -431,3 +431,16 @@ pane 안 **tmux** 의 거절(§8.4 「pane 안 tmux」 가 고친다)과 확인 
 - **남은 틈(이 결정 밖)**: 원격 — 다른 기계의 Maru pane 에서 ssh 로 이 기계에 붙은 에이전트는 그 클라이언트의 브라우저에 닿는 길이 없다(이 기계에는
   붙을 앱이 없어 「no running maru instance」 — 거꾸로 가는 컨트롤 채널은 새 설계라 따로 정한다, control-plane §4a). 사용자 탭의 네트워크 기록은
   그 pane 이 처음 닿은 뒤의 요청만 보인다(기록은 grant 가 생길 때 켜진다).
+
+### 8.10 pane 출처가 확인된 CLI·MCP 자동화
+
+2026-12-04 사용자 결정은 pane·터미널·Maru 앱 조작을 CLI와 MCP 모두에서 자동 허용하는 것이다.
+별도 앱 승인창이나 AI 계정 인증을 추가하지 않는다. 서버가 매 요청 `resolveSelfOrigin`으로 확인한
+살아 있는 pane 출처만 근거로 삼는다. 클라이언트가 보낸 pane/window ID·selector·도구 인자는
+권한을 만들지 않는다. 출처를 확인하지 못하면 대상의 존재·인자 오류를 알리기 전에 동일한
+unauthorized로 거절한다. same-uid 접속 검사와 기존 실행 중 작업·미저장 파일 닫기 보호는 유지한다.
+
+AppKit 소유 작업은 main queue에서 실행 직전 출처를 다시 확인한다. 연결 스레드는 세션 포인터를
+보관하지 않고 서버 소유 요청 ID만 전달하며, 취소·연결 종료·대상 삭제 뒤에는 대상을 새로 해석한다.
+요청 도착은 main queue를 깨운다. 화면의 깜빡임·렌더 타이머가 다음 요청 처리의 전제여서는 안 된다.
+이 정책은 Maru 자체 조작에 적용하며 다른 OS 앱을 제어하는 API를 추가하지 않는다.

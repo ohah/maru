@@ -470,11 +470,12 @@ pub const RuntimeRequestTag = enum(u8) {
     detach,
     attach_observer,
     notification_config_update,
+    capture,
 };
 
 pub fn runtimeRequestTagRawValid(value: *const RuntimeRequestTag) bool {
     const raw = @as(*const u8, @ptrCast(value)).*;
-    return raw <= @backingInt(RuntimeRequestTag.notification_config_update);
+    return raw <= @backingInt(RuntimeRequestTag.capture);
 }
 
 /// Decoder는 응답 bytes를 빌린 호출 안에서 이 두 종료 의미 중 하나만 선택한다. bytes나
@@ -570,7 +571,7 @@ pub fn requestFamilyForTag(tag: RuntimeRequestTag) RequestFamily {
     return switch (tag) {
         .spawn_full => .connection_only_denied,
         .attach_controller, .attach_observer => .attach_only,
-        .observation, .selected_text, .link_at, .find => .bound_observation,
+        .observation, .selected_text, .link_at, .find, .capture => .bound_observation,
         .resize, .clipboard_write, .select_op, .core_command, .report_mouse, .notification, .notification_config_update => .bound_controller_mutation,
         .terminate, .detach => .bound_terminal,
     };
@@ -597,6 +598,7 @@ pub fn requestMethod(tag: RuntimeRequestTag) []const u8 {
         .resize => "runtime.resize",
         .observation => "runtime.observation",
         .selected_text => "runtime.selected_text",
+        .capture => "runtime.capture",
         .link_at => "runtime.link_at",
         .clipboard_write => "runtime.clipboard_write",
         .find => "runtime.find",
@@ -630,6 +632,14 @@ pub const SelectedTextRequest = struct {
 };
 
 pub const LinkAtRequest = extern struct { row: u16, col: u16, scopes: u8 };
+pub const CaptureRequest = extern struct {
+    /// 0=pin history, 1=read pinned chunk, 2=release; 3=read raw output, 4=subscribe, 5=unsubscribe.
+    action: u8,
+    max_rows: u32 = 100000,
+    max_bytes: u32 = 8 * 1024 * 1024,
+    id: u64 = 0,
+    offset: u64 = 0,
+};
 pub const FindRequest = struct {
     pub const max_query_bytes: usize = 256;
     query: [max_query_bytes]u8 = @as([max_query_bytes]u8, @splat(0)),
@@ -766,6 +776,7 @@ const RuntimeRequestPayload = extern union {
     empty: u8,
     resize: ResizeRequest,
     selected_text: RawSelectedTextRequest,
+    capture: CaptureRequest,
     link_at: LinkAtRequest,
     find: RawFindRequest,
     select_op: RawSelectRequest,
@@ -811,6 +822,10 @@ pub const RuntimeRequest = extern struct {
             .all = @intFromBool(value.all),
             .authoritative = @intFromBool(value.authoritative),
         } } };
+    }
+
+    pub fn capture(value: CaptureRequest) RuntimeRequest {
+        return .{ .tag = @backingInt(RuntimeRequestTag.capture), .payload = .{ .capture = value } };
     }
     pub fn linkAt(value: LinkAtRequest) RuntimeRequest {
         return .{ .tag = @backingInt(RuntimeRequestTag.link_at), .payload = .{ .link_at = value } };
@@ -886,6 +901,15 @@ pub const RuntimeRequest = extern struct {
                 break :blk .{ .resize = value };
             },
             @backingInt(RuntimeRequestTag.observation) => .observation,
+            @backingInt(RuntimeRequestTag.capture) => blk: {
+                const value = self.payload.capture;
+                if (value.action > 5 or value.max_rows == 0 or value.max_rows > 100000 or value.max_bytes == 0 or value.max_bytes > 8 * 1024 * 1024) break :blk null;
+                if (value.action == 0 and (value.id != 0 or value.offset != 0)) break :blk null;
+                if ((value.action == 1 or value.action == 2) and value.id == 0) break :blk null;
+                if (value.action >= 3 and value.id != 0) break :blk null;
+                if (value.action == 3 and value.max_bytes > 64 * 1024) break :blk null;
+                break :blk .{ .capture = value };
+            },
             @backingInt(RuntimeRequestTag.selected_text) => blk: {
                 const value = self.payload.selected_text;
                 if (value.block > 1 or value.all > 1 or value.authoritative > 1) break :blk null;
@@ -984,6 +1008,7 @@ pub const ValidatedRuntimeRequest = union(RuntimeRequestTag) {
     detach,
     attach_observer,
     notification_config_update: NotificationConfigUpdateRequest,
+    capture: CaptureRequest,
 
     pub fn family(self: @This()) RequestFamily {
         return switch (self) {
@@ -997,6 +1022,8 @@ pub const ValidatedRuntimeRequest = union(RuntimeRequestTag) {
 /// Capability projection exposed by GenerationTransport. Optional feature
 /// support is represented as booleans; no Client or wire storage escapes.
 pub const GenerationCapabilities = struct {
+    runtime_capture: bool = false,
+    runtime_output: bool = false,
     wire_major: u16,
     screen_codec_version: u16,
     attach_schema: AttachSchema,
@@ -1018,6 +1045,8 @@ pub const GenerationCapabilities = struct {
 
 comptime {
     const Expected = struct {
+        runtime_capture: bool = false,
+        runtime_output: bool = false,
         wire_major: u16,
         screen_codec_version: u16,
         attach_schema: AttachSchema,
@@ -1169,11 +1198,12 @@ test "CR3a-2a neutral lifecycle and request vocabularies are closed" {
     try std.testing.expectEqual(@as(usize, 6), std.enums.values(BindingLifecycle).len);
     try std.testing.expectEqual(@as(usize, 5), std.enums.values(ExecutedResponseLifecycle).len);
     // CR4a splits observer attach from controller attach, and N2b1 adds one typed notification
-    // config mutation; the transport encoder cannot infer either role or config payload.
-    try std.testing.expectEqual(@as(usize, 16), type_info_fields.fields(RuntimeRequestTag).len);
+    // config mutation. Capture is appended without renumbering existing tags.
+    try std.testing.expectEqual(@as(usize, 17), type_info_fields.fields(RuntimeRequestTag).len);
     try std.testing.expectEqual(@as(u8, 13), @backingInt(RuntimeRequestTag.detach));
     try std.testing.expectEqual(@as(u8, 14), @backingInt(RuntimeRequestTag.attach_observer));
     try std.testing.expectEqual(@as(u8, 15), @backingInt(RuntimeRequestTag.notification_config_update));
+    try std.testing.expectEqual(@as(u8, 16), @backingInt(RuntimeRequestTag.capture));
     try std.testing.expectEqual(@as(usize, 5), std.enums.values(RequestFamily).len);
     try std.testing.expectEqual(@as(usize, 3), std.enums.values(ExecuteOutcome).len);
 }
@@ -1196,6 +1226,7 @@ test "CR3a-2c3b every request tag has one closed request family" {
         .bound_terminal,
         .attach_only,
         .bound_controller_mutation,
+        .bound_observation, // runtime.capture is additive; existing tag families retain their order.
     };
     inline for (std.enums.values(RuntimeRequestTag), expected) |tag, family|
         try std.testing.expectEqual(family, requestFamilyForTag(tag));
@@ -1211,6 +1242,39 @@ test "CR3a-2c3b canonical family admission has two role-sensitive exceptions" {
             try std.testing.expectEqual(expected, requestFamilyAllowed(tag, family));
         }
     }
+}
+
+test "capture codec preserves the additive observation family and rejects malformed bounds" {
+    try std.testing.expectEqualStrings("runtime.capture", requestMethod(.capture));
+    for (0..6) |action| {
+        const value: CaptureRequest = .{
+            .action = @intCast(action),
+            .id = if (action == 1 or action == 2) 7 else 0,
+            .offset = if (action == 0) 0 else 9,
+            .max_bytes = if (action == 3) 64 * 1024 else 8 * 1024 * 1024,
+        };
+        const raw = RuntimeRequest.capture(value);
+        const decoded = raw.decode().?;
+        try std.testing.expectEqual(RuntimeRequestTag.capture, std.meta.activeTag(decoded));
+        try std.testing.expectEqual(RequestFamily.bound_observation, decoded.family());
+        try std.testing.expect(std.meta.eql(value, decoded.capture));
+    }
+    const malformed = [_]CaptureRequest{
+        .{ .action = 6 },
+        .{ .action = 0, .max_rows = 0 },
+        .{ .action = 0, .max_rows = 100001 },
+        .{ .action = 0, .max_bytes = 0 },
+        .{ .action = 0, .max_bytes = 8 * 1024 * 1024 + 1 },
+        .{ .action = 0, .id = 1 },
+        .{ .action = 0, .offset = 1 },
+        .{ .action = 1 },
+        .{ .action = 2 },
+        .{ .action = 3, .max_bytes = 64 * 1024 + 1 },
+        .{ .action = 3, .id = 1 },
+        .{ .action = 4, .id = 1 },
+        .{ .action = 5, .id = 1 },
+    };
+    for (malformed) |value| try std.testing.expect(RuntimeRequest.capture(value).decode() == null);
 }
 
 test "CR3a-2c3b find scroll is a role-sensitive family discriminator" {
@@ -1285,7 +1349,7 @@ test "CR3a-2c3b request raw discriminators fail closed before semantic reads" {
     request.payload.select_op.kind = 0xff;
     try std.testing.expect(request.decode() == null);
 
-    var raw: u16 = @backingInt(RuntimeRequestTag.attach_observer) + 1;
+    var raw: u16 = @backingInt(RuntimeRequestTag.capture) + 1;
     while (raw <= std.math.maxInt(u8)) : (raw += 1) {
         request.tag = @intCast(raw);
         try std.testing.expect(request.decode() == null);

@@ -359,6 +359,25 @@ fn handle(io: std.Io, allocator: std.mem.Allocator, line: []const u8, stdout: *s
             defer out.deinit();
             var err: std.Io.Writer.Allocating = .init(allocator);
             defer err.deinit();
+            if (c.tool.group == .automation) {
+                const command = @import("../automation.zig").parse(arena_state.allocator(), c.argv) catch |e| {
+                    try err.writer.print("error: {s}\n", .{@errorName(e)});
+                    const r = try mcp.toolResult(allocator, c.id, err.written(), true);
+                    defer allocator.free(r);
+                    return writeLine(stdout, r);
+                };
+                var failed = false;
+                if (command == .request) {
+                    control_client.runAutomation(io, allocator, command.request, &out.writer, &err.writer) catch |e| {
+                        failed = true;
+                        if (out.written().len == 0 and err.written().len == 0) try err.writer.print("error: {s}\n", .{@errorName(e)});
+                    };
+                } else failed = true;
+                try out.writer.writeAll(err.written());
+                const r = try mcp.toolResult(allocator, c.id, out.written(), failed);
+                defer allocator.free(r);
+                return writeLine(stdout, r);
+            }
             if (c.tool.group != .browser) {
                 const req = mcp.sessionRequest(c.tool, c.argv) catch |e| {
                     try err.writer.print("error: {s}\n", .{@errorName(e)});

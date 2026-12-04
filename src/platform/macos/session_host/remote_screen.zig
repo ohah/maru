@@ -440,6 +440,13 @@ pub const RemoteScreen = struct {
         );
     }
 
+    pub fn captureText(self: *RemoteScreen, allocator: std.mem.Allocator, io: std.Io, options: maru.app.term_runtime_backend.CaptureOptions) !maru.app.term_runtime_backend.TextCapture {
+        if (options.scrollback) return error.UnsupportedHistoryCapture;
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        return maru.session.control_text.fromSnapshot(allocator, self.grid.renderSnapshot(), options);
+    }
+
     /// agent observer용 최근 화면 UTF-8. host raw PTY를 다시 보내지 않고 이미 조립된 row run을 같은 mutex 아래 읽는다.
     /// local `TerminalCore.dumpRecentTextUtf8`와 같이 마지막 256 blank row를 역스캔해 마지막 text anchor에서 max_rows를
     /// 선택하고, 행 전체 공백과 UTF-8 grapheme 경계를 보존한다.

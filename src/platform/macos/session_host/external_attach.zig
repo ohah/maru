@@ -82,6 +82,15 @@ pub fn prepare(
     );
 }
 
+/// Private observer RPC workers need the same secure resolution/attachment transaction, but
+/// keep blocking RPC mode instead of transferring socket ownership to an external TTY pump.
+/// Intent is fixed here: this entry cannot acquire or take over terminal input authority.
+pub fn prepareReadOnlyRpc(allocator: std.mem.Allocator, io: std.Io, base: []const u8, runtime_id: u128) Result {
+    return prepareWithTransition(allocator, io, base, .{ .runtime_id = runtime_id, .intent = .read_only }, keepRpcMode);
+}
+
+fn keepRpcMode(_: *client_mod.Client) client_mod.EnterExternalModeError!void {}
+
 const ModeTransition = *const fn (*client_mod.Client) client_mod.EnterExternalModeError!void;
 
 fn enterExternalMode(client: *client_mod.Client) client_mod.EnterExternalModeError!void {
@@ -1242,6 +1251,19 @@ test "external attach product transaction resolves connects and assembles one li
         error.ExternalMode,
         controller.client.call("host.info", null),
     );
+
+    var rpc_observer = switch (prepareReadOnlyRpc(allocator, std.testing.io, base, runtime_id)) {
+        .prepared => |value| value,
+        .failed => return error.TestUnexpectedResult,
+    };
+    defer rpc_observer.deinit();
+    try std.testing.expect(!rpc_observer.attachment.allowsMutation());
+    try std.testing.expect(controller.attachment.allowsMutation());
+    const rpc_observer_info = try rpc_observer.client.call("host.info", null);
+    defer allocator.free(rpc_observer_info);
+    const info = try std.json.parseFromSlice(std.json.Value, allocator, rpc_observer_info, .{});
+    defer info.deinit();
+    try std.testing.expect(!info.value.object.contains("error"));
 
     const failed_transition = prepareWithTransition(
         allocator,

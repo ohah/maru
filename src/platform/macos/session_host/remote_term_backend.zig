@@ -1421,6 +1421,7 @@ pub const RemoteTermBackend = struct {
         .read_observation = readObservation,
         .refresh_observation = refreshObservation,
         .dump_recent_text = dumpRecentText,
+        .capture_text = captureText,
     };
 
     pub const ReconnectProductSnapshot = struct {
@@ -5550,6 +5551,11 @@ pub const RemoteTermBackend = struct {
         const self: *RemoteTermBackend = @ptrCast(@alignCast(ctx));
         const rr = (self.runtimes.get(handle) orelse return error.UnknownSurface).runtime;
         return RemoteRuntime.backend_api.dumpRecentText(rr, allocator, self.io, max_rows, max_bytes);
+    }
+    fn captureText(ctx: *anyopaque, handle: RuntimeHandle, allocator: std.mem.Allocator, options: @import("maru").app.term_runtime_backend.CaptureOptions) anyerror!@import("maru").app.term_runtime_backend.TextCapture {
+        const self: *RemoteTermBackend = @ptrCast(@alignCast(ctx));
+        const rr = (self.runtimes.get(handle) orelse return error.UnknownSurface).runtime;
+        return RemoteRuntime.backend_api.captureText(rr, allocator, self.io, options);
     }
 
     // ── 원격 PtyIo(SurfaceRuntime link의 input/resize sink) ─────────────────────────

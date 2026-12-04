@@ -332,6 +332,18 @@ fn dispatch(
         return;
     }
 
+    for ([_][]const u8{ "panes", "pane", "workspaces", "workspace", "windows", "window", "app", "settings", "events" }) |group| {
+        if (std.mem.eql(u8, command, group)) {
+            var arena = std.heap.ArenaAllocator.init(allocator);
+            defer arena.deinit();
+            var argv: std.ArrayList([]const u8) = .empty;
+            try argv.append(arena.allocator(), group);
+            while (args.next()) |arg| try argv.append(arena.allocator(), try arena.allocator().dupe(u8, arg));
+            try runAutomationArgs(io, allocator, arena.allocator(), argv.items, stdout, stderr);
+            return;
+        }
+    }
+
     if (std.mem.eql(u8, command, "incidents")) {
         try runIncidentsCli(io, allocator, &args, stdout, stderr);
         return;
@@ -16246,6 +16258,17 @@ fn runSessionCli(
     }
     while (args.next()) |a| try collected.append(allocator, try allocator.dupe(u8, a));
 
+    if (which == .session and collected.items.len > 0 and
+        maru.cli.automation.findCommand("session", collected.items[0]) != null)
+    {
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.append(arena.allocator(), "session");
+        try argv.appendSlice(arena.allocator(), collected.items);
+        return runAutomationArgs(io, allocator, arena.allocator(), argv.items, stdout, stderr);
+    }
+
     const parsed = (switch (which) {
         .sessions => maru.cli.sessions.parseSessions(collected.items),
         .session => maru.cli.sessions.parseSession(collected.items),
@@ -16260,9 +16283,35 @@ fn runSessionCli(
                 .sessions => maru.cli.sessions.sessions_help,
                 .session => maru.cli.sessions.session_help,
             });
+            if (which == .session) for (maru.session.control_automation.specs) |spec| {
+                if (std.mem.eql(u8, spec.group, "session")) try stdout.print("  {s}: {s}\n", .{ spec.verb, spec.description });
+            };
             try stdout.flush();
         },
         .request => |req| try runSessionRequest(io, allocator, req, stdout, stderr),
+    }
+}
+
+fn runAutomationArgs(io: std.Io, allocator: std.mem.Allocator, arena: std.mem.Allocator, args: []const []const u8, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !void {
+    const command = maru.cli.automation.parse(arena, args) catch |err| {
+        try stderr.print("maru: {s}\n", .{@errorName(err)});
+        try stderr.flush();
+        return error.UnknownCommand;
+    };
+    switch (command) {
+        .request => |req| maru.cli.control_client.runAutomation(io, allocator, req, stdout, stderr) catch |err| {
+            // The server's structured error was already written to stdout. Keep the nonzero
+            // exit code without presenting a Debug stack trace as a second user-facing error.
+            // Windows' comptime gate removes RemoteError from the inferred transport error set.
+            if (@as(anyerror, err) == error.RemoteError) return error.UnknownCommand;
+            return err;
+        },
+        .help => {
+            for (maru.session.control_automation.specs) |spec| {
+                try stdout.print("maru {s} {s}: {s}\n", .{ spec.group, spec.verb, spec.description });
+            }
+            try stdout.flush();
+        },
     }
 }
 
@@ -16511,7 +16560,9 @@ fn printUsage(writer: *std.Io.Writer) !void {
         \\  install-cli  symlink the maru binary into ~/.local/bin so `maru` works on your PATH
         \\  terminfo   manage the local xterm-maru terminfo cache (--status default, --refresh, --clear, --path)
         \\  sessions   list running Maru sessions (surfaces) as read-only metadata (`sessions --help`)
-        \\  session    read-only metadata for a single surface (`session get <id>`, `session --help`)
+        \\  session    inspect, capture and control a surface (`session --help`)
+        \\  pane/panes, workspace/workspaces, window/windows, app, settings: inspect and control Maru (`<group> --help`)
+        \\  events     collect bounded lifecycle, metadata and selection events (`events --help`)
         \\  host       inspect the existing persistent session host without starting one (`host --help`)
         \\  runtime    inspect or explicitly end persistent runtimes without starting a host (`runtime --help`)
         \\  attach     attach this terminal to an existing persistent runtime (`attach --help`)
@@ -16520,7 +16571,7 @@ fn printUsage(writer: *std.Io.Writer) !void {
         \\  agent-events stream remote agent events over stdio
         \\  agent-hooks manage provider hooks and record native events (`agent-hooks --help`)
         \\  browser    control web surfaces, storage, input and captures (maru does not ask the user; `browser --help`)
-        \\  mcp        serve browser commands and read-only session metadata as MCP tools over stdio (for agents: `claude mcp add maru -- maru mcp`)
+        \\  mcp        serve terminal, pane, app, events and browser controls as MCP tools over stdio (for agents: `claude mcp add maru -- maru mcp`)
         \\  trace      anonymize a captured MARU_TRACE (paths/IPs/user@host/username) for fixture promotion
         \\  --version  print this build's version as one line, `maru <version>` (also `maru version`; no app needed)
         \\

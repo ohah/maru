@@ -1309,6 +1309,9 @@ test "CR3a-2c2b3b declaration baseline admits only the doc-first owner delta" {
             .containers = &.{ "Client", "EndedPurgeScratch", "PreparedEndedPurgeInventory" },
             .optional_containers = &.{ "PreparedEndedPurgeCommit", "ClientOperationFence" },
             .allowed = &.{
+                // CLI/MCP bounded capture/output negotiate additive read-only capabilities.
+                .{ .parent = "Client", .kind = "field", .visibility = "private", .modifier = "", .name = "runtime_capture_v1" },
+                .{ .parent = "Client", .kind = "field", .visibility = "private", .modifier = "", .name = "runtime_output_v1" },
                 // Upgrade recovery adds a deadline-aware status entry and its shared guarded implementation.
                 .{ .parent = "Client", .kind = "fn", .visibility = "pub", .modifier = "", .name = "upgradeStatusUntil" },
                 .{ .parent = "Client", .kind = "fn", .visibility = "private", .modifier = "", .name = "upgradeStatusWithDeadline" },

@@ -46,6 +46,9 @@ else
 const file_tree_mutation_backend = @import("file_tree_mutation_backend.zig");
 const workspace_checkpoint_file = @import("workspace_checkpoint_file.zig");
 const control_server_mod = @import("control_server.zig"); // Track C A2b: 라이브 컨트롤 서버(소켓+accept 스레드+marshal)
+const automation_capture_stream = @import("control_capture_stream.zig");
+const automation_output_stream = @import("control_output_stream.zig");
+const automation_lifecycle_events = @import("control_lifecycle_events.zig");
 const control_socket = @import("control_socket.zig"); // 1b: formatInstanceKey(인스턴스 키)
 const control_log = std.log.scoped(.control);
 const control_self_origin = maru.session.control_self_origin; // 1g: 붙은 프로세스의 출처 판정(조상 사슬의 foreground 조상)
@@ -725,8 +728,8 @@ test "메뉴 Reload Config: 활성 창은 강제로 읽고, 나머지 창과 퀵
     const follow = std.mem.indexOf(u8, menu, "maru_macos_app_session_reload_config_following_menu(other)") orelse return error.MissingFollow;
     const refresh = std.mem.indexOf(u8, menu, "refreshFilePanelSyntaxTheme()") orelse return error.MissingRefresh;
     try std.testing.expect(forced < all and all < quick_add and quick_add < loop and loop < follow and follow < refresh);
-    // 따라오는 경로는 메뉴 Reload 와 전체 리셋 전파 두 곳뿐이다 — 자동 reload(config_file_changed)와 섞이지 않는다.
-    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, source, "maru_macos_app_session_reload_config_following_menu("));
+    // 메뉴 Reload·전체 리셋 전파·자동화 설정 저장 세 경로이며 자동 reload와 섞이지 않는다.
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, source, "maru_macos_app_session_reload_config_following_menu("));
 }
 
 test "CR0b AppHost termination transcript는 session settlement 뒤 incident ABI를 exact 한 번 호출한다" {
@@ -6806,12 +6809,65 @@ fn keyEventFromAbi(event: KeyEvent) !terminal.KeyEvent {
 //  - Swift는 (1) start 1회, (2) 매 tick drain(살아있는 세션 목록), (3) stop만 부른다(§2 열거만).
 
 /// 세션(창) collector 참조 — Swift가 창마다 채운다. app_host_abi.h `MaruControlSessionRef`와 layout 일치.
-pub const ControlSessionRef = extern struct {
-    app_session: ?*AppSession,
-    window_id: u64,
-    window_kind: u32,
-    reserved: u32 = 0,
-};
+const automation_ops = @import("control_automation.zig");
+pub const ControlSessionRef = automation_ops.Ref;
+
+test "automation native empty subscriptions do not inspect server IO or allocate" {
+    try std.testing.expect(!automation_output_stream.active());
+    try std.testing.expect(!automation_lifecycle_events.active());
+    // Empty pumps must not touch even the IO/allocator fields of this unused server.
+    var unused: control_server_mod.ControlServer = undefined;
+    automation_output_stream.pump(&unused);
+    automation_lifecycle_events.pump(&unused, &.{}, false, resolveSelfOrigin, collectSessionsInto);
+}
+
+test "automation native adapter rejects absent fixed targets before touching an app" {
+    if (comptime @import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for ([_][]const u8{ "session.capture", "session.focus", "session.sendText", "pane.focus", "pane.close" }) |method| {
+        const params = try automation_ops.json(a, .{ .id = 999, .text = "" });
+        var actual = params;
+        if (!std.mem.eql(u8, method, "session.sendText")) _ = actual.object.orderedRemove("text");
+        try std.testing.expectError(error.TargetClosed, automation_ops.execute(a, &.{}, maru.session.control_automation.find(method).?, actual));
+    }
+}
+
+test "automation native adapter uses live pane owners and leaves terminal selection untouched" {
+    if (comptime @import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cfg: AppSessionConfig = .{ .abi_version = abi_version, .cols = 80, .rows = 24, .queue_capacity = 16, .command_kind = @backingInt(AppCommandKind.controlled_smoke) };
+    var session: ?*AppSession = null;
+    try std.testing.expectEqual(@as(c_int, @backingInt(Status.ok)), maru_macos_app_session_create(&cfg, &session));
+    defer maru_macos_app_session_destroy(session);
+    const refs = [_]ControlSessionRef{.{ .app_session = session, .window_id = 17, .window_kind = 0 }};
+    const s = session.?;
+    const term = s.tabs.items[s.app_window.active_tab].activePane().activeTerm();
+    const target = term.surface.id;
+    term.surface.lockCore(s.io);
+    term.surface.core.selectionStart(0, 0);
+    term.surface.core.selectionExtend(0, 1);
+    const selected_anchor = term.surface.core.selection_anchor;
+    const selected_head = term.surface.core.selection_head;
+    term.surface.unlockCore(s.io);
+    const params = try automation_ops.json(a, .{ .id = target });
+    const captured = try automation_ops.execute(a, &refs, maru.session.control_automation.find("session.capture").?, params);
+    try std.testing.expect(captured == .capture);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(captured.capture.text));
+    term.surface.lockCore(s.io);
+    const untouched = std.meta.eql(selected_anchor, term.surface.core.selection_anchor) and std.meta.eql(selected_head, term.surface.core.selection_head);
+    term.surface.unlockCore(s.io);
+    try std.testing.expect(untouched);
+    const empty: std.json.Value = .{ .object = .empty };
+    const tree = try automation_ops.execute(a, &refs, maru.session.control_automation.find("panes.list").?, empty);
+    try std.testing.expect(tree == .value and tree.value.array.items.len == 1);
+    try std.testing.expectEqual(@as(u64, target), automation_ops.integer(tree.value.array.items[0].object.get("surface").?));
+    const catalog = try automation_ops.execute(a, &refs, maru.session.control_automation.find("app.actions").?, empty);
+    try std.testing.expect(catalog.value.array.items.len > 0);
+}
 
 /// 앱 인스턴스 전역 라이브 서버(주소 안정 필요 — accept 스레드가 &storage를 잡는다). 메인 스레드만 active 토글/drain을
 /// 만진다(server 내부 필드는 자체 동기화). 서버 미시작(bind 실패 등)이면 컨트롤 플레인만 꺼지고 앱은 계속 산다.
@@ -7250,6 +7306,7 @@ fn cancelBrowserOpsForCrashedSurface(server: *control_server_mod.ControlServer, 
 /// AppSession teardown 훅: target surface close는 process_exited, pane-grant origin close는 unauthorized로 진행 중 wait를
 /// 끝낸 뒤 그 surface가 pane/target으로 걸린 grant를 모두 제거한다. capability-origin wait는 origin pane 수명과 무관하다.
 fn onAppSessionSurfaceClosed(_: ?*anyopaque, surface_id: u64) void {
+    automation_output_stream.surfaceClosed(surface_id);
     if (control_server_active) {
         cancelBrowserWaitsForClosedSurface(&control_server_storage, surface_id);
         cancelBrowserExecutionsForClosedSurface(&control_server_storage, surface_id);
@@ -7385,6 +7442,12 @@ const control_hello_caps = [_][]const u8{
     // W9e②: 성능 trace(에이전트가 연 탭만 — 탭과 함께 생긴 `browser_network` grant 와 `browser` grant).
     "browser.trace",
 };
+const control_live_caps = control_hello_caps ++ blk: {
+    var methods: [maru.session.control_automation.specs.len][]const u8 = undefined;
+    for (maru.session.control_automation.specs, 0..) |spec, i| methods[i] = spec.wire;
+    break :blk methods;
+};
+
 const control_hello_version = "0.1.0";
 /// 한 drain(tick)에서 처리할 요청 상한(§5 per-tick 예산). accept 스레드 1개·in-flight ≤1이라 실질 여유.
 const control_drain_budget: usize = 32;
@@ -7514,6 +7577,7 @@ fn handleControlRequest(
     const now_ns: i128 = std.Io.Clock.awake.now(appHostIo()).nanoseconds;
     const now: u64 = @intCast(@max(@as(i128, 0), @divFloor(now_ns, std.time.ns_per_s)));
     resolveSelfOrigin(refs, pending);
+    if (handleAutomationRequest(server, refs, pending, arena.allocator(), snapshot)) return;
     applyNetworkNarrows(); // W9d① 적대 리뷰 1 회차 F5: 사용자가 몬 탭의 좁히기를 인가 전에 grant 표에
     // 사용자 결정 2026-11-16(「AI 가 모든 접근」): 신원 판정을 지난 pane 은 그 탭에 전권을 묻지 않고 갖는다 — 디스패치 전에 표에 넣는다.
     grantFullAccess(server, pending, snapshot);
@@ -7539,6 +7603,243 @@ fn handleControlRequest(
             server.resolveRequest(pending, editor_lsp_ops.controlTrust(server.cross_gpa, appHostIo(), firstAppSession(refs), pending.request_bytes, peer));
         },
     }
+}
+
+// Main-thread queue: AppKit owns native windows and responder dispatch. A queue entry is an
+// in-flight server id, never a borrowed AppSession/Swift pointer, and is re-authorized on take.
+var automation_host_queue: std.ArrayList(u64) = .empty;
+
+fn automationError(server: *control_server_mod.ControlServer, pending: *control_server_mod.PendingRequest, id: control_plane.Id, err: anyerror) void {
+    const code: control_plane.ErrorCode = switch (err) {
+        error.TargetClosed => .process_exited,
+        error.OverlayBusy, error.InputRejected, error.ResourceBusy, error.TooManyOutputSubscribers, error.TooManyInFlight => .resource_busy,
+        error.InvalidPath, error.UnknownAction, error.InvalidKey, error.NotTerminal, error.NoParentSplit, error.UnknownSetting, error.InvalidSettingValue, error.ConfigPathUnavailable => .invalid_params,
+        error.UnimplementedMethod => .method_not_found,
+        else => .internal_error,
+    };
+    const response = control_plane.serializeError(server.cross_gpa, id, code, @errorName(err), null) catch {
+        server.resolveRequest(pending, null);
+        return;
+    };
+    server.resolveRequest(pending, response);
+}
+
+fn handleAutomationRequest(server: *control_server_mod.ControlServer, refs: []const ControlSessionRef, pending: *control_server_mod.PendingRequest, arena: std.mem.Allocator, snapshot: control_surface.CollectorSnapshot) bool {
+    const spec = maru.session.control_automation;
+    // Verified agents receive the same complete metadata view needed to address other panes.
+    // Unproven callers keep their existing metadata policy; this does not create write authority.
+    if (pending.browser_pane != null and pending.browser_pane.? != 0) {
+        const parsed = control_plane.parseMessage(arena, pending.request_bytes) catch return false;
+        if (parsed.message == .request and (std.mem.eql(u8, parsed.message.request.method, "sessions.list") or std.mem.eql(u8, parsed.message.request.method, "session.get"))) {
+            const response = control_dispatch.dispatchReadOnly(server.cross_gpa, pending.request_bytes, snapshot, pending.browser_pane.?, .all) catch {
+                server.resolveRequest(pending, null);
+                return true;
+            };
+            server.resolveRequest(pending, response);
+            return true;
+        }
+    }
+    const prepared = spec.prepare(arena, server.cross_gpa, pending.request_bytes, pending.browser_pane) catch {
+        server.resolveRequest(pending, null);
+        return true;
+    };
+    switch (prepared) {
+        .other => return false,
+        .response => |bytes| server.resolveRequest(pending, bytes),
+        .request => |req| {
+            if (std.mem.eql(u8, req.spec.wire, "events.subscribe")) {
+                const params = req.params.object;
+                automation_lifecycle_events.start(server, pending, snapshot, if (params.get("duration_ms")) |v| @intCast(automation_ops.integer(v)) else 1000, if (params.get("max_events")) |v| @intCast(automation_ops.integer(v)) else 128) catch |err|
+                    automationError(server, pending, req.id, err);
+                return true;
+            }
+            const result = automation_ops.execute(arena, refs, req.spec, req.params) catch |err| {
+                automationError(server, pending, req.id, err);
+                return true;
+            };
+            switch (result) {
+                .value => |value| {
+                    const bytes = control_plane.serializeMessage(server.cross_gpa, .{ .response = .{ .id = req.id, .result = value } }) catch {
+                        server.resolveRequest(pending, null);
+                        return true;
+                    };
+                    server.resolveRequest(pending, bytes);
+                },
+                .output => |source| {
+                    const params = req.params.object;
+                    automation_output_stream.start(server, pending, req.id, source, automation_ops.integer(params.get("id").?), if (params.get("duration_ms")) |v| @intCast(automation_ops.integer(v)) else 1000, if (params.get("max_bytes")) |v| @intCast(automation_ops.integer(v)) else 1024 * 1024) catch |err|
+                        automationError(server, pending, req.id, err);
+                },
+                .capture => |capture| {
+                    const value = automation_ops.json(arena, .{ .text = capture.text, .truncated = capture.truncated, .first_row = capture.first_row, .rows = capture.rows }) catch {
+                        server.resolveRequest(pending, null);
+                        return true;
+                    };
+                    const bytes = control_plane.serializeMessage(server.cross_gpa, .{ .response = .{ .id = req.id, .result = value } }) catch {
+                        server.resolveRequest(pending, null);
+                        return true;
+                    };
+                    if (bytes.len > 512 * 1024) {
+                        server.cross_gpa.free(bytes);
+                        automation_capture_stream.start(server, pending, req.id, automation_ops.integer(req.params.object.get("id").?), capture) catch |err|
+                            automationError(server, pending, req.id, err);
+                    } else server.resolveRequest(pending, bytes);
+                },
+                .host => {
+                    const now = std.Io.Clock.awake.now(appHostIo()).nanoseconds;
+                    const async_id = server.deferRequest(pending, now + browser_op_timeout_ns) catch |err| {
+                        automationError(server, pending, req.id, err);
+                        return true;
+                    };
+                    automation_host_queue.append(allocator, async_id) catch {
+                        _ = server.completeInFlight(async_id, null);
+                    };
+                },
+            }
+        },
+    }
+    return true;
+}
+
+/// Bounded JSON request handoff to AppKit. A short buffer does not consume the entry.
+pub export fn maru_macos_control_take_host_request(refs_ptr: ?[*]const ControlSessionRef, count: usize, out: ?[*]u8, capacity: usize, async_out: ?*u64) usize {
+    if (!control_server_active) return 0;
+    const server = &control_server_storage;
+    const refs: []const ControlSessionRef = if (refs_ptr) |p| p[0..count] else &.{};
+    while (automation_host_queue.items.len > 0) {
+        const async_id = automation_host_queue.items[0];
+        const pending = server.inFlightPending(async_id) orelse {
+            _ = automation_host_queue.orderedRemove(0);
+            continue;
+        };
+        resolveSelfOrigin(refs, pending);
+        var arena = std.heap.ArenaAllocator.init(allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const prepared = maru.session.control_automation.prepare(a, server.cross_gpa, pending.request_bytes, pending.browser_pane) catch {
+            _ = automation_host_queue.orderedRemove(0);
+            _ = server.completeInFlight(async_id, null);
+            continue;
+        };
+        if (prepared != .request) {
+            _ = automation_host_queue.orderedRemove(0);
+            _ = server.completeInFlight(async_id, if (prepared == .response) prepared.response else null);
+            continue;
+        }
+        const req = prepared.request;
+        var window_id: u64 = 0;
+        if (req.params.object.get("window")) |value| window_id = automation_ops.integer(value) else if (req.params.object.get("id")) |value| {
+            if (automation_ops.findSurface(refs, automation_ops.integer(value))) |ref| window_id = ref.window_id;
+        }
+        var key_descriptors: std.ArrayList(std.json.Value) = .empty;
+        if (std.mem.eql(u8, req.spec.wire, "app.sendKeys")) {
+            var valid = true;
+            for (req.params.object.get("keys").?.array.items) |item| {
+                const event = maru.session.control_keys.parse(item.string) catch {
+                    valid = false;
+                    break;
+                };
+                const cp: u32 = if (event.key == .char) event.key.char else 0;
+                const mods: u32 = @as(u32, @intFromBool(event.modifiers.shift)) | (@as(u32, @intFromBool(event.modifiers.control)) << 1) |
+                    (@as(u32, @intFromBool(event.modifiers.option)) << 2) | (@as(u32, @intFromBool(event.modifiers.command)) << 3);
+                const descriptor = automation_ops.json(a, .{ .input = item.string, .codepoint = cp, .mods = mods, .native = keycode.macVirtualKeyCodeForAscii(@intCast(cp)) orelse 0 }) catch {
+                    valid = false;
+                    break;
+                };
+                key_descriptors.append(a, descriptor) catch {
+                    valid = false;
+                    break;
+                };
+            }
+            if (!valid) {
+                _ = automation_host_queue.orderedRemove(0);
+                _ = server.completeInFlight(async_id, control_plane.serializeError(server.cross_gpa, req.id, .invalid_params, "Invalid app key batch", null) catch null);
+                continue;
+            }
+        }
+        var settings_payload: std.json.Value = .null;
+        var geometry_payload: std.json.Value = .null;
+        if (std.mem.eql(u8, req.spec.wire, "session.resize")) {
+            geometry_payload = automation_ops.resizeGeometry(a, refs, req.params) catch |err| {
+                _ = automation_host_queue.orderedRemove(0);
+                _ = server.completeInFlight(async_id, control_plane.serializeError(server.cross_gpa, req.id, .invalid_params, @errorName(err), null) catch null);
+                continue;
+            };
+        }
+        if (std.mem.startsWith(u8, req.spec.wire, "settings.")) {
+            const owner = for (refs) |ref| {
+                if (ref.app_session != null) break ref;
+            } else {
+                _ = automation_host_queue.orderedRemove(0);
+                _ = server.completeInFlight(async_id, control_plane.serializeError(server.cross_gpa, req.id, .process_exited, "No config owner", null) catch null);
+                continue;
+            };
+            window_id = owner.window_id;
+            settings_payload = @import("control_settings.zig").stage(a, owner.app_session.?, req.spec.wire, req.params) catch |err| {
+                _ = automation_host_queue.orderedRemove(0);
+                _ = server.completeInFlight(async_id, control_plane.serializeError(server.cross_gpa, req.id, .resource_busy, @errorName(err), null) catch null);
+                continue;
+            };
+        }
+        const bytes = std.json.Stringify.valueAlloc(a, .{ .method = req.spec.wire, .params = req.params, .window = window_id, .keys = key_descriptors.items, .settings = settings_payload, .geometry = geometry_payload }, .{}) catch {
+            _ = automation_host_queue.orderedRemove(0);
+            _ = server.completeInFlight(async_id, null);
+            continue;
+        };
+        if (out == null or capacity < bytes.len or async_out == null) return bytes.len;
+        @memcpy(out.?[0..bytes.len], bytes);
+        async_out.?.* = async_id;
+        _ = automation_host_queue.orderedRemove(0);
+        return bytes.len;
+    }
+    return 0;
+}
+
+/// Exact typed fallback after AppKit has had a chance to handle native menu equivalents.
+pub export fn maru_macos_control_host_key(session: ?*AppSession, bytes: ?[*]const u8, len: usize) c_int {
+    const s = session orelse return @backingInt(Status.null_out);
+    const raw = bytes orelse return @backingInt(Status.null_out);
+    if (len == 0 or len > 128) return @backingInt(Status.invalid_config);
+    const event = maru.session.control_keys.parse(raw[0..len]) catch return @backingInt(Status.invalid_config);
+    _ = s.handleMetalKeyEvent(event) catch return @backingInt(Status.key_failed);
+    return @backingInt(Status.ok);
+}
+
+/// Host returns only a result value. The original JSON-RPC identity remains owned by the server.
+pub export fn maru_macos_control_complete_host_request(async_id: u64, success: u32, bytes: ?[*]const u8, len: usize) void {
+    if (!control_server_active) return;
+    const server = &control_server_storage;
+    const pending = server.inFlightPending(async_id) orelse return;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const parsed = control_plane.parseMessage(arena.allocator(), pending.request_bytes) catch {
+        _ = server.completeInFlight(async_id, null);
+        return;
+    };
+    if (parsed.message != .request) {
+        _ = server.completeInFlight(async_id, null);
+        return;
+    }
+    const id = parsed.message.request.id;
+    const raw = if (bytes) |p| p[0..len] else "null";
+    const value = std.json.parseFromSlice(std.json.Value, arena.allocator(), raw, .{}) catch {
+        _ = server.completeInFlight(async_id, control_plane.serializeError(server.cross_gpa, id, .internal_error, "Invalid host result", null) catch null);
+        return;
+    };
+    const reason = if (value.value == .object) value.value.object.get("reason") else null;
+    const code: control_plane.ErrorCode = if (reason != null and reason.? == .string) blk: {
+        const name = reason.?.string;
+        if (std.mem.startsWith(u8, name, "target_closed")) break :blk .process_exited;
+        if (std.mem.eql(u8, name, "config_changed_externally")) break :blk .resource_busy;
+        if (std.mem.eql(u8, name, "config_save_failed")) break :blk .internal_error;
+        if (std.mem.eql(u8, name, "unsupported_host_operation")) break :blk .method_not_found;
+        break :blk .invalid_params;
+    } else .internal_error;
+    const response = if (success != 0)
+        control_plane.serializeMessage(server.cross_gpa, .{ .response = .{ .id = id, .result = value.value } }) catch null
+    else
+        control_plane.serializeError(server.cross_gpa, id, code, "Host operation failed", value.value) catch null;
+    _ = server.completeInFlight(async_id, response);
 }
 
 /// **전권(사용자 결정 2026-11-16 원문 「그 권한요청 이런거 다 없애주세요 그냥 AI가 모든 접근 가능하게」)**: 신원 판정(1g — pane 의 foreground 작업과
@@ -10343,6 +10644,11 @@ fn uploadAdmission(provenance: ExecutionProvenance) UploadAdmission {
     return .admit;
 }
 
+pub export fn maru_macos_control_server_set_wakeup(callback: ?*const fn () callconv(.c) void) void {
+    if (!control_server_active) return;
+    control_server_storage.main_wakeup.store(if (callback) |wake| @intFromPtr(wake) else 0, .release);
+}
+
 pub export fn maru_macos_control_server_start() c_int {
     // 비-macOS: 라이브 서버 없음(1b/A2b는 macOS 전용 — 소켓 부트스트랩이 fstatat/arc4random_buf 등 macOS syscall에
     // 의존). comptime-true 조기 반환이 뒤 macOS 바디(Server.bind·instanceNonce)를 linux 컴파일에서 prune한다
@@ -10371,7 +10677,7 @@ pub export fn maru_macos_control_server_start() c_int {
         base,
         key,
         control_hello_version,
-        &control_hello_caps,
+        &control_live_caps,
         16, // max_pending(5f-0b-2a 연결당 스레드로 최대 max_connections=16개 동시 push 가능 → queue 용량 = 그 이상)
     ) catch |e| {
         if (std.c.getenv("MARU_DEBUG") != null) std.debug.print("[maru control] start failed base={s} key={s} err={s}\n", .{ base, key, @errorName(e) });
@@ -10393,6 +10699,8 @@ pub export fn maru_macos_control_server_has_pending() u32 {
     // 부르고, drain 이 그 op 을 깨운다(서버가 멈췄어도 — 깨운 op 이 재허가에서 끝난다). 적대 리뷰 3 회차: 이 줄이 없어 깨지 않았다.
     if (cdpSleeperDue()) return 1;
     if (!control_server_active) return 0;
+    if (automation_host_queue.items.len > 0) return 1;
+    if (automation_capture_stream.active() or automation_output_stream.active() or automation_lifecycle_events.active()) return 1;
     if (tab_runs.items.len > 0) return 1; // W9b③: 연 탭의 첫 불러오기·물은 닫기를 매 drain 본다
     if (upload_runs.items.len > 0) return 1; // W9c③: 파일 작업을 기다리는 업로드를 매 drain 본다
     if (session_mod.web_osr.hasTraceAnswer()) return 1; // W9e②: 끝난 trace op
@@ -10411,7 +10719,11 @@ pub export fn maru_macos_control_server_drain(refs_ptr: ?[*]const ControlSession
         const pending = server.tryPopRequest() orelse break;
         // 팝한 pending은 **반드시** resolve 또는 defer(browser op·grant 확인)해야 accept 스레드가 무한 대기하지 않는다.
         handleControlRequest(server, refs, pending);
+        automation_lifecycle_events.pump(server, refs, true, resolveSelfOrigin, collectSessionsInto);
     }
+    automation_capture_stream.pump(server, refs, resolveSelfOrigin);
+    automation_output_stream.pump(server);
+    automation_lifecycle_events.pump(server, refs, false, resolveSelfOrigin, collectSessionsInto);
     pollTabRuns(refs);
     pollUploadRuns(refs);
     pollTraceAnswers(); // W9e②
@@ -11351,6 +11663,11 @@ pub export fn maru_macos_control_revoke_browser_grant(pane: u64, target: u64, sc
 
 pub export fn maru_macos_control_server_stop() void {
     if (!control_server_active) return;
+    automation_lifecycle_events.stop(&control_server_storage);
+    automation_output_stream.stop(&control_server_storage);
+    automation_capture_stream.stop(&control_server_storage);
+    automation_host_queue.deinit(allocator);
+    automation_host_queue = .empty;
     while (active_browser_transfers.items.items.len > 0) {
         const index = active_browser_transfers.items.items.len - 1;
         const entry = active_browser_transfers.items.items[index];

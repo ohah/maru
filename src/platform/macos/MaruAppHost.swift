@@ -1,4 +1,10 @@
 import AppKit
+
+private let controlRequestWakeCallback: @convention(c) () -> Void = {
+    DispatchQueue.main.async {
+        (NSApp.delegate as? MaruAppHostController)?.controlRequestArrived()
+    }
+}
 import AVFoundation // W5b: Chromium 탭이 카메라·마이크를 청하면 Maru 의 macOS 권한을 먼저 받는다
 import Carbon.HIToolbox
 import CoreLocation // W5b2: Chromium 탭의 위치 요청 — Chromium 의 공급자가 CEF 에서 돌지 않아 Maru 가 좌표를 구해 넘긴다
@@ -4474,6 +4480,11 @@ final class TerminalSurface {
     // 세션에 마지막으로 보낸 포커스(`maru_macos_app_session_focus_changed`). Zig 세션의 기본값(`window_focused = true`)과 같게
     // 시작한다 — 같은 값을 또 보내지 않으려고 든다(`reportSessionFocus`).
     var focusReported = true
+    // AppKit ignores a second toggle during its animation. Keep the last requested state
+    // until the delegate reports that transition finished, then apply that desired state.
+    var fullscreenTransition = false
+    var automationFullscreenDesired: Bool?
+
     // construction/restore가 성공해 app-global checkpoint inventory에 들어간 normal Window인가.
     var workspaceCheckpointPublished = false
 
@@ -4663,7 +4674,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     private let appInstanceLeaseStatus = UInt32(MARU_APP_INSTANCE_LEASE_ACQUIRED)
     // "Browser Grants" 서브메뉴(§9.2 per-grant revoke UX) — 열릴 때마다 menuNeedsUpdate가 Zig grant store를 조회해
     // 항목을 재생성한다(활성 grant 1개=1항목 + Revoke All). delegate=self·이 참조로 menuNeedsUpdate에서 식별한다.
-    private let browserGrantsMenu = NSMenu(title: "Browser Grants")
+    private var browserGrantsMenu = NSMenu(title: "Browser Grants")
     // 일반 터미널 창들의 per-session 상태(단일 출처). 현재는 launch에 1개만 만들지만(동작 불변), New Window가
     // 여기에 append한다 — W1은 `primary` 단일 필드를 컬렉션으로 일반화하는 소유권 seam이다(split PR2a의
     // "Tab→tree seam, 단일 leaf, 동작 불변"과 같은 결). 창별 라우팅(surfaceForView/activeSurface)은 이
@@ -5895,6 +5906,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         // tick drain하고(살아있는 세션 목록), applicationWillTerminate가 stop한다. bind 실패는 비치명(컨트롤 플레인만
         // 꺼짐 — maru sessions list가 "인스턴스 없음"으로 접힌다). 소켓·스레드·collector·dispatch·auth는 전부 Zig.
         controlServerStarted = (maru_macos_control_server_start() == Self.statusOK)
+        if controlServerStarted { maru_macos_control_server_set_wakeup(controlRequestWakeCallback) }
 
         // 이 모드에 dev 입력(`a\n`)이 가면 활성 pane이 편집기라 **그 글자가 문서에 들어간다** — 우리가
         // 넣은 표식과 남의 입력을 못 가르게 되고, controlled PTY가 먼저 끝나 앱이 스모크 중간에 죽는다.
@@ -6447,7 +6459,40 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: task)
     }
 
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        surfaceForWindow(notification.object as? NSWindow)?.fullscreenTransition = true
+    }
+
+    func windowWillExitFullScreen(_ notification: Notification) {
+        surfaceForWindow(notification.object as? NSWindow)?.fullscreenTransition = true
+    }
+
+    private func settleAutomationFullscreen(_ notification: Notification) {
+        guard let surface = surfaceForWindow(notification.object as? NSWindow), let window = surface.window else { return }
+        surface.fullscreenTransition = false
+        guard surface.automationFullscreenDesired != nil else { return }
+        // AppKit completes its own transition bookkeeping after this delegate returns.
+        // Sending the reverse toggle inside didEnterFullScreen is still ignored.
+        surface.fullscreenTransition = true
+        DispatchQueue.main.async { [weak self, weak surface, weak window] in
+            guard let self, let surface, let window,
+                  self.surfaceForWindow(window) === surface else { return }
+            surface.fullscreenTransition = false
+            guard let desired = surface.automationFullscreenDesired else { return }
+            surface.automationFullscreenDesired = nil
+            if window.styleMask.contains(.fullScreen) != desired {
+                surface.fullscreenTransition = true
+                window.toggleFullScreen(nil)
+            }
+        }
+    }
+
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        settleAutomationFullscreen(notification)
+    }
+
     func windowDidExitFullScreen(_ notification: Notification) {
+        settleAutomationFullscreen(notification)
         if let window = notification.object as? NSWindow { markWorkspaceCheckpointFrameIfChanged(window) }
     }
 
@@ -8121,6 +8166,11 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     /// 컨트롤 플레인 라이브 서버 drain: 살아있는 세션(일반 창 + quick)을 collector 참조 배열로 모아 Zig에 넘긴다.
     /// window_id=창 토큰(위치 메타), window_kind: 0=일반, 1=quick. app_session 없는 창은 건너뛴다(§2 열거만 — 평탄화·
     /// auth·dispatch는 Zig). 서버 미시작이면 무동작. 매 tick 호출되지만 요청이 없으면 Zig가 즉시 반환한다.
+    fileprivate func controlRequestArrived() {
+        guard controlServerStarted else { return }
+        tickAppSession()
+    }
+
     private func drainControlServer() {
         guard controlServerStarted else { return }
         // #4 값싼 게이트: 대기 요청이 없으면 refs 배열 힙 할당·창별 copy 없이 즉시 반환한다(매 tick 최대 120Hz 렌더
@@ -8139,6 +8189,221 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         refs.withUnsafeBufferPointer { buf in
             maru_macos_control_server_drain(buf.baseAddress, buf.count)
         }
+        drainAutomationHostRequests()
+    }
+
+    /// Requests carry server-owned IDs, never borrowed session pointers. Rebuild references after
+    /// every operation: closing a window can destroy its session before the next queued request.
+    private func drainAutomationHostRequests() {
+        for _ in 0..<8 {
+            let surfaces = windows + (quick.map { [$0] } ?? [])
+            let refs = surfaces.compactMap { surface -> MaruControlSessionRef? in
+                guard let session = surface.appSession else { return nil }
+                return MaruControlSessionRef(app_session: session, window_id: surface.token,
+                    window_kind: surface === quick ? 1 : 0, reserved: 0)
+            }
+            var asyncID: UInt64 = 0
+            let needed = refs.withUnsafeBufferPointer {
+                maru_macos_control_take_host_request($0.baseAddress, $0.count, nil, 0, &asyncID)
+            }
+            guard needed > 0 else { return }
+            var bytes = [UInt8](repeating: 0, count: needed)
+            let count = refs.withUnsafeBufferPointer { refsBuffer in
+                bytes.withUnsafeMutableBufferPointer {
+                    maru_macos_control_take_host_request(refsBuffer.baseAddress, refsBuffer.count,
+                        $0.baseAddress, $0.count, &asyncID)
+                }
+            }
+            // The second call revalidates origin and may discard a cancelled/expired request.
+            guard count > 0, count <= bytes.count, asyncID != 0 else { return }
+            var success: UInt32 = 0
+            var result: [String: Any] = ["reason": "unsupported_host_operation"]
+            if let request = try? JSONSerialization.jsonObject(with: Data(bytes.prefix(count))) as? [String: Any] {
+                (success, result) = executeAutomationHostRequest(request)
+            }
+            let response = (try? JSONSerialization.data(withJSONObject: result)) ?? Data("{}".utf8)
+            response.withUnsafeBytes {
+                maru_macos_control_complete_host_request(asyncID, success,
+                    $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+            }
+        }
+    }
+
+    /// All mutations use the same AppKit/product owners as interactive actions. A dispatched
+    /// close/fullscreen transition is not reported as a completed asynchronous operation.
+    private func executeAutomationHostRequest(_ request: [String: Any]) -> (UInt32, [String: Any]) {
+        guard let method = request["method"] as? String,
+              let params = request["params"] as? [String: Any] else {
+            return (0, ["reason": "invalid_host_request"])
+        }
+        if method == "windows.list" {
+            let entries: [[String: Any]] = (windows + (quick.map { [$0] } ?? [])).compactMap { surface in
+                guard let window = surface.window else { return nil }
+                let content = window.contentLayoutRect
+                return ["window": surface.token, "x": window.frame.origin.x, "y": window.frame.origin.y,
+                    "width": content.width, "height": content.height, "focused": window.isKeyWindow,
+                    "minimized": window.isMiniaturized, "fullscreen": window.styleMask.contains(.fullScreen)]
+            }
+            return (1, ["windows": entries])
+        }
+        if method == "window.new" {
+            guard let surface = createTerminalWindow(applyingWorkspace: nil) else {
+                return (0, ["reason": "window_creation_failed"])
+            }
+            return (1, ["window": surface.token, "status": "created"])
+        }
+        guard let token = request["window"] as? NSNumber,
+              let surface = surfaceForToken(token.uint64Value), let window = surface.window else {
+            return (0, ["reason": "target_closed"])
+        }
+        if method.hasPrefix("app.") {
+            // A preceding open/focus command can create a new editor before a frame publishes
+            // its input geometry. Establish the same UI state a physical user would see first.
+            window.makeKeyAndOrderFront(nil)
+            withSurface(surface) { _ = renderTick() }
+        }
+        defer {
+            if method.hasPrefix("app."), let live = surfaceForToken(token.uint64Value), live === surface {
+                withSurface(live) { _ = renderTick() }
+            }
+        }
+        switch method {
+        case "session.resize":
+            guard let geometry = request["geometry"] as? [String: Any],
+                  let width = geometry["width_px"] as? NSNumber, let height = geometry["height_px"] as? NSNumber else {
+                return (0, ["reason": "geometry_unavailable"])
+            }
+            let scale = window.backingScaleFactor
+            window.setContentSize(NSSize(width: width.doubleValue / scale, height: height.doubleValue / scale))
+        case "app.type":
+            guard let text = params["text"] as? String,
+                  let input = (window.firstResponder as? NSView)?.inputContext?.client ?? (window.firstResponder as? NSTextInputClient) else {
+                return (0, ["reason": "no_text_input_client"])
+            }
+            withSurface(surface) {
+                input.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+        case "app.sendKeys":
+            guard let keys = request["keys"] as? [[String: Any]] else {
+                return (0, ["reason": "invalid_keys"])
+            }
+            for key in keys {
+                // A preceding native menu shortcut may have closed this window and its session.
+                guard let live = surfaceForToken(token.uint64Value), live === surface,
+                      let session = live.appSession else { return (0, ["reason": "target_closed_during_keys"]) }
+                guard let input = key["input"] as? String, let modifiers = key["mods"] as? NSNumber,
+                      let codepoint = key["codepoint"] as? NSNumber, let native = key["native"] as? NSNumber else {
+                    return (0, ["reason": "invalid_keys"])
+                }
+                let bits = modifiers.uint32Value
+                var flags: NSEvent.ModifierFlags = []
+                if bits & 1 != 0 { flags.insert(.shift) }
+                if bits & 2 != 0 { flags.insert(.control) }
+                if bits & 4 != 0 { flags.insert(.option) }
+                if bits & 8 != 0 { flags.insert(.command) }
+                let characters = UnicodeScalar(codepoint.uint32Value).map { String($0) } ?? ""
+                // Native menu shortcuts have the same precedence as physical keys.
+                if !characters.isEmpty, bits & 8 != 0,
+                   let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: characters, charactersIgnoringModifiers: characters.lowercased(),
+                    isARepeat: false, keyCode: native.uint16Value),
+                   NSApp.mainMenu?.performKeyEquivalent(with: event) == true { continue }
+                let status = input.utf8CString.withUnsafeBufferPointer {
+                    maru_macos_control_host_key(session, UnsafeRawPointer($0.baseAddress!).assumingMemoryBound(to: UInt8.self), $0.count - 1)
+                }
+                if status != Self.statusOK { return (0, ["reason": "key_dispatch_failed"]) }
+            }
+        case "app.click":
+            guard let x = params["x"] as? NSNumber, let y = params["y"] as? NSNumber,
+                  let content = window.contentView else { return (0, ["reason": "invalid_pointer"]) }
+            let point = NSPoint(x: x.doubleValue, y: content.bounds.height - y.doubleValue)
+            guard content.bounds.contains(point) else { return (0, ["reason": "pointer_outside_content"]) }
+            let button = params["button"] as? String ?? "left"
+            let down: NSEvent.EventType = button == "right" ? .rightMouseDown : button == "middle" ? .otherMouseDown : .leftMouseDown
+            let up: NSEvent.EventType = button == "right" ? .rightMouseUp : button == "middle" ? .otherMouseUp : .leftMouseUp
+            for kind in [down, up] {
+                guard let event = NSEvent.mouseEvent(with: kind, location: content.convert(point, to: nil),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
+                    return (0, ["reason": "pointer_event_failed"])
+                }
+                window.sendEvent(event)
+            }
+        case "app.scroll":
+            guard let session = surface.appSession, let x = params["x"] as? NSNumber, let y = params["y"] as? NSNumber,
+                  let dx = params["dx"] as? NSNumber, let dy = params["dy"] as? NSNumber else {
+                return (0, ["reason": "invalid_pointer"])
+            }
+            let scale = window.backingScaleFactor
+            guard maru_macos_app_session_scroll_wheel(session, dy.doubleValue, dx.doubleValue, 1,
+                x.doubleValue * scale, y.doubleValue * scale) == Self.statusOK else {
+                return (0, ["reason": "scroll_dispatch_failed"])
+            }
+        case "settings.set", "settings.reset":
+            guard let staged = request["settings"] as? [String: Any], let path = staged["path"] as? String,
+                  let original64 = staged["original"] as? String, let body64 = staged["body"] as? String,
+                  let expected = Data(base64Encoded: original64), let body = Data(base64Encoded: body64),
+                  let existed = staged["existed"] as? Bool else {
+                return (0, ["reason": "invalid_staged_config"])
+            }
+            let url = URL(fileURLWithPath: path)
+            do {
+                let exists = FileManager.default.fileExists(atPath: path)
+                let current = exists ? try Data(contentsOf: url) : Data()
+                guard exists == existed, current == expected else {
+                    return (0, ["reason": "config_changed_externally"])
+                }
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try body.write(to: url, options: .atomic)
+            } catch { return (0, ["reason": "config_save_failed", "detail": error.localizedDescription]) }
+            var reloaded = 0
+            for other in windows + (quick.map { [$0] } ?? []) {
+                if let session = other.appSession, maru_macos_app_session_reload_config_following_menu(session) != 0 { reloaded += 1 }
+            }
+            return (1, ["status": "saved", "reloaded_windows": reloaded])
+        case "window.focus", "session.focus", "pane.focus", "workspace.focus":
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        case "window.close":
+            window.performClose(nil)
+        case "window.resize":
+            guard let width = params["width"] as? NSNumber, let height = params["height"] as? NSNumber else {
+                return (0, ["reason": "invalid_geometry"])
+            }
+            window.setContentSize(NSSize(width: width.doubleValue, height: height.doubleValue))
+        case "window.move":
+            guard let x = params["x"] as? NSNumber, let y = params["y"] as? NSNumber else {
+                return (0, ["reason": "invalid_geometry"])
+            }
+            window.setFrameOrigin(NSPoint(x: x.doubleValue, y: y.doubleValue))
+        case "window.minimize":
+            if params["enabled"] as? Bool == true { window.miniaturize(nil) }
+            else { window.deminiaturize(nil) }
+        case "window.fullscreen":
+            let desired = params["enabled"] as? Bool == true
+            if surface.fullscreenTransition { surface.automationFullscreenDesired = desired }
+            else if window.styleMask.contains(.fullScreen) != desired {
+                surface.fullscreenTransition = true
+                window.toggleFullScreen(nil)
+            }
+        case "workspace.move":
+            guard let destination = params["destination"] as? NSNumber,
+                  let dst = surfaceForToken(destination.uint64Value), dst !== surface,
+                  let srcSession = surface.appSession, let dstSession = dst.appSession,
+                  let index = params["index"] as? NSNumber else {
+                return (0, ["reason": "invalid_destination"])
+            }
+            var result = MaruAppHostMoveResult()
+            guard maru_macos_app_session_move_workspace_to(srcSession, dstSession,
+                index.intValue, &result) == Self.statusOK else {
+                return (0, ["reason": "workspace_move_rejected"])
+            }
+            finishCrossWindowMove(result, from: surface, into: dst)
+        default:
+            return (0, ["reason": "unsupported_host_operation"])
+        }
+        return (1, ["status": "dispatched", "window": token.uint64Value])
     }
 
     func browserDidStartNavigation(_ surfaceId: UInt64) {
@@ -13605,6 +13870,9 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         // Browser Grants ▸(§9.2 per-grant revoke UX) — 에이전트에게 부여한 브라우저 제어 권한(pane-bound confirm-grant)을
         // **개별로** 나열·취소한다. 서브메뉴는 열릴 때마다 menuNeedsUpdate가 Zig grant store를 조회해 재생성한다(항목=활성
         // grant 1건 + "Revoke All"). 단축키 없음(메뉴 클릭 — 사용자가 신뢰를 물릴 때만).
+        // NSMenu may belong to only one parent item. A config reload rebuilds the whole menu
+        // tree, so reusing the submenu still attached to the old tree makes AppKit abort.
+        browserGrantsMenu = NSMenu(title: "Browser Grants")
         browserGrantsMenu.delegate = self
         browserGrantsMenu.autoenablesItems = false // 명시 isEnabled 존중(빈 상태 disabled 항목·"Revoke All" 비활성)
         let browserGrantsItem = NSMenuItem(title: "Browser Grants", action: nil, keyEquivalent: "")

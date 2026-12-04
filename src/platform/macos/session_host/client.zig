@@ -2278,6 +2278,8 @@ const ExternalAdoptionSnapshot = struct {
     runtime_core_command_v1: bool,
     runtime_clear_screen_v1: bool,
     runtime_selected_text_v1: bool,
+    runtime_capture_v1: bool = false,
+    runtime_output_v1: bool = false,
     runtime_selection_state_v1: bool,
     notification_stream_auth_v1: bool,
     notification_delivery_v1: bool,
@@ -3869,6 +3871,8 @@ const ExternalSourceSealEncoder = struct {
         writer.writeBool(client.runtime_core_command_v1);
         writer.writeBool(client.runtime_clear_screen_v1);
         writer.writeBool(client.runtime_selected_text_v1);
+        writer.writeBool(client.runtime_capture_v1);
+        writer.writeBool(client.runtime_output_v1);
         writer.writeBool(client.runtime_selection_state_v1);
         writer.writeBool(client.notification_stream_auth_v1);
         writer.writeBool(client.notification_delivery_v1);
@@ -5758,6 +5762,8 @@ fn externalAdoptionSnapshot(self: *const Client) ExternalAdoptionSnapshot {
         .runtime_core_command_v1 = self.runtime_core_command_v1,
         .runtime_clear_screen_v1 = self.runtime_clear_screen_v1,
         .runtime_selected_text_v1 = self.runtime_selected_text_v1,
+        .runtime_capture_v1 = self.runtime_capture_v1,
+        .runtime_output_v1 = self.runtime_output_v1,
         .runtime_selection_state_v1 = self.runtime_selection_state_v1,
         .notification_stream_auth_v1 = self.notification_stream_auth_v1,
         .notification_delivery_v1 = self.notification_delivery_v1,
@@ -6985,6 +6991,8 @@ pub const Client = struct {
     /// host가 `runtime.selected_text`로 자기 TerminalCore에서 선택 의미론을 해석할 수 있는가. false인 구 host는
     /// 앱 업데이트보다 먼저 떠 계속 살아 있을 수 있으므로, client의 현재 화면 projection에서 보이는 선택만 추출한다.
     runtime_selected_text_v1: bool = false,
+    runtime_capture_v1: bool = false,
+    runtime_output_v1: bool = false,
     /// host가 controller의 selection start/extend/clear와 scroll_and_extend를 core-command FIFO에 미러링하고,
     /// 뒤따르는 authoritative copy까지 권위 anchor/head를 보존하는가.
     runtime_selection_state_v1: bool = false,
@@ -7693,6 +7701,8 @@ pub const Client = struct {
         self.runtime_core_command_v1 = payloadHasCapability(ack.payload, "runtime_core_command_v1");
         self.runtime_clear_screen_v1 = payloadHasCapability(ack.payload, "runtime_clear_screen_v1");
         self.runtime_selected_text_v1 = payloadHasCapability(ack.payload, "runtime_selected_text_v1");
+        self.runtime_capture_v1 = payloadHasCapability(ack.payload, "runtime_capture_v1");
+        self.runtime_output_v1 = payloadHasCapability(ack.payload, "runtime_output_v1");
         self.runtime_selection_state_v1 = payloadHasCapability(ack.payload, "runtime_selection_state_v1");
         if (self.runtime_selection_state_v1 and
             (!self.runtime_core_command_v1 or !self.runtime_selected_text_v1))
@@ -16498,6 +16508,8 @@ const client_source_schema_field_allowlist = [_][]const u8{
     "runtime_core_command_v1",
     "runtime_clear_screen_v1",
     "runtime_selected_text_v1",
+    "runtime_capture_v1",
+    "runtime_output_v1",
     "runtime_selection_state_v1",
     "notification_stream_auth_v1",
     "notification_delivery_v1",
@@ -24692,9 +24704,10 @@ test "client source seal binds explicit schema descriptors and ordered payload b
     // 2026-10-11: 이미지 채널(fd·상태)과 runtime hook format capability를 함께 seal에 넣는다.
     // 2026-10-12: 세그먼트 표(유무·항목·덜 받은 메시지·못 보낸 release·stream 추적)가 들어가 다시 바뀌었다(이미지 채널 IC3b).
     // 2026-10-14: 채널 수립 진행(받은 `bind_ack` 바이트·개수·마감)이 들어가 다시 바뀌었다(이미지 채널 IC7b).
+    // 2026-12-04: runtime_capture_v1/runtime_output_v1 협상 bool 두 칸을 순서대로 seal에 추가했다.
     const frozen_canonical_digest =
-        "\xd7\xfe\x21\x28\xc1\x8d\x12\xd7\x0e\xb1\x07\xc7\x86\x6f\x80\xba" ++
-        "\xda\xf2\xf7\x5c\xd6\x2d\x5b\x1f\x05\x42\x0e\xd9\x6b\x57\x59\xb4";
+        "\x58\xfa\x6c\xf3\x66\x73\x3b\x05\x53\x35\xed\x08\x65\xc4\xc4\x4a" ++
+        "\x12\xd3\x23\x5d\x84\x34\xca\xdf\xba\xfe\x07\x1e\x66\xe5\x34\x1c";
     try std.testing.expectEqualSlices(
         u8,
         frozen_canonical_digest,
@@ -24722,6 +24735,14 @@ test "client source seal binds explicit schema descriptors and ordered payload b
     try std.testing.expectEqual(@as(u64, 0x2026), seal.raw_last_success_request_id);
     try std.testing.expectEqual(@as(usize, 4), seal.screen_source_count);
     try std.testing.expectEqual(@as(usize, 1), seal.event_count);
+    try std.testing.expect(externalSourceSealMatches(&client, 7, seal, &scratch));
+
+    client.runtime_capture_v1 = true;
+    try std.testing.expect(!externalSourceSealMatches(&client, 7, seal, &scratch));
+    client.runtime_capture_v1 = false;
+    client.runtime_output_v1 = true;
+    try std.testing.expect(!externalSourceSealMatches(&client, 7, seal, &scratch));
+    client.runtime_output_v1 = false;
     try std.testing.expect(externalSourceSealMatches(&client, 7, seal, &scratch));
 
     client.attachment_capabilities.peer_agent_log_format = true;

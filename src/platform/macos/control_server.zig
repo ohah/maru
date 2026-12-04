@@ -719,6 +719,10 @@ pub const ControlServer = struct {
     hello_caps: []const []const u8,
     thread: ?std.Thread = null,
     closing: std.atomic.Value(bool) = .init(false),
+    /// Pointer-only notification: the receiver must hop to its owner thread. It may not borrow
+    /// PendingRequest/session state. Atomic registration avoids a reader/startup data race.
+    main_wakeup: std.atomic.Value(usize) = .init(0),
+    output_wakeup: std.atomic.Value(bool) = .init(false),
     /// reader 스레드가 stuck client에 무한 대기하지 않게 하는 read 타임아웃(2b-1 지속 세션 요청 루프의 inter-request read +
     /// stop() 시 readInto 블로킹의 ≤5s 깨끗한 join). 2b-2는 §9.5.6④의 poll-루프 전환을 채택하지 않고 **blocking read +
     /// SO_RCVTIMEO를 유지**했다(reader+writer 2-스레드 realization, §9.5.6 realization note (b) — 이벤트는 writer로 독립해 흐름).
@@ -1040,6 +1044,15 @@ pub const ControlServer = struct {
     /// free한다(close 후 reader는 push 불가라 누수 없음). conn.deinit(close)는 connThread가 join 후 한다.
     fn writerThread(self: *ControlServer, fd: c.fd_t, outbound: *OutboundChannel) void {
         while (outbound.popWait()) |frame| {
+            defer {
+                if (self.output_wakeup.load(.acquire)) {
+                    const address = self.main_wakeup.load(.acquire);
+                    if (address != 0) {
+                        const wake: *const fn () callconv(.c) void = @ptrFromInt(address);
+                        wake();
+                    }
+                }
+            }
             defer self.cross_gpa.free(frame.bytes);
             defer outbound.writeComplete(frame.bytes);
             cs.writeAll(fd, frame.bytes) catch return outbound.close();
@@ -1110,6 +1123,11 @@ pub const ControlServer = struct {
 
             var pending: PendingRequest = .{ .connection_id = connection_id, .connection_fd = conn.fd, .request_bytes = req_copy, .selector = auth.selector, .peer_origin = peer.origin, .peer_reject = peer.reject, .cap_nonces = session_caps[0..n_caps], .outbound = outbound, .io = self.io };
             self.queue.push(&pending) catch return; // QueueClosed(종료) → abandon(req_copy는 defer가 해제)
+            const address = self.main_wakeup.load(.acquire);
+            if (address != 0) {
+                const wake: *const fn () callconv(.c) void = @ptrFromInt(address);
+                wake();
+            }
 
             switch (pending.waitResolved()) {
                 .cancelled => return, // 서버 종료 — 응답 없이 abandon

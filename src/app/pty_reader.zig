@@ -581,6 +581,7 @@ fn diagMax(slot: *std.atomic.Value(u64), v: u64) void {
 }
 
 pub const PtyReader = struct {
+    output_tap_addr: std.atomic.Value(usize) = .init(0),
     allocator: std.mem.Allocator,
     pty_id: runtime_mod.PtyId,
     session: *pty.PtySession,
@@ -921,6 +922,12 @@ pub const PtyReader = struct {
 
     pub fn deinit(self: *PtyReader) void {
         std.debug.assert(self.thread == null);
+        const tap_address = self.output_tap_addr.swap(0, .acq_rel);
+        if (tap_address != 0) {
+            const tap: *@import("output_tap.zig").Tap = @ptrFromInt(tap_address);
+            tap.close();
+            @import("output_tap.zig").Tap.release(tap);
+        }
         self.transfer_out.deinit(self.allocator);
         self.transfer_out_head = 0;
         if (self.sync_held_buf) |buf| self.allocator.free(buf);
@@ -960,6 +967,26 @@ pub const PtyReader = struct {
     fn recordOutputBytes(self: *PtyReader, amount: usize) void {
         const counter = self.output_byte_counter orelse return;
         _ = counter.fetchAdd(@intCast(amount), .release);
+    }
+
+    /// Owner-thread lazy activation. The stable address is released only after reader join.
+    pub fn outputLease(self: *PtyReader, io: std.Io) !@import("../session/control_output.zig").Lease {
+        var address = self.output_tap_addr.load(.acquire);
+        if (address == 0) {
+            const tap = try @import("output_tap.zig").Tap.create(self.allocator, io);
+            address = @intFromPtr(tap);
+            self.output_tap_addr.store(address, .release);
+        }
+        const tap: *@import("output_tap.zig").Tap = @ptrFromInt(address);
+        if (self.pause_state.load(.acquire) == .terminal) tap.close();
+        return tap.lease();
+    }
+
+    fn recordRawOutput(self: *PtyReader, bytes: []const u8) void {
+        const address = self.output_tap_addr.load(.acquire);
+        if (address == 0) return;
+        const tap: *@import("output_tap.zig").Tap = @ptrFromInt(address);
+        tap.append(bytes);
     }
 
     pub fn stopAndJoin(self: *PtyReader) void {
@@ -1003,6 +1030,11 @@ pub const PtyReader = struct {
 
     fn markTerminal(self: *PtyReader) void {
         self.pause_state.store(.terminal, .release);
+        const address = self.output_tap_addr.load(.acquire);
+        if (address != 0) {
+            const tap: *@import("output_tap.zig").Tap = @ptrFromInt(address);
+            tap.close();
+        }
     }
 
     /// reached thread를 join한 뒤 같은 queue/session/core에 reader를 다시 붙인다. paused thread는 terminal defer를
@@ -1066,6 +1098,7 @@ pub const PtyReader = struct {
             self.runProcessing();
             return;
         }
+        defer self.markTerminal();
         // 큐-기반 경로(controlled smoke / non-interactive): readEvent가 반환한 allocator-owned
         // bytes의 소유권을 큐 event로 넘긴다(consumer가 deinit). 동작 불변.
         while (true) {
@@ -1080,6 +1113,7 @@ pub const PtyReader = struct {
             switch (event) {
                 .output => |bytes| {
                     self.recordOutputBytes(bytes.len);
+                    self.recordRawOutput(bytes);
                     self.queue.pushBlocking(.{ .output = .{
                         .pty_id = self.pty_id,
                         .bytes = bytes,
@@ -1264,6 +1298,7 @@ pub const PtyReader = struct {
                     .again => {}, // readable/read race — 다음 poll에서 재시도
                     .data => |n| {
                         self.recordOutputBytes(n);
+                        self.recordRawOutput(readbuf[0..n]);
                         // **프레임 경계에서 자른다**(sync 2026 — `sync_frame_split`). 아직 안 끝난 프레임의
                         // 꼬리는 코어에 안 넣고 들고 있다가 다음 청크와 이어 붙인다. 그래야 메인이 30Hz 로
                         // 읽는 격자가 **언제나 완성 프레임**이다 — 없으면 청크가 프레임 한가운데서 끝나
@@ -1354,6 +1389,7 @@ test "pty event queue rejects zero capacity" {
 
 test "PTY pause cancel and reader acknowledgement have one CAS winner" {
     var reader: PtyReader = undefined;
+    reader.output_tap_addr = .init(0);
     reader.pause_state = .init(.requested);
     _ = reader.pause_state.cmpxchgStrong(.requested, .running, .acq_rel, .acquire);
     try std.testing.expect(!reader.tryAcknowledgePause());

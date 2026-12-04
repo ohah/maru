@@ -34,6 +34,10 @@ uint32_t maru_macos_editor_url_drain(struct MaruAppHostSession *session, uint8_t
 /* v264: browser.permission — maru_macos_app_session_take_osr_agent_allow (agent-allowed permission requests, answered through the sheet's Allow path). */
 /* v265: site permissions window — maru_macos_site_permissions_* (Chromium's remembered per-site allow/block, view and reset). */
 #define MARU_MACOS_APP_HOST_ABI_VERSION 265u
+
+/* A request notification carries no borrowed state and may run on a connection thread.
+   Register after start; enqueue work on the main queue, never call app operations inline. */
+void maru_macos_control_server_set_wakeup(void (*callback)(void));
 /* Search-owned UTF-16 context; generation 0 means unavailable. Existing editor exports keep
    their editor-only meaning. All calls are main-thread only; substring supports a size query. */
 uint64_t maru_macos_app_session_chrome_ime_generation(struct MaruAppHostSession *session);
@@ -2511,6 +2515,13 @@ uint32_t maru_macos_control_server_has_pending(void);
    quick). 요청마다 실 collector(refs 순회)로 스냅샷을 만들고 auth(metadata:self)·dispatch해 응답한다.
    서버 미시작이면 무동작. per-tick 처리량은 Zig가 제한한다(§5). refs가 NULL이면 count=0으로 취급. */
 void maru_macos_control_server_drain(const MaruControlSessionRef *refs, size_t count);
+/* Automation host handoff. A short/null buffer reports the required size without consuming.
+   Authority is rechecked from current refs before taking; completion retains the original RPC id. */
+size_t maru_macos_control_take_host_request(const MaruControlSessionRef *refs, size_t count,
+                                         uint8_t *out, size_t capacity, uint64_t *async_id);
+void maru_macos_control_complete_host_request(uint64_t async_id, uint32_t success,
+                                             const uint8_t *result_json, size_t len);
+int32_t maru_macos_control_host_key(MaruAppHostSession *session, const uint8_t *key, size_t len);
 
 /* accept 스레드를 멈추고 join한 뒤 소켓을 닫는다(앱 종료 시). idempotent(미시작이면 무동작). */
 void maru_macos_control_server_stop(void);

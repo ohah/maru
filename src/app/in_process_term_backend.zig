@@ -67,6 +67,8 @@ pub const InProcessTermBackend = struct {
         .read_observation = readObservation,
         .refresh_observation = readObservation,
         .dump_recent_text = dumpRecentText,
+        .capture_text = captureText,
+        .open_output = openOutput,
     };
 
     const input_vtable = InputOwnerVTable{
@@ -344,6 +346,19 @@ pub const InProcessTermBackend = struct {
         t.surface.lockCore(self.io);
         defer t.surface.unlockCore(self.io);
         return t.surface.core.dumpRecentTextUtf8(allocator, max_rows, max_bytes);
+    }
+    fn captureText(ctx: *anyopaque, handle: RuntimeHandle, allocator: std.mem.Allocator, options: term_backend.CaptureOptions) anyerror!term_backend.TextCapture {
+        const self: *InProcessTermBackend = @ptrCast(@alignCast(ctx));
+        const t = self.terminalSlot(handle) orelse return error.UnknownSurface;
+        t.surface.lockCore(self.io);
+        defer t.surface.unlockCore(self.io);
+        return @import("../session/control_text.zig").fromCore(allocator, &t.surface.core, options);
+    }
+
+    fn openOutput(ctx: *anyopaque, handle: RuntimeHandle) anyerror!term_backend.OutputLease {
+        const self: *InProcessTermBackend = @ptrCast(@alignCast(ctx));
+        const t = self.terminalSlot(handle) orelse return error.UnknownSurface;
+        return t.live_pty.reader.outputLease(self.io);
     }
 };
 

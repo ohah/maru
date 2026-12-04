@@ -538,7 +538,11 @@ OpenSSH 는 `exec` 을 사용자 셸에 물려 돌리므로, `maru` 가 없어�
 
 ## 7. 이벤트
 
-`events.subscribe` 후 server가 notification을 push한다: `session.stateChanged`(agent running↔idle)·`cwdChanged`·`created`/`closed`, `panel.navigated`.
+`events.subscribe` 후 server가 notification을 push한다: `session.stateChanged`(metadata/agent 상태)·
+`session.cwdChanged`·`session.created`/`session.closed`·`session.selectionChanged`·`panel.navigated`.
+현재 CLI·MCP 연결은 [앱 제어 계획](plans/cli-mcp-app-control.md)을 따른다. wire는 subscription ack,
+즉시 notification, `events.complete` 순서이며 CLI·MCP는 1~30000ms·최대 256개 배치를 완전히
+검증한 뒤 반환한다. 관측 시작 전 replay나 모든 중간 전이를 보존하는 감사 로그는 아니다.
 
 초기 소스는 기존 agent 폴링이다(`pollAgentKinds`/`pollAgentState`). 이 폴링은 **모든 pane×Term을 돌고 시각화(metal dirty)만 보이는 Term에 게이트**한다 — 즉 background Term 커버리지는 이미 있다. 진짜 잔여 갭은 (1) ~0.5s 병합으로 짧은 전이가 손실되는 것의 **전이-엣지 이벤트화**, (2) background **세션**(별도 AppSession, quick 등) 커버리지다 — Phase 3 선결. (2)의 소스는 per-window AppSession 순회 전제라, 이동성 M1/M2(AppRuntime graph)가 먼저 끝나 있으면 graph를 직접 읽어 재배선을 아낀다 — 권장 순서이지 차단 조건은 아니다.
 

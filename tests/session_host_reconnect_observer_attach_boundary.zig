@@ -267,10 +267,14 @@ test "CR4a 경계는 observer attach와 final candidate 준비만 연다" {
             "platform/macos/session_host/remote_runtime.zig",
         }),
     );
-    try std.testing.expectEqual(@as(usize, 8), count(contract, ".attach_observer"));
+    // Invalid-tag tests start beyond the appended capture tag, not beyond observer attach.
+    // Only those two test references moved; observer authority consumers remain closed.
+    try std.testing.expectEqual(@as(usize, 7), count(contract, ".attach_observer"));
+    try std.testing.expectEqual(@as(usize, 1), count(contract, "@backingInt(RuntimeRequestTag.capture) + 1"));
     try std.testing.expectEqual(@as(usize, 0), count(attachment, ".attach_observer"));
     try std.testing.expectEqual(@as(usize, 3), count(client_slot, ".attach_observer"));
-    try std.testing.expectEqual(@as(usize, 3), count(cleanup_registry, ".attach_observer"));
+    try std.testing.expectEqual(@as(usize, 2), count(cleanup_registry, ".attach_observer"));
+    try std.testing.expectEqual(@as(usize, 1), count(cleanup_registry, "@backingInt(contract.RuntimeRequestTag.capture) + 1"));
     try std.testing.expectEqual(@as(usize, 2), count(runtime, ".attach_observer"));
     try std.testing.expectEqual(
         @as(usize, 0),

@@ -480,6 +480,7 @@ pub const pty_reader_groups = [_]Group{
             "start_aborted",
             "start_gate_reached",
             "output_byte_counter",
+            "output_tap_addr", // Process-local observer leases end on exec; a new reader activates an empty tap lazily.
             "sync_held_buf",
             "sync_bypass",
             "kitty_media_cap", // 코어 한도의 락 아래 사본 — 다음 청크가 다시 채운다
@@ -788,7 +789,7 @@ pub const runtime_manager_groups = [_]Group{
 
 comptime {
     // TerminalCore alone has many fields; exhaustive name×rule duplicate checks intentionally exceed Zig's small default.
-    @setEvalBranchQuota(100_000);
+    @setEvalBranchQuota(150_000); // Exhaustive field classification includes the opt-in PTY output owner.
     validate(TerminalCore, "TerminalCore", &terminal_core_groups);
     validate(Screen, "Screen", &screen_groups);
     validate(Scrollback, "Scrollback", &scrollback_groups);

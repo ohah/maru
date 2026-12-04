@@ -38,6 +38,9 @@ const input_owner = @import("input_owner.zig");
 /// `runtime_id`(host process를 건너는 128-bit opaque)로 승격될 자리라, 지금 u64 별칭으로 그 경계를 미리 긋는다
 /// (docs/persistent-session-host.md §4 `runtime_id`).
 pub const RuntimeHandle = input_owner.RuntimeHandle;
+pub const CaptureOptions = @import("../session/control_text.zig").Options;
+pub const TextCapture = @import("../session/control_text.zig").Capture;
+pub const OutputLease = @import("../session/control_output.zig").Lease;
 
 /// close가 같은 호출에서 끝났는지 다음 maintenance tick이 이어야 하는지 나타낸다.
 pub const CloseProgress = enum(u8) {
@@ -409,6 +412,9 @@ pub const VTable = struct {
     /// agent observer가 쓰는 bounded 최근 화면 텍스트. in-process는 host/core를 lock-copy하고 remote는 이미 조립된
     /// RemoteScreen을 읽는다. 반환은 caller 소유이며 raw PTY bytes를 wire에 새로 싣지 않는다.
     dump_recent_text: *const fn (ctx: *anyopaque, handle: RuntimeHandle, allocator: std.mem.Allocator, max_rows: usize, max_bytes: usize) anyerror![]u8,
+    /// Explicit automation read; unlike selection copy it must not change selection or scrolling.
+    capture_text: ?*const fn (ctx: *anyopaque, handle: RuntimeHandle, allocator: std.mem.Allocator, options: CaptureOptions) anyerror!TextCapture = null,
+    open_output: ?*const fn (ctx: *anyopaque, handle: RuntimeHandle) anyerror!OutputLease = null,
 };
 
 /// GUI layout이 terminal runtime을 다루는 유일한 표면. `ctx`+`vtable`로 in-process/원격 host 구현을 같은 계약
@@ -510,6 +516,15 @@ pub const TermRuntimeBackend = struct {
     pub fn dumpRecentText(self: TermRuntimeBackend, handle: RuntimeHandle, allocator: std.mem.Allocator, max_rows: usize, max_bytes: usize) anyerror![]u8 {
         return self.vtable.dump_recent_text(self.ctx, handle, allocator, max_rows, max_bytes);
     }
+    pub fn captureText(self: TermRuntimeBackend, handle: RuntimeHandle, allocator: std.mem.Allocator, options: CaptureOptions) anyerror!TextCapture {
+        const capture = self.vtable.capture_text orelse return error.UnsupportedCapture;
+        return capture(self.ctx, handle, allocator, options);
+    }
+
+    pub fn openOutput(self: TermRuntimeBackend, handle: RuntimeHandle) !OutputLease {
+        const open = self.vtable.open_output orelse return error.UnsupportedOutput;
+        return open(self.ctx, handle);
+    }
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -581,6 +596,7 @@ const FakeTermBackend = struct {
         .read_observation = readObservation,
         .refresh_observation = readObservation,
         .dump_recent_text = dumpRecentText,
+        .capture_text = captureText,
     };
 
     const input_vtable = input_owner.VTable{
@@ -774,6 +790,11 @@ const FakeTermBackend = struct {
         const self: *FakeTermBackend = @ptrCast(@alignCast(ctx));
         const rt = self.find(handle) orelse return error.UnknownSurface;
         return rt.surface.core.dumpRecentTextUtf8(allocator, max_rows, max_bytes);
+    }
+    fn captureText(ctx: *anyopaque, handle: RuntimeHandle, allocator: std.mem.Allocator, options: CaptureOptions) anyerror!TextCapture {
+        const self: *FakeTermBackend = @ptrCast(@alignCast(ctx));
+        const rt = self.find(handle) orelse return error.UnknownSurface;
+        return @import("../session/control_text.zig").fromCore(allocator, &rt.surface.core, options);
     }
 };
 

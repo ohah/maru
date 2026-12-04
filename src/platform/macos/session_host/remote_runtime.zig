@@ -4071,6 +4071,11 @@ pub const RemoteRuntime = struct {
                 max_bytes,
             );
         }
+        pub fn captureText(runtime: *RemoteRuntime, allocator: std.mem.Allocator, io: std.Io, options: term_backend.CaptureOptions) !term_backend.TextCapture {
+            if (options.scrollback) return runtime.captureHistory(allocator, options);
+            const screen = runtime.currentGeneration().attachment.screenPtr() orelse return error.ConnectionClosed;
+            return screen.captureText(allocator, io, options);
+        }
     };
 
     fn generationConnection(self: *const RemoteRuntime) ?*host_adapter_mod.HostAdapter {
@@ -4145,6 +4150,8 @@ pub const RemoteRuntime = struct {
                     .agent_log_format = client.attachment_capabilities.peer_agent_log_format,
                     .runtime_link_at = client.runtime_link_at_v1,
                     .runtime_selected_text = client.runtime_selected_text_v1,
+                    .runtime_capture = client.runtime_capture_v1,
+                    .runtime_output = client.runtime_output_v1,
                     .runtime_selection_state = client.runtime_selection_state_v1,
                 };
             },
@@ -7130,6 +7137,92 @@ pub const RemoteRuntime = struct {
         }
     }
 
+    const CaptureReply = struct {
+        action: u8,
+        id: u64 = 0,
+        offset: u64 = 0,
+        total: usize = 0,
+        rows: usize = 0,
+        first_row: usize = 0,
+        truncated: bool = false,
+        chunk: ?[]u8 = null,
+    };
+
+    fn captureRpc(self: *RemoteRuntime, request: generation_contract.CaptureRequest, output: *CaptureReply) client_mod.ClientError!void {
+        var buffer: [256]u8 = undefined;
+        const params = std.fmt.bufPrint(&buffer, "{{\"stream_id\":{d},\"action\":{d},\"max_rows\":{d},\"max_bytes\":{d},\"id\":{d},\"offset\":{d}}}", .{
+            self.currentGeneration().attachment.streamId(), request.action, request.max_rows, request.max_bytes, request.id, request.offset,
+        }) catch return error.ProtocolError;
+        try self.callDecoded(generation_contract.RuntimeRequest.capture(request), "runtime.capture", params, output, applyCaptureResponse);
+    }
+
+    fn applyCaptureResponse(self: *RemoteRuntime, raw: *anyopaque, bytes: []const u8) client_mod.ClientError!void {
+        const output: *CaptureReply = @ptrCast(@alignCast(raw));
+        const object = decodeStrictObject(self.allocator, bytes) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.ProtocolError;
+        defer object.deinit();
+        if (object.string("error")) |_| return error.ProtocolError;
+        if (output.action == 0) {
+            if (object.fields.len != 5) return error.ProtocolError;
+            output.id = object.number("id") orelse return error.ProtocolError;
+            output.total = std.math.cast(usize, object.number("bytes") orelse return error.ProtocolError) orelse return error.ProtocolError;
+            output.rows = std.math.cast(usize, object.number("rows") orelse return error.ProtocolError) orelse return error.ProtocolError;
+            output.first_row = std.math.cast(usize, object.number("first_row") orelse return error.ProtocolError) orelse return error.ProtocolError;
+            output.truncated = object.boolean("truncated") orelse return error.ProtocolError;
+            if (output.id == 0 or output.total > 8 * 1024 * 1024 or output.rows > 100000) return error.ProtocolError;
+        } else if (output.action == 2) {
+            if (object.fields.len != 1 or !(object.boolean("released") orelse false)) return error.ProtocolError;
+        } else {
+            if (object.fields.len != 6 or object.number("id") != output.id or object.number("offset") != output.offset or
+                object.number("bytes") != output.total) return error.ProtocolError;
+            const data = object.string("data") orelse return error.ProtocolError;
+            const encoding = object.string("encoding") orelse return error.ProtocolError;
+            if (!std.mem.eql(u8, encoding, "base64")) return error.ProtocolError;
+            const decoder = std.base64.standard.Decoder;
+            const len = decoder.calcSizeForSlice(data) catch return error.ProtocolError;
+            if (len == 0 or len > 64 * 1024 or len > output.total -| output.offset or object.number("next_offset") != output.offset + len)
+                return error.ProtocolError;
+            const chunk = self.allocator.alloc(u8, len) catch return error.OutOfMemory;
+            errdefer self.allocator.free(chunk);
+            decoder.decode(chunk, data) catch return error.ProtocolError;
+            output.chunk = chunk;
+        }
+    }
+
+    fn captureHistory(self: *RemoteRuntime, allocator: std.mem.Allocator, options: term_backend.CaptureOptions) !term_backend.TextCapture {
+        try self.admitRuntimeOperation();
+        if (self.freezeAction(.read_rpc) != .proceed) return error.AdminBusy;
+        if (!self.connectionCapabilities().runtime_capture) return error.UnsupportedHistoryCapture;
+        const generation = self.currentGenerationConst().connection_generation;
+        var metadata: CaptureReply = .{ .action = 0 };
+        try self.captureRpc(.{ .action = 0, .max_rows = @intCast(@min(options.max_rows, 100000)), .max_bytes = @intCast(@min(options.max_bytes, 8 * 1024 * 1024)) }, &metadata);
+        defer {
+            // Never send an old capture ID into a replacement connection that can reuse numbers.
+            if (self.currentGenerationConst().connection_generation == generation) {
+                var released: CaptureReply = .{ .action = 2 };
+                self.captureRpc(.{ .action = 2, .id = metadata.id }, &released) catch {};
+            }
+        }
+        const text = try allocator.alloc(u8, metadata.total);
+        errdefer allocator.free(text);
+        var offset: usize = 0;
+        while (offset < text.len) {
+            if (self.currentGenerationConst().connection_generation != generation) return error.ConnectionClosed;
+            var chunk: CaptureReply = .{ .action = 1, .id = metadata.id, .offset = offset, .total = text.len };
+            try self.captureRpc(.{ .action = 1, .id = metadata.id, .offset = offset }, &chunk);
+            const bytes = chunk.chunk orelse return error.ProtocolError;
+            defer self.allocator.free(bytes);
+            @memcpy(text[offset..][0..bytes.len], bytes);
+            offset += bytes.len;
+        }
+        if (self.currentGenerationConst().connection_generation != generation or !std.unicode.utf8ValidateSlice(text)) return error.ProtocolError;
+        return .{ .text = text, .rows = metadata.rows, .first_row = metadata.first_row, .truncated = metadata.truncated };
+    }
+
+    /// Extracts the current remote selection even when a freshly published screen delta has
+    /// replaced the client placeholder and erased its render-only span. Once the host owns an
+    /// authoritative selection (or Select All intent), the coordinates in selected_text are
+    /// deliberately ignored by the host; requiring a client span here would make Cmd+A then
+    /// Cmd+C race the next projection refresh.
     /// host에 뷰포트 선택 span을 보내 host의 `extractSelection`(로컬과 같은 함수)으로 뽑은 텍스트를 받는다(§6b 원격 선택 복사).
     /// **선택 의미론은 host core 단일 출처** — client는 렌더용 span만 보내고 콘텐츠 추출(soft-wrap 이음·블록·스크롤백)은 host가
     /// 한다. 단 앱보다 먼저 떠 계속 살아 있는 구 host는 이 RPC를 모르므로 capability가 없을 때만 현재 client 화면 projection의
@@ -7160,11 +7253,6 @@ pub const RemoteRuntime = struct {
         return output;
     }
 
-    /// Extracts the current remote selection even when a freshly published screen delta has
-    /// replaced the client placeholder and erased its render-only span. Once the host owns an
-    /// authoritative selection (or Select All intent), the coordinates in selected_text are
-    /// deliberately ignored by the host; requiring a client span here would make Cmd+A then
-    /// Cmd+C race the next projection refresh.
     pub fn selectedTextCurrent(self: *RemoteRuntime, span: ?terminal.SelectionSpan) client_mod.ClientError!?[]u8 {
         const effective = span orelse blk: {
             if (!self.selection_all and !self.selection_host_authoritative) {
@@ -16645,7 +16733,7 @@ fn runC2TypedFamilySocket(tag: generation_contract.RuntimeRequestTag) !void {
         .notification => "{\"event\":null}",
         .notification_config_update => "{\"applied\":true}",
         .core_command, .report_mouse, .terminate, .detach => "{}",
-        .spawn_full, .attach_controller, .attach_observer => unreachable,
+        .spawn_full, .attach_controller, .attach_observer, .capture => unreachable,
     };
     var peer_state: PeerState = .{};
     var peer = try std.Thread.spawn(.{}, Peer.run, .{
@@ -16734,7 +16822,7 @@ fn runC2TypedFamilySocket(tag: generation_contract.RuntimeRequestTag) !void {
             runtime.admitDestructiveRuntimeOperation();
             runtime.detachBestEffort();
         },
-        .spawn_full, .attach_controller, .attach_observer => unreachable,
+        .spawn_full, .attach_controller, .attach_observer, .capture => unreachable,
     }
     peer.join();
     peer_joined = true;

@@ -846,11 +846,21 @@ jobs:
         timeout-minutes: 5
         run: |
           for provider in codex claude; do
+            supervisor=claude
+            [ "$provider" = claude ] && supervisor=codex
             python3 tools/test-agent-hub-native-app.py \
               --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
               --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
-              --output "$PWD/zig-out/agent-hub-$provider" --provider "$provider"
+              --output "$PWD/zig-out/agent-hub-$provider" --provider "$provider" --launch ui --supervisor-provider "$supervisor"
           done
+          python3 tools/test-agent-hub-native-app.py \
+            --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
+            --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
+            --output "$PWD/zig-out/agent-hub-default" --provider claude --launch default
+          python3 tools/test-agent-hub-native-app.py \
+            --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
+            --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
+            --output "$PWD/zig-out/agent-hub-explicit" --provider codex
       - name: Upload agent hub wiring evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

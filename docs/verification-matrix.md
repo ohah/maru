@@ -1,6 +1,6 @@
 # 검증 매트릭스
 
-고정 에이전트 허브는 **구현**: 모델·UI·프로토콜 22개와 native 계약 12개, CLI·MCP 및 실제
+고정 에이전트 허브는 **구현**: 모델·UI·프로토콜 24개와 native 계약 13개, CLI·MCP 및 실제
 AppKit/PTY에서 직렬 작업·취소·실패·오래된 변경 거부를 검증했다. 상단 탭의 native 창 이동
 제외와 제품 Metal PNG, 기존 헤더 골든 회귀를 검증했다.
 [진행과 증거 범위](plans/agent-control-hub.md)를 따른다. provider fixture와 실제 모델 호출은 구분한다.

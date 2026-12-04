@@ -6,17 +6,7 @@
 const std = @import("std");
 const i18n = @import("../i18n.zig"); // 표시 문자열 단일 출처
 
-pub const Provider = enum {
-    claude,
-    codex,
-
-    pub fn label(self: Provider) []const u8 {
-        return switch (self) {
-            .claude => "Claude",
-            .codex => "Codex",
-        };
-    }
-};
+pub const Provider = @import("../agent_role.zig").Provider;
 
 /// 재개할 때 **원래 세션의 권한 모드를 그대로 되살리기 위해** transcript 에서 읽어 두는 provider-native 값.
 ///

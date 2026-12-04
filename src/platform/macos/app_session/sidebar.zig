@@ -80,13 +80,13 @@ const tab_ops = @import("tab.zig");
 /// `refreshCellMetrics`가 `sidebar_header_height_px`에 스탬프하고, 접힘 토글도 띠 높이가 바뀌므로 다시 스탬프한다.
 pub fn sidebarHeaderHeightPx(self: *const AppSession) u32 {
     if (self.cell_height_px == 0) return 0;
-    return self.titlebar_strip_px +| self.chromeBarHeightPx();
+    return self.titlebar_strip_px +| self.chromeBarHeightPx() +| @import("agent_hub.zig").navHeight(self);
 }
 
 /// 헤더 검색 줄이 놓이는 밴드의 상단 y(= 띠 아래, 상단 바 시작). 렌더(검색 frame origin)·hit-test·caret이 공유하는
 /// 단일 출처다 — 셋이 갈리면 "보이는 곳 ≠ 눌리는 곳"이 된다.
 pub fn sidebarSearchBandTopPx(self: *const AppSession) u32 {
-    return self.titlebar_strip_px;
+    return self.titlebar_strip_px +| @import("agent_hub.zig").navHeight(self);
 }
 
 /// 헤더 아이콘 줄(🔔◧⚙+)의 셀 **상단** y — **이 값이 그 줄이 그려지는 자리 자체다.** 헤더 frame 을 놓을 때
@@ -98,7 +98,7 @@ pub fn sidebarSearchBandTopPx(self: *const AppSession) u32 {
 /// 셈해, 이 함수의 정수 나눗셈과 차이가 홀수일 때 0.5px 갈렸다 — 2026-10-12 부터 셀과 배지가 이 하나를 본다.
 pub fn sidebarHeaderIconRowTopPx(self: *const AppSession) u32 {
     const ch = self.cell_height_px;
-    const band = sidebarSearchBandTopPx(self);
+    const band = self.titlebar_strip_px;
     return if (band > ch) (band - ch) / 2 else 0;
 }
 
@@ -198,10 +198,17 @@ pub fn headerIconCenterXPx(self: *const AppSession, region: chrome.components.si
 pub fn headerRegionAt(self: *const AppSession, x_px: f64, y_px: f64) chrome.components.sidebar.HeaderRegion {
     const sb = chrome.components.sidebar;
     const band = sidebarSearchBandTopPx(self);
-    const zone = sb.headerHit(x_px, y_px, self.sidebar_width_px, self.cell_width_px, self.cell_height_px, self.sidebar_header_height_px, band);
+    const navigation = @import("agent_hub.zig").navHeight(self);
+    const top: f64 = @floatFromInt(self.titlebar_strip_px);
+    if (y_px >= top and y_px < @as(f64, @floatFromInt(band))) return .none;
+    // The legacy helper couples icon centering and search start. Remove the inserted
+    // navigation band from its coordinates instead of stretching the icon strip.
+    const legacy_y = if (y_px >= @as(f64, @floatFromInt(band))) y_px - @as(f64, @floatFromInt(navigation)) else y_px;
+    const legacy_height = self.sidebar_header_height_px -| navigation;
+    const zone = sb.headerHit(x_px, legacy_y, self.sidebar_width_px, self.cell_width_px, self.cell_height_px, legacy_height, self.titlebar_strip_px);
     if (zone == .search) return if (@import("inspector_sidebar_header.zig").searchContains(self, x_px, y_px)) .search else .none;
     if (self.sidebar_width_px == 0 or self.sidebar_header_height_px == 0) return zone;
-    const icon_band_end: f64 = @floatFromInt(sb.headerSearchBandTop(self.sidebar_header_height_px, band, self.cell_height_px));
+    const icon_band_end: f64 = @floatFromInt(sb.headerSearchBandTop(legacy_height, self.titlebar_strip_px, self.cell_height_px));
     if (!(y_px >= 0 and y_px < icon_band_end)) return zone; // 검색 줄 이하(·비유한)는 중립 판정 그대로
     // 알림 배지 빨강 원이 zone·pill 보다 먼저다 — 오른쪽 끝이 ◧ zone 으로 넘어가 누르면 접히던 자리다. 그리는 순서는
     // 원(layer 4 = header 버킷) → 헤더 글리프 → hover pill(layer 0 = under, 25% 반투명)이라, ◧ pill 이 원 끝에 겹쳐도 불투명
@@ -1150,6 +1157,10 @@ pub fn rebuildSidebar(self: *AppSession) !void {
     // 통째로 사라진다** — 지금까지는 그 조합이 드물어 드러나지 않았을 뿐이고, per-frame 표면이 하나 늘 때마다
     // 노출이 커진다. layer 0만 비우면 retained 계약(사이드바는 이 함수가 소유)과 정확히 일치한다.
     self.dropQuadsByLayer(0);
+    if (@import("agent_hub.zig").agents(self)) {
+        self.sidebar_publication.invalidate();
+        return;
+    }
     tab_ops.recomputeVisibleTabs(self); // 검색 필터로 표시 카드(sidebar_rows) 갱신 — 아래는 전부 표시 슬롯 기준
     clampSidebarScroll(self); // 표시 카드 수/뷰포트가 바뀌었을 수 있으니 stale 스크롤 정정 — 아래 quad가 이 오프셋을 쓴다
     if (self.sidebar_drag_preview == null) {
@@ -2108,6 +2119,7 @@ pub fn agentSummaryLine(self: *AppSession, term: *Term) ![]const u8 {
 }
 
 pub fn buildSidebarTitleDrawList(self: *AppSession) !renderer.DrawList {
+    if (@import("agent_hub.zig").agents(self)) return error.NoSidebar;
     const cw = self.cell_width_px;
     // A deferred persistent-session launch can intentionally have no terminal tab while the
     // Recovered Sessions system rows are the only launch surface. Those rows are already the
@@ -2840,6 +2852,7 @@ pub fn appendBellAndBadge(self: *AppSession, cells: *std.ArrayList(renderer.Draw
 /// 사이드바 헤더 glyph의 DrawList(접힘이면 좌상단 토글 — buildCollapsedToggleDrawList 위임; 조건 미달이면 null).
 /// 멀티 페인 통합(collectShaped)이 직접 써 통합 placeMultiPane으로 한 atlas 세대에 묶는다.
 pub fn buildSidebarHeaderDrawList(self: *AppSession, part: HeaderPart) !?renderer.DrawList {
+    if (part == .search and @import("agent_hub.zig").agents(self)) return null;
     const cw = self.cell_width_px;
     if (cw == 0 or self.cell_height_px == 0) return null;
     // Deferred recovery는 의도적으로 tab/PTY를 하나도 만들지 않은 채 첫 제품 chrome을 그린다.
@@ -2956,6 +2969,7 @@ pub fn collectSidebarSearchText(
     collected: *std.ArrayList(CollectedPane),
     builder: coretext_frame_builder.CoreTextFrameBuilder,
 ) void {
+    if (@import("agent_hub.zig").agents(self)) return;
     if (self.sidebar_collapsed) return;
     const rect = sidebarSearchTextRect(self) orelse return;
     var muted = false;

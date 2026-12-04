@@ -101,6 +101,8 @@ pub fn Model(comptime Rt: type) type {
         /// 한 터미널의 모델 — surface(OS-중립 그리드/스크롤백)와 라벨·git·agent 메타. 런타임 부착은 `rt: Rt`로
         /// 주입(platform=TermRuntime). 모델은 `Rt`(PTY 결합)를 모른 채 surface·메타만 소유한다.
         pub const Term = struct {
+            /// Managed external CLI transcripts remain visible after provider exit.
+            agent_hub_role: ?@import("agent_hub.zig").Role = null,
             /// 한 surface를 **참조만** 한다(소유 아님) — M3a: surface는 앱 전역 `LiveSurfaceRegistry`가 `LiveSurface`
             /// 번들 슬롯으로 소유하고(주소 안정 heap), Term은 그 슬롯의 `&slot.surface`를 든다. 값→포인터는 M2b가
             /// `live_pty`에 한 것과 동형(auto-deref로 `term.surface.core` 등 읽기 접근은 그대로 유효).

@@ -7577,6 +7577,13 @@ fn handleControlRequest(
     const now_ns: i128 = std.Io.Clock.awake.now(appHostIo()).nanoseconds;
     const now: u64 = @intCast(@max(@as(i128, 0), @divFloor(now_ns, std.time.ns_per_s)));
     resolveSelfOrigin(refs, pending);
+    if (tryHubRequest(arena.allocator(), pending.request_bytes) catch null) |hub_request| {
+        @import("control_agent_hub.zig").authorize(pending.browser_pane, hub_request) catch |err| {
+            const response = control_plane.serializeError(server.cross_gpa, hub_request.id, .unauthorized, @errorName(err), null) catch null;
+            server.resolveRequest(pending, response);
+            return;
+        };
+    }
     if (handleAutomationRequest(server, refs, pending, arena.allocator(), snapshot)) return;
     applyNetworkNarrows(); // W9d① 적대 리뷰 1 회차 F5: 사용자가 몬 탭의 좁히기를 인가 전에 grant 표에
     // 사용자 결정 2026-11-16(「AI 가 모든 접근」): 신원 판정을 지난 pane 은 그 탭에 전권을 묻지 않고 갖는다 — 디스패치 전에 표에 넣는다.
@@ -7609,8 +7616,17 @@ fn handleControlRequest(
 // in-flight server id, never a borrowed AppSession/Swift pointer, and is re-authorized on take.
 var automation_host_queue: std.ArrayList(u64) = .empty;
 
+fn tryHubRequest(arena: std.mem.Allocator, bytes: []const u8) !control_plane.Request {
+    const parsed = try control_plane.parseMessage(arena, bytes);
+    if (parsed.message != .request) return error.InvalidRequest;
+    return parsed.message.request;
+}
+
 fn automationError(server: *control_server_mod.ControlServer, pending: *control_server_mod.PendingRequest, id: control_plane.Id, err: anyerror) void {
     const code: control_plane.ErrorCode = switch (err) {
+        error.NotCurrentAgent, error.OperatorRequired, error.TaskContextRequired, error.StaleLease, error.DelegationRequired, error.CancellationPending => .unauthorized,
+        error.TaskActive, error.TaskFinished, error.SupervisorBusy, error.AlreadyRunning, error.AlreadyStarting, error.QueueFull, error.HubInAnotherWindow => .resource_busy,
+        error.TaskNotFound, error.InvalidText, error.RequestConflict, error.InvalidRole => .invalid_params,
         error.TargetClosed => .process_exited,
         error.OverlayBusy, error.InputRejected, error.ResourceBusy, error.TooManyOutputSubscribers, error.TooManyInFlight => .resource_busy,
         error.InvalidPath, error.UnknownAction, error.InvalidKey, error.NotTerminal, error.NoParentSplit, error.UnknownSetting, error.InvalidSettingValue, error.ConfigPathUnavailable => .invalid_params,
@@ -7653,7 +7669,16 @@ fn handleAutomationRequest(server: *control_server_mod.ControlServer, refs: []co
                     automationError(server, pending, req.id, err);
                 return true;
             }
-            const result = automation_ops.execute(arena, refs, req.spec, req.params) catch |err| {
+            const result: automation_ops.Result = if (std.mem.startsWith(u8, req.spec.wire, "hub.")) blk: {
+                const parsed = tryHubRequest(arena, pending.request_bytes) catch |err| {
+                    automationError(server, pending, req.id, err);
+                    return true;
+                };
+                break :blk .{ .value = @import("control_agent_hub.zig").execute(arena, refs, pending.browser_pane.?, parsed) catch |err| {
+                    automationError(server, pending, req.id, err);
+                    return true;
+                } };
+            } else automation_ops.execute(arena, refs, req.spec, req.params) catch |err| {
                 automationError(server, pending, req.id, err);
                 return true;
             };
@@ -7716,6 +7741,16 @@ pub export fn maru_macos_control_take_host_request(refs_ptr: ?[*]const ControlSe
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         const a = arena.allocator();
+        const hub_request = tryHubRequest(a, pending.request_bytes) catch {
+            _ = automation_host_queue.orderedRemove(0);
+            _ = server.completeInFlight(async_id, null);
+            continue;
+        };
+        @import("control_agent_hub.zig").authorize(pending.browser_pane, hub_request) catch |err| {
+            _ = automation_host_queue.orderedRemove(0);
+            _ = server.completeInFlight(async_id, control_plane.serializeError(server.cross_gpa, hub_request.id, .unauthorized, @errorName(err), null) catch null);
+            continue;
+        };
         const prepared = maru.session.control_automation.prepare(a, server.cross_gpa, pending.request_bytes, pending.browser_pane) catch {
             _ = automation_host_queue.orderedRemove(0);
             _ = server.completeInFlight(async_id, null);
@@ -9143,6 +9178,7 @@ fn uncommittedReply(run: *CdpRun, method: []const u8) ?web_cdp_ops.Reply {
 /// 있다 — 닫힘·철회가 그 목록에서 빼고 답한다.
 fn cdpStillAllowed(async_id: u64) bool {
     if (!control_server_active) return false;
+    if (!queuedHubAuthorized(&control_server_storage, async_id)) return false;
     const execution = active_browser_executions.get(async_id) orelse return activeBrowserWait(async_id);
     if (execution.phase == .abandoned) return false;
     const now_ns = std.Io.Clock.awake.now(appHostIo()).nanoseconds;
@@ -10744,14 +10780,23 @@ fn expireActiveBrowserExecutions(server: *control_server_mod.ControlServer, now_
 
 fn queuedExecutionReady(server: *control_server_mod.ControlServer, async_id: u64, now: u64) bool {
     const execution = active_browser_executions.get(async_id) orelse return false;
-    return execution.phase == .queued and server.inFlightPending(async_id) != null and browserExecutionAuthorized(execution, now);
+    return execution.phase == .queued and server.inFlightPending(async_id) != null and browserExecutionAuthorized(execution, now) and queuedHubAuthorized(server, async_id);
+}
+
+fn queuedHubAuthorized(server: *control_server_mod.ControlServer, async_id: u64) bool {
+    const pending = server.inFlightPending(async_id) orelse return false;
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const request = tryHubRequest(arena.allocator(), pending.request_bytes) catch return false;
+    @import("control_agent_hub.zig").authorize(pending.browser_pane, request) catch return false;
+    return true;
 }
 
 fn rejectUnreadyBrowserExecution(server: *control_server_mod.ControlServer, async_id: u64, now: u64) void {
     const execution = active_browser_executions.get(async_id) orelse return;
     // pending은 살아 있지만 authority만 사라진 queued op이면 timeout까지 매달지 않고 즉시 typed unauthorized로 끝낸다.
     // close/revoke가 이미 client terminal을 commit했거나 pending reap가 먼저면 abandon은 queued slot만 정리한다.
-    if (execution.phase == .queued and server.inFlightPending(async_id) != null and !browserExecutionAuthorized(execution, now)) {
+    if (execution.phase == .queued and server.inFlightPending(async_id) != null and (!browserExecutionAuthorized(execution, now) or !queuedHubAuthorized(server, async_id))) {
         cancelActiveBrowserExecution(server, async_id, .unauthorized);
     } else {
         active_browser_executions.abandon(async_id);
@@ -10812,6 +10857,19 @@ pub export fn maru_macos_control_take_browser_op(
             continue;
         }
         const method: control_browser.BrowserMethod = @fromBackingInt(@intCast(candidate.op_kind));
+        if (!queuedHubAuthorized(server, candidate.async_id)) {
+            if (browserMethodHasTrackedLifecycle(method)) {
+                rejectUnreadyBrowserExecution(server, candidate.async_id, now);
+            } else {
+                if (method == .wait) _ = removeActiveBrowserWait(candidate.async_id);
+                if (server.inFlightPending(candidate.async_id)) |pending| {
+                    const response = control_browser.serializeUnauthorized(server.cross_gpa, pending.request_bytes) catch null;
+                    _ = server.completeInFlight(candidate.async_id, response);
+                }
+            }
+            server.cross_gpa.free(candidate.arg);
+            continue;
+        }
         if (browserMethodHasTrackedLifecycle(method)) {
             if (!queuedExecutionReady(server, candidate.async_id, now)) {
                 rejectUnreadyBrowserExecution(server, candidate.async_id, now);
@@ -13051,6 +13109,49 @@ const FakeBrowserResultProvider = struct {
         return self.release_status;
     }
 };
+
+test "agent hub native late untracked browser operations reject orphaned task context" {
+    const globals = LifecycleTestGlobalsGuard.install();
+    defer globals.restore();
+    installTransferTestServer();
+    defer uninstallTransferTestServer();
+    const request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"browser.show\",\"maru_hub\":{\"task\":1,\"incarnation\":1}}";
+    var pending: control_server_mod.PendingRequest = .{ .request_bytes = request, .selector = null, .browser_pane = 55, .io = std.testing.io };
+    defer if (pending.response) |bytes| allocator.free(bytes);
+    const id = try control_server_storage.deferRequest(&pending, std.math.maxInt(i128));
+    try browser_op_queue.push(allocator, .{ .async_id = id, .surface_id = 88, .op_kind = @backingInt(control_browser.BrowserMethod.show), .arg = try allocator.dupe(u8, "") });
+    try std.testing.expectEqual(@as(u32, 0), maru_macos_control_take_browser_op(null, null, null, null, null));
+    try expectPendingErrorCode(&pending, .unauthorized);
+
+    const normal_request = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"browser.show\"}";
+    var normal: control_server_mod.PendingRequest = .{ .request_bytes = normal_request, .selector = null, .browser_pane = 55, .io = std.testing.io };
+    const normal_id = try control_server_storage.deferRequest(&normal, std.math.maxInt(i128));
+    try browser_op_queue.push(allocator, .{ .async_id = normal_id, .surface_id = 88, .op_kind = @backingInt(control_browser.BrowserMethod.show), .arg = try allocator.dupe(u8, "") });
+    try std.testing.expectEqual(@as(u32, 1), maru_macos_control_take_browser_op(null, null, null, null, null));
+    _ = control_server_storage.completeInFlight(normal_id, null);
+}
+
+test "agent hub native sleeping browser waits recheck task context before resuming" {
+    const globals = LifecycleTestGlobalsGuard.install();
+    defer globals.restore();
+    installTransferTestServer();
+    defer uninstallTransferTestServer();
+    const request = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"browser.wait\",\"maru_hub\":{\"task\":1,\"incarnation\":1}}";
+    var pending: control_server_mod.PendingRequest = .{ .request_bytes = request, .selector = null, .browser_pane = 55, .io = std.testing.io };
+    const id = try control_server_storage.deferRequest(&pending, std.math.maxInt(i128));
+    try active_browser_waits.append(allocator, .{ .async_id = id, .surface_id = 88, .pane_grant = null });
+    try std.testing.expect(!cdpStillAllowed(id));
+    _ = removeActiveBrowserWait(id);
+    _ = control_server_storage.completeInFlight(id, null);
+
+    const normal_request = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"browser.wait\"}";
+    var normal: control_server_mod.PendingRequest = .{ .request_bytes = normal_request, .selector = null, .browser_pane = 55, .io = std.testing.io };
+    const normal_id = try control_server_storage.deferRequest(&normal, std.math.maxInt(i128));
+    try active_browser_waits.append(allocator, .{ .async_id = normal_id, .surface_id = 88, .pane_grant = null });
+    try std.testing.expect(cdpStillAllowed(normal_id));
+    _ = removeActiveBrowserWait(normal_id);
+    _ = control_server_storage.completeInFlight(normal_id, null);
+}
 
 fn installTransferTestServer() void {
     std.debug.assert(!control_server_active);

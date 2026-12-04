@@ -1,0 +1,425 @@
+//! App-owned identities and the single supervisor task queue. No provider process or UI pointers
+//! cross this boundary. A binding is supplied only after the platform verifies a live agent pane.
+const std = @import("std");
+pub const Provider = @import("agent_session_archive.zig").Provider;
+pub const Role = @import("../agent_role.zig").Role;
+pub const Phase = enum { stopped, starting, live, failed };
+pub const Status = enum { queued, running, cancelling, succeeded, failed, cancelled };
+pub const StopReason = enum { cancelled, agent_stopped, launch_failed };
+pub const max_tasks = 64;
+pub const max_text_bytes = 64 * 1024;
+pub const max_id = 9_007_199_254_740_991;
+
+pub const Binding = struct {
+    surface: u64,
+    incarnation: u64,
+    pub fn eql(a: Binding, b: Binding) bool {
+        return a.surface == b.surface and a.incarnation == b.incarnation;
+    }
+};
+pub const Start = struct { role: Role, incarnation: u64 };
+pub const Slot = struct { provider: Provider = .codex, phase: Phase = .stopped, incarnation: u64 = 0, binding: ?Binding = null };
+pub const Lease = struct { task: u64, agent: Binding };
+pub const Task = struct {
+    id: u64,
+    origin: Binding,
+    key: []u8,
+    title: []u8,
+    prompt: []u8,
+    status: Status = .queued,
+    owner: ?Binding = null,
+    result: ?[]u8 = null,
+    stopped: ?StopReason = null,
+};
+
+pub const Hub = struct {
+    slots: [2]Slot = @splat(.{}),
+    tasks: std.ArrayList(Task) = .empty,
+    next_incarnation: u64 = 1,
+    next_task: u64 = 1,
+    active: ?u64 = null,
+
+    pub fn deinit(self: *Hub, a: std.mem.Allocator) void {
+        for (self.tasks.items) |t| {
+            a.free(t.key);
+            a.free(t.title);
+            a.free(t.prompt);
+            if (t.result) |value| a.free(value);
+        }
+        self.tasks.deinit(a);
+        self.* = undefined;
+    }
+    pub fn slot(self: *const Hub, role: Role) *const Slot {
+        return &self.slots[@backingInt(role)];
+    }
+    pub fn task(self: *const Hub, id: u64) ?*const Task {
+        for (self.tasks.items) |*t| if (t.id == id) return t;
+        return null;
+    }
+    fn current(self: *const Hub, role: Role, agent: Binding) bool {
+        const value = self.slot(role);
+        return value.phase == .live and value.binding != null and value.binding.?.eql(agent);
+    }
+    fn index(self: *const Hub, id: u64) ?usize {
+        for (self.tasks.items, 0..) |t, i| if (t.id == id) return i;
+        return null;
+    }
+    pub fn beginStart(self: *Hub, role: Role, provider: Provider) !Start {
+        const value = &self.slots[@backingInt(role)];
+        if (value.phase == .live) return error.AlreadyRunning;
+        if (value.phase == .starting) return error.AlreadyStarting;
+        if (self.next_incarnation > max_id) return error.IdExhausted;
+        const incarnation = self.next_incarnation;
+        self.next_incarnation += 1;
+        value.* = .{ .provider = provider, .phase = .starting, .incarnation = incarnation };
+        return .{ .role = role, .incarnation = incarnation };
+    }
+    pub fn bind(self: *Hub, start: Start, surface: u64) !Binding {
+        const value = &self.slots[@backingInt(start.role)];
+        if (value.phase != .starting or value.incarnation != start.incarnation) return error.StaleStart;
+        if (surface == 0 or surface > max_id) return error.InvalidSurface;
+        for (self.slots) |other| if (other.binding) |b| {
+            if (b.surface == surface) return error.SurfaceAlreadyOwned;
+        };
+        const agent: Binding = .{ .surface = surface, .incarnation = start.incarnation };
+        value.binding = agent;
+        value.phase = .live;
+        return agent;
+    }
+    pub fn failedStart(self: *Hub, start: Start) !void {
+        const value = &self.slots[@backingInt(start.role)];
+        if (value.phase != .starting or value.incarnation != start.incarnation) return error.StaleStart;
+        value.phase = .failed;
+    }
+    pub fn enqueue(self: *Hub, a: std.mem.Allocator, origin: Binding, key: []const u8, title: []const u8, prompt: []const u8) !u64 {
+        if (!self.current(.controller, origin)) return error.NotCurrentAgent;
+        if (key.len == 0 or key.len > 128 or title.len > 256 or prompt.len == 0 or prompt.len > max_text_bytes or
+            std.mem.indexOfScalar(u8, key, 0) != null or std.mem.indexOfScalar(u8, title, 0) != null or std.mem.indexOfScalar(u8, prompt, 0) != null or
+            !std.unicode.utf8ValidateSlice(key) or !std.unicode.utf8ValidateSlice(title) or !std.unicode.utf8ValidateSlice(prompt)) return error.InvalidText;
+        // A lost transport reply can be retried without scheduling the same action twice.
+        for (self.tasks.items) |t| {
+            if (!t.origin.eql(origin) or !std.mem.eql(u8, t.key, key)) continue;
+            if (!std.mem.eql(u8, t.title, title) or !std.mem.eql(u8, t.prompt, prompt)) return error.RequestConflict;
+            return t.id;
+        }
+        if (self.tasks.items.len >= max_tasks) return error.QueueFull;
+        if (self.next_task > max_id) return error.IdExhausted;
+        const owned_key = try a.dupe(u8, key);
+        errdefer a.free(owned_key);
+        const owned_title = try a.dupe(u8, title);
+        errdefer a.free(owned_title);
+        const owned_prompt = try a.dupe(u8, prompt);
+        errdefer a.free(owned_prompt);
+        try self.tasks.ensureUnusedCapacity(a, 1);
+        const id = self.next_task;
+        self.tasks.appendAssumeCapacity(.{ .id = id, .origin = origin, .key = owned_key, .title = owned_title, .prompt = owned_prompt });
+        self.next_task += 1;
+        return id;
+    }
+    pub fn claim(self: *Hub, agent: Binding) !?Lease {
+        if (!self.current(.supervisor, agent)) return error.NotCurrentAgent;
+        if (self.active != null) return error.SupervisorBusy;
+        for (self.tasks.items) |*t| {
+            if (t.status != .queued) continue;
+            t.status = .running;
+            t.owner = agent;
+            self.active = t.id;
+            return .{ .task = t.id, .agent = agent };
+        }
+        return null;
+    }
+    /// Native startup failed before a lease existed. No allocation is needed under OOM.
+    pub fn failedLaunch(self: *Hub, id: u64) !void {
+        const t = &self.tasks.items[self.index(id) orelse return error.TaskNotFound];
+        if (t.status != .queued) return error.TaskActive;
+        t.status = .failed;
+        t.stopped = .launch_failed;
+    }
+    pub fn finish(self: *Hub, a: std.mem.Allocator, lease: Lease, result: []const u8, succeeded: bool) !void {
+        if (!self.current(.supervisor, lease.agent)) return error.NotCurrentAgent;
+        const t = &self.tasks.items[self.index(lease.task) orelse return error.StaleLease];
+        if (self.active != lease.task or t.owner == null or !t.owner.?.eql(lease.agent)) return error.StaleLease;
+        if (t.status == .cancelling) return error.CancellationPending;
+        if (t.status != .running) return error.StaleLease;
+        if (result.len > max_text_bytes or !std.unicode.utf8ValidateSlice(result)) return error.InvalidText;
+        // Allocation precedes commit: OOM must leave the running lease available for retry.
+        const owned = try a.dupe(u8, result);
+        t.result = owned;
+        t.status = if (succeeded) .succeeded else .failed;
+        // A report is not proof that the provider (or its child commands) has stopped.
+        // Native process observation releases this slot; the completed lease cannot mutate.
+    }
+    pub fn cancel(self: *Hub, origin: Binding, id: u64) !bool {
+        if (!self.current(.controller, origin)) return error.NotCurrentAgent;
+        return self.cancelFromUser(id);
+    }
+    /// The native UI owns this entry point. RPC callers must use the verified controller path.
+    /// A stopped controller must never prevent the user from cancelling its queued work.
+    pub fn cancelFromUser(self: *Hub, id: u64) !bool {
+        const t = &self.tasks.items[self.index(id) orelse return error.TaskNotFound];
+        if (t.status == .cancelled or t.status == .cancelling) return false;
+        if (t.status != .queued and t.status != .running) return error.TaskFinished;
+        // Cancellation requests do not release the writer. The supervisor must acknowledge
+        // that its current operation stopped, or its verified process must actually end.
+        t.status = if (t.status == .running) .cancelling else .cancelled;
+        t.stopped = .cancelled;
+        return true;
+    }
+    /// Check immediately before executing a queued pane mutation, not just when receiving it.
+    /// Cancellation revokes new operations while retaining the active slot until stop is proved.
+    pub fn authorizeMutation(self: *const Hub, lease: Lease) !void {
+        if (!self.current(.supervisor, lease.agent)) return error.NotCurrentAgent;
+        const t = self.task(lease.task) orelse return error.StaleLease;
+        if (self.active != lease.task or t.owner == null or !t.owner.?.eql(lease.agent)) return error.StaleLease;
+        if (t.status == .cancelling) return error.CancellationPending;
+        if (t.status != .running) return error.StaleLease;
+    }
+    pub fn acknowledgeCancel(self: *Hub, lease: Lease) !void {
+        if (!self.current(.supervisor, lease.agent)) return error.NotCurrentAgent;
+        const t = &self.tasks.items[self.index(lease.task) orelse return error.StaleLease];
+        if (self.active != lease.task or t.status != .cancelling or t.owner == null or !t.owner.?.eql(lease.agent)) return error.StaleLease;
+        t.status = .cancelled;
+        self.active = null;
+    }
+    /// Native-only quiescence notification. Never expose this as an agent's self-reported RPC.
+    pub fn workerExited(self: *Hub, lease: Lease) !void {
+        if (!self.current(.supervisor, lease.agent)) return error.NotCurrentAgent;
+        const t = &self.tasks.items[self.index(lease.task) orelse return error.StaleLease];
+        if (self.active != lease.task or t.owner == null or !t.owner.?.eql(lease.agent)) return error.StaleLease;
+        if (t.status == .running or t.status == .cancelling) {
+            const cancelled = t.status == .cancelling;
+            t.status = if (cancelled) .cancelled else .failed;
+            t.stopped = if (cancelled) .cancelled else .agent_stopped;
+        }
+        self.active = null;
+    }
+    pub fn agentStopped(self: *Hub, role: Role, agent: Binding) bool {
+        if (!self.current(role, agent)) return false;
+        const value = &self.slots[@backingInt(role)];
+        value.binding = null;
+        value.phase = .stopped;
+        if (role == .supervisor) {
+            if (self.active) |id| {
+                if (self.index(id)) |i| {
+                    const t = &self.tasks.items[i];
+                    if (t.status == .running or t.status == .cancelling) {
+                        const cancelled = t.status == .cancelling;
+                        t.status = if (cancelled) .cancelled else .failed;
+                        t.stopped = if (cancelled) .cancelled else .agent_stopped;
+                    }
+                }
+                self.active = null;
+            }
+        }
+        return true;
+    }
+    pub fn forget(self: *Hub, a: std.mem.Allocator, id: u64) !void {
+        if (self.active == id) return error.TaskActive;
+        const i = self.index(id) orelse return error.TaskNotFound;
+        if (self.tasks.items[i].status == .queued or self.tasks.items[i].status == .running or self.tasks.items[i].status == .cancelling) return error.TaskActive;
+        const t = self.tasks.orderedRemove(i);
+        a.free(t.key);
+        a.free(t.title);
+        a.free(t.prompt);
+        if (t.result) |value| a.free(value);
+    }
+};
+
+test "agent hub failed launch terminalizes only its queued task without disturbing a writer" {
+    const a = std.testing.allocator;
+    var h: Hub = .{};
+    defer h.deinit(a);
+    const controller = try boot(&h, .controller, 10);
+    const supervisor = try boot(&h, .supervisor, 20);
+    const first = try h.enqueue(a, controller, "one", "First", "work");
+    const second = try h.enqueue(a, controller, "two", "Second", "work");
+    const lease = (try h.claim(supervisor)).?;
+    try std.testing.expectError(error.TaskActive, h.failedLaunch(first));
+    try h.failedLaunch(second);
+    try std.testing.expectEqual(StopReason.launch_failed, h.task(second).?.stopped.?);
+    try std.testing.expectEqual(Status.failed, h.task(second).?.status);
+    try std.testing.expectEqual(first, h.active.?);
+    try h.finish(a, lease, "done", true);
+    try h.workerExited(lease);
+    try std.testing.expect((try h.claim(supervisor)) == null);
+}
+
+fn boot(h: *Hub, role: Role, surface: u64) !Binding {
+    return h.bind(try h.beginStart(role, .codex), surface);
+}
+test "agent hub native cancellation survives controller exit and fences delayed mutations" {
+    const a = std.testing.allocator;
+    var h: Hub = .{};
+    defer h.deinit(a);
+    const c = try boot(&h, .controller, 10);
+    const s = try boot(&h, .supervisor, 20);
+    const id = try h.enqueue(a, c, "one", "Task", "Do work");
+    const lease = (try h.claim(s)).?;
+    try h.authorizeMutation(lease);
+    try std.testing.expect(h.agentStopped(.controller, c));
+    try std.testing.expectError(error.NotCurrentAgent, h.cancel(c, id));
+    try std.testing.expect(try h.cancelFromUser(id));
+    try std.testing.expectError(error.CancellationPending, h.authorizeMutation(lease));
+    try std.testing.expectError(error.SupervisorBusy, h.claim(s));
+    try h.acknowledgeCancel(lease);
+    try std.testing.expectError(error.StaleLease, h.authorizeMutation(lease));
+}
+test "agent hub reported completion retains writer until native worker exit" {
+    const a = std.testing.allocator;
+    var h: Hub = .{};
+    defer h.deinit(a);
+    const c = try boot(&h, .controller, 10);
+    const s = try boot(&h, .supervisor, 20);
+    _ = try h.enqueue(a, c, "one", "First", "Work");
+    _ = try h.enqueue(a, c, "two", "Second", "Work");
+    const lease = (try h.claim(s)).?;
+    try h.finish(a, lease, "Reported done", true);
+    try std.testing.expectError(error.SupervisorBusy, h.claim(s));
+    try std.testing.expectError(error.StaleLease, h.authorizeMutation(lease));
+    try std.testing.expectError(error.TaskActive, h.forget(a, lease.task));
+    try h.workerExited(lease);
+    try std.testing.expectEqual(Status.succeeded, h.task(lease.task).?.status);
+    const next = (try h.claim(s)).?;
+    try std.testing.expectError(error.StaleLease, h.workerExited(lease));
+    try std.testing.expectEqual(next.task, h.active.?);
+}
+test "agent hub binds two distinct role surfaces and rejects duplicate starts" {
+    var h: Hub = .{};
+    defer h.deinit(std.testing.allocator);
+    const c = try boot(&h, .controller, 10);
+    try std.testing.expectError(error.AlreadyRunning, h.beginStart(.controller, .claude));
+    const s = try h.beginStart(.supervisor, .claude);
+    try std.testing.expectError(error.AlreadyStarting, h.beginStart(.supervisor, .codex));
+    try std.testing.expectError(error.SurfaceAlreadyOwned, h.bind(s, c.surface));
+    _ = try h.bind(s, 20);
+    try std.testing.expectEqual(Provider.claude, h.slot(.supervisor).provider);
+}
+test "agent hub late startup cannot bind or fail a newer incarnation" {
+    var h: Hub = .{};
+    defer h.deinit(std.testing.allocator);
+    const old = try h.beginStart(.controller, .codex);
+    try h.failedStart(old);
+    const fresh = try h.beginStart(.controller, .claude);
+    try std.testing.expectError(error.StaleStart, h.bind(old, 10));
+    try std.testing.expectError(error.StaleStart, h.failedStart(old));
+    try std.testing.expectError(error.InvalidSurface, h.bind(fresh, 0));
+    _ = try h.bind(fresh, 10);
+    try std.testing.expectError(error.StaleStart, h.bind(fresh, 11));
+}
+test "agent hub FIFO has one writer and retries preserve request identity" {
+    const a = std.testing.allocator;
+    var h: Hub = .{};
+    defer h.deinit(a);
+    const c = try boot(&h, .controller, 10);
+    const s = try boot(&h, .supervisor, 20);
+    const first = try h.enqueue(a, c, "r1", "first", "inspect panes");
+    const second = try h.enqueue(a, c, "r2", "second", "run tests");
+    try std.testing.expectEqual(first, try h.enqueue(a, c, "r1", "first", "inspect panes"));
+    try std.testing.expectEqual(@as(usize, 2), h.tasks.items.len);
+    try std.testing.expectError(error.RequestConflict, h.enqueue(a, c, "r1", "first", "different"));
+    const lease = (try h.claim(s)).?;
+    try std.testing.expectEqual(first, lease.task);
+    try std.testing.expectError(error.SupervisorBusy, h.claim(s));
+    try h.finish(a, lease, "done", true);
+    try h.workerExited(lease);
+    try std.testing.expectEqual(second, (try h.claim(s)).?.task);
+}
+test "agent hub cancellation rejects a late success without finishing the next job" {
+    const a = std.testing.allocator;
+    var h: Hub = .{};
+    defer h.deinit(a);
+    const c = try boot(&h, .controller, 10);
+    const s = try boot(&h, .supervisor, 20);
+    const first = try h.enqueue(a, c, "r1", "first", "one");
+    const second = try h.enqueue(a, c, "r2", "second", "two");
+    const stale = (try h.claim(s)).?;
+    try std.testing.expect(try h.cancel(c, first));
+    try std.testing.expectError(error.SupervisorBusy, h.claim(s));
+    try std.testing.expectError(error.CancellationPending, h.finish(a, stale, "late success", true));
+    try std.testing.expectEqual(Status.cancelling, h.task(first).?.status);
+    try std.testing.expect(!try h.cancel(c, first));
+    try h.acknowledgeCancel(stale);
+    const fresh = (try h.claim(s)).?;
+    try std.testing.expectError(error.StaleLease, h.finish(a, stale, "late", true));
+    try std.testing.expectEqual(second, h.active.?);
+    try h.finish(a, fresh, "failed", false);
+    try std.testing.expectEqual(Status.failed, h.task(second).?.status);
+    try std.testing.expectEqual(Status.cancelled, h.task(first).?.status);
+}
+test "agent hub stopping supervisor fails its job and rejects a recycled surface identity" {
+    const a = std.testing.allocator;
+    var h: Hub = .{};
+    defer h.deinit(a);
+    const c = try boot(&h, .controller, 10);
+    const old = try boot(&h, .supervisor, 20);
+    const id = try h.enqueue(a, c, "r1", "work", "inspect");
+    const lease = (try h.claim(old)).?;
+    try std.testing.expect(h.agentStopped(.supervisor, old));
+    const fresh = try boot(&h, .supervisor, 20);
+    try std.testing.expect(!h.agentStopped(.supervisor, old));
+    try std.testing.expectError(error.NotCurrentAgent, h.claim(old));
+    try std.testing.expectError(error.NotCurrentAgent, h.finish(a, lease, "late", true));
+    try std.testing.expectEqual(Status.failed, h.task(id).?.status);
+    try std.testing.expectEqual(StopReason.agent_stopped, h.task(id).?.stopped.?);
+    try std.testing.expect((try h.claim(fresh)) == null);
+}
+test "agent hub controller restart preserves queued work and rejects stale submitters" {
+    const a = std.testing.allocator;
+    var h: Hub = .{};
+    defer h.deinit(a);
+    const old = try boot(&h, .controller, 10);
+    const id = try h.enqueue(a, old, "r1", "work", "inspect");
+    try std.testing.expect(h.agentStopped(.controller, old));
+    const fresh = try boot(&h, .controller, 10);
+    try std.testing.expectError(error.NotCurrentAgent, h.enqueue(a, old, "r2", "bad", "late"));
+    try std.testing.expect(try h.cancel(fresh, id));
+}
+test "agent hub bounded queue and explicit retirement never reuse task ids" {
+    const a = std.testing.allocator;
+    var h: Hub = .{};
+    defer h.deinit(a);
+    const c = try boot(&h, .controller, 10);
+    var key: [32]u8 = undefined;
+    for (0..max_tasks) |i| _ = try h.enqueue(a, c, try std.fmt.bufPrint(&key, "r{d}", .{i}), "work", "inspect");
+    try std.testing.expectError(error.QueueFull, h.enqueue(a, c, "overflow", "work", "inspect"));
+    try std.testing.expectError(error.TaskActive, h.forget(a, 1));
+    _ = try h.cancel(c, 1);
+    try h.forget(a, 1);
+    try std.testing.expectEqual(@as(u64, max_tasks + 1), try h.enqueue(a, c, "fresh", "work", "inspect"));
+    try std.testing.expect(h.task(1) == null);
+}
+test "agent hub identifiers exhaust instead of wrapping and invalid text preserves state" {
+    const a = std.testing.allocator;
+    var h: Hub = .{};
+    defer h.deinit(a);
+    const c = try boot(&h, .controller, 10);
+    try std.testing.expectError(error.InvalidText, h.enqueue(a, c, "", "work", "x"));
+    try std.testing.expectError(error.InvalidText, h.enqueue(a, c, "key", "work", "\xff"));
+    try std.testing.expectError(error.InvalidText, h.enqueue(a, c, "key", "work", "a\x00b"));
+    try std.testing.expectEqual(@as(usize, 0), h.tasks.items.len);
+    h.next_task = max_id;
+    try std.testing.expectEqual(@as(u64, max_id), try h.enqueue(a, c, "last", "work", "inspect"));
+    try std.testing.expectError(error.IdExhausted, h.enqueue(a, c, "extra", "work", "inspect"));
+    h.next_incarnation = max_id + 1;
+    try std.testing.expectError(error.IdExhausted, h.beginStart(.supervisor, .codex));
+}
+fn allocationCase(a: std.mem.Allocator) anyerror!void {
+    var h: Hub = .{};
+    defer h.deinit(a);
+    const c = try boot(&h, .controller, 10);
+    const s = try boot(&h, .supervisor, 20);
+    _ = h.enqueue(a, c, "key", "work", "request") catch |err| {
+        try std.testing.expectEqual(@as(usize, 0), h.tasks.items.len);
+        try std.testing.expectEqual(@as(u64, 1), h.next_task);
+        return err;
+    };
+    const lease = (try h.claim(s)).?;
+    h.finish(a, lease, "result", true) catch |err| {
+        try std.testing.expectEqual(lease.task, h.active.?);
+        try std.testing.expectEqual(Status.running, h.task(lease.task).?.status);
+        return err;
+    };
+}
+test "agent hub allocation failures preserve queue and running ownership" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, allocationCase, .{});
+}

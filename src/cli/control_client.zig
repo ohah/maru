@@ -448,7 +448,25 @@ fn connectSendAs(io: std.Io, allocator: std.mem.Allocator, request_bytes: []cons
     // 흘려 보내는** 것이라, 여기서 빈 줄을 하나 보내면 서버가 그것을 프레임으로 읽고 파싱 오류를
     // 낸다(프로토콜 §4.2 — 프레임은 한 줄이다).
     if (request_bytes.len > 0) {
-        if (!writeAllFd(fd, request_bytes) or !writeAllFd(fd, "\n"))
+        // A worker's inherited task context reaches CLI and MCP through this one transport.
+        // Never silently discard a partial/malformed context and issue an unfenced request.
+        const task_env = c.getenv("MARU_HUB_TASK");
+        const incarnation_env = c.getenv("MARU_HUB_INCARNATION");
+        var fenced: ?[]u8 = null;
+        defer if (fenced) |bytes| allocator.free(bytes);
+        if (task_env != null or incarnation_env != null) {
+            const task = std.fmt.parseInt(u64, std.mem.span(task_env orelse return error.InvalidHubContext), 10) catch return error.InvalidHubContext;
+            const incarnation = std.fmt.parseInt(u64, std.mem.span(incarnation_env orelse return error.InvalidHubContext), 10) catch return error.InvalidHubContext;
+            if (incarnation == 0 or task > 9_007_199_254_740_991 or incarnation > 9_007_199_254_740_991) return error.InvalidHubContext;
+            const parsed = try cp.parseMessage(allocator, request_bytes);
+            defer parsed.deinit();
+            if (parsed.message != .request) return error.InvalidHubContext;
+            var request = parsed.message.request;
+            request.maru_hub = .{ .task = task, .incarnation = incarnation };
+            fenced = try cp.serializeMessage(allocator, .{ .request = request });
+        }
+        if (requestTooLarge(fenced orelse request_bytes, stderr)) return error.UnknownCommand;
+        if (!writeAllFd(fd, fenced orelse request_bytes) or !writeAllFd(fd, "\n"))
             return noInstance(stderr, "failed to send the request");
     }
     return fd; // 성공 — caller가 읽고 close(errdefer 미발동)

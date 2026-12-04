@@ -14,14 +14,19 @@
 //! - `MARU_PANE_ID`·`MARU_HOOK_INSTANCE`·`MARU_HOOK_PANE` — 컨트롤 플레인 self selector·에이전트 훅 로그 경로(docs/agent-hooks.md
 //!   §4). 물려받으면 다른 surface 를 자기로 오인하고 다른 인스턴스의 로그에 쓴다.
 //! - `TMUX`·`TMUX_PANE` — 바깥 멀티플렉서의 신원. maru 가 띄운 자식은 그 pane 이 아니다.
+//! - `MARU_HUB_TASK`·`MARU_HUB_INCARNATION` — 부모가 실행하던 허브 작업의 표시. 새 PTY는 별개 역할이다.
 
 const std = @import("std");
 
 pub const terminal_session_keys = [_][]const u8{
-    "TERM",         "COLORTERM",                               "TERM_PROGRAM",   "TERM_PROGRAM_VERSION",
-    "NO_COLOR",     "TERMINFO",                                "CLICOLOR_FORCE", "FORCE_COLOR",
-    "MARU_PANE_ID", "MARU_HOOK_INSTANCE",                      "MARU_HOOK_PANE", "TMUX",
-    "TMUX_PANE",    @import("agent_log_format.zig").local_env,
+    "MARU_HUB_TASK",  "MARU_HUB_INCARNATION",
+    "TERM",           "COLORTERM",
+    "TERM_PROGRAM",   "TERM_PROGRAM_VERSION",
+    "NO_COLOR",       "TERMINFO",
+    "CLICOLOR_FORCE", "FORCE_COLOR",
+    "MARU_PANE_ID",   "MARU_HOOK_INSTANCE",
+    "MARU_HOOK_PANE", "TMUX",
+    "TMUX_PANE",      @import("agent_log_format.zig").local_env,
 };
 
 /// 환경 항목(`KEY=VALUE`)의 키. `=` 가 없으면 `null`. Windows 의 `=C:=C:\work` 처럼 이름이 `=` 로 시작하는 항목은 키가 빈다.

@@ -305,7 +305,7 @@ pub fn findTermWhere(self: *AppSession, context: anytype, comptime pred: fn (@Ty
 pub fn findTerminatedTerm(self: *AppSession) ?TermLoc {
     return findTermWhere(self, {}, struct {
         fn pred(_: void, term: *Term) bool {
-            return term.rt.terminated and !term.rt.ended_placeholder;
+            return term.rt.terminated and !term.rt.ended_placeholder and term.agent_hub_role == null;
         }
     }.pred);
 }

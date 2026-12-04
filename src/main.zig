@@ -332,7 +332,7 @@ fn dispatch(
         return;
     }
 
-    for ([_][]const u8{ "panes", "pane", "workspaces", "workspace", "windows", "window", "app", "settings", "events" }) |group| {
+    for ([_][]const u8{ "panes", "pane", "workspaces", "workspace", "windows", "window", "app", "settings", "events", "hub" }) |group| {
         if (std.mem.eql(u8, command, group)) {
             var arena = std.heap.ArenaAllocator.init(allocator);
             defer arena.deinit();

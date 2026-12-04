@@ -1,6 +1,6 @@
 # 파일/폴더 구조
 
-고정 에이전트 허브는 `src/agent_role.zig`의 중립 역할 어휘,
+고정 에이전트 허브는 `src/agent_role.zig`의 중립 역할·provider 어휘,
 `src/session/agent_hub.zig`의 작업 수명, `src/session/agent_hub_launch.zig`의 순수 실행 인자,
 `src/chrome/components/agent_hub.zig`의 UiNode UI를 분리한다. 실제 PTY와 작업 관측은
 `src/platform/macos/control_agent_hub.zig`, Metal·입력은

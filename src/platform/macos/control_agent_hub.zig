@@ -14,7 +14,6 @@ const a = std.heap.c_allocator;
 var hub: model.Hub = .{};
 var owner: ?*AppSession = null;
 var armed = false;
-var supervisor_provider: model.Provider = .codex;
 var worker: ?model.Lease = null;
 var last_surfaces: [2]?u64 = @splat(null);
 const Managed = struct { surface: u64, role: model.Role, incarnation: u64 };
@@ -36,8 +35,20 @@ pub fn supervisorArmed() bool {
     return armed;
 }
 pub fn selectedProvider(role: model.Role) model.Provider {
-    return if (role == .supervisor and hub.slot(role).binding == null) supervisor_provider else hub.slot(role).provider;
+    return hub.slot(role).provider;
 }
+pub fn canSelectProvider(session: *AppSession, role: model.Role) bool {
+    const slot = hub.slot(role);
+    return ownsWindow(session) and slot.phase != .live and slot.phase != .starting and
+        !(role == .supervisor and (armed or worker != null));
+}
+pub fn selectProvider(session: *AppSession, role: model.Role, provider: model.Provider) !void {
+    if (!ownsWindow(session)) return error.HubInAnotherWindow;
+    if (!canSelectProvider(session, role)) return error.AlreadyRunning;
+    try hub.selectProvider(role, provider);
+    dirty();
+}
+
 pub fn canOpen(session: *AppSession, role: model.Role) bool {
     return ownsWindow(session) and windowForSurface(surface(role) orelse return false) == session;
 }
@@ -127,7 +138,7 @@ pub fn execute(arena: std.mem.Allocator, refs: []const ops.Ref, source: u64, req
     } else return error.TargetClosed;
     const role = std.meta.stringToEnum(model.Role, p.get("role").?.string) orelse return error.InvalidRole;
     if (std.mem.eql(u8, method, "hub.start")) {
-        const provider = if (p.get("provider")) |v| std.meta.stringToEnum(model.Provider, v.string).? else .codex;
+        const provider = if (p.get("provider")) |v| std.meta.stringToEnum(model.Provider, v.string).? else selectedProvider(role);
         try start(session, role, provider);
     } else if (std.mem.eql(u8, method, "hub.stop")) {
         stop(role);
@@ -141,7 +152,7 @@ pub fn start(session: *AppSession, role: model.Role, provider: model.Provider) !
     if (role == .supervisor) {
         if (armed) return error.AlreadyRunning;
         owner = session;
-        supervisor_provider = provider;
+        try hub.selectProvider(.supervisor, provider);
         armed = true;
     } else {
         const ticket = try hub.beginStart(role, provider);
@@ -149,7 +160,6 @@ pub fn start(session: *AppSession, role: model.Role, provider: model.Provider) !
         _ = try spawn(session, ticket, controllerPrompt(), null);
         owner = session;
         if (!armed and worker == null) {
-            supervisor_provider = provider;
             armed = true;
         }
     }
@@ -251,7 +261,7 @@ pub fn pump(session: *AppSession) void {
     const next = for (hub.tasks.items) |task| {
         if (task.status == .queued) break task;
     } else return;
-    const ticket = hub.beginStart(.supervisor, supervisor_provider) catch return;
+    const ticket = hub.beginStart(.supervisor, selectedProvider(.supervisor)) catch return;
     const prompt = std.fmt.allocPrint(a, "You are Maru's pane supervisor. Execute only task {d}: {s}\n{s}\n" ++
         "Use maru_hub MCP tools to inspect and operate exact live pane IDs. Preserve unrelated user work. " ++
         "Verify observable results before reporting success; queued or dispatched is not verified completion. " ++
@@ -330,7 +340,7 @@ fn snapshot(arena: std.mem.Allocator) !std.json.Value {
     return ops.json(arena, .{
         .view = if (owner) |session| @tagName(session.agent_hub_view) else "workspaces",
         .controller = .{ .phase = @tagName(hub.slot(.controller).phase), .provider = @tagName(hub.slot(.controller).provider), .surface = surface(.controller) },
-        .supervisor = .{ .armed = armed, .phase = @tagName(hub.slot(.supervisor).phase), .provider = @tagName(supervisor_provider), .surface = surface(.supervisor) },
+        .supervisor = .{ .armed = armed, .phase = @tagName(hub.slot(.supervisor).phase), .provider = @tagName(selectedProvider(.supervisor)), .surface = surface(.supervisor) },
         .tasks = tasks.items,
     });
 }
@@ -417,4 +427,28 @@ test "agent hub native RPC cannot claim roles or forge another task completion" 
     req.method = "hub.start";
     req.params = try ops.json(temp, .{ .role = "controller" });
     try std.testing.expectError(error.OperatorRequired, execute(temp, &.{}, supervisor.surface, req));
+}
+
+test "agent hub native provider selection rejects armed live and foreign window changes" {
+    defer resetTest();
+    const first = try std.testing.allocator.create(AppSession);
+    defer std.testing.allocator.destroy(first);
+    const other = try std.testing.allocator.create(AppSession);
+    defer std.testing.allocator.destroy(other);
+    try std.testing.expectEqual(model.Provider.claude, selectedProvider(.controller));
+    try std.testing.expectEqual(model.Provider.claude, selectedProvider(.supervisor));
+    try selectProvider(first, .controller, .codex);
+    try selectProvider(first, .supervisor, .claude);
+    try std.testing.expectEqual(model.Provider.codex, selectedProvider(.controller));
+    armed = true;
+    try std.testing.expectError(error.AlreadyRunning, selectProvider(first, .supervisor, .codex));
+    armed = false;
+    worker = .{ .task = 1, .agent = .{ .surface = 99, .incarnation = 1 } };
+    try std.testing.expectError(error.AlreadyRunning, selectProvider(first, .supervisor, .codex));
+    worker = null;
+    _ = try bindTest(.controller, 101);
+    try std.testing.expectError(error.AlreadyRunning, selectProvider(first, .controller, .claude));
+    owner = other;
+    try std.testing.expectError(error.HubInAnotherWindow, selectProvider(first, .supervisor, .codex));
+    try std.testing.expectEqual(model.Provider.claude, selectedProvider(.supervisor));
 }

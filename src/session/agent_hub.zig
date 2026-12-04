@@ -1,7 +1,7 @@
 //! App-owned identities and the single supervisor task queue. No provider process or UI pointers
 //! cross this boundary. A binding is supplied only after the platform verifies a live agent pane.
 const std = @import("std");
-pub const Provider = @import("agent_session_archive.zig").Provider;
+pub const Provider = @import("../agent_role.zig").Provider;
 pub const Role = @import("../agent_role.zig").Role;
 pub const Phase = enum { stopped, starting, live, failed };
 pub const Status = enum { queued, running, cancelling, succeeded, failed, cancelled };
@@ -18,7 +18,7 @@ pub const Binding = struct {
     }
 };
 pub const Start = struct { role: Role, incarnation: u64 };
-pub const Slot = struct { provider: Provider = .codex, phase: Phase = .stopped, incarnation: u64 = 0, binding: ?Binding = null };
+pub const Slot = struct { provider: Provider = .claude, phase: Phase = .stopped, incarnation: u64 = 0, binding: ?Binding = null };
 pub const Lease = struct { task: u64, agent: Binding };
 pub const Task = struct {
     id: u64,
@@ -63,6 +63,14 @@ pub const Hub = struct {
     fn index(self: *const Hub, id: u64) ?usize {
         for (self.tasks.items, 0..) |t, i| if (t.id == id) return i;
         return null;
+    }
+    /// Changing the next invocation never rewrites an active role's provider identity.
+    pub fn selectProvider(self: *Hub, role: Role, provider: Provider) !void {
+        const value = &self.slots[@backingInt(role)];
+        if (value.phase == .live) return error.AlreadyRunning;
+        if (value.phase == .starting) return error.AlreadyStarting;
+        value.provider = provider;
+        value.phase = .stopped; // A newly selected invocation has not failed yet.
     }
     pub fn beginStart(self: *Hub, role: Role, provider: Provider) !Start {
         const value = &self.slots[@backingInt(role)];
@@ -422,4 +430,26 @@ fn allocationCase(a: std.mem.Allocator) anyerror!void {
 }
 test "agent hub allocation failures preserve queue and running ownership" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, allocationCase, .{});
+}
+
+test "agent hub provider selection defaults to Claude and cannot rewrite live identities" {
+    var h: Hub = .{};
+    defer h.deinit(std.testing.allocator);
+    for ([_]Role{ .controller, .supervisor }, 0..) |role, i| {
+        try std.testing.expectEqual(Provider.claude, h.slot(role).provider);
+        try h.selectProvider(role, .codex);
+        try std.testing.expectEqual(Provider.codex, h.slot(role).provider);
+        const ticket = try h.beginStart(role, h.slot(role).provider);
+        try std.testing.expectError(error.AlreadyStarting, h.selectProvider(role, .claude));
+        const bound = try h.bind(ticket, i + 1);
+        try std.testing.expectError(error.AlreadyRunning, h.selectProvider(role, .claude));
+        try std.testing.expectEqual(Provider.codex, h.slot(role).provider);
+        _ = h.agentStopped(role, bound);
+        try h.selectProvider(role, .claude);
+    }
+    const ticket = try h.beginStart(.controller, .codex);
+    try h.failedStart(ticket);
+    try h.selectProvider(.controller, .claude);
+    try std.testing.expectEqual(Phase.stopped, h.slot(.controller).phase);
+    try std.testing.expectEqual(Provider.claude, h.slot(.supervisor).provider);
 }

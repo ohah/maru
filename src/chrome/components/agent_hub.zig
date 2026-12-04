@@ -9,11 +9,13 @@ const paint = @import("../ui/paint.zig");
 const draw = @import("../draw.zig");
 const tokens = @import("../tokens.zig");
 const Role = @import("../../agent_role.zig").Role;
+const Provider = @import("../../agent_role.zig").Provider;
+pub const fixed_rows = 10;
 
 pub const View = enum { agents, workspaces };
-pub const Intent = union(enum) { agents, workspaces, start: Role, open: Role, stop: Role, focus_surface: u64 };
+pub const Intent = union(enum) { agents, workspaces, start: Role, select_provider: struct { role: Role, provider: Provider }, open: Role, stop: Role, focus_surface: u64 };
 pub const Labels = struct { agents: []const u8, workspaces: []const u8, start: []const u8, open: []const u8, stop: []const u8, panes: []const u8 };
-pub const Agent = struct { title: []const u8, detail: []const u8, can_start: bool = true, can_open: bool = false, can_stop: bool = false };
+pub const Agent = struct { provider: Provider = .claude, title: []const u8, detail: []const u8, can_start: bool = true, can_open: bool = false, can_stop: bool = false };
 pub const Pane = struct { surface: u64, caption: []const u8 };
 pub const Props = struct {
     width: f32,
@@ -83,19 +85,24 @@ pub const Frame = struct {
         if (p.view == .agents) {
             for (p.agents, 0..) |agent, i| {
                 const role: Role = @fromBackingInt(@intCast(i));
-                const body = try a.alloc(tree.UiNode, 3);
+                const body = try a.alloc(tree.UiNode, 4);
                 body[0] = try b.text(agent.title, row, .primary);
                 body[1] = try b.text(agent.detail, row, .muted);
+                const choices = try a.alloc(tree.UiNode, 2);
+                for ([_]Provider{ .claude, .codex }, choices) |provider, *choice| {
+                    choice.* = try b.button(provider.label(), .{ .select_provider = .{ .role = role, .provider = provider } }, agent.can_start, row, agent.provider == provider, 0.5);
+                }
+                body[2] = tree.container(.{ .id = b.id(), .direction = .row, .style = .{ .height = .{ .px = row }, .flex = .{ .shrink = 0 } } }, choices);
                 const actions = try a.alloc(tree.UiNode, 3);
                 actions[0] = try b.button(p.labels.start, .{ .start = role }, agent.can_start, row, false, 1.0 / 3.0);
                 actions[1] = try b.button(p.labels.open, .{ .open = role }, agent.can_open, row, false, 1.0 / 3.0);
                 actions[2] = try b.button(p.labels.stop, .{ .stop = role }, agent.can_stop, row, false, 1.0 / 3.0);
-                body[2] = tree.container(.{ .id = b.id(), .direction = .row, .style = .{ .height = .{ .px = row }, .flex = .{ .shrink = 0 } } }, actions);
-                try children.append(a, tree.card(.{ .id = b.id(), .style = .{ .height = .{ .px = row * 3 }, .flex = .{ .shrink = 0 } } }, body));
+                body[3] = tree.container(.{ .id = b.id(), .direction = .row, .style = .{ .height = .{ .px = row }, .flex = .{ .shrink = 0 } } }, actions);
+                try children.append(a, tree.card(.{ .id = b.id(), .style = .{ .height = .{ .px = row * 4 }, .flex = .{ .shrink = 0 } } }, body));
             }
             try children.append(a, try b.text(p.task_summary, row, .muted));
             try children.append(a, try b.text(p.labels.panes, row, .primary));
-            const reserved: f64 = @as(f64, @floatFromInt(p.top)) + @as(f64, @floatFromInt(p.nav_height)) + row * 8;
+            const reserved: f64 = @as(f64, @floatFromInt(p.top)) + @as(f64, @floatFromInt(p.nav_height)) + row * fixed_rows;
             const viewport: u32 = @intFromFloat(@max(@as(f64, p.height) - reserved, 0));
             const content = std.math.mul(u32, std.math.cast(u32, p.panes.len) orelse return error.TooManyPanes, p.row_height) catch return error.TooManyPanes;
             maximum = content -| viewport;
@@ -217,7 +224,7 @@ test "agent hub UI virtualizes panes while preserving fixed role and target iden
     try f.rebuild(p);
     try std.testing.expect(f.tree.entries.len < 100);
     try std.testing.expectEqual(std.meta.Tag(Intent).agents, std.meta.activeTag(f.hit(50, 40, 1).?));
-    const viewport_y = p.top + p.nav_height + p.row_height * 8;
+    const viewport_y = p.top + p.nav_height + p.row_height * fixed_rows;
     const target = f.hit(50, viewport_y + 1, 1).?;
     try std.testing.expectEqual(@as(u64, 21), target.focus_surface);
     try std.testing.expect(f.hit(50, 601, 1) == null);
@@ -248,4 +255,35 @@ test "agent hub UI paint uses published labels clips and button styles" {
         try std.testing.expectEqual(@as(u32, 32), op.text.clip.?.h);
     };
     try std.testing.expect(found);
+}
+
+test "agent hub UI provider choices publish exact roles selection and busy guards" {
+    var f: Frame = .init(std.testing.allocator);
+    defer f.deinit();
+    var p = sample();
+    for ([_]Provider{ .claude, .codex }) |selected| {
+        p.agents[0].provider = selected;
+        p.agents[1].can_start = false;
+        p.epoch += 1;
+        try f.rebuild(p);
+        var found: usize = 0;
+        for (f.actions) |entry| {
+            if (entry.intent != .select_provider) continue;
+            const choice = entry.intent.select_provider;
+            const rect = for (f.tree.entries) |e| {
+                if (e.id == entry.id) break e;
+            } else unreachable;
+            const x = rect.rect.x + rect.rect.width / 2;
+            const y = rect.rect.y + rect.rect.height / 2;
+            try std.testing.expectEqual(choice.provider == (if (choice.role == .controller) selected else Provider.claude), rect.semantics.?.selected);
+            try std.testing.expectEqual(if (rect.semantics.?.selected) @as(@TypeOf(rect.visual.button.variant), .primary) else @as(@TypeOf(rect.visual.button.variant), .ghost), rect.visual.button.variant);
+            if (choice.role == .controller) {
+                const hit = f.hit(x, y, p.epoch).?.select_provider;
+                try std.testing.expectEqual(choice, hit);
+            } else try std.testing.expect(f.hit(x, y, p.epoch) == null);
+            try std.testing.expect(f.hit(x, y, p.epoch - 1) == null);
+            found += 1;
+        }
+        try std.testing.expectEqual(@as(usize, 4), found);
+    }
 }

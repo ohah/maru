@@ -1721,8 +1721,8 @@ pub fn build(b: *std.Build) void {
     });
     const agent_hub_tests = addProjectTest(b, .{ .root_module = agent_hub_module, .filters = &.{"agent hub"} });
     const run_agent_hub_tests = b.addRunArtifact(agent_hub_tests);
-    run_agent_hub_tests.addArg("--maru-expect-tests=22");
-    run_agent_hub_tests.addArg("--maru-expect-passed=22");
+    run_agent_hub_tests.addArg("--maru-expect-tests=24");
+    run_agent_hub_tests.addArg("--maru-expect-passed=24");
     b.step("test-agent-hub", "Verify agent roles, task fencing, provider argv and published UI geometry").dependOn(&run_agent_hub_tests.step);
     // 편집기 전용 스위트는 터미널 판정자를 모으지 않으므로 검색용 접기를 별도로 확인한다.
     const search_case_fold_tests = addProjectTest(b, .{
@@ -2065,8 +2065,8 @@ pub fn build(b: *std.Build) void {
     macos_app_host_abi_tests.root_module.addIncludePath(b.path("src/platform/macos"));
     const agent_hub_native_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{"agent hub native"} });
     const run_agent_hub_native_tests = b.addRunArtifact(agent_hub_native_tests);
-    run_agent_hub_native_tests.addArg("--maru-expect-tests=12");
-    run_agent_hub_native_tests.addArg("--maru-expect-passed=12");
+    run_agent_hub_native_tests.addArg("--maru-expect-tests=13");
+    run_agent_hub_native_tests.addArg("--maru-expect-passed=13");
     run_agent_hub_native_tests.setCwd(b.path("."));
     b.step("test-agent-hub-native", "Verify native agent delegation and task fencing without launching user providers").dependOn(&run_agent_hub_native_tests.step);
     support.attachAppHostAbiCImport(b, macos_app_host_abi_tests.root_module);

@@ -160,7 +160,50 @@ def pane(root, executable, kind):
     try:
         wait_for(lambda: list((root / "cache/maru/control").glob("*.sock")))
         window = cli(root, executable, "windows", "list")["windows"][0]["window"]
-        cli(root, executable, "hub", "start", "controller", "--provider", kind)
+        invalid = subprocess.run([executable, "hub", "start", "controller", "--provider", "invalid"], capture_output=True, text=True, timeout=10)
+        assert invalid.returncode != 0 and "OutOfRange" in invalid.stderr
+        (root / "invalid-provider.json").write_text(json.dumps(dict(code=invalid.returncode, stderr=invalid.stderr)))
+        mode = (root / "launch-mode").read_text()
+        initial = cli(root, executable, "hub", "status")
+        assert initial["controller"]["provider"] == initial["supervisor"]["provider"] == "claude", initial
+        supervisor_kind = (root / "expected-supervisor").read_text()
+        expected = {"controller": kind, "supervisor": supervisor_kind}
+        choice_y = {}
+        def choose(role, provider):
+            def applied():
+                cli(root, executable, "app", "click", window, 45 if provider == "claude" else 135, choice_y[role])
+                time.sleep(.1)
+                return cli(root, executable, "hub", "status")[role]["provider"] == provider
+            wait_for(applied, 5)
+        if mode == "ui":
+            for y in [26, 34, 42, 50, 58]:
+                cli(root, executable, "app", "click", window, 40, y)
+                time.sleep(.1)
+                if cli(root, executable, "hub", "status")["view"] == "agents":
+                    break
+            for role, interval in [("controller", range(90, 210, 8)), ("supervisor", range(250, 370, 8))]:
+                for y in interval:
+                    cli(root, executable, "app", "click", window, 135, y)
+                    time.sleep(.06)
+                    if cli(root, executable, "hub", "status")[role]["provider"] == "codex":
+                        choice_y[role] = y
+                        break
+                assert role in choice_y, (role, "provider choice not reached through AppKit")
+                choose(role, expected[role])
+            def started():
+                if cli(root, executable, "hub", "status")["controller"]["phase"] == "live":
+                    return True
+                cli(root, executable, "app", "click", window, 30, choice_y["controller"] + 40)
+                time.sleep(.1)
+                return cli(root, executable, "hub", "status")["controller"]["phase"] == "live"
+            wait_for(started, 10)
+        elif mode == "default":
+            assert kind == "claude"
+            cli(root, executable, "hub", "start", "controller")
+        else:
+            if supervisor_kind != "claude":
+                cli(root, executable, "hub", "start", "supervisor", "--provider", supervisor_kind)
+            cli(root, executable, "hub", "start", "controller", "--provider", kind)
         cli(root, executable, "hub", "start", "controller", "--provider", kind, ok=False)
         def controller_finished():
             errors = list(root.glob("provider-error-*"))
@@ -168,10 +211,24 @@ def pane(root, executable, kind):
             return (root / "controller-result.json").exists()
         wait_for(controller_finished, 60)
         assert not list(root.glob("provider-error-*")), "provider failed"
+        if mode == "ui":
+            for role in ["controller", "supervisor"]:
+                opposite_x = 135 if expected[role] == "claude" else 45
+                cli(root, executable, "app", "click", window, opposite_x, choice_y[role])
+                time.sleep(.1)
+                assert cli(root, executable, "hub", "status")[role]["provider"] == expected[role], "busy role changed provider"
+            opposite_x = 135 if supervisor_kind == "claude" else 45
+            cli(root, executable, "hub", "stop", "supervisor")
+            choose("supervisor", "codex" if supervisor_kind == "claude" else "claude")
+            choose("supervisor", supervisor_kind)
+            cli(root, executable, "hub", "start", "supervisor")
+            assert cli(root, executable, "hub", "status")["supervisor"]["provider"] == supervisor_kind
+
         status = cli(root, executable, "hub", "status")
         assert status["supervisor"]["armed"] and status["supervisor"]["phase"] == "stopped", status
         launches = [json.loads(p.read_text()) for p in root.glob("launch-*.json")]
         assert len(launches) == 5, launches
+        assert all(x["kind"] == (kind if x["task"] == 0 else supervisor_kind) for x in launches), launches
         assert len({x["incarnation"] for x in launches}) == 5
         old = next(x for x in launches if x["task"] == 1)
         cli(root, executable, "panes", "list", ok=False,
@@ -192,6 +249,8 @@ def pane(root, executable, kind):
 def run(args):
     root = Path(args.output).resolve()
     root.mkdir(parents=True, exist_ok=False)
+    (root / "launch-mode").write_text(args.launch)
+    (root / "expected-supervisor").write_text(args.supervisor_provider or (args.provider if args.launch == "ui" else "claude"))
     for name in ["home", "bin"]:
         (root / name).mkdir()
     # Darwin's sockaddr_un cannot hold a long permanent evidence directory. Keep the socket
@@ -211,11 +270,11 @@ def run(args):
     shell.write_text("#!/bin/sh\nif [ \"$#\" = 0 ]; then exec " + shlex.join(base + ["--pane", str(root), args.cli, args.provider]) + "; fi\nexport HOME=" + shlex.quote(str(root / "home")) + '\nexec /bin/bash "$@"\n')
     shell.chmod(0o700)
     (root / "home/.bash_profile").write_text("export PATH=" + shlex.quote(str(root / "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin") + "\n")
-    (root / "config").write_text(f"shell.command = {shell}\nshell.args =\nsession.keep-alive-after-quit = false\n")
+    (root / "config").write_text(f"shell.command = {shell}\nshell.args =\nsession.keep-alive-after-quit = false\nui.language = {args.language}\n")
     env = dict(os.environ, HOME=str(root / "home"), CFFIXED_USER_HOME=str(root / "home"), XDG_CACHE_HOME=str(runtime / "cache"),
                XDG_CONFIG_HOME=str(root / "home/.config"), XDG_STATE_HOME=str(root / "state"), MARU_CONFIG=str(root / "config"),
                MARU_SESSION_HOST_ROOT=str(root / "host"), MARU_NO_WORKSPACE_RESTORE="1", CODEX_HOME=str(root / "codex"), CLAUDE_CONFIG_DIR=str(root / "claude"))
-    env.update(MARU_SCREENSHOT=str(root / "agents.ppm"), MARU_SCREENSHOT_DELAY_MS="15000")
+    env.update(MARU_SCREENSHOT=str(root / "agents.ppm"), MARU_SCREENSHOT_DELAY_MS="25000" if args.launch == "ui" else "15000")
     for key in ["MARU_PANE_ID", "MARU_HUB_TASK", "MARU_HUB_INCARNATION"]:
         env.pop(key, None)
     with (root / "app.log").open("w") as log:
@@ -249,5 +308,8 @@ if __name__ == "__main__":
         parser.add_argument("--app", required=True)
         parser.add_argument("--cli", required=True)
         parser.add_argument("--output", required=True)
-        parser.add_argument("--provider", choices=["codex", "claude"], default="codex")
+        parser.add_argument("--provider", choices=["codex", "claude"], default="claude")
+        parser.add_argument("--supervisor-provider", choices=["codex", "claude"])
+        parser.add_argument("--launch", choices=["cli", "ui", "default"], default="cli")
+        parser.add_argument("--language", choices=["auto", "ko", "en"], default="auto")
         run(parser.parse_args())

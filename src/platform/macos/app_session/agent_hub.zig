@@ -42,9 +42,10 @@ pub fn pointer(session: *AppSession, kind: i32, button: i32, x: f64, y: f64) boo
     switch (action) {
         .agents => session.agent_hub_view = .agents,
         .workspaces => session.agent_hub_view = .workspaces,
-        .start => |role| broker.start(session, role, .codex) catch {
+        .start => |role| broker.start(session, role, broker.selectedProvider(role)) catch {
             session.showNoticeKey(.hub_start_failed);
         },
+        .select_provider => |choice| broker.selectProvider(session, choice.role, choice.provider) catch {},
         .stop => |role| broker.stop(role),
         .open => |role| _ = broker.focus(role),
         .focus_surface => |id| _ = session.activateSurfaceById(id),
@@ -90,6 +91,7 @@ pub fn collect(session: *AppSession, collected: *std.ArrayList(AppSession.Collec
                 .failed => .hub_failed,
             });
             roles[index] = .{
+                .provider = broker.selectedProvider(role),
                 .title = i18n.t(if (role == .controller) .hub_controller else .hub_supervisor),
                 .detail = std.fmt.allocPrint(a, "{s} · {s}", .{ broker.selectedProvider(role).label(), detail }) catch return,
                 .can_start = broker.ownsWindow(session) and !armed and slot.phase != .live and slot.phase != .starting,

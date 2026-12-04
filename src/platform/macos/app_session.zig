@@ -64380,6 +64380,19 @@ test "agent hub native GUI navigation reaches the published component through pr
     try std.testing.expectEqualStrings("draft", session.sidebar_search_input.query.items);
     _ = try session.tick();
     try std.testing.expect(session.agent_hub_frame.?.tree.entries.len > previous_count);
+    // Use the same published action consumed by AppKit; provider selection must reach the broker.
+    const provider_rect = for (session.agent_hub_frame.?.tree.entries) |entry| {
+        if (entry.semantics) |sem| if (sem.role == .button and std.mem.eql(u8, sem.label, "Codex")) break entry.rect;
+    } else return error.MissingProviderChoice;
+    const broker = @import("control_agent_hub.zig");
+    session.mouse(1, provider_rect.x + provider_rect.width / 2, provider_rect.y + provider_rect.height / 2, 0, 0);
+    try std.testing.expectEqual(maru.session.agent_hub.Provider.codex, broker.selectedProvider(.controller));
+    _ = try session.tick();
+    const claude_rect = for (session.agent_hub_frame.?.tree.entries) |entry| {
+        if (entry.semantics) |sem| if (sem.role == .button and std.mem.eql(u8, sem.label, "Claude")) break entry.rect;
+    } else return error.MissingProviderChoice;
+    session.mouse(1, claude_rect.x + claude_rect.width / 2, claude_rect.y + claude_rect.height / 2, 0, 0);
+    try std.testing.expectEqual(maru.session.agent_hub.Provider.claude, broker.selectedProvider(.controller));
 }
 
 test "agent hub native managed surface lookup follows a cross-window move" {

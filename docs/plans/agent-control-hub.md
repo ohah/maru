@@ -42,7 +42,7 @@
 5. 완료: 격리 앱/가짜 provider로 결정적 실패를 재현한 뒤 실제 provider 통합을 구별해 검증한다.
    전체 경계·플랫폼·문서·필수 CI와 최종 머지 상태를 확인한다.
 
-검증은 순수 모델·argv·UI·프로토콜 22개, native 계약 12개와 기존 CLI/MCP 회귀를
+검증은 순수 모델·argv·UI·프로토콜 24개, native 계약 13개와 기존 CLI/MCP 회귀를
 구분한다. 실제 AppKit/PTY와 CLI·stdio MCP를 거치는 Codex·Claude fixture에서 작업 직렬화,
 중복 요청, 권한 거부, 취소, 미보고 종료, 완료 보고 후 실행 종료 대기를 검증했다.
 상단 탭은 published geometry와 native window-drag 제외를 연결했고 제품 Metal PNG를 남겼다.
@@ -52,3 +52,10 @@
 실행 cohort, CI·머지 결과는 그곳의 manifest가 소유한다. provider fixture는 외부 CLI의 실행
 형식과 실제 앱 연결을 검증하며 유료 모델 호출·모델의 자율 수행 품질·물리 HID 입력의 증거는
 아니다. 큐는 앱 소유 창 수명 안에서만 유지되며 앱 종료 후 작업 자동 복구는 계약 밖이다.
+
+## Provider 선택 — 완료
+
+컨트롤과 총괄 카드에 Claude·Codex 선택 버튼을 제공한다. 초기 선택은 Claude이며 UI와
+provider 생략 CLI가 같은 선택을 사용한다. 컨트롤 시작은 총괄의 기본·명시적 선택을 모두 보존한다.
+실행 중 provider를 바꿔 역할 신원을 덮어쓰지 않으며 중지 확인 후 선택할 수 있다.
+선택 추가의 검증 진행은 PR과 `maru-validation/agent-provider-20261204`의 manifest에서 추적한다.

@@ -144,7 +144,21 @@ pub const Request = struct {
     id: Id,
     method: []const u8,
     params: ?std.json.Value = null,
+    /// Task fencing context is not authority: the platform also verifies the live caller pane.
+    maru_hub: ?HubContext = null,
 };
+
+pub const HubContext = struct { task: u64, incarnation: u64 };
+
+fn parseHubContext(value: ?std.json.Value) error{InvalidRequest}!?HubContext {
+    const v = value orelse return null;
+    if (v != .object or v.object.count() != 2) return error.InvalidRequest;
+    const task = v.object.get("task") orelse return error.InvalidRequest;
+    const incarnation = v.object.get("incarnation") orelse return error.InvalidRequest;
+    if (task != .integer or incarnation != .integer or task.integer < 0 or incarnation.integer <= 0 or
+        task.integer > 9_007_199_254_740_991 or incarnation.integer > 9_007_199_254_740_991) return error.InvalidRequest;
+    return .{ .task = @intCast(task.integer), .incarnation = @intCast(incarnation.integer) };
+}
 
 /// notification `{jsonrpc, method, params?}` — id 없음(§1). 이벤트/hello가 이 모양.
 pub const Notification = struct {
@@ -233,7 +247,7 @@ fn classify(root: std.json.Value) error{InvalidRequest}!Message {
         };
         const params = normalizeParams(obj.get("params"));
         if (id_present) |idv| {
-            return .{ .request = .{ .id = try parseId(idv), .method = method, .params = params } };
+            return .{ .request = .{ .id = try parseId(idv), .method = method, .params = params, .maru_hub = try parseHubContext(obj.get("maru_hub")) } };
         }
         return .{ .notification = .{ .method = method, .params = params } };
     }
@@ -312,6 +326,10 @@ fn writeMessage(w: *std.Io.Writer, msg: Message) !void {
             try writeId(&s, r.id);
             try s.objectField("method");
             try s.write(r.method);
+            if (r.maru_hub) |context| {
+                try s.objectField("maru_hub");
+                try s.write(context);
+            }
             if (r.params) |p| {
                 try s.objectField("params");
                 try s.write(p);

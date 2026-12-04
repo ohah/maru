@@ -1,5 +1,10 @@
 # 검증 매트릭스
 
+고정 에이전트 허브는 **구현**: 모델·UI·프로토콜 22개와 native 계약 12개, CLI·MCP 및 실제
+AppKit/PTY에서 직렬 작업·취소·실패·오래된 변경 거부를 검증했다. 상단 탭의 native 창 이동
+제외와 제품 Metal PNG, 기존 헤더 골든 회귀를 검증했다.
+[진행과 증거 범위](plans/agent-control-hub.md)를 따른다. provider fixture와 실제 모델 호출은 구분한다.
+
 표시 외부 추적은 **부분 구현**: 진단 앱 빌드·검사 156개·독립 GPU label 추적·Darwin 시작 알림을 검증했다. 실제 편집기 예비 수집과 surface/compositor 연결은 미검증이다. [계약과 진행](plans/editor-external-display-trace.md).
 
 표시 timing 진단은 **구현**: 레이어 runtime 설정·같은 NSScreen의 CADisplayLink 시각을 실제 12프로세스/360입력으로 수집했다. 합성 검사 포함 147개·진단 빌드·독립 재계산·실제 자료 손상 24개 대조를 통과했다. off/on 지연 분포가 달라 무관측 제품의 원인 판정은 보류한다. [계약과 진행](plans/editor-display-timing.md).

@@ -1,5 +1,11 @@
 # 파일/폴더 구조
 
+고정 에이전트 허브는 `src/agent_role.zig`의 중립 역할 어휘,
+`src/session/agent_hub.zig`의 작업 수명, `src/session/agent_hub_launch.zig`의 순수 실행 인자,
+`src/chrome/components/agent_hub.zig`의 UiNode UI를 분리한다. 실제 PTY와 작업 관측은
+`src/platform/macos/control_agent_hub.zig`, Metal·입력은
+`src/platform/macos/app_session/agent_hub.zig`가 소유한다. CLI·MCP 명령은 기존 공통 registry를 쓴다.
+
 Maru는 초기에 파일 이동을 최소화한다. 기존 `src/*.zig` 파일은 public facade 역할을 유지하고, 기능이 커질 때 하위 폴더에 책임별 구현을 추가한다.
 
 ## 원칙

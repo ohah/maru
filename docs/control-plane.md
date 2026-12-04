@@ -12,6 +12,8 @@ tmux(`list-panes`/`send-keys`/`capture-pane`) 같은 도구가 푸는 문제를 
 
 ## Live Terminal Inspector 조회
 
+고정 에이전트 탭의 역할·작업 전달·task fencing은 [에이전트 컨트롤 허브](agent-control-hub.md)를 따른다.
+
 `session.get`의 `params.inspect:true`는 선택 대상 터미널의 `inspector` JSON을 추가한다.
 일반 get 응답은 그대로다. 창의 Explorer 진단을 포함하므로 metadata `all` scope만 허용하고,
 self/window scope는 대상 존재 확인 전에 거부한다. CLI는

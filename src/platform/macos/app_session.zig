@@ -3874,6 +3874,12 @@ fn bindRecoveredEndedManifestOrdinals() void {
 
 /// 저장 coordinator가 살아 있는 창과 뷰만 다시 찾는다. 이 목록의 포인터를 요청에 저장하지 않는다.
 pub fn editorSaveWindows() []const *AppSession {
+    return liveWindows();
+}
+
+/// Main-thread live window view. Consumers re-resolve a surface instead of retaining a
+/// window pointer across a move or close; the existing registration owns this storage.
+pub fn liveWindows() []const *AppSession {
     return app_recovered_session_windows.items;
 }
 
@@ -6821,6 +6827,10 @@ pub const AppSession = struct {
     /// rows[i].card.tab)에 쓴다. 슬롯↔탭 단일 출처(인덱스 어긋남 방지). SG3a는 card row만(그룹 헤더는 SG3b).
     sidebar_rows: std.ArrayList(chrome.components.sidebar.Row) = .empty,
     sidebar_header_publication: chrome.components.sidebar.header.Frame = .{},
+    agent_hub_view: chrome.components.agent_hub.View = .workspaces,
+    agent_hub_frame: ?chrome.components.agent_hub.Frame = null,
+    agent_hub_scroll: u32 = 0,
+    agent_hub_text_cache: ?MeasuredTextCache = null,
     sidebar_publication: chrome.components.sidebar.published.Frame = .{},
     file_header_details: inspector_file_header_details_ops.State = .{},
     file_header_publication: chrome.components.file_header.Frame = .{},
@@ -13876,6 +13886,7 @@ pub const AppSession = struct {
     /// 않으므로 **한 초크포인트에서 전부** 버린다 — 소비처가 늘 때 여기 한 줄만 더하면 되고, 개별
     /// 호출부가 자기 슬롯을 기억할 필요가 없다.
     fn clearMeasuredTextCaches(self: *AppSession) void {
+        MeasuredTextCache.clear(&self.agent_hub_text_cache, self.allocator);
         MeasuredTextCache.clear(&self.agent_session_dock_rich_text_cache, self.allocator);
         MeasuredTextCache.clear(&self.scm_dock_rich_text_cache, self.allocator);
         MeasuredTextCache.clear(&self.file_tree_rich_text_cache, self.allocator);
@@ -15829,6 +15840,7 @@ pub const AppSession = struct {
         // 드래그 재정렬을 시작한다(이어지는 drag가 순서를 바꾼다 — 안 움직이면 그냥 클릭=전환). 슬롯 밖
         // (빈 영역)은 무시. 진행 중이던 터미널 드래그 선택은 멈춘다. 사이드바 클릭은 터미널에 안 닿는다.
         if (sidebar_ops.inSidebar(self, x_px)) {
+            if (@import("app_session/agent_hub.zig").pointer(self, kind, button, x_px, y_px)) return;
             if (kind == 1) {
                 // 스크롤바가 먼저다(SV4b). 막대는 카드 위가 아니라 gutter 안에 서므로 슬롯 hit-test와
                 // 겹치지 않지만, 순서를 뒤로 두면 트랙 위 클릭이 **카드 전환**으로 새 나간다.
@@ -18759,6 +18771,10 @@ pub const AppSession = struct {
 
     pub fn hoverCursor(self: *AppSession, x_px: f64, y_px: f64, mods: i32) CursorKind {
         if (!self.surface_initialized) return .text;
+        if (!self.anyOverlayOpen() and @import("app_session/agent_hub.zig").isControl(self, x_px, y_px)) {
+            self.clearAllHover();
+            return .link;
+        }
         // 0 탭 세션에도 hover 가 온다 — 창 이동·병합이 원래 창을 비운 **뒤** 그 창이 key 를 잃으며
         // `windowDidResignKey` 가 `hover(-1, -1)` 을 보낸다(창은 그다음에 닫힌다). 아래 본문은 여러 곳에서 활성 탭을
         // 전제한다(`scrollbarGrabAt` 의 `activeSurface`, `navButtonHoverAt` 의 `activeTab`) — 2026-10-19 크래시 3 건.
@@ -21480,6 +21496,7 @@ pub const AppSession = struct {
     }
 
     pub fn tick(self: *AppSession) !FrameSummary {
+        @import("control_agent_hub.zig").pump(self);
         inspector_ops.poll(self);
         advanceHostnameFrame(); // 이 프레임의 hostname 은 한 번만 조회한다(`localHostname` 의 근거)
         // macOS 제품 실행은 실제 CoreText shaper/rasterizer로 frame을 만든다(fake backend
@@ -22028,6 +22045,7 @@ pub const AppSession = struct {
             self.dropQuadsByLayer(2); // C4b-5: 탭 밴드 quad(layer2)도 per-frame — 매 프레임 비우고 탭 바 build가 재채운다(미연결 시 no-op).
             self.dropQuadsByLayer(3); // 스크롤바(layer3 over)도 per-frame — drop과 append를 짝지어 깜빡임/누적 방지.
             self.dropQuadsByLayer(4); // 알림 종 배지(layer4 header)도 per-frame — 헤더 frame(흰 숫자)과 같은 주기로 갱신.
+            if (builtin.os.tag == .macos) @import("app_session/agent_hub.zig").collect(self, &collected);
             self.dropQuadsByLayer(agent_activity_ops.hover_layer); // 갤러리 호버 테두리도 per-frame — drop 과 append 를 짝짓는다.
             self.dropQuadsByLayer(status_bar_layer); // 상태바 배경(bottom)도 per-frame — drop과 append를 짝짓는다.
             // **떠 있는 그림의 뒤판도 per-frame 이다.** 이 줄이 없으면 프리뷰를 열어 둔 동안 프레임마다
@@ -24968,6 +24986,8 @@ pub const AppSession = struct {
     }
 
     pub fn deinit(self: *AppSession) void {
+        if (self.agent_hub_frame) |*frame| frame.deinit();
+        @import("control_agent_hub.zig").closing(self);
         @import("app_session/editor/parse/client.zig").releaseWindow(self);
         // 일반 창 닫기는 main queue에서 회수한다. 확정 Quit/fixture 종료는 allocator보다 먼저 정산한다.
         if (live_app_sessions == 1 and (builtin.is_test or appQuitting())) @import("app_session/editor/parse/dispatch.zig").shutdown();
@@ -64332,6 +64352,55 @@ test "collector agentInfoWire: none→null, claude/codex × running/idle/unknown
 
 // 실 AppSession(controlled_smoke) 단일 term + 창 사이즈 세팅(split/newTab 선행). initSmokeSessionTwoTerms와 같은
 // 하니스 패턴(§ 위 close-confirm 테스트) — collector는 이 실 트리를 평탄화한다.
+test "agent hub native GUI navigation reaches the published component through product mouse input" {
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    _ = try session.resize(1400, 900, 1000);
+    _ = try session.tick();
+    const frame = &(session.agent_hub_frame orelse return error.MissingAgentHubFrame);
+    const rect = for (frame.tree.entries) |entry| {
+        if (entry.semantics) |s| if (s.role == .button and std.mem.eql(u8, s.label, maru.i18n.t(.hub_agents))) break entry.rect;
+    } else return error.MissingAgentsNavigation;
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + rect.height / 2;
+    try std.testing.expectEqual(chrome.components.agent_hub.Intent.agents, frame.hit(x, y, frame.epoch.?).?);
+    const previous_count = frame.tree.entries.len;
+    const generation = frame.generation;
+    session.metal_dirty = true;
+    _ = try session.tick();
+    try std.testing.expectEqual(generation, session.agent_hub_frame.?.generation);
+    try std.testing.expect(!session.isWindowDragRegion(x, y));
+    session.sidebar_search_active = true;
+    try session.sidebar_search_input.query.appendSlice(a, "draft");
+    session.mouse(1, x, y, 0, 0);
+    try std.testing.expectEqual(chrome.components.agent_hub.View.agents, session.agent_hub_view);
+    try std.testing.expect(!session.sidebar_search_active);
+    try std.testing.expectEqualStrings("draft", session.sidebar_search_input.query.items);
+    _ = try session.tick();
+    try std.testing.expect(session.agent_hub_frame.?.tree.entries.len > previous_count);
+}
+
+test "agent hub native managed surface lookup follows a cross-window move" {
+    const a = std.testing.allocator;
+    const source = try initSmokeSessionSized(a);
+    defer a.destroy(source);
+    defer source.deinit();
+    const destination = try initSmokeSessionSized(a);
+    defer a.destroy(destination);
+    defer destination.deinit();
+    const term = pane_ops.activePane(source).activeTerm();
+    term.agent_hub_role = .supervisor;
+    const id = term.surface.id;
+    try std.testing.expect(@import("control_agent_hub.zig").windowForSurface(id) == source);
+    var ids: [1]u64 = undefined;
+    _ = try workspace_ops.moveWorkspaceToSession(source, destination, source.app_window.active_tab, &ids);
+    try std.testing.expect(@import("control_agent_hub.zig").windowForSurface(id) == destination);
+    try std.testing.expectEqual(maru.session.agent_hub.Role.supervisor, term.agent_hub_role.?);
+    try std.testing.expect(!source.ownsSurface(id) and destination.ownsSurface(id));
+}
+
 fn initSmokeSessionSized(allocator: std.mem.Allocator) !*AppSession {
     // **keep-alive 를 끈 채 만든다.** 기본값이 `true` 라(2026-09-04 전환) 이걸 안 끄면 `init` 이
     // **진짜 host 연결을 시도**한다. 이 하니스를 쓰는 test 들은 대부분 `app_remote_backend` 를 자기가
@@ -68694,7 +68763,7 @@ test "sidebar 헤더: 그려진 hover pill 의 가장자리도 그 아이콘으�
                 try std.testing.expectEqual(CursorKind.link, session.hoverCursor(px, py, 0));
                 try std.testing.expectEqual(@as(?HR, region), session.hovered_header_region);
                 try std.testing.expect(!workspace_ops.isWindowDragRegion(session, px, py));
-                const zone = chrome.components.sidebar.headerHit(px, py, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px, sidebar_ops.sidebarSearchBandTopPx(session));
+                const zone = chrome.components.sidebar.headerHit(px, py, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/agent_hub.zig").navHeight(session), session.titlebar_strip_px);
                 if (zone != region) missed_by_zone += 1;
                 probed += 1;
             };
@@ -68705,7 +68774,12 @@ test "sidebar 헤더: 그려진 hover pill 의 가장자리도 그 아이콘으�
             session.setHoveredHeaderRegion(.none);
             const below_cursor = session.hoverCursor(mid_x, below_y, 0);
             try std.testing.expect(session.hovered_header_region != region);
-            if (below_y >= @as(f64, @floatFromInt(sidebar_ops.sidebarSearchBandTopPx(session))) and below_y < @as(f64, @floatFromInt(session.sidebar_header_height_px))) {
+            if (@import("app_session/agent_hub.zig").isControl(session, mid_x, below_y)) {
+                try std.testing.expectEqual(CursorKind.link, below_cursor);
+                try std.testing.expectEqual(@as(?HR, null), session.hovered_header_region);
+                try std.testing.expect(!workspace_ops.isWindowDragRegion(session, mid_x, below_y));
+                below_search += 1; // The new navigation, rather than the old search, owns this gap.
+            } else if (below_y >= @as(f64, @floatFromInt(sidebar_ops.sidebarSearchBandTopPx(session))) and below_y < @as(f64, @floatFromInt(session.sidebar_header_height_px))) {
                 try std.testing.expectEqual(CursorKind.text, below_cursor);
                 below_search += 1;
             } else {
@@ -68918,7 +68992,7 @@ test "알림 배지: 그려진 빨강 원과 접힌 「9+」 를 누르면 알�
             try std.testing.expectEqual(CursorKind.link, session.hoverCursor(px, py, 0));
             try std.testing.expectEqual(@as(?HR, .notifications), session.hovered_header_region);
             try std.testing.expect(!workspace_ops.isWindowDragRegion(session, px, py));
-            const zone = chrome.components.sidebar.headerHit(px, py, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px, sidebar_ops.sidebarSearchBandTopPx(session));
+            const zone = chrome.components.sidebar.headerHit(px, py, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/agent_hub.zig").navHeight(session), session.titlebar_strip_px);
             if (zone == .toggle_sidebar) stolen_by_toggle += 1;
         }
         try Probe.toggleKept(session, try Probe.toggleInk(session));
@@ -69258,10 +69332,10 @@ test "③b: clicking the sidebar '+' button opens a new workspace" {
     try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
 
     // 새 워크스페이스 아이콘 = 헤더 아이콘 줄(row 0) 우측 끝. headerHit이 new_workspace 반환(하단 "+" → 헤더로 이동).
-    // 아이콘은 줄0이므로 y는 cell_h 안(헤더 전체 높이의 절반은 3줄 헤더에선 빈 가운데 줄이라 none).
-    const header_y: f64 = @as(f64, @floatFromInt(session.cell_height_px)) / 2;
+    // 아이콘은 원래 titlebar 띠 중심이다. 아래에 추가한 navigation은 legacy helper에서 제외한다.
+    const header_y: f64 = @floatFromInt(sidebar_ops.sidebarHeaderIconRowCenterPx(session));
     const new_ws_x: f64 = @as(f64, @floatFromInt(session.sidebar_width_px)) - 1;
-    try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.new_workspace, chrome.components.sidebar.headerHit(new_ws_x, header_y, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px, sidebar_ops.sidebarSearchBandTopPx(session)));
+    try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.new_workspace, chrome.components.sidebar.headerHit(new_ws_x, header_y, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/agent_hub.zig").navHeight(session), session.titlebar_strip_px));
 
     // 새 워크스페이스 아이콘 호버 → pointingHand(link) affordance.
     try std.testing.expectEqual(CursorKind.link, session.hoverCursor(new_ws_x, header_y, 0));
@@ -69353,8 +69427,8 @@ test "view options menu: ⚙ toggles sidebar show-branch/folder, stays open, sig
 
     // ⚙ 아이콘(헤더 상단 우측 view_options zone [w-6cw, w-3cw), ⚙ col=cols-5) 클릭 → view options 메뉴 열림.
     const gear_x: f64 = @as(f64, @floatFromInt(session.sidebar_width_px)) - @as(f64, @floatFromInt(session.cell_width_px)) * 4;
-    const gear_y: f64 = @as(f64, @floatFromInt(session.sidebar_header_height_px)) * 0.2; // 상단 아이콘 줄
-    try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.view_options, chrome.components.sidebar.headerHit(gear_x, gear_y, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px, sidebar_ops.sidebarSearchBandTopPx(session)));
+    const gear_y: f64 = @floatFromInt(sidebar_ops.sidebarHeaderIconRowCenterPx(session)); // navigation과 검색을 제외한 아이콘 띠
+    try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.view_options, chrome.components.sidebar.headerHit(gear_x, gear_y, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/agent_hub.zig").navHeight(session), session.titlebar_strip_px));
     session.mouse(1, gear_x, gear_y, 0, 0);
     try std.testing.expect(session.view_options_menu);
     try std.testing.expect(session.chrome_host.context_menu.open);
@@ -71592,8 +71666,8 @@ test "sidebar collapse toggle: hides (width 0, pt preserved) and the top-left bu
     const cols = session.sidebar_width_px / session.cell_width_px;
     if (cols >= 10) {
         const toggle_x: f64 = @as(f64, @floatFromInt(cols - 7)) * cw; // ◧ zone [cols-9, cols-6)
-        const toggle_y: f64 = @as(f64, @floatFromInt(session.cell_height_px)) * 0.5;
-        try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.toggle_sidebar, chrome.components.sidebar.headerHit(toggle_x, toggle_y, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px, sidebar_ops.sidebarSearchBandTopPx(session)));
+        const toggle_y: f64 = @floatFromInt(sidebar_ops.sidebarHeaderIconRowCenterPx(session));
+        try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.toggle_sidebar, chrome.components.sidebar.headerHit(toggle_x, toggle_y, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/agent_hub.zig").navHeight(session), session.titlebar_strip_px));
         session.mouse(1, toggle_x, toggle_y, 0, 0);
         try std.testing.expect(session.sidebar_collapsed);
     }
@@ -90526,21 +90600,22 @@ test "사이드바 헤더 검색 줄이 폰트 크기와 무관하게 상단 바
 
             // (1) 헤더 높이 = 띠 + 상단 바. 따라서 헤더 하단과 오른쪽 상단 바 하단이 같은 줄이고,
             //     그 아래에서 왼쪽 카드 목록과 오른쪽 본문이 같은 y에서 시작한다.
-            try std.testing.expectEqual(strip + bar, s.sidebar_header_height_px);
+            try std.testing.expectEqual(strip + bar * 2, s.sidebar_header_height_px);
 
             // (2) 검색 줄은 상단 바 밴드 안 세로 중앙이다 — 오른쪽 탭 바 제목과 같은 기준.
             const search_y = sidebar_ops.sidebarSearchGlyphOriginY(s);
-            try std.testing.expectEqual(strip + (bar -| s.cell_height_px) / 2, search_y);
-            try std.testing.expect(search_y >= strip); // 띠를 침범하지 않는다
+            const search_top = strip + bar; // One fixed navigation band precedes search.
+            try std.testing.expectEqual(search_top + (bar -| s.cell_height_px) / 2, search_y);
+            try std.testing.expect(search_y >= search_top);
             // 셀이 바보다 **작을 때만** 바 안에 들어간다. 큰 폰트에서는 셀이 40pt 바를 넘어 글자가 아래로
             // 삐져나오는데, 이는 오른쪽 탭 바 제목이 이미 갖고 있는 한계와 **같은 원인**이다 — 바 높이는 폰트
             // 무관 토큰인데 그 안의 텍스트만 terminal 셀 그리드로 그려지기 때문이다. 근본 해법은 그 텍스트를
             // chrome measured 폰트로 옮기는 것이고(docs/file-explorer.md §3.5), 이 PR의 범위가 아니다.
             // 그때까지는 **밴드 상단에 붙는다**(위로는 절대 안 넘친다)는 것이 계약이다.
             if (s.cell_height_px <= bar) {
-                try std.testing.expect(search_y + s.cell_height_px <= strip + bar);
+                try std.testing.expect(search_y + s.cell_height_px <= search_top + bar);
             } else {
-                try std.testing.expectEqual(strip, search_y); // 넘치더라도 띠를 침범하지 않는다
+                try std.testing.expectEqual(search_top, search_y);
             }
 
             // (3) 아이콘 줄은 띠 **안**에 들어가고 그 중앙에 온다 — 신호등과 같은 띠라 그 띠가 기준이다.

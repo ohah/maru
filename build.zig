@@ -1714,6 +1714,16 @@ pub fn build(b: *std.Build) void {
         .root_module = maru_mod,
     });
     const run_core_tests = b.addRunArtifact(core_tests);
+    const agent_hub_module = b.createModule(.{
+        .root_source_file = b.path("src/agent_hub_test.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const agent_hub_tests = addProjectTest(b, .{ .root_module = agent_hub_module, .filters = &.{"agent hub"} });
+    const run_agent_hub_tests = b.addRunArtifact(agent_hub_tests);
+    run_agent_hub_tests.addArg("--maru-expect-tests=22");
+    run_agent_hub_tests.addArg("--maru-expect-passed=22");
+    b.step("test-agent-hub", "Verify agent roles, task fencing, provider argv and published UI geometry").dependOn(&run_agent_hub_tests.step);
     // 편집기 전용 스위트는 터미널 판정자를 모으지 않으므로 검색용 접기를 별도로 확인한다.
     const search_case_fold_tests = addProjectTest(b, .{
         .root_module = maru_mod,
@@ -2053,6 +2063,12 @@ pub fn build(b: *std.Build) void {
         }),
     });
     macos_app_host_abi_tests.root_module.addIncludePath(b.path("src/platform/macos"));
+    const agent_hub_native_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{"agent hub native"} });
+    const run_agent_hub_native_tests = b.addRunArtifact(agent_hub_native_tests);
+    run_agent_hub_native_tests.addArg("--maru-expect-tests=12");
+    run_agent_hub_native_tests.addArg("--maru-expect-passed=12");
+    run_agent_hub_native_tests.setCwd(b.path("."));
+    b.step("test-agent-hub-native", "Verify native agent delegation and task fencing without launching user providers").dependOn(&run_agent_hub_native_tests.step);
     support.attachAppHostAbiCImport(b, macos_app_host_abi_tests.root_module);
     // `-iframeworkwithsysroot`·`-iwithsysroot` 은 sysroot 가 있어야 SDK 를 가리킨다. Zig 0.17 은 build.zig 에서
     // sysroot 를 정할 수 없고(`b.sysroot` 가 없다 — `zig build --sysroot` 는 framework 경로까지 앞에 붙여 링크를
@@ -2977,12 +2993,12 @@ pub fn build(b: *std.Build) void {
     b.step("test-inspector-sidebar-regressions", "Verify startup sidebar input, published picking and capture OOM regressions").dependOn(&run_inspector_sidebar_regressions.step);
     const inspector_header_regressions = addProjectTest(b, .{
         .root_module = macos_app_host_abi_tests.root_module,
-        .filters = &.{ "sidebar 헤더:", "알림 배지: 그려진 빨강 원", "notification badge circle vertically", "collapsed toggle: hover emits", "collapsed notification bell: hit-test", "isWindowDragRegion: only empty header", "사이드바 헤더 검색 줄이" },
+        .filters = &.{ "sidebar 헤더:", "알림 배지: 그려진 빨강 원", "notification badge circle vertically", "collapsed toggle: hover emits", "collapsed notification bell: hit-test", "isWindowDragRegion: only empty header", "사이드바 헤더 검색 줄이", "③b: clicking the sidebar", "view options menu: ⚙", "sidebar collapse toggle: hides", "sidebar search blurs when" },
     });
     const run_inspector_header_regressions = b.addRunArtifact(inspector_header_regressions);
     run_inspector_header_regressions.setCwd(b.path("."));
-    // Nine product judges plus the five shared import judges are all counted.
-    run_inspector_header_regressions.addArg("--maru-expect-passed=14");
+    // Thirteen product judges plus the five shared import judges are all counted.
+    run_inspector_header_regressions.addArg("--maru-expect-passed=18");
     b.step("test-inspector-header-regressions", "Verify native header plates, badge arbitration, search and window dragging").dependOn(&run_inspector_header_regressions.step);
     if (target.result.os.tag == .macos) {
         inspector_step.dependOn(&run_inspector_header_regressions.step);
@@ -5126,6 +5142,8 @@ pub fn build(b: *std.Build) void {
     save_as_gui_controls.has_side_effects = true;
     b.step("test-save-as-gui-oracles", "Validate independent native Save As lifecycle evidence controls").dependOn(&save_as_gui_controls.step);
     const test_step = b.step("test", "Run all Zig tests");
+    test_step.dependOn(&run_agent_hub_tests.step);
+    if (macos_host_tests) test_step.dependOn(&run_agent_hub_native_tests.step);
     test_step.dependOn(&save_as_gui_controls.step);
     test_step.dependOn(&first_save_ime_controls.step);
     test_step.dependOn(&file_tree_ime_controls.step);

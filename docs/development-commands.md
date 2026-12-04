@@ -1,5 +1,12 @@
 # 개발 명령
 
+`mise exec -- zig build test-agent-hub test-agent-hub-native -j2`는 고정 에이전트 탭의
+역할·작업 수명·provider argv·published geometry와 native 위임·입력 경계를 검증한다.
+`python3 tools/test-agent-hub-native-app.py --app <검증 앱> --cli <같은 빌드의 maru>
+--output <새 증거 디렉터리> --provider codex`는 격리 HOME·실제 AppKit/PTY·CLI/MCP에 가짜
+외부 CLI를 연결한다. `--provider claude`도 같은 계약을 검증하며 실제 모델 API 호출과 구별한다.
+제품 Metal PPM을 PNG로 변환해 보존한다. [허브 계약](agent-control-hub.md)을 따른다.
+
 워커 완료부터 실제 표시까지의 마지막 입력 귀속은
 [단계 진단 명령과 검증 범위](../tools/editor-input-stream/parse-stage-results.md)를 따른다.
 `parse_stage_study.py`는 진단 전용 앱의 50ms 단일/공유 뷰를 수집하고,

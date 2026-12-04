@@ -841,6 +841,32 @@ jobs:
       # 이 판들의 결함 넷이 숫자 판정자를 지나 캡처로만 보였다(tests/golden/header_hover_visual.zig).
       # 골든은 개발기에서 만들었다. 첫 도입(#4425)은 막지 않고 돌려 러너 GPU 의 캡처가 **0 픽셀**로 맞는 것을 확인했고
       # (run 38402599021 — 14장 캡처 약 49초, `All 2 tests passed`), 그 뒤로 막는 게이트다.
+      - name: Agent hub external CLI wiring (Codex and Claude fixtures)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          for provider in codex claude; do
+            python3 tools/test-agent-hub-native-app.py \
+              --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
+              --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
+              --output "$PWD/zig-out/agent-hub-$provider" --provider "$provider"
+          done
+      - name: Upload agent hub wiring evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: maru-agent-hub-wiring
+          path: |
+            zig-out/agent-hub-*/*.json
+            zig-out/agent-hub-*/*.jsonl
+            zig-out/agent-hub-*/*.log
+            zig-out/agent-hub-*/*.png
+            zig-out/agent-hub-*/*.ppm
+            zig-out/agent-hub-*/driver.py
+            zig-out/agent-hub-*/config
+            zig-out/agent-hub-*/runtime-path.txt
+          if-no-files-found: warn
+          retention-days: 14
       - name: 헤더 hover 판 시각 골든
         id: header_hover_golden
         if: ${{ !cancelled() }}

@@ -1,5 +1,8 @@
 # 헤더 hover 판 시각 골든
 
+펼친 헤더의 ROI는 아이콘 띠 아래 고정 에이전트 탐색 탭의 윗부분도 포함한다. 선택된 탐색 탭의
+둥근 배경이 아래 6px(2x는 12px)에 보이며, 아이콘과 hover pill의 기존 영역은 그대로 비교한다.
+
 `tools/header-hover/capture.sh` 가 **실제 앱**(Swift host + app_session + 제품 Metal 렌더)으로 찍은 프레임의 **타이틀바 띠
 부분**이다. 비교는 `tests/golden/header_hover_visual.zig` 가 한다. 창은 기본 960×600(1x) · 1920×1200(2x — 배율 주입
 `MARU_SCREENSHOT_RENDER_SCALE_MILLI=2000`)이다.

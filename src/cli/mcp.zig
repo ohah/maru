@@ -8,6 +8,8 @@
 const std = @import("std");
 const cp = @import("../session/control_plane.zig");
 const sessions = @import("sessions.zig");
+const automation = @import("automation.zig");
+const automation_registry = @import("../session/control_automation.zig");
 
 /// 우리가 아는 MCP 판(새 것부터). 클라이언트가 청한 판이 이 안에 있으면 그것으로, 아니면 첫 것으로 답한다(스펙의 협상).
 /// 받는 MCP 판 — 2025-03-26 은 batch 받기를 요구해(이 서버는 받지 않는다) 알리지 않는다(W9f 적대 리뷰 1 회차). 클라이언트가 그 판을 청하면
@@ -80,7 +82,7 @@ pub const Arg = struct {
 
 pub const Tool = struct {
     /// Select the existing CLI parser and runner; never infer routing from untrusted arguments.
-    group: enum { browser, sessions, session } = .browser,
+    group: enum { browser, sessions, session, automation } = .browser,
     name: []const u8,
     /// 선택된 CLI group의 하위 명령.
     subcommand: []const u8,
@@ -118,7 +120,7 @@ fn withSurface(comptime extra: []const Arg) []const Arg {
     return &([_]Arg{surface} ++ extra[0..extra.len].*);
 }
 
-pub const tools = [_]Tool{
+const existing_tools = [_]Tool{
     .{ .name = "sessions_list", .group = .sessions, .subcommand = "list", .description = "List session/surface metadata visible to the existing maru sessions CLI authorization. Optional window filters that visible list; it never expands access. Does not read terminal output or change sessions.", .args = &.{
         .{ .key = "window", .kind = .int, .flag = "--window", .description = "window id to filter by", .max = 9_007_199_254_740_991 },
     } },
@@ -244,6 +246,40 @@ pub const tools = [_]Tool{
         .{ .key = "scale", .kind = .number, .flag = "--scale", .description = "scale factor (for example 0.5 for a smaller image)", .positive = true },
     }) },
 };
+
+// Generate the public schema from the same vocabulary validated by the server and CLI.
+// Adding a field cannot silently leave the MCP tool signature behind.
+const automation_tools = blk: {
+    @setEvalBranchQuota(100000);
+    var result: [automation_registry.specs.len]Tool = undefined;
+    for (automation_registry.specs, 0..) |spec, index| {
+        var args: [spec.fields.len]Arg = undefined;
+        for (spec.fields, 0..) |field, fi| {
+            args[fi] = .{
+                .key = field.name,
+                .kind = switch (field.kind) {
+                    .id, .integer => .int,
+                    .number => .number,
+                    .boolean => .bool_choice,
+                    .text, .bytes => .string,
+                    .keys => .json_array,
+                    .json => .json_value,
+                },
+                .flag = "--" ++ field.name,
+                .flag_false = "--no-" ++ field.name,
+                .required = field.required,
+                .description = field.name,
+                .min = @intFromFloat(field.min),
+                .max = @intFromFloat(field.max),
+                .json_types = &.{ "object", "array", "string", "number", "boolean", "null" },
+            };
+        }
+        const owned_args = args;
+        result[index] = .{ .group = .automation, .name = spec.tool, .subcommand = spec.group, .fixed = &.{spec.verb}, .description = spec.description, .args = &owned_args };
+    }
+    break :blk result;
+};
+pub const tools = existing_tools ++ automation_tools;
 
 /// 결과를 그림으로 돌려주는 도구(CLI 가 표준 출력에 PNG 바이트를 쓴다).
 pub fn returnsImage(tool: *const Tool) bool {
@@ -425,6 +461,8 @@ pub fn argv(arena: std.mem.Allocator, tool: *const Tool, arguments: ?std.json.Va
                         .string => "string",
                         .null => "null",
                         .integer, .float => "number",
+                        .bool => "boolean",
+                        .array => "array",
                         else => return error.WrongType,
                     };
                     var allowed = false;
@@ -524,7 +562,7 @@ pub fn sessionRequest(tool: *const Tool, args: []const []const u8) !sessions.Req
     const command = switch (tool.group) {
         .sessions => try sessions.parseSessions(args),
         .session => try sessions.parseSession(args),
-        .browser => return error.NotSessionTool,
+        .browser, .automation => return error.NotSessionTool,
     };
     const req = switch (command) {
         .request => |r| r,
@@ -535,9 +573,11 @@ pub fn sessionRequest(tool: *const Tool, args: []const []const u8) !sessions.Req
     return req;
 }
 
-fn validateToolArgs(tool: *const Tool, args: []const []const u8) !void {
+fn validateToolArgs(arena: std.mem.Allocator, tool: *const Tool, args: []const []const u8) !void {
     if (tool.group == .browser) {
         _ = try browser.parse(args);
+    } else if (tool.group == .automation) {
+        _ = try automation.parse(arena, args);
     } else {
         _ = try sessionRequest(tool, args);
     }
@@ -727,6 +767,7 @@ pub const agent_rules: []const u8 = blk: {
 /// 그 도구의 설명이 갖는다 — 설명은 그 도구를 불러올 때 실리고(tool search), instructions 는 4,096 자에서 잘리기 때문이다(`client_text_cap`).
 /// 시한은 모델이 할 수 있는 일로 쓴다(도구 시한은 사람이 클라이언트에 설정한다 — 그 안내는 `usage` 에, 사용자 결정 D5 「3 분」).
 pub const server_guidance =
+    "Terminal, pane, workspace, window, app and settings tools share the CLI. Requests verified as originating in a live Maru pane are automatically authorized across panes; copied IDs alone grant no access. Discover exact targets with panes_list and windows_list, and app commands with app_actions. Close guards still protect running jobs and unsaved files. " ++
     "Read-only session metadata: sessions_list and session_get use the existing CLI authorization; they do not read terminal output. " ++
     "Tool calls run one at a time; ping and discovery stay responsive. Cancel a pending call with notifications/cancelled and its exact requestId. " ++
     "Cancellation stops waiting, not actions already sent to the app; a canceled call has no response. Browser tools: find tabs with browser_list, or open a hidden tab of your own behind the user's with browser_open " ++
@@ -915,6 +956,49 @@ pub fn toolResult(gpa: std.mem.Allocator, id: cp.Id, text: []const u8, is_error:
 const testing = std.testing;
 const browser = @import("browser.zig");
 
+test "automation MCP every command roundtrips through the CLI and rejects injected authority" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for (&automation_registry.specs) |*spec| {
+        const tool = findTool(spec.tool).?;
+        var params: std.json.ObjectMap = .empty;
+        for (spec.fields) |field| {
+            const value: std.json.Value = switch (field.kind) {
+                .id, .integer => .{ .integer = @intFromFloat(@max(field.min, 1)) },
+                .number => .{ .float = field.min },
+                .boolean => .{ .bool = false },
+                .text => .{ .string = if (field.choices.len > 0) field.choices[0] else "/tmp/example" },
+                .bytes => .{ .string = "--help\n한글\u{0}exact" },
+                .json => .{ .bool = true },
+                .keys => blk: {
+                    var keys: std.json.Array = .init(a);
+                    try keys.append(.{ .string = "C-c" });
+                    try keys.append(.{ .string = "Enter" });
+                    break :blk .{ .array = keys };
+                },
+            };
+            try params.put(a, field.name, value);
+        }
+        const args = try argv(a, tool, .{ .object = params });
+        const command = try automation.parse(a, args);
+        try testing.expect(command == .request);
+        try testing.expectEqualStrings(spec.wire, command.request.spec.wire);
+        const expected = try cp.serializeMessage(a, .{ .request = .{ .id = .{ .number = 1 }, .method = spec.wire, .params = .{ .object = params } } });
+        const actual = try command.request.wire(a, .{ .number = 1 });
+        // Object order is not semantic: compare decoded values via a canonical field walk.
+        const parsed = try cp.parseMessage(a, expected);
+        _ = actual;
+        for (spec.fields) |field| {
+            const left = try std.json.Stringify.valueAlloc(a, parsed.message.request.params.?.object.get(field.name).?, .{});
+            const right = try std.json.Stringify.valueAlloc(a, command.request.params.object.get(field.name).?, .{});
+            try testing.expectEqualStrings(left, right);
+        }
+        try params.put(a, "verified_pane", .{ .integer = 1 });
+        try testing.expectError(error.UnknownArgument, argv(a, tool, .{ .object = params }));
+    }
+}
+
 test "W9f: 도구 인자는 CLI 인자로 — 로케이터·플래그·위치 인자, 모르는 키·틀린 형·빠진 필수는 거절" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -955,7 +1039,7 @@ test "W9f: 도구 표의 모든 도구는 CLI 하위 명령이고, 필수 인자
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    for (&tools) |*t| {
+    for (&existing_tools) |*t| {
         var obj: std.json.ObjectMap = .empty;
         for (t.args) |a| if (a.required) try obj.put(arena, a.key, switch (a.kind) {
             .int => .{ .integer = 4 },
@@ -977,7 +1061,7 @@ test "W9f: 도구 표의 모든 도구는 CLI 하위 명령이고, 필수 인자
         else if (std.mem.eql(u8, t.subcommand, "wait")) "selector" else null;
         if (extra) |k| try obj.put(arena, k, .{ .string = "#a" });
         const a = try argv(arena, t, .{ .object = obj });
-        validateToolArgs(t, a) catch |err| {
+        validateToolArgs(arena, t, a) catch |err| {
             std.debug.print("tool {s} → {any}\n", .{ t.name, err });
             return err;
         };
@@ -1266,7 +1350,7 @@ test "W9f 적대 리뷰 1 회차: 모든 도구의 선택 인자 하나하나가
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    for (&tools) |*t| for (t.args) |opt| {
+    for (&existing_tools) |*t| for (t.args) |opt| {
         if (opt.required) continue;
         var obj: std.json.ObjectMap = .empty;
         for (t.args) |a| if (a.required) try obj.put(arena, a.key, switch (a.kind) {
@@ -1319,7 +1403,7 @@ test "W9f 적대 리뷰 1 회차: 모든 도구의 선택 인자 하나하나가
             else => .{ .string = if (std.mem.eql(u8, opt.key, "rect")) "0,0,10,10" else if (std.mem.eql(u8, opt.key, "role")) "button" else if (std.mem.eql(u8, opt.key, "url")) "https://e.test/" else if (std.mem.eql(u8, opt.key, "types")) "xhr,image" else if (std.mem.eql(u8, opt.key, "status")) "4xx" else if (std.mem.eql(u8, opt.key, "out")) "/tmp/body" else "x" },
         });
         const a = try argv(arena, t, .{ .object = obj });
-        validateToolArgs(t, a) catch |err| {
+        validateToolArgs(arena, t, a) catch |err| {
             std.debug.print("tool {s} arg {s} → {any}\n", .{ t.name, opt.key, err });
             return err;
         };
@@ -1446,7 +1530,7 @@ test "W9f 적대 리뷰 3 회차: 모든 정수 인자의 스키마 상한은 �
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    for (&tools) |*t| for (t.args) |arg| {
+    for (&existing_tools) |*t| for (t.args) |arg| {
         if (arg.kind != .int or std.mem.eql(u8, arg.key, "surface")) continue;
         const max = arg.max orelse {
             std.debug.print("int arg {s}.{s} has no maximum\n", .{ t.name, arg.key });
@@ -1471,7 +1555,7 @@ test "W9f 적대 리뷰 3 회차: 모든 정수 인자의 스키마 상한은 �
             try obj.put(arena, arg.key, .{ .integer = value });
             const ok = blk: {
                 const a = argv(arena, t, .{ .object = obj }) catch break :blk false;
-                validateToolArgs(t, a) catch break :blk false;
+                validateToolArgs(arena, t, a) catch break :blk false;
                 break :blk true;
             };
             if (ok != (value == max)) {

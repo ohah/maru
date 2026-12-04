@@ -53,6 +53,9 @@ pub const PurgeKey = union(enum) {
     surface_event: u64,
     browser_request: u64,
     browser_result: i64,
+    capture: u64,
+    output: u64,
+    lifecycle: u64,
 
     pub fn eql(a: PurgeKey, b: PurgeKey) bool {
         return std.meta.eql(a, b);

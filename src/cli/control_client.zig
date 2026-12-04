@@ -15,6 +15,269 @@
 const std = @import("std");
 const cp = @import("../session/control_plane.zig");
 const sessions = @import("sessions.zig");
+const automation = @import("automation.zig");
+
+/// CLI and MCP deliberately share transport, caller proof, response and error semantics.
+pub fn runAutomation(io: std.Io, allocator: std.mem.Allocator, req: automation.Request, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !void {
+    if (comptime gate != null) {
+        try stderr.print("{s}\n", .{gate.?});
+        return error.UnsupportedPlatform;
+    }
+    const bytes = try req.wire(allocator, .{ .number = 1 });
+    defer allocator.free(bytes);
+    const response = if (std.mem.eql(u8, req.spec.wire, "session.capture"))
+        try fetchCaptureResponse(io, allocator, bytes, stderr)
+    else if (std.mem.eql(u8, req.spec.wire, "session.subscribeOutput"))
+        try fetchOutputResponse(io, allocator, bytes, stderr)
+    else if (std.mem.eql(u8, req.spec.wire, "events.subscribe"))
+        try fetchEventsResponse(io, allocator, bytes, stderr)
+    else
+        try fetchResponse(io, allocator, bytes, stderr);
+    defer allocator.free(response);
+    const parsed = try cp.parseMessage(allocator, response);
+    defer parsed.deinit();
+    if (parsed.message != .response) return error.InvalidResponse;
+    if (!cp.idEql(parsed.message.response.id, .{ .number = 1 })) return error.InvalidResponse;
+    try stdout.writeAll(response);
+    try stdout.writeAll("\n");
+    try stdout.flush();
+    if (parsed.message.response.err != null) return error.RemoteError;
+}
+
+/// A capture is published only after its exact ID, sequence, byte count and terminal marker
+/// agree. EOF/cancellation never turns a partial screen into a successful CLI/MCP result.
+fn fetchCaptureResponse(io: std.Io, gpa: std.mem.Allocator, request: []const u8, stderr: *std.Io.Writer) ![]u8 {
+    const wire = @import("../session/control_capture.zig");
+    const fd = try connectSendAs(io, gpa, request, stderr, .pane);
+    defer closeConnection(fd);
+    var framer: cp.Framer = .{};
+    defer framer.deinit(gpa);
+    var ack: ?[]u8 = null;
+    defer if (ack) |bytes| gpa.free(bytes);
+    var capture_id: u64 = 0;
+    var generation: u64 = 0;
+    var expected: usize = 0;
+    var seq: u32 = 0;
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(gpa);
+    while (true) {
+        while (try framer.next()) |line| {
+            const parsed = try cp.parseMessage(gpa, line);
+            defer parsed.deinit();
+            if (parsed.message == .response) {
+                if (ack != null) return error.InvalidCapture;
+                const response = parsed.message.response;
+                if (!cp.idEql(response.id, .{ .number = 1 })) return error.InvalidCapture;
+                if (response.err != null) return gpa.dupe(u8, line);
+                const value = response.result orelse return error.InvalidCapture;
+                if (value != .object) return error.InvalidCapture;
+                if (!value.object.contains("capture_id")) {
+                    const content = value.object.get("text") orelse return error.InvalidCapture;
+                    const truncated = value.object.get("truncated") orelse return error.InvalidCapture;
+                    if (value.object.count() != 4 or content != .string or truncated != .bool or content.string.len > 8 * 1024 * 1024 or
+                        try captureInteger(value, "rows") > 100000) return error.InvalidCapture;
+                    _ = try captureInteger(value, "first_row");
+                    return gpa.dupe(u8, line);
+                }
+                capture_id = try captureInteger(value, "capture_id");
+                generation = try captureInteger(value, "generation");
+                expected = std.math.cast(usize, try captureInteger(value, "bytes")) orelse return error.InvalidCapture;
+                if (capture_id == 0 or expected > 8 * 1024 * 1024) return error.InvalidCapture;
+                ack = try gpa.dupe(u8, line);
+            } else if (parsed.message == .notification) {
+                const notification = parsed.message.notification;
+                if (std.mem.eql(u8, notification.method, "hello") and ack == null) continue;
+                if (ack == null) return error.InvalidCapture;
+                const params = notification.params orelse return error.InvalidCapture;
+                if (try captureInteger(params, "capture_id") != capture_id) return error.InvalidCapture;
+                if (std.mem.eql(u8, notification.method, wire.chunk_method)) {
+                    if (try captureInteger(params, "generation") != generation or try captureInteger(params, "seq") != seq) return error.InvalidCapture;
+                    const encoding = params.object.get("encoding") orelse return error.InvalidCapture;
+                    const data = params.object.get("data") orelse return error.InvalidCapture;
+                    if (encoding != .string or !std.mem.eql(u8, encoding.string, "base64") or data != .string) return error.InvalidCapture;
+                    const decoder = std.base64.standard.Decoder;
+                    const len = try decoder.calcSizeForSlice(data.string);
+                    if (len == 0 or len > wire.default_chunk_size or len > expected -| text.items.len) return error.InvalidCapture;
+                    const offset = text.items.len;
+                    try text.resize(gpa, offset + len);
+                    try decoder.decode(text.items[offset..], data.string);
+                    seq += 1;
+                } else if (std.mem.eql(u8, notification.method, wire.complete_method)) {
+                    if (try captureInteger(params, "generation") != generation or try captureInteger(params, "chunks") != seq or text.items.len != expected) return error.InvalidCapture;
+                    if (!std.unicode.utf8ValidateSlice(text.items)) return error.InvalidCapture;
+                    const metadata = try cp.parseMessage(gpa, ack.?);
+                    defer metadata.deinit();
+                    const object = metadata.message.response.result.?.object;
+                    const body = try std.json.Stringify.valueAlloc(gpa, .{ .text = text.items, .truncated = object.get("truncated") orelse return error.InvalidCapture, .first_row = object.get("first_row") orelse return error.InvalidCapture, .rows = object.get("rows") orelse return error.InvalidCapture }, .{});
+                    defer gpa.free(body);
+                    const result = try std.json.parseFromSlice(std.json.Value, gpa, body, .{});
+                    defer result.deinit();
+                    return cp.serializeMessage(gpa, .{ .response = .{ .id = metadata.message.response.id, .result = result.value } });
+                } else return error.CaptureInterrupted;
+            } else return error.InvalidCapture;
+        }
+        var buffer: [16384]u8 = undefined;
+        const n = std.c.read(fd, &buffer, buffer.len);
+        if (n < 0 and std.posix.errno(n) == .INTR) continue;
+        if (n <= 0) return error.IncompleteCapture;
+        try framer.push(gpa, buffer[0..@intCast(n)]);
+    }
+}
+
+/// Raw PTY bytes are never interpreted as UTF-8. A broken/revoked stream publishes no partial batch.
+fn fetchOutputResponse(io: std.Io, gpa: std.mem.Allocator, request: []const u8, stderr: *std.Io.Writer) ![]u8 {
+    const fd = try connectSendAs(io, gpa, request, stderr, .pane);
+    defer closeConnection(fd);
+    var framer: cp.Framer = .{};
+    defer framer.deinit(gpa);
+    var subscription: ?u64 = null;
+    var cursor: ?u64 = null;
+    var seq: u64 = 0;
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(gpa);
+    while (true) {
+        while (try framer.next()) |line| {
+            const parsed = try cp.parseMessage(gpa, line);
+            defer parsed.deinit();
+            if (parsed.message == .response) {
+                const response = parsed.message.response;
+                if (subscription != null or !cp.idEql(response.id, .{ .number = 1 })) return error.InvalidOutput;
+                if (response.err != null) return gpa.dupe(u8, line);
+                const value = response.result orelse return error.InvalidOutput;
+                subscription = try captureInteger(value, "subscription_id");
+                if (subscription.? == 0 or subscription.? > @import("../session/control_automation.zig").max_safe_id or value != .object or value.object.count() != 2) return error.InvalidOutput;
+                const kind = value.object.get("kind") orelse return error.InvalidOutput;
+                if (kind != .string or !std.mem.eql(u8, kind.string, "output")) return error.InvalidOutput;
+            } else if (parsed.message == .notification) {
+                const note = parsed.message.notification;
+                if (std.mem.eql(u8, note.method, "hello") and subscription == null) continue;
+                const params = note.params orelse return error.InvalidOutput;
+                if (subscription == null or try captureInteger(params, "subscription_id") != subscription.?) return error.InvalidOutput;
+                if (std.mem.eql(u8, note.method, "session.output")) {
+                    if (params.object.count() != 6 or try captureInteger(params, "seq") != seq) return error.InvalidOutput;
+                    const offset = try captureInteger(params, "offset");
+                    const next = try captureInteger(params, "next_offset");
+                    if (cursor) |previous| if (offset != previous) return error.InvalidOutput;
+                    const encoding = params.object.get("encoding") orelse return error.InvalidOutput;
+                    const encoded = params.object.get("data") orelse return error.InvalidOutput;
+                    if (encoding != .string or !std.mem.eql(u8, encoding.string, "base64") or encoded != .string) return error.InvalidOutput;
+                    const decoder = std.base64.standard.Decoder;
+                    const len = try decoder.calcSizeForSlice(encoded.string);
+                    if (len == 0 or len > 64 * 1024 or len > 8 * 1024 * 1024 - data.items.len or next < offset or next - offset != len) return error.InvalidOutput;
+                    const old = data.items.len;
+                    try data.resize(gpa, old + len);
+                    try decoder.decode(data.items[old..], encoded.string);
+                    seq += 1;
+                    cursor = next;
+                } else if (std.mem.eql(u8, note.method, "session.output.complete")) {
+                    if (params.object.count() != 5) return error.InvalidOutput;
+                    const status = params.object.get("status") orelse return error.InvalidOutput;
+                    if (status != .string) return error.InvalidOutput;
+                    const ok = std.mem.eql(u8, status.string, "ok");
+                    const closed = std.mem.eql(u8, status.string, "closed");
+                    const limited = std.mem.eql(u8, status.string, "limited");
+                    if (!ok and !closed and !limited) return cp.serializeError(gpa, .{ .number = 1 }, .internal_error, status.string, null);
+                    const end = try captureInteger(params, "cursor");
+                    if (try captureInteger(params, "chunks") != seq or try captureInteger(params, "bytes") != data.items.len or (cursor != null and cursor.? != end)) return error.InvalidOutput;
+                    const encoder = std.base64.standard.Encoder;
+                    const encoded = try gpa.alloc(u8, encoder.calcSize(data.items.len));
+                    defer gpa.free(encoded);
+                    _ = encoder.encode(encoded, data.items);
+                    const body = try std.json.Stringify.valueAlloc(gpa, .{ .encoding = "base64", .data = encoded, .bytes = data.items.len, .cursor = end, .closed = closed, .limited = limited }, .{});
+                    defer gpa.free(body);
+                    const result = try std.json.parseFromSlice(std.json.Value, gpa, body, .{});
+                    defer result.deinit();
+                    return cp.serializeMessage(gpa, .{ .response = .{ .id = .{ .number = 1 }, .result = result.value } });
+                } else return error.InvalidOutput;
+            } else return error.InvalidOutput;
+        }
+        var buffer: [16384]u8 = undefined;
+        const n = std.c.read(fd, &buffer, buffer.len);
+        if (n < 0 and std.posix.errno(n) == .INTR) continue;
+        if (n <= 0) return error.IncompleteOutput;
+        try framer.push(gpa, buffer[0..@intCast(n)]);
+    }
+}
+
+/// Events are pushed immediately on the socket, but tools return only a verified terminal batch.
+fn fetchEventsResponse(io: std.Io, gpa: std.mem.Allocator, request: []const u8, stderr: *std.Io.Writer) ![]u8 {
+    const fd = try connectSendAs(io, gpa, request, stderr, .pane);
+    defer closeConnection(fd);
+    var framer: cp.Framer = .{};
+    defer framer.deinit(gpa);
+    var subscription: ?u64 = null;
+    var events: std.ArrayList([]u8) = .empty;
+    defer {
+        for (events.items) |bytes| gpa.free(bytes);
+        events.deinit(gpa);
+    }
+    var retained: usize = 0;
+    while (true) {
+        while (try framer.next()) |line| {
+            const parsed = try cp.parseMessage(gpa, line);
+            defer parsed.deinit();
+            if (parsed.message == .response) {
+                const response = parsed.message.response;
+                if (subscription != null or !cp.idEql(response.id, .{ .number = 1 })) return error.InvalidEvents;
+                if (response.err != null) return gpa.dupe(u8, line);
+                const value = response.result orelse return error.InvalidEvents;
+                if (value != .object or value.object.count() != 2) return error.InvalidEvents;
+                const kind = value.object.get("kind") orelse return error.InvalidEvents;
+                if (kind != .string or !std.mem.eql(u8, kind.string, "events")) return error.InvalidEvents;
+                subscription = try captureInteger(value, "subscription_id");
+                if (subscription.? == 0 or subscription.? > @import("../session/control_automation.zig").max_safe_id) return error.InvalidEvents;
+            } else if (parsed.message == .notification) {
+                const note = parsed.message.notification;
+                if (std.mem.eql(u8, note.method, "hello") and subscription == null) continue;
+                const params = note.params orelse return error.InvalidEvents;
+                if (subscription == null or try captureInteger(params, "subscription_id") != subscription.?) return error.InvalidEvents;
+                if (std.mem.eql(u8, note.method, "events.complete")) {
+                    if (params.object.count() != 3) return error.InvalidEvents;
+                    const status = params.object.get("status") orelse return error.InvalidEvents;
+                    if (status != .string) return error.InvalidEvents;
+                    const limited = std.mem.eql(u8, status.string, "limited");
+                    if (!limited and !std.mem.eql(u8, status.string, "ok")) return cp.serializeError(gpa, .{ .number = 1 }, if (std.mem.eql(u8, status.string, "unauthorized")) .unauthorized else if (std.mem.eql(u8, status.string, "subscriber_lagged")) .resource_busy else .internal_error, status.string, null);
+                    if (try captureInteger(params, "count") != events.items.len) return error.InvalidEvents;
+                    var arena = std.heap.ArenaAllocator.init(gpa);
+                    defer arena.deinit();
+                    const a = arena.allocator();
+                    var values: std.array_list.Managed(std.json.Value) = .init(a);
+                    for (events.items) |bytes| try values.append((try std.json.parseFromSlice(std.json.Value, a, bytes, .{})).value);
+                    const body = try std.json.Stringify.valueAlloc(a, .{ .events = values.items, .limited = limited }, .{});
+                    const result = try std.json.parseFromSlice(std.json.Value, a, body, .{});
+                    return cp.serializeMessage(gpa, .{ .response = .{ .id = .{ .number = 1 }, .result = result.value } });
+                }
+                if (params.object.count() != 4 or try captureInteger(params, "seq") != events.items.len or events.items.len >= 256) return error.InvalidEvents;
+                const kind = params.object.get("kind") orelse return error.InvalidEvents;
+                const surface = params.object.get("surface") orelse return error.InvalidEvents;
+                if (kind != .string or surface != .object) return error.InvalidEvents;
+                const method = @import("../session/control_automation.zig").lifecycleEventMethod(kind.string) orelse return error.InvalidEvents;
+                if (!std.mem.eql(u8, method, note.method)) return error.InvalidEvents;
+                const id = surface.object.get("id") orelse return error.InvalidEvents;
+                const surface_id = try captureInteger(id, "surface_id");
+                if (surface_id == 0 or surface_id > @import("../session/control_automation.zig").max_safe_id) return error.InvalidEvents;
+                _ = try captureInteger(id, "generation");
+                const bytes = try std.json.Stringify.valueAlloc(gpa, .{ .kind = kind.string, .surface = surface }, .{});
+                errdefer gpa.free(bytes);
+                if (bytes.len > 512 * 1024 -| retained) return error.InvalidEvents;
+                try events.append(gpa, bytes);
+                retained += bytes.len;
+            } else return error.InvalidEvents;
+        }
+        var buffer: [16384]u8 = undefined;
+        const n = std.c.read(fd, &buffer, buffer.len);
+        if (n < 0 and std.posix.errno(n) == .INTR) continue;
+        if (n <= 0) return error.IncompleteEvents;
+        try framer.push(gpa, buffer[0..@intCast(n)]);
+    }
+}
+
+fn captureInteger(value: std.json.Value, key: []const u8) !u64 {
+    if (value != .object) return error.InvalidCapture;
+    const field = value.object.get(key) orelse return error.InvalidCapture;
+    if (field != .integer or field.integer < 0) return error.InvalidCapture;
+    return @intCast(field.integer);
+}
 const builtin = @import("builtin");
 const user_paths = @import("../user_paths.zig"); // 캐시 base·홈 판정(OS 인자 순수 정책 — 계약 §5.3)
 const path_shape = @import("../path_shape.zig"); // 입구 구분자 정규화(계약 §5)

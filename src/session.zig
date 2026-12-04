@@ -6,6 +6,10 @@
 //! — tests/boundary/imports.zig가 강제.
 
 pub const inspector = @import("session/inspector/snapshot.zig");
+pub const control_automation = @import("session/control_automation.zig");
+pub const control_keys = @import("session/control_keys.zig");
+pub const control_text = @import("session/control_text.zig");
+pub const control_output = @import("session/control_output.zig");
 
 pub const ssh = struct {
     /// SSH 바이너리 패킷(RFC 4253 §6) — **sans-io**(계약 docs/ssh-client.md §2: 소켓을 모른다).

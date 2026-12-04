@@ -10,6 +10,7 @@ pub const ssh = @import("cli/ssh.zig");
 pub const install = @import("cli/install.zig");
 pub const terminfo = @import("cli/terminfo.zig");
 pub const sessions = @import("cli/sessions.zig"); // Track C 1d: `maru sessions list`/`session get` read-only 메타데이터 CLI(파서·--help·client wire)
+pub const automation = @import("cli/automation.zig"); // Shared, strict automation parser; live registration follows platform wiring.
 pub const runtime = @import("cli/runtime.zig"); // P5a2: session-host `host status`/`runtime list|get` parser, DTO, rendering, typed exit
 pub const incidents = @import("cli/incidents.zig"); // CR0b: `maru incidents list` — 디스크의 connection incident artifact 를 읽는 유일한 경로(살아 있는 인스턴스 불필요)
 pub const incidents_run = @import("cli/incidents_run.zig"); // 위 순수 절반의 impure 짝 — 디렉토리 열거·파일 읽기·digest 검증

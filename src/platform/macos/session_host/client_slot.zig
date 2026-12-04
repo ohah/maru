@@ -5089,6 +5089,8 @@ pub fn projectGenerationCapabilities(
         .agent_log_format = node.client.attachment_capabilities.peer_agent_log_format,
         .runtime_link_at = node.client.runtime_link_at_v1,
         .runtime_selected_text = node.client.runtime_selected_text_v1,
+        .runtime_capture = node.client.runtime_capture_v1,
+        .runtime_output = node.client.runtime_output_v1,
         .runtime_selection_state = node.client.runtime_selection_state_v1,
     };
 }
@@ -5165,6 +5167,7 @@ fn encodeGenerationRequestParamsWithCapabilities(
             .all = v.all,
             .authoritative = v.authoritative,
         }),
+        .capture => |v| stringifyGenerationParams(out, .{ .stream_id = stream_id, .action = v.action, .max_rows = v.max_rows, .max_bytes = v.max_bytes, .id = v.id, .offset = v.offset }),
         .link_at => |v| stringifyGenerationParams(out, .{
             .stream_id = stream_id,
             .row = v.row,

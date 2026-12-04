@@ -325,6 +325,8 @@ pub const RuntimeOps = struct {
     /// 함수, soft-wrap 이음·스크롤백 충실)으로 텍스트를 뽑아 JSON `{text}`로 준다. host가 콘텐츠를 소유하므로(client는 렌더만)
     /// 선택 의미론이 한 곳(host core)에 산다. codec 순수성 위해 span은 primitive(SelectSpan), runtime_manager가 core 연산으로 매핑.
     selected_text: *const fn (ctx: *anyopaque, runtime_id: u128, span: SelectSpan, allocator: std.mem.Allocator) anyerror![]u8,
+    capture_text: ?*const fn (ctx: *anyopaque, runtime_id: u128, options: @import("maru").session.control_text.Options, allocator: std.mem.Allocator) anyerror!@import("maru").session.control_text.Capture = null,
+    open_output: ?*const fn (ctx: *anyopaque, runtime_id: u128) anyerror!@import("maru").session.control_output.Lease = null,
     /// §6b-2 단어/줄 선택: client가 (op, row, col)을 보내면 host가 **콘텐츠를 아는 자기 core**로 경계를 계산해
     /// (`selectWordAt`/`selectLineAt`) 그 뷰포트 선택 span을 JSON으로 돌려준다(client는 그 span을 placeholder에 적용해
     /// 하이라이트). 빈 placeholder는 단어/줄 경계를 모르므로 host가 계산 = 선택 의미론 host 단일 출처. codec 순수라 op는 문자열.
@@ -985,7 +987,11 @@ pub const CollectedOutput = struct {
 };
 
 /// 한 client connection의 상태. socket 하나당 하나. `host_id`는 server가 발급한 128-bit opaque(테스트는 고정 주입).
+const PinnedCapture = struct { id: u64, stream: u64, value: @import("maru").session.control_text.Capture };
 pub const Connection = struct {
+    raw_outputs: std.ArrayList(struct { stream: u64, lease: @import("maru").session.control_output.Lease }) = .empty,
+    pinned_captures: std.ArrayList(PinnedCapture) = .empty,
+    next_capture_id: u64 = 1,
     allocator: std.mem.Allocator,
     host_id: u128,
     registry: *reg.TerminalRuntimeRegistry,
@@ -1102,6 +1108,10 @@ pub const Connection = struct {
     /// connection 종료(EOF/close) 시 이 connection의 모든 subscription을 registry에서 떼고 base를 해제한다(§9 "EOF는 모든
     /// stream을 detach하지만 runtime/child에는 종료 신호를 보내지 않는다"). runtime이 이미 없으면(동시 terminate) 무시한다.
     pub fn deinit(self: *Connection) void {
+        for (self.raw_outputs.items) |source| source.lease.release();
+        self.raw_outputs.deinit(self.allocator);
+        for (self.pinned_captures.items) |capture| capture.value.deinit(self.allocator);
+        self.pinned_captures.deinit(self.allocator);
         var it = self.attachments.iterator();
         while (it.next()) |e| {
             _ = self.registry.detachSubscription(e.value_ptr.runtime_id, e.value_ptr.subscription_id) catch {};
@@ -1227,6 +1237,18 @@ pub const Connection = struct {
         stream: subscription_identity.LocalStreamId,
     ) bool {
         const removed = self.attachments.fetchRemove(stream) orelse return false;
+        var output_index: usize = 0;
+        while (output_index < self.raw_outputs.items.len) {
+            if (self.raw_outputs.items[output_index].stream == stream) {
+                self.raw_outputs.swapRemove(output_index).lease.release();
+            } else output_index += 1;
+        }
+        var capture_index: usize = 0;
+        while (capture_index < self.pinned_captures.items.len) {
+            if (self.pinned_captures.items[capture_index].stream == stream) {
+                self.pinned_captures.swapRemove(capture_index).value.deinit(self.allocator);
+            } else capture_index += 1;
+        }
         const sub = removed.value;
         // 우선권을 쥔 stream 이 떠나면 놓고 깨운다(이미지 채널 §4.4) — 그 한 장은 다시 오지 않는다.
         if (self.image_priority) |claim| if (claim.stream == stream) {
@@ -1541,6 +1563,7 @@ pub const Connection = struct {
             .runtime_core_command => self.dispatchCoreCommand(frame.header.request_id, params),
             .runtime_report_mouse => self.dispatchReportMouse(frame.header.request_id, params),
             .runtime_selected_text => self.dispatchSelectedText(frame.header.request_id, params),
+            .runtime_capture => self.dispatchCapture(frame.header.request_id, params),
             .runtime_clipboard_write => self.dispatchClipboardWrite(frame.header.request_id, params),
             .runtime_link_at => self.dispatchLinkAt(frame.header.request_id, params),
             .runtime_select_op => self.dispatchSelectOp(frame.header.request_id, params),
@@ -2946,6 +2969,101 @@ pub const Connection = struct {
         return self.replyResult(request_id, body);
     }
 
+    /// Read-only, connection/attachment-owned immutable history. The old selection-copy RPC
+    /// deliberately changes selection, so it cannot be used by unattended terminal capture.
+    fn dispatchCapture(self: *Connection, request_id: u64, params: ?std.json.ObjectMap) HandleError!Action {
+        const p = params orelse return self.replyError(request_id, .invalid_request);
+        const stream = intFieldU64(p, "stream_id") orelse return self.replyError(request_id, .invalid_request);
+        const sub = self.attachments.get(stream) orelse return self.replyError(request_id, .invalid_request);
+        if (!reg.Capability.has(self.registry.capabilitiesOfSubscription(sub.runtime_id, sub.subscription_id), reg.Capability.observe))
+            return self.replyError(request_id, .unauthorized);
+        const action = intFieldU64(p, "action") orelse return self.replyError(request_id, .invalid_request);
+        if (action >= 3) return self.dispatchRawOutput(request_id, p, stream, sub.runtime_id, action);
+        if (action == 0) {
+            const rows = intFieldU64(p, "max_rows") orelse return self.replyError(request_id, .invalid_request);
+            const limit = intFieldU64(p, "max_bytes") orelse return self.replyError(request_id, .invalid_request);
+            if (rows == 0 or rows > 100000 or limit == 0 or limit > 8 * 1024 * 1024)
+                return self.replyError(request_id, .invalid_request);
+            if (self.pinned_captures.items.len >= 4 or self.next_capture_id == std.math.maxInt(u64))
+                return self.replyError(request_id, .resource_exhausted);
+            const ops = self.runtime_ops orelse return self.replyError(request_id, .invalid_request);
+            const capture = ops.capture_text orelse return self.replyError(request_id, .invalid_request);
+            self.pinned_captures.ensureUnusedCapacity(self.allocator, 1) catch return error.OutOfMemory;
+            const value = capture(ops.ctx, sub.runtime_id, .{ .scrollback = true, .max_rows = @intCast(rows), .max_bytes = @intCast(limit) }, self.allocator) catch
+                return self.replyError(request_id, .internal);
+            errdefer value.deinit(self.allocator);
+            const id = self.next_capture_id;
+            const body = std.json.Stringify.valueAlloc(self.allocator, .{ .id = id, .bytes = value.text.len, .rows = value.rows, .first_row = value.first_row, .truncated = value.truncated }, .{}) catch return error.OutOfMemory;
+            defer self.allocator.free(body);
+            const response = try self.replyResult(request_id, body);
+            self.next_capture_id += 1;
+            self.pinned_captures.appendAssumeCapacity(.{ .id = id, .stream = stream, .value = value });
+            return response;
+        }
+        const id = intFieldU64(p, "id") orelse return self.replyError(request_id, .invalid_request);
+        const index = for (self.pinned_captures.items, 0..) |value, index| {
+            if (value.id == id and value.stream == stream) break index;
+        } else return self.replyError(request_id, .invalid_request);
+        if (action == 2) {
+            self.pinned_captures.swapRemove(index).value.deinit(self.allocator);
+            return self.replyResult(request_id, "{\"released\":true}");
+        }
+        if (action != 1) return self.replyError(request_id, .invalid_request);
+        const value = self.pinned_captures.items[index].value;
+        const offset = intFieldU64(p, "offset") orelse return self.replyError(request_id, .invalid_request);
+        if (offset > value.text.len) return self.replyError(request_id, .invalid_request);
+        const start: usize = @intCast(offset);
+        const end = @min(start + 64 * 1024, value.text.len);
+        const encoder = std.base64.standard.Encoder;
+        const base64 = self.allocator.alloc(u8, encoder.calcSize(end - start)) catch return error.OutOfMemory;
+        defer self.allocator.free(base64);
+        _ = encoder.encode(base64, value.text[start..end]);
+        const body = std.json.Stringify.valueAlloc(self.allocator, .{ .id = id, .offset = offset, .next_offset = end, .bytes = value.text.len, .encoding = "base64", .data = base64 }, .{}) catch return error.OutOfMemory;
+        defer self.allocator.free(body);
+        return self.replyResult(request_id, body);
+    }
+
+    fn dispatchRawOutput(self: *Connection, request_id: u64, p: std.json.ObjectMap, stream: u64, runtime_id: u128, action: u64) HandleError!Action {
+        const index: ?usize = for (self.raw_outputs.items, 0..) |source, index| {
+            if (source.stream == stream) break index;
+        } else null;
+        if (action == 4) {
+            if (index) |i| {
+                const body = try self.stringify(.{ .offset = self.raw_outputs.items[i].lease.cursor() });
+                defer self.allocator.free(body);
+                return self.replyResult(request_id, body);
+            }
+            if (self.raw_outputs.items.len >= 8) return self.replyError(request_id, .resource_exhausted);
+            const ops = self.runtime_ops orelse return self.replyError(request_id, .invalid_request);
+            const open = ops.open_output orelse return self.replyError(request_id, .invalid_request);
+            self.raw_outputs.ensureUnusedCapacity(self.allocator, 1) catch return error.OutOfMemory;
+            const lease = open(ops.ctx, runtime_id) catch return self.replyError(request_id, .resource_exhausted);
+            errdefer lease.release();
+            const body = try self.stringify(.{ .offset = lease.cursor() });
+            defer self.allocator.free(body);
+            const response = try self.replyResult(request_id, body);
+            self.raw_outputs.appendAssumeCapacity(.{ .stream = stream, .lease = lease });
+            return response;
+        }
+        if (action == 5) {
+            if (index) |i| self.raw_outputs.swapRemove(i).lease.release();
+            return self.replyResult(request_id, "{\"released\":true}");
+        }
+        if (action != 3 or index == null) return self.replyError(request_id, .invalid_request);
+        const offset = intFieldU64(p, "offset") orelse return self.replyError(request_id, .invalid_request);
+        const limit = intFieldU64(p, "max_bytes") orelse return self.replyError(request_id, .invalid_request);
+        if (limit == 0 or limit > 64 * 1024) return self.replyError(request_id, .invalid_request);
+        const read = self.raw_outputs.items[index.?].lease.read(self.allocator, offset, @intCast(limit)) catch return self.replyError(request_id, .invalid_request);
+        defer read.deinit(self.allocator);
+        const encoder = std.base64.standard.Encoder;
+        const data = self.allocator.alloc(u8, encoder.calcSize(read.data.len)) catch return error.OutOfMemory;
+        defer self.allocator.free(data);
+        _ = encoder.encode(data, read.data);
+        const body = try self.stringify(.{ .offset = read.offset, .next_offset = read.next_offset, .end_offset = read.end_offset, .gap = read.gap, .closed = read.closed, .encoding = "base64", .data = data });
+        defer self.allocator.free(body);
+        return self.replyResult(request_id, body);
+    }
+
     /// `runtime.clipboard_write`: host가 모아 둔 OSC 52 write 텍스트를 넘긴다(가져가면 비운다). 대기 중이 없으면
     /// 빈 text. 임의 바이트라 host가 실 JSON encoder로 escape한다. 정책·NSPasteboard 쓰기는 client 몫이다.
     fn dispatchClipboardWrite(self: *Connection, request_id: u64, params: ?std.json.ObjectMap) HandleError!Action {
@@ -3891,6 +4009,8 @@ pub const Connection = struct {
         append(buf, &count, "runtime_core_command_v1");
         append(buf, &count, "runtime_clear_screen_v1");
         append(buf, &count, "runtime_selected_text_v1");
+        if (self.runtime_ops) |ops| if (ops.capture_text != null) append(buf, &count, "runtime_capture_v1");
+        if (self.runtime_ops) |ops| if (ops.open_output != null) append(buf, &count, "runtime_output_v1");
         append(buf, &count, "runtime_selection_state_v1");
         append(buf, &count, "runtime_link_at_v1");
         append(buf, &count, "runtime_clipboard_v1");
@@ -4355,6 +4475,8 @@ const hello_capability_candidates = [_][]const u8{
     "runtime_core_command_v1",
     "runtime_clear_screen_v1",
     "runtime_selected_text_v1",
+    "runtime_capture_v1",
+    "runtime_output_v1",
     "runtime_selection_state_v1",
     "runtime_link_at_v1",
     "runtime_clipboard_v1",
@@ -4399,6 +4521,7 @@ const RequestMethod = enum {
     runtime_core_command,
     runtime_report_mouse,
     runtime_selected_text,
+    runtime_capture,
     runtime_clipboard_write,
     runtime_link_at,
     runtime_select_op,
@@ -4432,6 +4555,7 @@ const RequestMethod = enum {
             .runtime_core_command => "runtime.core_command",
             .runtime_report_mouse => "runtime.report_mouse",
             .runtime_selected_text => "runtime.selected_text",
+            .runtime_capture => "runtime.capture",
             .runtime_clipboard_write => "runtime.clipboard_write",
             .runtime_link_at => "runtime.link_at",
             .runtime_select_op => "runtime.select_op",
@@ -4473,6 +4597,7 @@ fn requestPolicy(method: RequestMethod) RequestPolicy {
         .runtime_core_command,
         .runtime_report_mouse,
         .runtime_selected_text,
+        .runtime_capture,
         .runtime_clipboard_write,
         .runtime_link_at,
         .runtime_select_op,
@@ -9500,6 +9625,16 @@ test "image channel hello: 기능 후보 전부를 켠 hello_ack 가 버퍼를 �
     var conn = Connection.initProduct(testing.allocator, 0x1234, &registry, .{ .monotonic_id = 1, .slot_generation = 1 }, &subscriptions);
     defer conn.deinit();
     conn.runtime_ops = fake.ops();
+    const ReadSources = struct {
+        fn capture(_: *anyopaque, _: u128, _: @import("maru").session.control_text.Options, _: std.mem.Allocator) anyerror!@import("maru").session.control_text.Capture {
+            return error.UnexpectedCall;
+        }
+        fn output(_: *anyopaque, _: u128) anyerror!@import("maru").session.control_output.Lease {
+            return error.UnexpectedCall;
+        }
+    };
+    conn.runtime_ops.?.capture_text = ReadSources.capture;
+    conn.runtime_ops.?.open_output = ReadSources.output;
     conn.image_channel = owner.ops();
     conn.host_status.manifest_capable = true;
     conn.host_status.upgrade_capable = true;

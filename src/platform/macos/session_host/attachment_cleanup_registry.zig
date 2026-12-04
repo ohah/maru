@@ -2933,7 +2933,7 @@ test "B3-2 private destination admission exhausts context policy and raw discrim
     }
 
     var invalid_tag: contract.RuntimeRequestTag = .attach_controller;
-    raw = @backingInt(contract.RuntimeRequestTag.attach_observer) + 1;
+    raw = @backingInt(contract.RuntimeRequestTag.capture) + 1;
     while (raw <= std.math.maxInt(u8)) : (raw += 1) {
         @as(*u8, @ptrCast(&invalid_tag)).* = @intCast(raw);
         try std.testing.expectEqual(PolicyResult.invalid_receipt, classifyEntryPolicy(

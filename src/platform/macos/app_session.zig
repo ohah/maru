@@ -45569,7 +45569,7 @@ test "RB2-8 재부팅 부활 요청: 대화 파일을 id 로 찾아 기록된 �
     defer session.deinit();
 
     const Agent = @TypeOf(@as(pane_ops.RebootRevivalSpawn, undefined).agent);
-    const Case = struct { sm: maru.session.workspace.Surface, want: []const u8, agent: Agent, cwd: []const u8 = "/tmp" };
+    const Case = struct { sm: maru.session.workspace.Surface, want: []const []const u8, agent: Agent, cwd: []const u8 = "/tmp" };
     const base: maru.session.workspace.Surface = .{ .cwd = "/tmp", .command = "/bin/zsh", .cols = 80, .rows = 24 };
     var claude_sm = base;
     claude_sm.agent_resume = .{ .provider = .claude, .session_id = rb2_claude_id };
@@ -45582,12 +45582,12 @@ test "RB2-8 재부팅 부활 요청: 대화 파일을 id 로 찾아 기록된 �
     var gone_cwd_sm = claude_sm; // 셸이 마지막으로 알린 cwd 는 사라졌다 — 대화가 기록한 cwd 로 이어간다
     gone_cwd_sm.cwd = "/no/such/maru-rb2-dir";
     const cases = [_]Case{
-        .{ .sm = claude_sm, .want = "'claude' '--resume' '" ++ rb2_claude_id ++ "' '--permission-mode' 'bypassPermissions' '--model' 'claude-opus-4-1'; exec ", .agent = .resumed },
-        .{ .sm = big_sm, .want = "'claude' '--resume' '" ++ rb2_claude_big_id ++ "' '--permission-mode' 'plan'; exec ", .agent = .resumed },
-        .{ .sm = codex_sm, .want = "'codex' 'resume' '" ++ rb2_codex_id ++ "' '--ask-for-approval' 'never' '--sandbox' 'danger-full-access' '--model' 'gpt-y'; exec ", .agent = .resumed },
-        .{ .sm = gone_cwd_sm, .want = "'claude' '--resume' '" ++ rb2_claude_id ++ "' ", .agent = .resumed },
-        .{ .sm = missing_sm, .want = "", .agent = .missed },
-        .{ .sm = base, .want = "", .agent = .none },
+        .{ .sm = claude_sm, .want = &.{ "claude", "--resume", rb2_claude_id, "--permission-mode", "bypassPermissions", "--model", "claude-opus-4-1" }, .agent = .resumed },
+        .{ .sm = big_sm, .want = &.{ "claude", "--resume", rb2_claude_big_id, "--permission-mode", "plan" }, .agent = .resumed },
+        .{ .sm = codex_sm, .want = &.{ "codex", "resume", rb2_codex_id, "--ask-for-approval", "never", "--sandbox", "danger-full-access", "--model", "gpt-y" }, .agent = .resumed },
+        .{ .sm = gone_cwd_sm, .want = &.{ "claude", "--resume", rb2_claude_id, "--permission-mode", "bypassPermissions", "--model", "claude-opus-4-1" }, .agent = .resumed },
+        .{ .sm = missing_sm, .want = &.{}, .agent = .missed },
+        .{ .sm = base, .want = &.{}, .agent = .none },
     };
     for (cases) |case| {
         var launch: agent_ops.AgentResumeLaunch = .{};
@@ -45596,10 +45596,28 @@ test "RB2-8 재부팅 부활 요청: 대화 파일을 id 로 찾아 기록된 �
         const spawn = try pane_ops.rebootRevivalSpawn(session, case.sm, &launch, &parser);
         try std.testing.expectEqual(case.agent, spawn.agent);
         if (case.agent == .resumed) {
-            // 도크 재개와 같은 셸 래핑: `<shell> -l -i -c "<provider argv>; exec <shell> -l -i"`.
+            // Resume semantics are argv data, not a particular shell source prefix.
+            // Check native SpawnRequest transport as well as the archive's recorded flags;
+            // the real shell oracle separately executes this Plan under a controlling PTY.
             try std.testing.expectEqual(@as(usize, 4), spawn.req.args.len);
             try std.testing.expectEqualStrings("-c", spawn.req.args[2]);
-            try std.testing.expect(std.mem.startsWith(u8, spawn.req.args[3], case.want));
+            try std.testing.expectEqual(case.want.len, launch.argv.len);
+            for (case.want, launch.argv, 0..) |expected, actual, index| {
+                try std.testing.expectEqualStrings(expected, actual);
+                const entry = try std.fmt.allocPrint(a, "MARU_LAUNCH_ARG_{d}={s}", .{ index, expected });
+                defer a.free(entry);
+                const forwarded = for (spawn.req.env_overrides) |value| {
+                    if (std.mem.eql(u8, entry, value)) break true;
+                } else false;
+                try std.testing.expect(forwarded);
+            }
+            const return_shell = try std.fmt.allocPrint(a, "MARU_LAUNCH_RETURN_SHELL={s}", .{spawn.req.command});
+            defer a.free(return_shell);
+            const returns_to_shell = for (spawn.req.env_overrides) |value| {
+                if (std.mem.eql(u8, return_shell, value)) break true;
+            } else false;
+            try std.testing.expect(returns_to_shell);
+            try std.testing.expect(std.mem.indexOf(u8, spawn.req.args[3], case.sm.agent_resume.?.session_id) == null);
             try std.testing.expect(spawn.req.login);
             try std.testing.expectEqualStrings(case.cwd, spawn.req.cwd.?); // cwd 는 명령 문자열이 아니라 작업 디렉터리로
             try std.testing.expectEqualStrings(launch.argv[0], spawn.command);
@@ -45612,10 +45630,42 @@ test "RB2-8 재부팅 부활 요청: 대화 파일을 id 로 찾아 기록된 �
         }
     }
 
-    // 재개 래핑을 못 받는 셸(tcsh 는 `-l` 을 단독 인자로만 받는다)이면 이어가지 않는다 — 띄우면 칸이 곧바로 닫힌다.
+    // Every supported family now reaches native resume; tcsh must not regress to
+    // the old POSIX-only fallback. This checks request construction, not installed binaries.
     const prev_shell = session.loaded_config.config.shell.command;
     defer session.loaded_config.config.shell.command = prev_shell;
-    session.loaded_config.config.shell.command = "/bin/tcsh";
+    try tmp.dir.createDirPath(io, "shells");
+    for ([_][]const u8{ "bash", "zsh", "sh", "dash", "ksh", "fish", "csh", "tcsh", "nu", "pwsh" }) |name| {
+        const relative = try std.fmt.allocPrint(a, "shells/{s}", .{name});
+        defer a.free(relative);
+        try tmp.dir.writeFile(io, .{ .sub_path = relative, .data = "#!/bin/sh\nexit 1\n" });
+        const shell = try std.fmt.allocPrintSentinel(a, "{s}/{s}", .{ root, relative }, 0);
+        defer a.free(shell);
+        try std.testing.expectEqual(@as(c_int, 0), std.c.chmod(shell.ptr, 0o755));
+        session.loaded_config.config.shell.command = shell;
+        var launch: agent_ops.AgentResumeLaunch = .{};
+        defer launch.deinit(a);
+        var parser: maru.session.agent_session_archive.Parser = undefined;
+        const spawn = try pane_ops.rebootRevivalSpawn(session, claude_sm, &launch, &parser);
+        try std.testing.expectEqual(Agent.resumed, spawn.agent);
+        try std.testing.expect(launch.shell_command != null);
+        try std.testing.expectEqualStrings(shell, spawn.req.command);
+        try std.testing.expect(spawn.req.login);
+        try std.testing.expectEqualStrings("/tmp", spawn.req.cwd.?);
+        try std.testing.expectEqual(cases[0].want.len, launch.argv.len);
+        for (cases[0].want, launch.argv) |expected, actual| try std.testing.expectEqualStrings(expected, actual);
+        if (std.mem.endsWith(u8, shell, "csh")) {
+            try std.testing.expectEqual(@as(usize, 3), spawn.req.args.len);
+            try std.testing.expectEqualStrings("-i", spawn.req.args[0]);
+            try std.testing.expectEqualStrings("-c", spawn.req.args[1]);
+        }
+    }
+    // Unknown shells still resume as an ordinary shell without launching a provider.
+    try tmp.dir.writeFile(io, .{ .sub_path = "shells/maru-unsupported-shell", .data = "#!/bin/sh\nexit 1\n" });
+    const unknown_shell = try std.fmt.allocPrintSentinel(a, "{s}/shells/maru-unsupported-shell", .{root}, 0);
+    defer a.free(unknown_shell);
+    try std.testing.expectEqual(@as(c_int, 0), std.c.chmod(unknown_shell.ptr, 0o755));
+    session.loaded_config.config.shell.command = unknown_shell;
     {
         var launch: agent_ops.AgentResumeLaunch = .{};
         defer launch.deinit(a);

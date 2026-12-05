@@ -5695,12 +5695,14 @@ test "server: admin is one-shot read-only and rejects malformed or privileged re
 }
 
 test "server: every canonical request method has one exhaustive admin policy" {
-    @setEvalBranchQuota(2000);
+    // Iterate the finite policy table at runtime: adding RPC methods must not
+    // exhaust Zig's compile-time loop budget in the full native test graph.
+    const methods = std.enums.values(RequestMethod);
     var admin_reads: usize = 0;
     var admin_mutations: usize = 0;
-    inline for (std.enums.values(RequestMethod), 0..) |method, index| {
+    for (methods, 0..) |method, index| {
         try testing.expectEqual(method, parseRequestMethod(method.wireName()).?);
-        inline for (std.enums.values(RequestMethod)[0..index]) |prior|
+        for (methods[0..index]) |prior|
             try testing.expect(!std.mem.eql(u8, method.wireName(), prior.wireName()));
         if (requestPolicy(method) == .admin_read) admin_reads += 1;
         if (requestPolicy(method) == .admin_mutation) admin_mutations += 1;

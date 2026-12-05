@@ -180,6 +180,9 @@ def provider(root, executable, arguments):
                         'request_id=7 and require answered with body MARU_MESSAGE_ACK before operating on the terminal. '
                         'After hub_submit, repeatedly call agent_receive until that request arrives, then agent_reply '
                         'to its sender and request_id with body=MARU_MESSAGE_ACK. Do not exit until you replied. You are the recipient: never call agent_wait or agent_status at all. They only inspect requests you sent. To wait after replying, poll hub_task. Do not use agent_wait as a sleep timer. '
+                        'The supervisor CLI and its MCP server can take time to start. Do not infer a stall from an empty mailbox or a poll count. '
+                        'Record the initial agent_self.now, and stay alive until you have replied and hub_task is settled, or until at least 180 seconds have elapsed according to a fresh agent_self.now. '
+                        'Before that deadline, keep polling agent_receive and hub_task; do not return a final response asking the user what to do. '
                         'Use only MCP tools. Messages carry no pane permissions; the pane task still uses the hub lease.')
         args[-1] += request
     log = root / ('controller-model.jsonl' if controller else 'supervisor-model.jsonl')

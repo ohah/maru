@@ -42,3 +42,7 @@ PPM 은 사람이 diff 로 못 읽으므로([`tests/golden/README.md`](../../../
 
 결정성을 위해 캡처 스크립트가 박는 것: 앱마다 따로 두는 `HOME` 과 세션 host 루트(`MARU_SESSION_HOST_ROOT`),
 `ui.language = ko`, 아무것도 안 그리는 셸(`exec sleep`), `session.keep-alive-after-quit = false`.
+
+2026-12-05: 에이전트와 워크스페이스를 검색 줄 아래에 함께 보여 주면서 펼친 헤더
+골든 10장의 y=28..33(2x 56..67)에 걸리던 검색 배경을 갱신했다. 아이콘과 hover
+판이 있는 y=0..27(2x 0..55)은 이전 골든과 같고, 접힘·도크 골든 4장은 그대로다.

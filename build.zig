@@ -4107,7 +4107,7 @@ pub fn build(b: *std.Build) void {
                 "test \"$(/usr/bin/stat -f '%i' \"$success_checkpoint\")\" != \"$success_inode\"; " ++
                 "/usr/bin/grep -Eq '^maru\\.workspace\\.v1$' \"$success_checkpoint\"; " ++
                 "cmp -s \"$success_before\" \"$success_checkpoint.bak\"; test ! -e \"$success_parent/.workspace.v1.bak.tmp\"; test ! -e \"$success_parent/.workspace.v1.tmp\"; " ++
-                "root=zig-out/maru-macos-app/session-host-c4-home; session_root=\"/tmp/maru-product-c4-failure-$$\"; parent=\"$root/Library/Application Support/maru\"; " ++
+                "root=\"$PWD/zig-out/maru-macos-app/session-host-c4-home\"; session_root=\"/tmp/maru-product-c4-failure-$$\"; parent=\"$root/Library/Application Support/maru\"; " ++
                 "checkpoint=\"$parent/workspace.v1\"; lease=\"$parent/workspace.v1.lock\"; log=\"$root/app.stderr\"; " ++
                 "checkpoint_inode=$(/usr/bin/stat -f '%i' \"$checkpoint\"); lease_inode=$(/usr/bin/stat -f '%i' \"$lease\"); " ++
                 "HOME=\"$root\" CFFIXED_USER_HOME=\"$root\" MARU_SESSION_HOST_ROOT=\"$session_root\" ./zig-out/Maru.app/Contents/MacOS/maru-macos-app 2>\"$log\" & pid=$!; " ++
@@ -5375,8 +5375,8 @@ pub fn build(b: *std.Build) void {
         macos_only_test_step.dependOn(&run_automation_native.step);
     }
     const run_automation_control = b.addRunArtifact(automation_control_tests);
-    run_automation_control.addArg("--maru-expect-tests=48");
-    run_automation_control.addArg("--maru-expect-passed=48");
+    run_automation_control.addArg("--maru-expect-tests=49");
+    run_automation_control.addArg("--maru-expect-passed=49");
     b.step("test-automation-control", "Verify shared automation arguments, keys and read-only text capture").dependOn(&run_automation_control.step);
     const automation_host_contracts = addProjectTest(b, .{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/platform/macos/session_host/generation_attachment_contract.zig"),
@@ -7425,6 +7425,8 @@ pub fn build(b: *std.Build) void {
     const real_lsp_retry_tests = addProjectTest(b, .{ .root_module = editor_tests.root_module, .filters = &.{".test.RLC"} });
     const run_real_lsp_retry = b.addRunArtifact(real_lsp_retry_tests);
     run_real_lsp_retry.setCwd(b.path("."));
+    // RLC1 owns a fake server process even in the SDK-free selected gate.
+    run_real_lsp_retry.step.dependOn(&install_fake_lsp.step);
     run_real_lsp_retry.addArg("--maru-expect-tests=6");
     b.step("test-editor-real-lsp-retry", "Verify real LSP judge notice acknowledgement through product controllers").dependOn(&run_real_lsp_retry.step);
     if (builtin.os.tag == .macos and target.result.os.tag == .macos) {

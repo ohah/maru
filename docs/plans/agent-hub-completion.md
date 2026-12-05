@@ -225,3 +225,39 @@ handoff 1개, kernel/PTY·spawn 29개, automation 48개, MCP 64개다. 별도 na
 14개와 workspace header 32개·boundary 2개도 통과했다. 실제 release signer 경계는 위에 적은
 인증서 제약으로 미검증이며, 원래 hub 창 종료 뒤 이동한 role의 소유권 이전과 OS 재부팅·전원 차단은
 이 fixture가 검증한 경계가 아니다.
+
+### CI 후속 검증
+
+Windows cross-target가 Unix 전용 WaitDeadline을 의미 분석하던 경로를 기존 transport
+gate로 차단하고, cancellation의 fd sentinel을 없앴다. prepared-reader 회귀 fixture는
+출력 기록을 소유하는 큐의 I/O를 초기화하며, PTY를 읽기 전에 history가 존재하고
+abort/join 뒤 회수됨을 automation focused gate(49개)에 포함한다. 헤더 hover 골든은
+통합 사이드바의 검색 줄 이동에 해당하는 아래 6px만 갱신했다. 아이콘·판 영역은
+이전 10장과 픽셀 동등하고 접힘·도크 4장은 바뀌지 않았다.
+
+CI의 UI provider fixture는 임의 y 스캔 중 Model/Tasks를 눌러 검사 화면을 바꾸는
+반례가 로컬에서도 재현됐다. 고정된 960×600 fixture의 provider 버튼 중심만 눌러
+같은 AppKit 입력과 상태 확인을 유지한다. C4 Quit 실패 fixture는 HOME을 상대 경로로
+주던 것을 success fixture와 같은 절대 경로로 맞춘다. 제품 저장소는 기존처럼
+상대 HOME을 거부하며, immutable checkpoint·취소·원본 inode 보존 판정은 유지한다.
+
+macOS shard 0에서 기존 real-lsp-retry focused gate가 fake LSP 설치에 의존하지 않아
+차가운 checkout에서 RLC1이 실패하는 배선 누락도 확인했다. completion gate는 이미 설치를
+의존했지만 별도 retry gate에는 없었다. 실패 gate의 로컬 cold 반례를 보존하고 해당 run에 설치 의존성을
+직접 연결하고, 기존 실행 파일을 보존해 치운 상태에서 focused gate를 실행한다.
+
+후속 수정본의 `ci-repair-adversarial/results.json`은 5회 × 5단계가 모두 exit 0이다.
+`ci-repair-cross-targets-02.log`의 cross-target, automation 49개·MCP 64개,
+`ci-repair-rlc-cold-red.log`/`green.log`의 설치 누락 재현·6개 통과, C4 실제 Quit
+성공/취소, 양쪽 provider UI launch, 재촬영한 header hover 14장의 골든 2개가 통과했다.
+
+후속 실제 Claude→Codex 영속 host 교환은 통과했다. 로컬 추가 표본 하나에서는
+controller가 빈 mailbox를 약 25번 본 뒤 먼저 정상 종료했고, supervisor의 뒤이은
+send는 수락됐으나 wait가 `recipient_exited`를 돌려 pane 작업을 하지 않았다.
+해당 실패 자료를 보존한다. bounded print fixture의 대기를 횟수 대신 agent_self.now의
+180초 창으로 명시해 SDK/MCP 시작 전 정상 대기와 모델의 조기 포기를 구분한다.
+이는 대화형 CLI 전체의 무실패 보장이 아니며 이전 성공으로 실패 표본을 덮지 않는다.
+
+`ci-repair-real-local-deadline/verified-result.json`에서 명시된 대기 창의 실제
+Claude→Codex local 교환·지정 pane 작업이 succeeded/settled로 통과했다.
+`ci-repair-boundaries-final.log`는 전체 경계 검사 exit 0이다.

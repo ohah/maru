@@ -1450,13 +1450,17 @@ test "PTY reader raw byte counter is monotonic across coalesced output signals" 
     try std.testing.expectEqual(@as(u64, 18), reader.outputBytesRead());
 }
 
-test "prepared reader start can be created and discarded before touching PTY dependencies" {
+test "automation prepared reader allocates history before touching the PTY" {
     const allocator = std.testing.allocator;
     var session: pty.PtySession = undefined;
-    var queue: PtyEventQueue = undefined;
+    // History now belongs to the owner before the reader thread starts. The
+    // queue supplies a real I/O context; the gated thread still never reads PTY.
+    var queue = try PtyEventQueue.init(std.testing.io, allocator, 1);
+    defer queue.deinit();
     var reader = PtyReader.init(allocator, 77, &session, &queue);
     defer reader.deinit();
     try reader.startPrepared();
+    try std.testing.expect(reader.output_tap_addr.load(.acquire) != 0);
     var attempts: usize = 0;
     while (attempts < 1000 and !reader.preparedStartReached()) : (attempts += 1) _ = usleep(1000);
     try std.testing.expect(reader.preparedStartReached());

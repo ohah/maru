@@ -146,9 +146,9 @@ pub fn termBarLocation(self: *AppSession, term: *Term) ?TermBarLoc {
 ///
 /// **계약**: 이 함수가 돌아온 뒤 그 Term의 **표시 grid(core)는 항상 레이아웃 크기**다. runtime(PTY winsize·
 /// 원격 host)에 전달하지 못하면 그 실패를 error로 **보고**하되, 표시 grid는 그래도 맞춘다. 이 비대칭이
-/// 핵심이다 — 렌더러는 셀을 `pane origin + col×cell_w`로만 두고 **pane 클리핑이 없어서**
-/// (maru_metal_renderer.m의 셀 패스에는 scissor가 없다), 옛 grid가 남은 Term은 divider를 넘어 **옆 pane
-/// 글자 위에 겹쳐 그려진다**. 즉 "runtime에 못 보냈다"는 표시 grid를 낡은 채 두어도 되는 근거가 아니다.
+/// 핵심이다 — 셀은 `pane origin + col×cell_w`에 놓이며 pane viewport의 scissor는 비동기/실패 동안
+/// 경계 밖 paint를 막는 최종 보호다. 그것만으로 PTY가 보고하는 행·열이나 reflow가 새 크기에 맞지는 않는다.
+/// 즉 "runtime에 못 보냈다"는 표시 grid를 낡은 채 두어도 되는 근거가 아니다.
 ///
 /// PTY 없는/못 미치는 Term의 갈래를 여기서 모두 갈라, 호출부가 `kind == .web` 스킵을 각자 복사하지 않게 한다.
 /// - web(4e-2 §6): sentinel이고 WKWebView frame은 surfaceDiff가 따로 sync하므로 대상이 아니다(no-op).

@@ -48,8 +48,13 @@ CLI `hub` 명령과 MCP `hub_*` 도구는 같은 registry·전송·검증을 쓴
 대기열·문자열 상한은 `src/session/agent_hub.zig`가 소유한다. 컨트롤 또는 사용자는 완료 작업을
 `hub forget`으로 정리할 수 있다. 정리하면 해당 key의 중복 방지 기록도 함께 없어진다.
 
-총괄은 한 번에 한 작업만 실행한다. 완료 보고는 결과를 보존하고 이후 변경을 막지만,
-다음 작업은 native 측의 종료 관측 후에 시작한다. 취소는 새 변경을 즉시 막고 Ctrl+C를 전달하며
+총괄은 허브의 동시 실행 수까지 작업별 worker를 실행한다. `targets`가 가리키는 실제 pane이
+서로 다를 때만 병렬로 실행한다. 같은 pane의 여러 Term은 같은 자원을 사용하며, 허브가 달라도
+같은 자원에는 동시에 쓰지 못한다. 대상이 없는 작업과 앱·창·워크스페이스·레이아웃 변경은 앱 전체를
+배타적으로 사용한다. pane 전용 작업은 명시한 pane의 입력·키·focus·닫기·Term 생성/이름 변경만
+사용한다. 기존 browser의 탐색·스크립트·클릭·입력·스크롤 등 target 작업도 같은 pane 경계를
+사용한다. 새 browser 생성·공유 저장소·권한·네트워크 정책과 구조 변경은 대상 ID가 있어도 배타 작업으로 요청한다.
+완료 보고는 결과를 보존하고 이후 변경을 막지만, 해당 자원은 native 측의 종료 관측 후에 해제한다. 취소는 새 변경을 즉시 막고 Ctrl+C를 전달하며
 실행 슬롯은 실제 종료까지 유지한다. 컨트롤이 끝나도 사용자는 작업을 취소할 수 있다.
 `hub task`의 `settled`가 true인 뒤 결과를 확정하고 정리한다.
 
@@ -61,8 +66,10 @@ CLI `hub` 명령과 MCP `hub_*` 도구는 같은 registry·전송·검증을 쓴
 
 ## 수명
 
-역할 쌍과 작업 큐는 앱 실행 동안 하나이며 처음 시작한 창이 허브를 소유한다. 다른 창은 상태를
-볼 수 있고 자기 창의 Pane 목록을 사용한다. 역할 시작·열기·중지는 소유 창에서 한다.
+각 허브는 독립적인 역할·설정·작업 큐·이력을 가지며 한 창이 여러 허브를 소유할 수 있다.
+사이드바에서 허브를 선택하면 그 허브의 설정과 작업을 다룬다. 선택은 관리 에이전트의 신원을
+바꾸지 않는다. 에이전트는 실제 출처에 연결된 자기 허브만 변경하며, 명시적인 다른 hub ID로
+권한을 넘길 수 없다. 역할 시작·열기·중지는 소유 창에서 한다.
 사용자의 Pane·워크스페이스·수동 입력과 기존 닫기 보호는 유지한다.
 
 창별 허브 ID, provider/model, 작업 큐와 이력은 workspace/허브 저장 계약으로 영속화한다.
@@ -74,8 +81,9 @@ CLI `hub` 명령과 MCP `hub_*` 도구는 같은 registry·전송·검증을 쓴
 현재 관리 역할의 workspace를 다른 창으로 옮기면 같은 허브 객체의 소유권을 함께 넘긴다.
 큐, 작업 ID, writer lease와 저장 잠금은 유지된다. 전체 창 병합/마지막 workspace 이동은
 역할 터미널이 없어도 설정과 이력을 넘긴다. 일반 workspace의 부분 이동은 허브를 넘기지 않는다.
-목적지에 독립 설정·이력·실행이 있거나 서로 다른 허브를 한 번에 옮기려 하면 모델 변경 전에 거부한다.
-기본값의 미사용 허브만 대체하며, 이동 준비 실패는 기존 소유권을 유지한다.
+목적지에 독립 설정·이력·실행이 있어도 각각의 허브를 유지하면서 함께 관리한다. 서로 다른 허브의
+작업 ID를 다시 부여하거나 큐를 합치지 않는다. 기본값의 미사용 허브만 대체할 수 있으며,
+이동 준비의 메모리 확보가 실패하면 기존 소유권과 물리 트리를 유지한다.
 
 중지는 정확한 에이전트 Term을 기존 에이전트 행 닫기 경로로 닫는다. 마지막 Term이면 pane,
 마지막 pane이면 workspace까지 기존 확인 정책에 따라 닫는다. 확인 취소는 실행 lease를 해제하지 않는다.
@@ -84,3 +92,49 @@ host-backed 프로세스를 추적한다. Pane 삭제만으로 살아 있는 wri
 
 진행과 검증 상태는 [구현 계획](plans/agent-control-hub.md)과 [완료 계획](plans/agent-hub-completion.md), 경계는
 [컨트롤 플레인](control-plane.md)과 [보안 계약](control-plane-security.md)을 따른다.
+
+## 병렬 설정과 큐 관리
+
+```sh
+maru hub list
+maru hub controls
+maru hub create
+maru hub select --hub <UUID>
+maru hub configure --hub <UUID> --concurrency 2
+maru hub submit --key example --title Example --prompt 'Inspect the target' --targets '[123]' --priority 10
+maru hub priority 1 --priority 20
+maru hub reorder 1 --before 2
+maru hub targets 1 --targets '[456]'
+```
+
+`targets`는 `panes list`/`sessions list`로 확인한 실제 surface ID의 JSON 배열이다. 빈 배열은 배타 작업이다.
+동시 실행 수를 낮춰도 이미 실행 중인 worker를 죽이거나 잠금을 해제하지 않는다. 우선순위는 높은 값부터,
+같은 값은 큐 순서대로 실행한다. 순서 변경은 목적 작업의 우선순위에 합류하며 tail 이동은 가장 낮은
+우선순위에 합류한다. 실행 중인 작업의 우선순위·대상·순서를 바꿀 수 없다.
+
+workspace의 `agent-hub`은 선택된 허브, 추가 `agent-hubs`는 창이 소유한 독립 허브 목록이다.
+각 허브의 private store와 작업 번호는 유지한다. 실행 중 자원은 GUI epoch와 실제 pane에 연결한다.
+재시작 때는 저장된 숫자 대신 검증한 host/runtime anchor로 pane을 재연결한다. 대상 확인이 안 된 대기
+작업은 자동 실행하지 않으며 `hub targets`로 명시적으로 다시 지정한다. 실행 중 신원 불명인 worker는
+종료 증명이 있을 때까지 충돌을 보수적으로 유지한다.
+
+## 로그인 셸
+
+macOS hub 실행과 기존 provider 세션 재개는 `src/agent_shell`의 공통 실행 계획을 사용한다.
+지원하는 셸은 bash/zsh/sh/dash/ksh, fish, csh/tcsh, Nushell, Unix PowerShell이다. PowerShell의
+process replacement는 7.3 이상을 요구한다. provider 인자는 일시 환경 변수로 전달해 셸 내부 인자에
+옮긴 뒤 환경에서 제거한다. prompt·개행·인용부호를 셸 코드에 보간하지 않는다.
+csh/tcsh는 로그인 `-l`의 단독 옵션 제약을 따르며, `-c` 반복문을 가정하지 않고 고정 `/bin/sh`
+helper의 종료 상태와 `&&`로 시작 gate를 보호한다. 구문 근거와 실제 셸 oracle은
+[셸 검증 도구](../tools/agent-shells/README.md), 구현/검증 진행은 [병렬 허브 계획](plans/agent-hub-parallel.md)을 따른다.
+
+`hub controls`는 현재 선택된 허브의 실제 published UiNode에서 보이는 입력 대상을 읽는다.
+`intent`, label, 역할/provider/model/task, 활성 여부와 `app click`/`app scroll`에 쓰는 content-point 좌표를
+반환한다. 큰 정수 control ID와 epoch는 정밀도를 잃지 않게 문자열이다. UI가 바뀐 뒤 다시 조회하며,
+아직 다음 frame에 반영되지 않았으면 `ViewPending`이다. 화면에 선택되지 않은 허브의 컨트롤을
+대신 조작하는 API가 아니며, 클릭의 기존 출처/lease/자원 검증도 그대로 적용한다.
+
+`hub status`의 `supervisor.phase`는 모든 worker의 상태를 합산한다. `workers`는 개별
+worker의 phase, task, 현재 검증된 surface를 제공한다. 첫 worker가 먼저 종료되어도 다른 worker가
+실행 중이면 총괄은 실행 중으로 표시하고 Open은 살아 있는 worker를 우선한다. 복구 중에는 저장된
+surface 숫자를 현재 창의 포커스 대상으로 사용하지 않는다.

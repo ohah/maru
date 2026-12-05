@@ -10906,6 +10906,7 @@ pub const AppSession = struct {
     /// 지킨다(dismissMessageOverlays — confirm/보류는 caller가 소유). 버튼 라벨은 용도별로 host가 주입한다(confirm
     /// 컴포넌트는 범용). 다음 tick이 그린다. showConfirm(닫기)·requestResetAll(리셋)이 공유.
     fn cancelPendingConfirm(self: *AppSession) void {
+        @import("control_agent_hub.zig").stopConfirmation(self, false);
         if (self.pending_confirm == .editor_save_close) @import("app_session/editor/save/close.zig").cancel(self);
         switch (self.pending_confirm) {
             .quit => self.quit_decision = .cancelled,
@@ -11197,10 +11198,8 @@ pub const AppSession = struct {
             // 자기 merge = no-op(모든 워크스페이스가 이미 dst). src는 안 닫힌다.
             return .{ .moved_surfaces = out_ids[0..0], .from_window = @intCast(@intFromPtr(src)), .to_window = @intCast(@intFromPtr(dst)), .cross_window = false, .revoke_caps = false, .source_window_closed = false };
         }
-        const hub_move = @import("control_agent_hub.zig").prepareMove(src, dst, src.tabs.items) catch {
-            src.showNoticeKey(.hub_move_busy);
-            return error.UnsupportedMove;
-        };
+        var hub_move = try @import("control_agent_hub.zig").prepareMove(src, dst, src.tabs.items);
+        defer hub_move.deinit();
         // close lock/snapshot/save/unlock callback은 session pointer에 핀된다. reparent 중 이관하면 old callback이
         // destination과 불일치해 사라지므로, 모든 입력 전이가 terminal ack로 끝날 때까지 모델 수술을 거부한다.
         if (file_panel_ops.hasFilePanelCloseTransition(src) or file_panel_ops.hasFilePanelCloseTransition(dst)) return error.UnsupportedMove;
@@ -13555,6 +13554,7 @@ pub const AppSession = struct {
             .confirm_accept => { // Enter/Y — 보류한 동작 실행. pending을 먼저 비워(재진입 방지) 실행.
                 self.metal_dirty = true;
                 const owner = self.pending_confirm;
+                if (owner == .close) @import("control_agent_hub.zig").stopConfirmation(self, true);
                 self.pending_confirm = .none;
                 switch (owner) {
                     .file_panel_close => if (self.pending_file_panel_close) |pending| switch (pending.phase) {
@@ -22788,7 +22788,7 @@ pub const AppSession = struct {
                         if (pane_fg) |fg| pane_colors.default_fg = fg;
                         if (pane_bg) |bg| pane_colors.default_bg = bg;
                         const t = pane_ops.paneTermRect(self, lr.rect); // 바 아래 영역 origin
-                        self.collectShaped(&collected, dl, pane_frame_builder, .{ .pane = .{ .origin_x = t.x, .origin_y = t.y, .colors = pane_colors } });
+                        self.collectShaped(&collected, dl, pane_frame_builder, .{ .pane = .{ .origin_x = t.x, .origin_y = t.y, .colors = pane_colors, .clip_rect = .{ .x = t.x, .y = t.y, .w = t.w, .h = t.h } } });
                     }
                 }
 
@@ -22850,6 +22850,9 @@ pub const AppSession = struct {
                     .frame = ar.rf,
                     .origin_x = active_origin_x,
                     .origin_y = active_origin_y,
+                    // Layout owns the visible viewport even while an async
+                    // runtime snapshot or OOM fallback retains a larger grid.
+                    .clip_rect = .{ .x = active_term_rect.x, .y = active_term_rect.y, .w = active_term_rect.w, .h = active_term_rect.h },
                     .colors = cell_colors,
                 }) catch self.glyph_placement.taint(); // 활성 프레임의 업로드가 교체에 안 실린다
             } else if (tick_result) |*t| {
@@ -22857,6 +22860,9 @@ pub const AppSession = struct {
                     .frame = t.frame.render_frame,
                     .origin_x = active_origin_x,
                     .origin_y = active_origin_y,
+                    // Layout owns the visible viewport even while an async
+                    // runtime snapshot or OOM fallback retains a larger grid.
+                    .clip_rect = .{ .x = active_term_rect.x, .y = active_term_rect.y, .w = active_term_rect.w, .h = active_term_rect.h },
                     .colors = cell_colors,
                 }) catch {};
             }
@@ -24337,7 +24343,8 @@ pub const AppSession = struct {
     ///
     /// bottom은 터미널 레이어 맨 처음이라 그 뒤의 모든 것(strip·터미널 셀·항목 텍스트·사이드바 셀)이 위에
     /// 그려진다. 상태바 띠를 침범할 수 있는 것들은 이미 막혀 있다: 터미널 grid는 S2b가 짧게 만들었고,
-    /// 사이드바 strip은 S2a가 띠 위에서 끊고, 사이드바 셀은 S2b가 scissor로 자른다. 그래서 bottom이 옳다.
+    /// 사이드바 strip은 S2a가 띠 위에서 끊고, 사이드바 셀은 S2b가 scissor로 자른다. 터미널 셀도
+    /// 실제 pane viewport로 잘라 비동기 resize 동안 남은 옛 grid가 바를 침범하지 못한다. 그래서 bottom이 옳다.
     pub const status_bar_layer: u32 = 2;
 
     /// 헤더의 두 줄은 **서로 다른 밴드**에 놓이므로 draw list도 나뉜다(docs/file-explorer.md §3.5).
@@ -64384,6 +64391,17 @@ test "agent hub native GUI embeds controls below search alongside workspace rows
     const provider = for (frame.tree.entries) |entry| {
         if (entry.semantics) |sem| if (sem.role == .button and std.mem.eql(u8, sem.label, "Codex")) break entry.rect;
     } else return error.MissingProviderChoice;
+    var controls_arena = std.heap.ArenaAllocator.init(a);
+    defer controls_arena.deinit();
+    const published = try @import("app_session/agent_hub.zig").controls(session, controls_arena.allocator());
+    const published_provider = for (published.object.get("controls").?.array.items) |control| {
+        const value = control.object;
+        if (std.mem.eql(u8, value.get("intent").?.string, "select_provider") and
+            std.mem.eql(u8, value.get("role").?.string, "controller") and
+            std.mem.eql(u8, value.get("provider").?.string, "codex")) break value;
+    } else return error.MissingPublishedProvider;
+    try std.testing.expectApproxEqAbs(@as(f64, provider.x + provider.width / 2), published_provider.get("x").?.float, 0.01);
+    try std.testing.expectApproxEqAbs(@as(f64, provider.y + provider.height / 2), published_provider.get("y").?.float, 0.01);
     const x = provider.x + provider.width / 2;
     const y = provider.y + provider.height / 2;
     try std.testing.expect(!@import("app_session/agent_hub.zig").agents(session));
@@ -64416,6 +64434,136 @@ test "agent hub native GUI embeds controls below search alongside workspace rows
     } else return error.MissingProviderChoice;
     session.mouse(1, claude_rect.x + claude_rect.width / 2, claude_rect.y + claude_rect.height / 2, 0, 0);
     try std.testing.expectEqual(maru.session.agent_hub.Provider.claude, broker.selectedProvider(session, .controller));
+}
+
+test "agent hub native declared targets fence sibling Terms and disjoint panes through actual topology" {
+    const allocator = std.testing.allocator;
+    const session = try initSmokeSessionSized(allocator);
+    defer allocator.destroy(session);
+    defer session.deinit();
+    const first_surface = pane_ops.activePane(session).activeTerm().surface.id;
+    try pane_ops.newTermInActivePane(session);
+    const sibling_surface = pane_ops.activePane(session).activeTerm().surface.id;
+    try pane_ops.splitActivePane(session, .horizontal);
+    const other_surface = pane_ops.activePane(session).activeTerm().surface.id;
+    const broker = @import("control_agent_hub.zig");
+    const hub = try broker.createHub(session);
+    const core = &hub.hub;
+    const controller = try core.bind(try core.beginStart(.controller, .claude), first_surface);
+    const worker1 = try core.bind(try core.beginStart(.supervisor, .claude), 9_000_001);
+    const worker2 = try core.bind(try core.beginStart(.supervisor, .claude), 9_000_002);
+    for ([_]maru.session.agent_hub.Binding{ controller, worker1, worker2 }, 0..) |binding, index| {
+        try hub.managed.append(std.heap.c_allocator, .{ .surface = binding.surface, .incarnation = binding.incarnation, .role = if (index == 0) .controller else .supervisor });
+    }
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const temp = arena.allocator();
+    var task_ids: [3]u64 = undefined;
+    for ([_]u64{ first_surface, sibling_surface, other_surface }, 0..) |surface, index| {
+        const params = try @import("control_automation.zig").json(temp, .{ .key = try std.fmt.allocPrint(temp, "scope-{d}", .{index}), .title = "Scoped", .prompt = "Inspect exact pane", .targets = [_]u64{surface} });
+        const result = try hub.executeUnchecked(temp, &.{}, controller.surface, .{ .id = .{ .number = 1 }, .method = "hub.submit", .params = params });
+        task_ids[index] = @intCast(result.object.get("id").?.integer);
+    }
+    const one = try core.claimTask(worker1, task_ids[0]);
+    try std.testing.expect(!core.canClaim(task_ids[1]));
+    const two = try core.claimTask(worker2, task_ids[2]);
+    var request: maru.session.control_plane.Request = .{ .id = .{ .number = 1 }, .method = "session.sendText", .params = try @import("control_automation.zig").json(temp, .{ .id = sibling_surface, .text = "hello" }), .maru_hub = .{ .task = one.task, .incarnation = worker1.incarnation } };
+    try hub.authorize(worker1.surface, request);
+    request.params = try @import("control_automation.zig").json(temp, .{ .id = other_surface, .text = "hello" });
+    try std.testing.expectError(error.TargetOutsideTask, hub.authorize(worker1.surface, request));
+    request.method = "app.click";
+    try std.testing.expectError(error.ExclusiveTaskRequired, hub.authorize(worker1.surface, request));
+    request.method = "session.sendText";
+    request.maru_hub = .{ .task = two.task, .incarnation = worker2.incarnation };
+    try hub.authorize(worker2.surface, request);
+    _ = try core.cancelFromUser(two.task);
+    try std.testing.expectError(error.CancellationPending, hub.authorize(worker2.surface, request));
+    try core.finish(std.heap.c_allocator, one, "reported", true);
+    try std.testing.expect(!core.canClaim(task_ids[1]));
+    try core.workerExited(one);
+    try std.testing.expect(core.canClaim(task_ids[1]));
+}
+
+test "agent hub native pool stop cancellation preserves remaining workers and leases" {
+    const allocator = std.testing.allocator;
+    const session = try initSmokeSessionTwoTerms(allocator);
+    defer allocator.destroy(session);
+    defer session.deinit();
+    const pane = pane_ops.activePane(session);
+    const first_surface = pane.terms.items[0].surface.id;
+    const second_surface = pane.terms.items[1].surface.id;
+    for (pane.terms.items) |term| term.surface.core.semantic_state = .command;
+    const broker = @import("control_agent_hub.zig");
+    const instance = try broker.createHub(session);
+    const core = &instance.hub;
+    const controller = try core.bind(try core.beginStart(.controller, .claude), 9_000_003);
+    const first = try core.bind(try core.beginStart(.supervisor, .claude), first_surface);
+    const second = try core.bind(try core.beginStart(.supervisor, .claude), second_surface);
+    for ([_]maru.session.agent_hub.Binding{ controller, first, second }, 0..) |binding, index| {
+        try instance.managed.append(std.heap.c_allocator, .{ .surface = binding.surface, .incarnation = binding.incarnation, .role = if (index == 0) .controller else .supervisor });
+    }
+    const one = try core.enqueueWith(std.heap.c_allocator, controller, "one", "One", "work", .{ .scope = try maru.session.agent_hub.Scope.init(&.{201}) });
+    const two = try core.enqueueWith(std.heap.c_allocator, controller, "two", "Two", "work", .{ .scope = try maru.session.agent_hub.Scope.init(&.{202}) });
+    instance.worker = try core.claimTask(first, one);
+    instance.extra_workers[0] = try core.claimTask(second, two);
+    instance.armed = true;
+    instance.stop(.supervisor);
+    try std.testing.expect(session.chrome_host.confirm.open);
+    try std.testing.expect(instance.stopping_workers and instance.stop_confirm_pending);
+    try std.testing.expectEqual(@as(usize, 2), core.activeCount());
+    session.chrome_host.confirm.dismiss(); // The product component dismisses before emitting HostAction.
+    session.dispatchChromeAction(.confirm_cancel);
+    try std.testing.expect(!instance.stopping_workers);
+    try std.testing.expectEqual(@as(usize, 2), pane.terms.items.len);
+    try std.testing.expectEqual(@as(usize, 2), core.activeCount());
+    instance.pump(session);
+    try std.testing.expect(!session.chrome_host.confirm.open);
+    instance.stop(.supervisor);
+    session.chrome_host.confirm.dismiss();
+    session.dispatchChromeAction(.confirm_accept);
+    try std.testing.expectEqual(@as(usize, 1), pane.terms.items.len);
+    instance.pump(session);
+    try std.testing.expect(session.chrome_host.confirm.open);
+    try std.testing.expect(instance.stop_confirm_pending);
+    session.chrome_host.confirm.dismiss(); // The product component dismisses before emitting HostAction.
+    session.dispatchChromeAction(.confirm_cancel);
+    try std.testing.expect(!instance.stopping_workers);
+    try std.testing.expectEqual(@as(usize, 1), pane.terms.items.len);
+    try std.testing.expectEqual(second_surface, pane.terms.items[0].surface.id);
+    try std.testing.expect(core.isActive(two));
+}
+
+test "agent hub native terminal viewport clips an oversized runtime grid above the status bar" {
+    const allocator = std.testing.allocator;
+    const session = try initSmokeSessionSized(allocator);
+    defer allocator.destroy(session);
+    defer session.deinit();
+    _ = try session.resize(1200, 700, 1000);
+    _ = try session.tick();
+    const core = &pane_ops.activePane(session).activeTerm().surface.core;
+    try core.resize(80, 200);
+    try core.write("\x1b[?1049h\x1b[200;1HOVERSIZED_RUNTIME");
+    session.metal_dirty = true;
+    _ = try session.tick();
+    const viewport = pane_ops.paneTermRect(session, session.termRect());
+    const bar_top = session.backing_height_px -| status_bar_ops.statusBarHeightPx(session);
+    var outside: usize = 0;
+    var inside: usize = 0;
+    const frame = session.metal_buffer.view();
+    for (session.metal_buffer.cells) |cell| {
+        if (cell.origin_x != viewport.x or cell.origin_y != viewport.y) continue;
+        const bottom = cell.origin_y + @as(u32, cell.row + 1) * session.cell_height_px;
+        if (bottom <= bar_top) {
+            inside += 1;
+            continue;
+        }
+        outside += 1;
+        try std.testing.expect(cell.clip_index != 0);
+        const clip = frame.cell_clips.?[cell.clip_index - 1];
+        try std.testing.expect(clip.y + clip.h <= bar_top);
+    }
+    // Both populations are required: omitting terminal rendering cannot pass.
+    try std.testing.expect(inside != 0 and outside != 0);
 }
 
 test "agent hub native managed surface lookup follows a cross-window move" {
@@ -64467,7 +64615,7 @@ test "agent hub native whole-window move carries preferences and survives old ow
     try std.testing.expectEqualStrings(&copied_id, try broker.identity(destination));
 }
 
-test "agent hub native move conflict leaves both window trees and preferences intact" {
+test "agent hub native move preserves independent destination preferences and selectable source hub" {
     const a = std.testing.allocator;
     const source = try initSmokeSessionSized(a);
     defer a.destroy(source);
@@ -64478,13 +64626,21 @@ test "agent hub native move conflict leaves both window trees and preferences in
     const broker = @import("control_agent_hub.zig");
     try broker.selectModel(source, .controller, "haiku");
     try broker.selectProvider(destination, .controller, .codex);
+    const source_id = try a.dupe(u8, try broker.identity(source));
+    defer a.free(source_id);
+    const destination_id = try a.dupe(u8, try broker.identity(destination));
+    defer a.free(destination_id);
     const tab = source.tabs.items[0];
     const destination_count = destination.tabs.items.len;
     var ids: [1]u64 = undefined;
-    try std.testing.expectError(error.UnsupportedMove, workspace_ops.moveWorkspaceToSession(source, destination, 0, &ids));
-    try std.testing.expect(source.tabs.items[0] == tab);
-    try std.testing.expectEqual(destination_count, destination.tabs.items.len);
-    try std.testing.expectEqualStrings("haiku", broker.state(source).slot(.controller).selectedModel());
+    _ = try workspace_ops.moveWorkspaceToSession(source, destination, 0, &ids);
+    try std.testing.expectEqual(@as(usize, 0), source.tabs.items.len);
+    try std.testing.expectEqual(destination_count + 1, destination.tabs.items.len);
+    try std.testing.expect(destination.tabs.items[destination_count] == tab);
+    try std.testing.expectEqual(maru.session.agent_hub.Provider.codex, broker.selectedProvider(destination, .controller));
+    try broker.selectHub(destination, source_id);
+    try std.testing.expectEqualStrings("haiku", broker.state(destination).slot(.controller).selectedModel());
+    try broker.selectHub(destination, destination_id);
     try std.testing.expectEqual(maru.session.agent_hub.Provider.codex, broker.selectedProvider(destination, .controller));
 }
 
@@ -64498,12 +64654,35 @@ test "agent hub native prepared move has no ownership side effects until commit"
     defer destination.deinit();
     const broker = @import("control_agent_hub.zig");
     try broker.selectModel(source, .controller, "haiku");
-    _ = try broker.prepareMove(source, destination, source.tabs.items);
+    var prepared = try broker.prepareMove(source, destination, source.tabs.items);
+    defer prepared.deinit();
     try std.testing.expectEqualStrings("haiku", broker.state(source).slot(.controller).selectedModel());
     try std.testing.expectEqualStrings("", broker.state(destination).slot(.controller).selectedModel());
-    const same = try broker.prepareMove(source, source, source.tabs.items);
+    var same = try broker.prepareMove(source, source, source.tabs.items);
+    defer same.deinit();
     same.commit();
     try std.testing.expectEqualStrings("haiku", broker.state(source).slot(.controller).selectedModel());
+    const source_id = try a.dupe(u8, try broker.identity(source));
+    defer a.free(source_id);
+    const destination_id = try a.dupe(u8, try broker.identity(destination));
+    defer a.free(destination_id);
+    var group = try broker.prepareRestoreGroup(destination, source_id, &.{ source_id, destination_id });
+    var published = false;
+    defer if (!published) group.discard();
+    const clone = group.entries.items[0].candidate.?;
+    const clone_id = clone.id;
+    try std.testing.expect(!std.mem.eql(u8, source_id, &clone_id));
+    group.commit(destination);
+    published = true;
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const owned = try broker.identities(destination, arena.allocator());
+    try std.testing.expectEqual(@as(usize, 2), owned.len);
+    try std.testing.expectEqualStrings(&clone_id, try broker.identity(destination));
+    try std.testing.expectEqualStrings("haiku", broker.state(destination).slot(.controller).selectedModel());
+    try broker.selectHub(destination, destination_id);
+    try std.testing.expectEqualStrings("", broker.state(destination).slot(.controller).selectedModel());
+    try broker.selectHub(destination, &clone_id);
 }
 
 test "agent hub native managed partial move preserves active lease and queued task" {
@@ -64538,7 +64717,7 @@ test "agent hub native managed partial move preserves active lease and queued ta
     try std.testing.expectEqual(first, instance.hub.active.?);
 }
 
-test "agent hub native archived history prevents destination replacement" {
+test "agent hub native archived history survives independent hub cohabitation" {
     const a = std.testing.allocator;
     const source = try initSmokeSessionSized(a);
     defer a.destroy(source);
@@ -64552,8 +64731,15 @@ test "agent hub native archived history prevents destination replacement" {
     const instance = restore.candidate.?;
     restore.commit(destination);
     instance.hub.next_task = 2; // Empty live queue, but task 1 remains in the archive.
-    try std.testing.expectError(error.HubMoveConflict, broker.prepareMove(source, destination, source.tabs.items));
+    const source_id = try a.dupe(u8, try broker.identity(source));
+    defer a.free(source_id);
+    var ids: [1]u64 = undefined;
+    _ = try workspace_ops.moveWorkspaceToSession(source, destination, 0, &ids);
     try std.testing.expect(instance.owner == destination);
+    try std.testing.expectEqualStrings(&instance.id, try broker.identity(destination));
+    try broker.selectHub(destination, source_id);
+    try std.testing.expectEqualStrings("haiku", broker.state(destination).slot(.controller).selectedModel());
+    try broker.selectHub(destination, &instance.id);
     try std.testing.expectEqual(@as(u64, 2), instance.hub.next_task);
 }
 
@@ -66918,33 +67104,19 @@ test "선택 해제 전이: 리포팅 클릭·휠·타이핑·Esc가 ⌘A 선택
 // 프로세스의 PATH에서만** 찾기 때문이었다(GUI 앱의 PATH에는 ~/.local/bin이나 버전 매니저 shim이 없다).
 // 이제 사용자 로그인 셸에 `-l -i -c "exec …"`를 넘긴다. 그 명령 문자열 조립을 순수 함수로 고정한다 —
 // 인용이 틀리면 세션 id나 경로가 셸 명령으로 재해석될 수 있다.
-test "resume 셸 명령: provider 는 exec 하지 않고, 끝나면 로그인 셸이 남는다" {
+test "resume shell plan keeps the prompt and recorded permissions as argv data" {
     const a = std.testing.allocator;
-
-    // provider 에 `exec` 를 붙이지 않는 것이 요점이다. 붙이면 provider 를 끝내는 순간 그 Term 의
-    // 자식이 사라져 **탭이 통째로 닫힌다**(마지막 Term 이었으면 pane 까지). 뒤이은 `exec <셸>` 은
-    // 중간 프로세스를 남기지 않으면서 그 자리에 프롬프트를 세운다.
-    const claude = try agent_ops.buildResumeShellCommand(a, &.{ "claude", "--resume", "0c803aaf-505b-4c7a" }, "/bin/zsh");
-    defer a.free(claude);
-    try std.testing.expectEqualStrings("'claude' '--resume' '0c803aaf-505b-4c7a'; exec '/bin/zsh' -l -i", claude);
-
-    // 권한 모드 플래그도 같은 인용 규칙을 지난다(argv 조립 자체는 agent_session_archive.resumeArgv 소유).
-    const codex = try agent_ops.buildResumeShellCommand(a, &.{ "codex", "resume", "019fc0e4-5594", "--sandbox", "danger-full-access" }, "/bin/bash");
-    defer a.free(codex);
-    try std.testing.expectEqualStrings("'codex' 'resume' '019fc0e4-5594' '--sandbox' 'danger-full-access'; exec '/bin/bash' -l -i", codex);
-
-    // 작은따옴표가 든 토큰은 따옴표를 닫고 이어 붙이는 형태로 감싼다 — 따옴표를 닫고 명령을
-    // 이어 쓰는 주입을 막는다. 세션 id는 UUID라 실제로 이런 값이 오지 않지만, 인용 메커니즘이
-    // 값에 의존하지 않는다는 것을 고정한다.
-    const tricky = try agent_ops.buildResumeShellCommand(a, &.{ "claude", "x'y" }, "/bin/zsh");
-    defer a.free(tricky);
-    try std.testing.expectEqualStrings("'claude' 'x'\\''y'; exec '/bin/zsh' -l -i", tricky);
-
-    // 공백·메타문자도 따옴표 안에서는 확장되지 않는다. **셸 경로도 같은 인용을 지난다** — config 가
-    // 정하는 값이라 공백이 든 경로가 올 수 있고, 인용을 빼면 그 경로가 토큰 둘로 갈라진다.
-    const spaced = try agent_ops.buildResumeShellCommand(a, &.{ "my provider", "$HOME && ls" }, "/opt/my shell/zsh");
-    defer a.free(spaced);
-    try std.testing.expectEqualStrings("'my provider' '$HOME && ls'; exec '/opt/my shell/zsh' -l -i", spaced);
+    var plan = try maru.agent_shell.Plan.init(a, .{
+        .shell = "/opt/my shell/tcsh",
+        .argv = &.{ "codex", "resume", "019fc0e4-5594", "--sandbox", "danger-full-access", "x'y\n!history" },
+        .keep_shell = true,
+    });
+    defer plan.deinit();
+    try std.testing.expectEqualStrings("-i", plan.args[0]);
+    try std.testing.expectEqualStrings("MARU_LAUNCH_ARG_4=danger-full-access", plan.env[4]);
+    try std.testing.expectEqualStrings("MARU_LAUNCH_RETURN_SHELL=/opt/my shell/tcsh", plan.env[6]);
+    try std.testing.expect(std.mem.indexOf(u8, plan.script, "exec \"$maru_return_shell:q\" -l") != null);
+    try std.testing.expect(std.mem.indexOf(u8, plan.script, "danger-full-access") == null);
 }
 
 test "urlModifierHeld: config url-click-modifier가 mods 비트와 매칭 (F1-5)" {

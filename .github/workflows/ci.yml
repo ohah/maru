@@ -845,7 +845,7 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 8
         run: |
-          mise exec -- zig build test-agent-hub test-agent-hub-native test-agent-mailbox test-agent-mailbox-exec test-agent-wait-transport test-session-host-ended-retirement test-session-host-ended-tracker-diagnostics -j2
+          mise exec -- zig build test-agent-hub test-agent-hub-native test-agent-hub-viewport test-agent-mailbox test-agent-mailbox-exec test-agent-wait-transport test-session-host-ended-retirement test-session-host-ended-tracker-diagnostics -j2
           for provider in codex claude; do
             supervisor=claude
             [ "$provider" = claude ] && supervisor=codex
@@ -868,6 +868,10 @@ jobs:
               --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
               --output "$PWD/zig-out/agent-hub-$screen" --provider claude --launch default --screen "$screen"
           done
+          python3 tools/test-agent-hub-parallel-app.py --restart --screenshot \
+            --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
+            --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
+            --output "$PWD/zig-out/agent-hub-parallel-restart"
           python3 tools/test-agent-hub-persistence-app.py \
             --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
             --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \

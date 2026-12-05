@@ -1721,8 +1721,8 @@ pub fn build(b: *std.Build) void {
     });
     const agent_hub_tests = addProjectTest(b, .{ .root_module = agent_hub_module, .filters = &.{"agent hub"} });
     const run_agent_hub_tests = b.addRunArtifact(agent_hub_tests);
-    run_agent_hub_tests.addArg("--maru-expect-tests=32");
-    run_agent_hub_tests.addArg("--maru-expect-passed=32");
+    run_agent_hub_tests.addArg("--maru-expect-tests=44");
+    run_agent_hub_tests.addArg("--maru-expect-passed=44");
     b.step("test-agent-hub", "Verify agent roles, task fencing, provider argv and published UI geometry").dependOn(&run_agent_hub_tests.step);
     // 편집기 전용 스위트는 터미널 판정자를 모으지 않으므로 검색용 접기를 별도로 확인한다.
     const search_case_fold_tests = addProjectTest(b, .{
@@ -2065,10 +2065,16 @@ pub fn build(b: *std.Build) void {
     macos_app_host_abi_tests.root_module.addIncludePath(b.path("src/platform/macos"));
     const agent_hub_native_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{ "agent hub native", "LW1 마지막 창 정책:", "SG4/SG5-1:", "그룹핀 리뷰 #1:" } });
     const run_agent_hub_native_tests = b.addRunArtifact(agent_hub_native_tests);
-    run_agent_hub_native_tests.addArg("--maru-expect-tests=26");
-    run_agent_hub_native_tests.addArg("--maru-expect-passed=26");
+    run_agent_hub_native_tests.addArg("--maru-expect-tests=30");
+    run_agent_hub_native_tests.addArg("--maru-expect-passed=30");
     run_agent_hub_native_tests.setCwd(b.path("."));
     b.step("test-agent-hub-native", "Verify native agent delegation and task fencing without launching user providers").dependOn(&run_agent_hub_native_tests.step);
+    const hub_viewport_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{ ".test.SB1", "agent hub native terminal viewport" } });
+    const run_hub_viewport_tests = b.addRunArtifact(hub_viewport_tests);
+    run_hub_viewport_tests.addArg("--maru-expect-tests=39");
+    run_hub_viewport_tests.addArg("--maru-expect-passed=39");
+    run_hub_viewport_tests.setCwd(b.path("."));
+    b.step("test-agent-hub-viewport", "Verify status bar geometry and terminal viewport clipping").dependOn(&run_hub_viewport_tests.step);
     support.attachAppHostAbiCImport(b, macos_app_host_abi_tests.root_module);
     // `-iframeworkwithsysroot`·`-iwithsysroot` 은 sysroot 가 있어야 SDK 를 가리킨다. Zig 0.17 은 build.zig 에서
     // sysroot 를 정할 수 없고(`b.sysroot` 가 없다 — `zig build --sysroot` 는 framework 경로까지 앞에 붙여 링크를

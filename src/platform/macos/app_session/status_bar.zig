@@ -859,12 +859,12 @@ pub fn collectStatusBarItems(self: *AppSession, collected: *std.ArrayList(Collec
     for (layout.left) |slot| {
         const dl = frames[slot.index] orelse continue;
         frames[slot.index] = null; // 소유권을 collectShaped로 넘긴다(위 defer가 두 번 해제하지 않게)
-        self.collectShaped(collected, dl, builder, .{ .status_bar = .{ .origin_x = slot.x, .origin_y = origin_y, .colors = colors } });
+        self.collectShaped(collected, dl, builder, .{ .status_bar = .{ .origin_x = slot.x, .origin_y = origin_y, .colors = colors, .clip_rect = .{ .x = slot.x, .y = slot.y, .w = slot.w, .h = slot.h } } });
     }
     for (layout.right) |slot| {
         const dl = right_frames[slot.index] orelse continue;
         right_frames[slot.index] = null;
-        self.collectShaped(collected, dl, builder, .{ .status_bar = .{ .origin_x = slot.x, .origin_y = origin_y, .colors = colors } });
+        self.collectShaped(collected, dl, builder, .{ .status_bar = .{ .origin_x = slot.x, .origin_y = origin_y, .colors = colors, .clip_rect = .{ .x = slot.x, .y = slot.y, .w = slot.w, .h = slot.h } } });
     }
 }
 

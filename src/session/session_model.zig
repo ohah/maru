@@ -290,6 +290,9 @@ pub fn Model(comptime Rt: type) type {
 
         /// split leaf 하나 = 가로 탭(Term) 묶음. 항상 Term ≥1. tree leaf가 active_term의 surface를 가리킨다.
         pub const Pane = struct {
+            /// Opaque process-local control resource. Never serialized as authority;
+            /// sibling Terms share it and whole-pane moves retain it.
+            control_id: u64 = 0,
             terms: std.ArrayList(*Term) = .empty,
             active_term: usize = 0,
             /// 가로 탭 스크롤 offset(컬럼). 탭이 바 폭을 넘으면 ‹›/트랙패드가 이 값을 움직인다(per-pane).

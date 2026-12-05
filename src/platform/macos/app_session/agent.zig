@@ -647,13 +647,16 @@ pub fn captureTurnSnapshot(self: *AppSession, surface_id: u64, facts: TurnFacts,
 /// 변수로 두고 `defer deinit` — 옮기지 않는다).
 pub const AgentResumeLaunch = struct {
     argv_buf: [agent_session_archive.max_resume_argv][]const u8 = undefined,
-    shell_args: [4][]const u8 = undefined,
-    shell_command: ?[]u8 = null,
+    shell_args: []const []const u8 = &.{},
+    shell_command: ?[]const u8 = null,
+    shell_plan: ?maru.agent_shell.Plan = null,
     /// 조립된 provider argv(`argv[0]` 이 provider 실행 파일 이름). 탭 제목·command 이름에 쓴다.
     argv: []const []const u8 = &.{},
 
     pub fn deinit(self: *AgentResumeLaunch, allocator: std.mem.Allocator) void {
-        if (self.shell_command) |owned| allocator.free(owned);
+        _ = allocator;
+        if (self.shell_plan) |*plan| plan.deinit();
+        self.shell_plan = null;
         self.shell_command = null;
     }
 
@@ -680,38 +683,27 @@ pub const AgentResumeLaunch = struct {
         // 물려받는 PATH에는 `~/.local/bin`이나 버전 매니저 shim이 없다(실측: `launchctl getenv PATH`
         // 미설정, `env -i … zsh -lc 'command -v claude'` 실패, `-lic`는 성공).
         //
-        // `login = true`만 켜는 것으로는 안 된다. login(1) 래핑은 최종적으로
-        // `… -c "exec -l '<command>' '<args>'"`를 만드는데, `<command>`가 `/usr/bin/env`면 exec 대상이
-        // 셸이 아니라 **dotfile을 읽는 주체가 없다**. 그래서 exec 대상 자체를 셸로 만든다.
-        //
-        // 셸 종류로 분기하지 않는다. 분기해서 직접 exec으로 폴백해 봐야 그건 **이 커밋이 고치는
-        // 바로 그 실패**(Dock에서 PATH 못 찾음)로 되돌아가는 것이고, 경로가 둘이 되어 유지보수만
-        // 는다. 셸이 이 인자를 못 받으면 그 셸이 에러를 내고 PTY 화면에 그대로 뜬다 — 조용히
-        // 실패하지 않으므로 사용자가 원인을 본다.
+        // Use the same family-specific startup and argument transport as the hub.
+        // argv stays data, including recorded permission flags and native session IDs.
         const shell = resolveConfiguredShell(session.loaded_config.config.shell.command);
-        // `-l -i -c "…; exec …"` 를 못 받는 셸(tcsh·csh 는 `-l` 을 단독 인자로만 받는다)이면 **띄우지 않는다** —
-        // 띄우면 셸이 곧바로 죽어 칸이 닫힌다(코드 리뷰). 호출자가 그 사실을 알린다.
-        if (!shellSupportsResumeWrap(shell)) return error.UnsupportedResumeShell;
-        self.shell_command = try buildResumeShellCommand(session.allocator, args, shell);
+        self.shell_plan = try maru.agent_shell.Plan.init(session.allocator, .{ .shell = shell, .argv = args, .keep_shell = true });
+        const plan = &self.shell_plan.?;
+        self.shell_command = plan.script;
+        self.shell_args = plan.args;
+        var env: std.ArrayList([]const u8) = .empty;
+        const a = plan.arena.allocator();
+        try env.appendSlice(a, req.env_overrides);
+        try env.appendSlice(a, plan.env);
+        req.env_overrides = try env.toOwnedSlice(a);
         req.command = shell;
-        // `-i`가 필요하다: PATH를 `.zshrc`에 두는 환경이 흔하고 zsh는 `-l`만으로는 그 파일을 읽지
-        // 않는다. 일반 새 탭은 이미 대화형 로그인 셸이므로 이 경로가 오히려 나머지 탭과 동작을
-        // 일치시킨다.
-        self.shell_args = .{ "-l", "-i", "-c", self.shell_command.? };
-        req.args = &self.shell_args;
+        req.args = self.shell_args;
         req.login = true;
     }
 };
 
-/// 재개 셸 래핑(`<shell> -l -i -c "<argv>; exec <shell> -l -i"`)을 받는 셸인가. POSIX 계열과 fish 는 받는다.
-/// tcsh·csh 는 `-l` 을 단독 인자로만 받고 POSIX `;`·따옴표 규칙도 달라 받지 못한다 — 모르는 셸도 받지 않는 쪽이
-/// 안전하다(띄우면 칸이 곧바로 닫힌다).
+/// Shared startup planner owns supported families and their command syntax.
 pub fn shellSupportsResumeWrap(shell: []const u8) bool {
-    const base = std.fs.path.basename(shell);
-    for ([_][]const u8{ "zsh", "bash", "sh", "fish", "dash", "ksh" }) |ok| {
-        if (std.mem.eql(u8, base, ok)) return true;
-    }
-    return false;
+    return maru.agent_shell.family(shell) != null;
 }
 
 /// Archive에서 고른 provider-native session을 새 terminal 탭으로 재개한다. transcript를 터미널에 paste하지
@@ -4314,48 +4306,6 @@ pub fn classifyAgentProcesses(processes: []const maru.pty.types.ForegroundProces
         found = kind;
     }
     return found;
-}
-
-/// config `shell.command`를 검증해 spawn에 쓸 최종 셸 경로를 돌려준다. 설정돼 있고 실행 가능한 파일이면 그
-/// 경로를, 아니면(빈 값·`~`·상대경로·없는 경로·실행 불가) `resolveInteractiveShell()` 기본 셸로 폴백한다.
-/// **이유**: 잘못된 셸 경로를 그대로 execve하면 자식이 즉시 _exit(127)로 죽고, 첫(유일) 창이면
-/// allTabsTerminated → app_should_terminate로 앱이 시작하자마자 종료된다. 여기서 미리 걸러 세션을 잃지 않는다
-/// (workspace.root의 chdir 실패 시 $HOME graceful 폴백과 같은 forgiving 정책). 폴백(resolveInteractiveShell =
-/// $MARU_INTERACTIVE_SHELL→$SHELL→/bin/sh)도 실행 불가일 수 있어($SHELL가 삭제된 셸을 가리킴) 한 번 더 검사하고,
-/// 그것마저 실패하면 최후로 `/bin/sh`로 떨어진다 — 폴백까지 exec 실패해 첫 창이 종료되는 것을 막는다.
-/// **범위(부분 방어)**: 이 함수는 *실행 불가한 셸 경로*만 막는다. 실행은 되지만 즉시 종료하는 셸(예: /usr/bin/false)
-/// 이나 셸을 종료시키는 shell.args는 못 막아, 그 경우 여전히 세션이 끝나 유일 창이면 앱이 종료된다 — 그건 별개의
-/// 루트커즈("시작 시 유일 surface 즉시 사망 → 앱 종료" lifecycle)로, 후속 과제다(project-rules.md §루트커즈). 반환
-/// 슬라이스는 `command`(config arena) 또는 environ/정적 리터럴을 가리켜 caller가 소유/해제하지 않는다(spawn 시 dupeZ 복사).
-/// 재개 탭이 로그인 셸에 넘길 명령 문자열 — `<provider argv…>; exec '<shell>' -l -i`.
-///
-/// 셸 경로를 포함해 각 토큰을 작은따옴표로 감싸 셸이 어떤 확장도 하지 않게 한다(메커니즘 단일 출처:
-/// `maru.pty.types.appendSingleQuoted`). 호출자가 반환 슬라이스를 free한다.
-///
-/// **provider 를 `exec` 하지 않는다.** 예전에는 `exec <provider …>` 한 줄이었는데, 그러면 셸이 provider 로
-/// 통째로 갈아치워져 **provider 를 끝내는 순간 그 Term 의 자식이 사라진다** — 탭이 닫히고, 그 pane 의
-/// 마지막 Term 이었으면 pane 까지 닫힌다. 일반 탭에서 에이전트를 끝내면 셸 프롬프트로 돌아오는데
-/// 재개 탭만 창이 사라지는, 설명할 수 없는 차이였다. 같은 이유로 provider 를 **못 찾았을 때의 에러도
-/// 못 읽었다**(exec 실패 → 셸 종료 → 탭이 즉시 닫힘).
-///
-/// 대신 provider 를 자식으로 돌리고, 끝나면 뒤이어 대화형 로그인 셸을 `exec` 한다. 실측(2026-09-14)으로
-/// 두 가지를 확인했다: ① provider 가 도는 동안 터미널 foreground pgid 는 **provider 자신**이라
-/// `foregroundProcessNames` 기반 실행 중 판정이 그대로 성립하고, ② provider 가 끝난 뒤의 셸은 프롬프트를
-/// 그리므로 셸 통합 훅이 돌아 **OSC 7 을 보낸다** — 재개 탭이 폴더·브랜치를 못 말하던 한계도 함께 없어진다.
-/// 뒤이은 셸은 `exec` 라 중간 프로세스를 남기지 않는다.
-///
-/// `;` 이지 `&&` 가 아니다 — provider 가 실패로 끝나도 사용자는 그 화면과 프롬프트를 봐야 한다.
-pub fn buildResumeShellCommand(allocator: std.mem.Allocator, argv: []const []const u8, shell: []const u8) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    for (argv, 0..) |token, index| {
-        if (index > 0) try out.append(allocator, ' ');
-        try maru.pty.types.appendSingleQuoted(allocator, &out, token);
-    }
-    try out.appendSlice(allocator, "; exec ");
-    try maru.pty.types.appendSingleQuoted(allocator, &out, shell);
-    try out.appendSlice(allocator, " -l -i");
-    return try out.toOwnedSlice(allocator);
 }
 
 // --- `app_session.zig`에서 함께 옮겨 온 파일 레벨 헬퍼 ---

@@ -181,14 +181,12 @@ def pane(root, executable, kind):
                 return cli(root, executable, "hub", "status")[role]["provider"] == provider
             wait_for(applied, 5)
         if mode == "ui":
-            for role, interval in [("controller", range(100, 190, 6)), ("supervisor", range(195, 300, 6))]:
-                for y in interval:
-                    cli(root, executable, "app", "click", window, 135, y)
-                    time.sleep(.06)
-                    if cli(root, executable, "hub", "status")[role]["provider"] == "codex":
-                        choice_y[role] = y
-                        break
-                assert role in choice_y, (role, "provider choice not reached through AppKit")
+            # Fixed 960x600 fixture geometry: search/header 68pt, heading
+            # 40pt, role cards 4x20pt. Scanning arbitrary y positions also hits
+            # Model/Tasks and changes the very view under test.
+            choice_y.update(controller=158, supervisor=238)
+            for role in ["controller", "supervisor"]:
+                choose(role, "codex")
                 choose(role, expected[role])
             def started():
                 if cli(root, executable, "hub", "status")["controller"]["phase"] == "live":

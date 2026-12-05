@@ -38,6 +38,7 @@ pub fn runAutomation(io: std.Io, allocator: std.mem.Allocator, req: automation.R
 
 /// Client-side wait keeps the application's owner thread free to deliver the reply.
 pub fn runLocalAgent(io: std.Io, allocator: std.mem.Allocator, req: automation.Request, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !void {
+    if (comptime gate != null) return runControlAutomation(io, allocator, req, stdout, stderr);
     if (!std.mem.eql(u8, req.spec.verb, "wait")) return runControlAutomation(io, allocator, req, stdout, stderr);
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -407,6 +408,7 @@ const WaitDeadline = struct {
     end_ns: i128,
 
     fn ready(self: WaitDeadline, fd: std.c.fd_t, events: i16) !void {
+        if (comptime gate != null) return error.UnsupportedTransport;
         while (true) {
             try checkCallCancellation();
             const left = self.end_ns - std.Io.Clock.awake.now(self.io).nanoseconds;
@@ -424,6 +426,7 @@ const WaitDeadline = struct {
     }
 
     fn writeAll(self: WaitDeadline, fd: std.c.fd_t, bytes: []const u8) !bool {
+        if (comptime gate != null) return error.UnsupportedTransport;
         var offset: usize = 0;
         while (offset < bytes.len) {
             try self.ready(fd, std.c.POLL.OUT);
@@ -441,6 +444,7 @@ const WaitDeadline = struct {
     }
 
     fn read(self: WaitDeadline, fd: std.c.fd_t, bytes: []u8) !isize {
+        if (comptime gate != null) return error.UnsupportedTransport;
         while (true) {
             try self.ready(fd, std.c.POLL.IN);
             const rc = std.c.read(fd, bytes.ptr, bytes.len);
@@ -765,8 +769,8 @@ pub const CancellationFd = struct {
     }
 };
 pub fn registerCancellationFd(fd: std.c.fd_t) !CancellationFd {
-    const token = call_cancellation orelse return .{ .token = null, .fd = -1 };
     if (comptime gate != null) return error.CallCancelled;
+    const token = call_cancellation orelse return .{ .token = null, .fd = fd };
     const duplicate = std.c.fcntl(fd, std.c.F.DUPFD_CLOEXEC, @as(c_int, 3));
     if (duplicate < 0) return error.SocketDuplicateFailed;
     errdefer _ = std.c.close(duplicate);

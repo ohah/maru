@@ -316,6 +316,10 @@ pub fn moveWorkspaceToSession(src: *AppSession, dst: *AppSession, idx: usize, ou
     // 범위 게이트(code-review [1]): M3d-2a-i는 비-그룹·비-pinned 워크스페이스만. detach(비가역) **전에** 거부해 source
     // 불변(pinned/group 워크스페이스 이동은 M3d-2a-ii). 안 막으면 adoptTab의 부분 정규화가 pinned prefix·그룹 파티션을 깬다.
     if (!isMovableWorkspace(src, idx)) return error.UnsupportedMove;
+    const hub_move = @import("../control_agent_hub.zig").prepareMove(src, dst, src.tabs.items[idx .. idx + 1]) catch {
+        src.showNoticeKey(.hub_move_busy);
+        return error.UnsupportedMove;
+    };
     // 창당 경로 유일성(§1)은 merge뿐 아니라 **워크스페이스 이동**에도 적용된다 — 이 워크스페이스가 든
     // 파일이 destination에 이미 열려 있으면 이동 뒤 같은 경로가 두 Term으로 공존한다. detach(비가역)
     // 전에 거부한다. 병합처럼 자동 해소하지 않는 이유는 여기서는 **한 워크스페이스만** 옮기는 것이라
@@ -384,6 +388,7 @@ pub fn moveWorkspaceToSession(src: *AppSession, dst: *AppSession, idx: usize, ou
     pending_transfer.commit(dst);
     const tab = tab_ops.detachTabForMove(src, idx, false, cross_window).?; // 위에서 idx 검증 → non-null. 단일 이동이라 즉시 사이드바 재빌드.
     try tab_ops.adoptTab(dst, tab, false); // capacity 예약됨 → 무실패. insert+정규화+resize+trace 재지정.
+    hub_move.commit();
     if (cross_window) {
         advanceSessionHostWindowGraph(src);
         advanceSessionHostWindowGraph(dst);

@@ -287,3 +287,35 @@ width×height×3 전체 바이트 크기가 맞은 뒤에만 변환하며 단순
 5회 × 5단계 모두 exit 0이고, native focused 20개와 전체
 `full-suite-repair-boundaries.log`도 exit 0이다. 제품 bytes는 이 fixture-only
 후속에서 바뀌지 않았으며 실제 모델 호출의 앞선 성공·조기 종료 표본을 함께 보존한다.
+
+
+### 창 소유권·중지 수명 보강 (2026-12-05)
+
+실제 앱에서 역할 workspace를 다른 창으로 옮긴 뒤 원래 창을 닫으면 provider PID는 살아 있지만
+원래 창의 허브가 닫혀 `NotCurrentAgent`가 발생했다. 물리 이동과 별개였던 허브 owner가 원인이다.
+이동 전에 독립 허브 충돌을 검사하고, 물리 이동 뒤 같은 객체의 소유권을 넘긴다. 전체 창 이동은
+설정·보관 이력만 남은 허브도 넘긴다. 사용한 목적지 허브를 덮어쓰거나 큐를 병합하지 않는다.
+
+또한 중지에 쓰던 `active_term`은 Term이 하나인 pane에서는 닫지 않는 명령이었다.
+기존 `agent_term` 경로로 정확한 역할 Term을 닫아 마지막 Term/pane/workspace cascade와 확인을 유지한다.
+첫 MCP 호출이 없는 provider는 별도 문제가 있었다. 원격 Term을 로컬 backend에서 조회했고,
+올바른 backend를 써도 root 소유 `/usr/bin/login`의 시작 시각이 EPERM으로 비어 있었다.
+해당 PTY 뿌리의 단일 사용자 직속 자식에 대해 부모·uid·세션·시작 시각을 확인해 exec chain을 추적한다.
+종료 신원은 checkpoint에 보존하며, 모호하거나 누락된 신원은 실행 슬롯을 해제하지 않는다.
+
+검증 도구는 `test-agent-hub-native`와 `tools/test-agent-hub-lifecycle-app.py`다.
+로컬 후보에서 집중 native 26개와 전체 `check-boundaries`가 통과했다. 실제 AppKit/PTY/CLI/MCP의
+이동·중지·첫 RPC 전 중지·형제 Term 보존·첫 RPC 전 SIGTERM을 5회씩, 총 25회 실행해 통과했다.
+서로 다른 적대적 조건 24개를 `adversarial-review.json`에 기대값·실제 결과·근거로 기록했다.
+정상 Quit 취소/승인 후 재실행, 게시된 workspace checkpoint 이후 GUI SIGKILL과 동일 PID 복원도 통과했다.
+실제 Claude/Claude와 Codex/Codex는 각각 MCP로 독립 터미널 명령 실행·캡처·파일 대조·완료와 종료까지 통과했다.
+이는 제한된 단일 작업이며 대화형 TUI나 모델의 일반 성공률을 검증한 것은 아니다.
+
+실제 모델 하니스의 관찰자를 명령 대상과 분리했다. 같은 터미널에서 foreground 명령이 돌면
+관찰용 자식 CLI의 OS 출처가 거부될 수 있었다. 대상 셸은 첫 prompt 준비를 확인하고,
+관찰 조회만 명시적 `AdminBusy` 응답을 20초 내 재시도한다. 변경 명령과 인증 실패는 재전송하지 않는다.
+최종 모델 tool trace는 성공 결과를 엄격히 검사하며 이전 실패도 보존한다.
+
+CI는 수명주기 시나리오 5개를 기존 macOS 앱 wiring 단계에서 순차 실행한다.
+로컬 증거와 이전 후보 실패 자료는 `/Users/yoonhb/Documents/maru-validation/agent-hub-ownership-20261205`에 보존한다.
+로컬 통과와 최종 CI·머지 상태는 별개다.

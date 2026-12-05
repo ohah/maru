@@ -139,8 +139,10 @@ pub const Instance = struct {
                 if (term_ops.findTermWhere(window, surface_id, matches)) |loc| {
                     var actual = runtimeFor(window, loc.pane.terms.items[loc.term_index]);
                     // Native caller proof is independent of transient remote metadata.
-                    actual.provider_pid = self.runtimes[index].provider_pid;
-                    actual.provider_started_us = self.runtimes[index].provider_started_us;
+                    if (self.runtimes[index].provider_pid > 1 and self.runtimes[index].provider_started_us != 0) {
+                        actual.provider_pid = self.runtimes[index].provider_pid;
+                        actual.provider_started_us = self.runtimes[index].provider_started_us;
+                    }
                     self.runtimes[index] = actual;
                 }
             } else if (bound == null) self.runtimes[index] = .{};
@@ -289,7 +291,7 @@ pub const Instance = struct {
     }
 
     pub fn canOpen(self: *Instance, session: *AppSession, role: model.Role) bool {
-        return self.ownsWindow(session) and windowForSurface(self.surface(role) orelse return false) == session;
+        return self.ownsWindow(session) and windowForSurface(self.surface(role) orelse return false) != null;
     }
 
     pub fn surface(self: *Instance, role: model.Role) ?u64 {
@@ -540,6 +542,17 @@ pub const Instance = struct {
             const loc = if (current_window) |s| term_ops.findTermWhere(s, bound.surface, matches) else null;
             const ended = if (loc) |location| blk: {
                 const term = location.pane.terms.items[location.term_index];
+                const saved = &self.runtimes[@backingInt(role)];
+                // Remote spawn metadata can arrive after createTab. Acquire a
+                // birth proof while the exec chain is alive, even if this CLI
+                // never makes an MCP call or the user never requests a stop.
+                if (saved.started_us == 0 and saved.provider_started_us == 0) {
+                    const actual = runtimeFor(current_window.?, term);
+                    if (actual.started_us != 0 or actual.provider_started_us != 0) {
+                        saved.* = actual;
+                        self.dirty();
+                    }
+                }
                 // A failed remote reader also latches surface.process_state=exited.
                 // Only the terminal lifecycle has confirmed process termination.
                 break :blk term.rt.terminated or processStopped(self.runtimes[@backingInt(role)]);
@@ -605,7 +618,17 @@ pub const Instance = struct {
             const current = self.actor(bound.surface) orelse return;
             if (current.role != role or current.incarnation != bound.incarnation) return;
             const session = windowForSurface(bound.surface) orelse return;
-            if (!session.anyOverlayOpen() and session.activateSurfaceById(bound.surface)) session.requestClose(.active_term);
+            if (session.anyOverlayOpen() or !session.activateSurfaceById(bound.surface)) return;
+            const loc = term_ops.findTermWhere(session, bound.surface, matches) orelse return;
+            for (session.tabs.items[loc.tab_index].panes.items, 0..) |pane, pane_index| {
+                if (pane == loc.pane) {
+                    // The exact agent-row close keeps confirmation and the last-Term
+                    // pane/workspace cascade. active_term intentionally does nothing
+                    // for a pane containing only one Term.
+                    agent_ops.closeAgentRow(session, loc.tab_index, pane_index, loc.term_index);
+                    break;
+                }
+            }
         }
         self.dirty();
     }
@@ -906,6 +929,88 @@ fn sourceInstance(source: u64) ?*Instance {
     for (instances.items) |instance| if (instance.actor(source) != null) return instance;
     return null;
 }
+
+fn replaceable(instance: *const Instance) bool {
+    // An empty-looking queue may still own archived tasks or saved preferences.
+    // Never silently discard another window's independent agent session.
+    if (!instance.loaded or instance.recovering or instance.storage_fault != null or instance.armed or
+        instance.worker != null or instance.pending_gate != null or instance.managed.items.len != 0 or
+        instance.hub.active != null or instance.hub.tasks.items.len != 0 or
+        instance.hub.next_task != 1 or instance.hub.next_incarnation != 1) return false;
+    for (instance.hub.slots) |slot| {
+        if (slot.provider != .claude or slot.phase != .stopped or slot.binding != null or slot.incarnation != 0) return false;
+        for (slot.models) |selected| if (selected.len != 0) return false;
+    }
+    return true;
+}
+
+/// Admission precedes every fallible/topology preparation. Commit only changes
+/// registry pointers after the physical panes have moved; queue, IDs, writer
+/// lease, private store lock and native process proof remain the same objects.
+pub const Move = struct {
+    destination: *AppSession,
+    instance: ?*Instance = null,
+    displaced: ?*Instance = null,
+
+    pub fn commit(self: Move) void {
+        const instance = self.instance orelse return;
+        const previous = instance.owner orelse unreachable;
+        if (self.displaced) |old| {
+            for (instances.items, 0..) |entry, index| if (entry == old) {
+                old.closing(self.destination);
+                a.destroy(old);
+                _ = instances.swapRemove(index);
+                break;
+            };
+        }
+        instance.owner = self.destination;
+        instance.window_id = 0; // The next dispatcher snapshot supplies its current OS window token.
+        instance.dirty();
+        previous.metal_dirty = true;
+        // A selection/scroll cursor from the other hub must not address this queue.
+        for ([_]*AppSession{ previous, self.destination }) |session| {
+            session.agent_hub_task_selected = null;
+            session.agent_hub_history_before = null;
+            session.agent_hub_model_role = null;
+            session.agent_hub_scroll = 0;
+            if (session.agent_hub_frame) |*frame| frame.invalidate();
+        }
+    }
+};
+
+pub fn prepareMove(src: *AppSession, dst: *AppSession, tabs: []const *root.Tab) error{HubMoveConflict}!Move {
+    var result: Move = .{ .destination = dst };
+    if (src == dst) return result;
+    // A whole-window move also carries settings and retained history when no
+    // current role terminal remains to identify the logical hub.
+    if (tabs.len == src.tabs.items.len and tabs.ptr == src.tabs.items.ptr) {
+        if (find(src)) |owned| if (!replaceable(owned)) {
+            result.instance = owned;
+        };
+    }
+    for (instances.items) |instance| {
+        const moved = outer: for (tabs) |tab| {
+            for (tab.panes.items) |pane| for (pane.terms.items) |term| {
+                for (instance.last_surfaces) |surface| if (surface != null and surface.? == term.surface.id) break :outer true;
+            };
+        } else false;
+        if (!moved) continue;
+        // A merged workspace cannot combine two independent logical hubs.
+        if (result.instance) |selected| {
+            if (selected != instance) return error.HubMoveConflict;
+        } else result.instance = instance;
+    }
+    const selected = result.instance orelse return result;
+    if (selected.owner == dst) {
+        result.instance = null;
+        return result;
+    }
+    if (find(dst)) |existing| {
+        if (!replaceable(existing)) return error.HubMoveConflict;
+        result.displaced = existing;
+    }
+    return result;
+}
 pub fn version(session: *const AppSession) u64 {
     return if (find(session)) |i| i.revision else 0;
 }
@@ -1027,9 +1132,13 @@ fn runtimeFor(session: *AppSession, term: *root.Term) persistence.Runtime {
         return result;
     }
     if (!term.rt.live_initialized) return result;
-    if (term_ops.termBackend(session).sessionLeaderPid(term.rt.handle)) |pid| {
+    if (session.backendFor(term).sessionLeaderPid(term.rt.handle)) |pid| {
         result.leader = pid;
         if (origin.procInfo(pid)) |info| result.started_us = info.start_us;
+        if (result.started_us == 0) if (origin.sessionChild(pid)) |child| {
+            result.provider_pid = child.pid;
+            result.provider_started_us = child.start_us;
+        };
     }
     if (term.surface.remote != null) if (root.app_remote_backend) |*backend| {
         const id = backend.runtimeIdFor(term.rt.handle) orelse return result;

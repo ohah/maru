@@ -11197,6 +11197,10 @@ pub const AppSession = struct {
             // 자기 merge = no-op(모든 워크스페이스가 이미 dst). src는 안 닫힌다.
             return .{ .moved_surfaces = out_ids[0..0], .from_window = @intCast(@intFromPtr(src)), .to_window = @intCast(@intFromPtr(dst)), .cross_window = false, .revoke_caps = false, .source_window_closed = false };
         }
+        const hub_move = @import("control_agent_hub.zig").prepareMove(src, dst, src.tabs.items) catch {
+            src.showNoticeKey(.hub_move_busy);
+            return error.UnsupportedMove;
+        };
         // close lock/snapshot/save/unlock callback은 session pointer에 핀된다. reparent 중 이관하면 old callback이
         // destination과 불일치해 사라지므로, 모든 입력 전이가 terminal ack로 끝날 때까지 모델 수술을 거부한다.
         if (file_panel_ops.hasFilePanelCloseTransition(src) or file_panel_ops.hasFilePanelCloseTransition(dst)) return error.UnsupportedMove;
@@ -11249,6 +11253,7 @@ pub const AppSession = struct {
             const tab = tab_ops.detachTabForMove(src, 0, true, true).?; // len>0 → non-null. defer_rebuild: 사이드바는 아래 1회로([4]).
             try tab_ops.adoptTab(dst, tab, true); // 전체 capacity 예약됨 → 내부 ensure는 no-op이고 이후 모델 수술은 무실패.
         }
+        hub_move.commit();
         src.ended_seen = true; // §1.6 merge는 src를 항상 비우고 닫는다(실제 close는 M3d-2b)
         // [3] dst 포커스 복원 + [4] 배치된 dst 사이드바 재빌드 1회. keep_active를 포인터로 재탐색(인덱스는 insert로 밀림).
         if (keep_active) |ka| {
@@ -64429,6 +64434,7 @@ test "agent hub native managed surface lookup follows a cross-window move" {
     try std.testing.expectEqual(maru.session.agent_hub.Provider.claude, broker.selectedProvider(destination, .controller));
     try std.testing.expectEqualStrings("first-window-model", broker.state(source).slot(.controller).selectedModel());
     try std.testing.expectEqualStrings("haiku", broker.state(destination).slot(.controller).selectedModel());
+    _ = try tab_ops.newTab(source); // Partial ordinary move preserves both independent hubs.
     const term = pane_ops.activePane(source).activeTerm();
     term.agent_hub_role = .supervisor;
     const id = term.surface.id;
@@ -64438,6 +64444,133 @@ test "agent hub native managed surface lookup follows a cross-window move" {
     try std.testing.expect(@import("control_agent_hub.zig").windowForSurface(id) == destination);
     try std.testing.expectEqual(maru.session.agent_hub.Role.supervisor, term.agent_hub_role.?);
     try std.testing.expect(!source.ownsSurface(id) and destination.ownsSurface(id));
+}
+
+test "agent hub native whole-window move carries preferences and survives old owner close" {
+    const a = std.testing.allocator;
+    const source = try initSmokeSessionSized(a);
+    defer a.destroy(source);
+    defer source.deinit();
+    const destination = try initSmokeSessionSized(a);
+    defer a.destroy(destination);
+    defer destination.deinit();
+    const broker = @import("control_agent_hub.zig");
+    try broker.selectModel(source, .controller, "haiku");
+    const id = try broker.identity(source);
+    var copied_id: [36]u8 = undefined;
+    @memcpy(&copied_id, id);
+    var ids: [1]u64 = undefined;
+    _ = try workspace_ops.moveWorkspaceToSession(source, destination, source.app_window.active_tab, &ids);
+    try std.testing.expectEqualStrings(&copied_id, try broker.identity(destination));
+    broker.closing(source);
+    try std.testing.expectEqualStrings("haiku", broker.state(destination).slot(.controller).selectedModel());
+    try std.testing.expectEqualStrings(&copied_id, try broker.identity(destination));
+}
+
+test "agent hub native move conflict leaves both window trees and preferences intact" {
+    const a = std.testing.allocator;
+    const source = try initSmokeSessionSized(a);
+    defer a.destroy(source);
+    defer source.deinit();
+    const destination = try initSmokeSessionSized(a);
+    defer a.destroy(destination);
+    defer destination.deinit();
+    const broker = @import("control_agent_hub.zig");
+    try broker.selectModel(source, .controller, "haiku");
+    try broker.selectProvider(destination, .controller, .codex);
+    const tab = source.tabs.items[0];
+    const destination_count = destination.tabs.items.len;
+    var ids: [1]u64 = undefined;
+    try std.testing.expectError(error.UnsupportedMove, workspace_ops.moveWorkspaceToSession(source, destination, 0, &ids));
+    try std.testing.expect(source.tabs.items[0] == tab);
+    try std.testing.expectEqual(destination_count, destination.tabs.items.len);
+    try std.testing.expectEqualStrings("haiku", broker.state(source).slot(.controller).selectedModel());
+    try std.testing.expectEqual(maru.session.agent_hub.Provider.codex, broker.selectedProvider(destination, .controller));
+}
+
+test "agent hub native prepared move has no ownership side effects until commit" {
+    const a = std.testing.allocator;
+    const source = try initSmokeSessionSized(a);
+    defer a.destroy(source);
+    defer source.deinit();
+    const destination = try initSmokeSessionSized(a);
+    defer a.destroy(destination);
+    defer destination.deinit();
+    const broker = @import("control_agent_hub.zig");
+    try broker.selectModel(source, .controller, "haiku");
+    _ = try broker.prepareMove(source, destination, source.tabs.items);
+    try std.testing.expectEqualStrings("haiku", broker.state(source).slot(.controller).selectedModel());
+    try std.testing.expectEqualStrings("", broker.state(destination).slot(.controller).selectedModel());
+    const same = try broker.prepareMove(source, source, source.tabs.items);
+    same.commit();
+    try std.testing.expectEqualStrings("haiku", broker.state(source).slot(.controller).selectedModel());
+}
+
+test "agent hub native managed partial move preserves active lease and queued task" {
+    const a = std.testing.allocator;
+    const source = try initSmokeSessionSized(a);
+    defer a.destroy(source);
+    defer source.deinit();
+    const destination = try initSmokeSessionSized(a);
+    defer a.destroy(destination);
+    defer destination.deinit();
+    _ = try tab_ops.newTab(source);
+    const broker = @import("control_agent_hub.zig");
+    const restore = try broker.prepareRestore(source, "12345678-1234-1234-1234-000000000001");
+    const instance = restore.candidate.?;
+    restore.commit(source);
+    const surface = pane_ops.activePane(source).activeTerm().surface.id;
+    const controller = try instance.hub.bind(try instance.hub.beginStart(.controller, .claude), surface);
+    const supervisor = try instance.hub.bind(try instance.hub.beginStart(.supervisor, .codex), surface + 1000000);
+    try instance.managed.append(std.heap.c_allocator, .{ .surface = surface, .role = .controller, .incarnation = controller.incarnation });
+    instance.last_surfaces[0] = surface;
+    const first = try instance.hub.enqueue(std.heap.c_allocator, controller, "one", "First", "Run first");
+    const second = try instance.hub.enqueue(std.heap.c_allocator, controller, "two", "Second", "Run second");
+    const lease = (try instance.hub.claim(supervisor)).?;
+    var ids: [1]u64 = undefined;
+    _ = try workspace_ops.moveWorkspaceToSession(source, destination, source.app_window.active_tab, &ids);
+    try std.testing.expect(instance.owner == destination);
+    try std.testing.expectEqual(first, broker.state(destination).active.?);
+    try std.testing.expectEqual(second, broker.state(destination).tasks.items[1].id);
+    try std.testing.expectEqual(maru.session.agent_hub.Status.queued, broker.state(destination).tasks.items[1].status);
+    broker.closing(source);
+    try std.testing.expectEqualDeep(lease.agent, instance.hub.slot(.supervisor).binding.?);
+    try std.testing.expectEqual(first, instance.hub.active.?);
+}
+
+test "agent hub native archived history prevents destination replacement" {
+    const a = std.testing.allocator;
+    const source = try initSmokeSessionSized(a);
+    defer a.destroy(source);
+    defer source.deinit();
+    const destination = try initSmokeSessionSized(a);
+    defer a.destroy(destination);
+    defer destination.deinit();
+    const broker = @import("control_agent_hub.zig");
+    try broker.selectModel(source, .controller, "haiku");
+    const restore = try broker.prepareRestore(destination, "12345678-1234-1234-1234-000000000002");
+    const instance = restore.candidate.?;
+    restore.commit(destination);
+    instance.hub.next_task = 2; // Empty live queue, but task 1 remains in the archive.
+    try std.testing.expectError(error.HubMoveConflict, broker.prepareMove(source, destination, source.tabs.items));
+    try std.testing.expect(instance.owner == destination);
+    try std.testing.expectEqual(@as(u64, 2), instance.hub.next_task);
+}
+
+test "agent hub native full merge transfers settings-only owner" {
+    const a = std.testing.allocator;
+    const source = try initSmokeSessionSized(a);
+    defer a.destroy(source);
+    defer source.deinit();
+    const destination = try initSmokeSessionSized(a);
+    defer a.destroy(destination);
+    defer destination.deinit();
+    const broker = @import("control_agent_hub.zig");
+    try broker.selectModel(source, .controller, "haiku");
+    var ids: [1]u64 = undefined;
+    _ = try AppSession.mergeSessionInto(source, destination, &ids);
+    try std.testing.expectEqual(@as(usize, 0), source.tabs.items.len);
+    try std.testing.expectEqualStrings("haiku", broker.state(destination).slot(.controller).selectedModel());
 }
 
 fn initSmokeSessionSized(allocator: std.mem.Allocator) !*AppSession {

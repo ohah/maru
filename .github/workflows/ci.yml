@@ -872,6 +872,12 @@ jobs:
             --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
             --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
             --output "$PWD/zig-out/agent-hub-restart"
+          for scenario in move stop stop-idle stop-sibling worker-exit-idle; do
+            python3 tools/test-agent-hub-lifecycle-app.py \
+              --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
+              --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
+              --scenario "$scenario" --output "$PWD/zig-out/agent-hub-lifecycle-$scenario"
+          done
       - name: Upload agent hub wiring evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

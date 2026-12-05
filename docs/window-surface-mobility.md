@@ -345,3 +345,10 @@ M3 완료 후 **M4~M6은 §8 그대로**(same-window drag 재연결·cross-windo
 - 이동은 surface runtime을 재시작하지 않는다.
 - bulk window merge는 frame tick을 오래 점유하면 chunk/yield하되, **chunk 단위는 "workspace"가 아니라 tick 예산 기준 surface/reparent 건수**다. workspace 하나가 web Term(=WKWebView) 수십 개를 가질 수 있어([web-panel.md] §6), "workspace 단위 bounded"는 workspace 수만 bound하고 한 chunk 안 reparent 수십 건(각각 AppKit 레이아웃+컴포지팅+WebKit IPC)이 tick을 넘길 수 있다. tick당 WKWebView reparent ≤ k로 제한한다. 중간 chunk에서 reparent가 실패하면 관측 가능한 부분-완료 상태와 재개/중단 정책을 남긴다.
 - drag hover는 매 frame 대량 capture/evaluate/snapshot을 호출하지 않고, target 변경 시에만 highlight를 갱신한다.
+
+## 관리 에이전트 허브의 소유권
+
+역할 workspace 이동과 전체 창 병합은 [에이전트 허브](agent-control-hub.md)의 소유권도 이관한다.
+`prepareMove`는 목적지 허브 충돌을 topology 변경 전에 검사하고, 물리 이동이 성공한 뒤 `Move.commit`이
+같은 큐·lease·저장 잠금 객체의 owner만 바꾼다. 원래 창의 종료는 이전한 허브를 닫지 않는다.
+일반 workspace 부분 이동은 창별 독립 허브 설정을 유지한다.

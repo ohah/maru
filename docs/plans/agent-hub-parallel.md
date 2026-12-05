@@ -60,9 +60,11 @@ worker/대상/큐 상한을 두며 프레임마다 무제한 spawn하지 않는�
 - [x] 복수 worker·대상 잠금·우선순위/정렬 모델과 codec (앱 배선은 다음 항목)
 - [x] 앱 전체 충돌 검사·CLI/MCP·UI 배선
 - [x] 복수 허브 선택·이동·저장/복원
-- [ ] 실제 앱·모델·적대 검증·CI·PR
+- [x] 실제 앱·모델·적대 검증 및 PR
 
-### 진행 중 검증 기록
+CI 실행 및 머지 상태는 [PR #4772](https://github.com/ohah/maru/pull/4772)의 checks와 merge 기록을 따른다.
+
+### 검증 기록
 
 `test-agent-hub` 44개, `test-agent-hub-native` 30개, viewport/상태표시줄 39개,
 CLI 49개, MCP 64개가 통과했다. 실제 AppKit/PTY와 결정적 provider로 서로 다른 pane의 동시 실행,

@@ -1,6 +1,7 @@
 const builtin = @import("builtin");
 pub const app = @import("app.zig");
 pub const agent_role = @import("agent_role.zig");
+pub const agent_shell = @import("agent_shell.zig");
 // File I/O is native-only; keep the pure generation codec available to other targets.
 pub const agent_log_writer = switch (builtin.os.tag) {
     .macos, .linux, .windows => @import("platform/agent_log_writer.zig"),

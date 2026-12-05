@@ -13,12 +13,15 @@ const a = std.heap.c_allocator;
 const persistence = maru.session.agent_hub_persist;
 const store_mod = @import("agent_hub_store.zig");
 const origin = @import("control_self_origin_macos.zig");
+const scopes = @import("control_agent_hub_scope.zig");
 
 const Managed = struct { surface: u64, role: model.Role, incarnation: u64 };
 const controller_prompt = "You are Maru's controller agent. Talk to the user, plan tasks, and summarize results. " ++
     "Use the maru_hub MCP server. Inspect hub_status and live panes first. Delegate ALL pane/app/browser mutations " ++
     "through hub_submit with a unique key, concise title, and a complete prompt including target surface IDs. " ++
-    "The supervisor executes one task at a time. Read hub_task until it finishes and report the result to the user. " ++
+    "Declare targets as live surface IDs for pane-only work; distinct panes may run concurrently. " ++
+    "Omit targets for app/window/workspace/layout operations, which require app-wide exclusivity. " ++
+    "Read hub_task until it finishes and report the result to the user. " ++
     "Never pretend a queued task is complete. Wait for hub_task.settled before reporting completion; " ++
     "then retire the task with hub_forget to keep the queue bounded. " ++
     "Do not bypass delegation using shell commands or other MCP servers. " ++
@@ -42,6 +45,20 @@ fn isNonPaneOperation(method: []const u8) bool {
     return false;
 }
 
+fn scopedTargetKey(method: []const u8) ?[]const u8 {
+    if (maru.session.control_automation.find(method)) |spec| {
+        return if (spec.pane_mutation) spec.target else null;
+    }
+    if (!std.mem.startsWith(u8, method, "browser.")) return null;
+    const kind = maru.session.control_browser.parseBrowserMethod(method["browser.".len..]) orelse return null;
+    return switch (kind) {
+        .navigate, .execute_script, .click, .type_text, .scroll, .back, .forward, .reload, .hover, .press, .close, .handle_dialog, .upload, .emulate, .show => "id",
+        // Browser creation and shared storage/permissions/network policy remain
+        // exclusive; an ID in the request alone is not a pane-only guarantee.
+        else => null,
+    };
+}
+
 fn controllerPrompt() []const u8 {
     return controller_prompt;
 }
@@ -53,21 +70,42 @@ fn matches(id: u64, term: *root.Term) bool {
 pub const Instance = struct {
     hub: model.Hub = .{},
     owner: ?*AppSession = null,
+    selected: bool = true,
     armed: bool = false,
+    stopping_workers: bool = false,
+    stop_waiting: ?u64 = null,
+    stop_confirm_pending: bool = false,
     worker: ?model.Lease = null,
-    last_surfaces: [2]?u64 = @splat(null),
+    extra_workers: [model.max_workers - 1]?model.Lease = @splat(null),
+    last_surfaces: [model.max_workers + 1]?u64 = @splat(null),
     managed: std.ArrayList(Managed) = .empty,
     revision: u64 = 0,
     window_id: u64 = 0,
     id: [36]u8 = @splat(0),
     store: ?store_mod.Store = null,
-    runtimes: [2]persistence.Runtime = @splat(.{}),
+    runtimes: [model.max_workers + 1]persistence.Runtime = @splat(.{}),
     storage_fault: ?anyerror = null,
     loaded: bool = true,
     previously_saved: bool = false,
     recovering: bool = false,
     pending_gate: ?model.Start = null,
     persisted_revision: u64 = std.math.maxInt(u64),
+    fn slotAt(self: *Instance, index: usize) *model.Slot {
+        return if (index == 0) &self.hub.slots[0] else self.hub.workerSlotMut(index - 1);
+    }
+    fn leaseAt(self: *const Instance, index: usize) ?model.Lease {
+        return if (index == 0) self.worker else self.extra_workers[index - 1];
+    }
+    fn setLease(self: *Instance, index: usize, lease: ?model.Lease) void {
+        if (index == 0) self.worker = lease else self.extra_workers[index - 1] = lease;
+    }
+    fn ticketIndex(self: *Instance, ticket: model.Start) ?usize {
+        for (0..model.max_workers + 1) |index| {
+            const role: model.Role = if (index == 0) .controller else .supervisor;
+            if (role == ticket.role and self.slotAt(index).incarnation == ticket.incarnation) return index;
+        }
+        return null;
+    }
     fn lookupTask(self: *Instance, arena: std.mem.Allocator, id: u64) !*const model.Task {
         if (self.hub.task(id)) |task| return task;
         if (id == 0 or id >= self.hub.next_task) return error.TaskNotFound;
@@ -81,6 +119,7 @@ pub const Instance = struct {
         if (task.id != id or task.key.len == 0 or task.key.len > 128 or task.title.len > 256 or task.prompt.len > model.max_text_bytes or
             task.origin.surface == 0 or task.origin.incarnation == 0 or task.origin.incarnation >= self.hub.next_incarnation or
             (task.status != .succeeded and task.status != .failed and task.status != .cancelled)) return error.HistoryUnreadable;
+        if (!task.scope.valid() or task.priority < -100 or task.priority > 100) return error.HistoryUnreadable;
         if (task.result) |result| if (result.len > model.max_text_bytes) return error.HistoryUnreadable;
         for ([_][]const u8{ task.key, task.title, task.prompt }) |text| {
             if (!std.unicode.utf8ValidateSlice(text) or std.mem.indexOfScalar(u8, text, 0) != null) return error.HistoryUnreadable;
@@ -99,6 +138,7 @@ pub const Instance = struct {
             const old = parsed.value;
             // Recovery may remap surface numbers; immutable task content stays identical.
             if (old.id != task.id or old.status != task.status or old.stopped != task.stopped or old.retry_of != task.retry_of or
+                !old.scope.eql(task.scope) or old.priority != task.priority or
                 !std.mem.eql(u8, old.key, task.key) or !std.mem.eql(u8, old.title, task.title) or !std.mem.eql(u8, old.prompt, task.prompt) or
                 !optionalTextEqual(old.result, task.result)) return error.HistoryConflict;
             return;
@@ -129,8 +169,8 @@ pub const Instance = struct {
             self.persisted_revision = self.revision;
             return;
         };
-        for ([_]model.Role{ .controller, .supervisor }, 0..) |role, index| {
-            const bound = self.hub.slot(role).binding;
+        for (0..model.max_workers + 1) |index| {
+            const bound = self.slotAt(index).binding;
             const surface_id = if (bound) |binding_value| binding_value.surface else self.last_surfaces[index] orelse {
                 self.runtimes[index] = .{};
                 continue;
@@ -147,7 +187,8 @@ pub const Instance = struct {
                 }
             } else if (bound == null) self.runtimes[index] = .{};
         }
-        const bytes = persistence.encode(a, &self.hub, .{ .runtimes = self.runtimes, .armed = self.armed }) catch |err| {
+        for (self.hub.tasks.items) |*task| scopes.checkpoint(&task.scope, runtimeFor);
+        const bytes = persistence.encode(a, &self.hub, .{ .runtimes = self.runtimes[0..2].*, .extra_runtimes = self.runtimes[2..].*, .armed = self.armed }) catch |err| {
             self.storage_fault = err;
             return err;
         };
@@ -173,10 +214,11 @@ pub const Instance = struct {
     }
     fn recover(self: *Instance) !void {
         const session = self.owner orelse return;
-        try self.managed.ensureUnusedCapacity(a, 2);
+        try self.managed.ensureUnusedCapacity(a, model.max_workers + 1);
         var pending = false;
-        for ([_]model.Role{ .controller, .supervisor }, 0..) |role, index| {
-            const slot = &self.hub.slots[index];
+        for (0..model.max_workers + 1) |index| {
+            const role: model.Role = if (index == 0) .controller else .supervisor;
+            const slot = self.slotAt(index);
             if (slot.phase == .starting and slot.binding == null) {
                 // The ready token is only published after the live binding snapshot.
                 // A canonical starting snapshot therefore cannot have executed the CLI.
@@ -231,19 +273,22 @@ pub const Instance = struct {
                 term.agent_hub_role = role;
                 self.managed.appendAssumeCapacity(.{ .surface = rebound.surface, .incarnation = rebound.incarnation, .role = role });
                 self.last_surfaces[index] = rebound.surface;
-                if (role == .supervisor) if (self.hub.active) |id| {
-                    self.worker = .{ .task = id, .agent = rebound };
+                if (role == .supervisor) if (self.hub.activeAt(index - 1)) |id| {
+                    self.setLease(index - 1, .{ .task = id, .agent = rebound });
                 };
                 self.dirty();
                 continue;
             }
             if (processStopped(saved)) {
-                if (role == .supervisor) if (self.hub.active) |id| try self.hub.workerExited(.{ .task = id, .agent = old });
+                if (role == .supervisor) if (self.hub.activeAt(index - 1)) |id| try self.hub.workerExited(.{ .task = id, .agent = old });
                 _ = self.hub.agentStopped(role, old);
                 self.dirty();
             } else pending = true;
         }
         if (!pending) {
+            for (self.hub.tasks.items) |*task| {
+                _ = scopes.refresh(&task.scope, runtimeFor);
+            }
             self.recovering = false;
             self.dirty();
         }
@@ -272,7 +317,7 @@ pub const Instance = struct {
     pub fn canSelectProvider(self: *Instance, session: *AppSession, role: model.Role) bool {
         const slot = self.hub.slot(role);
         return !self.recovering and self.storage_fault == null and self.ownsWindow(session) and slot.phase != .live and slot.phase != .starting and
-            !(role == .supervisor and (self.armed or self.worker != null));
+            !(role == .supervisor and (self.armed or self.worker != null or self.hub.startedCount() != 0));
     }
 
     pub fn selectProvider(self: *Instance, session: *AppSession, role: model.Role, provider: model.Provider) !void {
@@ -294,8 +339,41 @@ pub const Instance = struct {
         return self.ownsWindow(session) and windowForSurface(self.surface(role) orelse return false) != null;
     }
 
+    fn supervisorPhase(self: *const Instance) model.Phase {
+        // Pool state follows every worker, including a secondary that outlives slot zero.
+        var result: model.Phase = .stopped;
+        for (0..model.max_workers) |index| {
+            const phase = self.hub.workerSlot(index).phase;
+            if (phase == .live) return .live;
+            if (phase == .starting or (phase == .failed and result == .stopped)) result = phase;
+        }
+        return result;
+    }
+
+    fn verifiedSurface(self: *Instance, index: usize) ?u64 {
+        if (self.recovering) return null;
+        const slot = self.slotAt(index);
+        if (slot.binding) |bound| {
+            const entry = self.actor(bound.surface) orelse return null;
+            const role: model.Role = if (index == 0) .controller else .supervisor;
+            if (entry.incarnation != bound.incarnation or entry.role != role) return null;
+            return if (windowForSurface(bound.surface) != null) bound.surface else null;
+        }
+        const id = self.last_surfaces[index] orelse return null;
+        return if (windowForSurface(id) != null) id else null;
+    }
+
     pub fn surface(self: *Instance, role: model.Role) ?u64 {
-        return self.last_surfaces[@backingInt(role)];
+        if (role == .controller) return self.verifiedSurface(0);
+        // Prefer a live worker over a completed transcript when opening the supervisor.
+        for (0..model.max_workers) |index| {
+            const slot = self.hub.workerSlot(index);
+            if (slot.phase == .live or slot.phase == .starting) {
+                if (self.verifiedSurface(index + 1)) |id| return id;
+            }
+        }
+        for (0..model.max_workers) |index| if (self.verifiedSurface(index + 1)) |id| return id;
+        return null;
     }
 
     fn actor(self: *Instance, source: u64) ?Managed {
@@ -306,8 +384,13 @@ pub const Instance = struct {
     fn binding(self: *Instance, source: u64, role: model.Role) !model.Binding {
         const entry = self.actor(source) orelse return error.NotCurrentAgent;
         if (entry.role != role) return error.NotCurrentAgent;
-        const current = self.hub.slot(role).binding orelse return error.NotCurrentAgent;
-        if (current.surface != source or current.incarnation != entry.incarnation) return error.NotCurrentAgent;
+        const current: model.Binding = .{ .surface = source, .incarnation = entry.incarnation };
+        if (role == .supervisor) {
+            if (self.hub.workerIndex(current) == null) return error.NotCurrentAgent;
+        } else {
+            const slot = self.hub.slot(.controller);
+            if (slot.phase != .live or slot.binding == null or !slot.binding.?.eql(current)) return error.NotCurrentAgent;
+        }
         return current;
     }
 
@@ -322,6 +405,22 @@ pub const Instance = struct {
         if (self.storage_fault != null or self.recovering) return error.StateStorageFailed;
         const context = request.maru_hub orelse return error.TaskContextRequired;
         try self.hub.authorizeMutation(.{ .task = context.task, .agent = .{ .surface = entry.surface, .incarnation = context.incarnation } });
+        const task = self.hub.task(context.task) orelse return error.StaleLease;
+        if (!task.scope.exclusive()) {
+            const target = scopedTargetKey(method) orelse return error.ExclusiveTaskRequired;
+            const params = request.params orelse return error.InvalidTargets;
+            if (params != .object) return error.InvalidTargets;
+            const value = params.object.get(target) orelse return error.InvalidTargets;
+            if (!scopes.allows(task.scope, ops.integer(value))) return error.TargetOutsideTask;
+        }
+        // A topology change during restore can bring formerly independent
+        // resources together. Fail closed for both leases until one is stopped.
+        if (!globallyClaimable(self, task.*)) return error.TaskScopeConflict;
+        for (0..model.max_workers) |index| if (self.hub.activeAt(index)) |id| {
+            if (id == task.id) continue;
+            const other = self.hub.task(id) orelse return error.TaskScopeConflict;
+            if (task.scope.conflicts(other.scope)) return error.TaskScopeConflict;
+        };
     }
 
     pub fn execute(self: *Instance, arena: std.mem.Allocator, refs: []const ops.Ref, source: u64, request: maru.session.control_plane.Request) !std.json.Value {
@@ -334,7 +433,7 @@ pub const Instance = struct {
                 const restored = try persistence.decode(a, bytes);
                 self.hub.deinit(a);
                 self.hub = restored.hub;
-                self.runtimes = restored.runtimes;
+                self.runtimes = restored.runtimes ++ restored.extra_runtimes;
                 self.armed = restored.armed;
                 self.recovering = true;
                 self.loaded = true;
@@ -347,7 +446,7 @@ pub const Instance = struct {
             }
             return self.snapshot(arena);
         }
-        const read = std.mem.eql(u8, request.method, "hub.status") or std.mem.eql(u8, request.method, "hub.task") or std.mem.eql(u8, request.method, "hub.history");
+        const read = std.mem.eql(u8, request.method, "hub.controls") or std.mem.eql(u8, request.method, "hub.list") or std.mem.eql(u8, request.method, "hub.status") or std.mem.eql(u8, request.method, "hub.task") or std.mem.eql(u8, request.method, "hub.history");
         if (!read and self.storage_fault != null) return error.StateStorageFailed;
         if (!read and self.recovering and !std.mem.eql(u8, request.method, "hub.cancel") and !std.mem.eql(u8, request.method, "hub.stop")) return error.RecoveryPending;
         const result = try self.executeUnchecked(arena, refs, source, request);
@@ -359,6 +458,49 @@ pub const Instance = struct {
         const method = request.method;
         const p = request.params.?.object;
         const who = self.actor(source);
+        if (std.mem.eql(u8, method, "hub.controls")) {
+            const owner = self.owner orelse return error.TargetClosed;
+            if (find(owner) != self) return error.HubNotSelected;
+            return @import("app_session/agent_hub.zig").controls(owner, arena);
+        }
+        if (std.mem.eql(u8, method, "hub.list")) {
+            var hubs: std.array_list.Managed(std.json.Value) = .init(arena);
+            for (instances.items) |instance| if (instance.owner == self.owner) {
+                try hubs.append(try ops.json(arena, .{ .id = instance.id[0..], .selected = instance == find(self.owner.?), .concurrency = instance.hub.concurrency, .active = instance.hub.activeCount(), .tasks = instance.hub.tasks.items.len }));
+            };
+            return ops.json(arena, .{ .hubs = hubs.items });
+        }
+        if (std.mem.eql(u8, method, "hub.create") or std.mem.eql(u8, method, "hub.select")) {
+            if (who != null) return error.OperatorRequired;
+            const session = self.owner orelse return error.TargetClosed;
+            if (std.mem.eql(u8, method, "hub.create")) {
+                const created = try createHub(session);
+                created.window_id = self.window_id;
+                return created.snapshot(arena);
+            }
+            try selectHub(session, p.get("hub").?.string);
+            return (find(session) orelse return error.HubNotFound).snapshot(arena);
+        }
+        if (std.mem.eql(u8, method, "hub.configure")) {
+            if (who != null) return error.OperatorRequired;
+            try self.hub.setConcurrency(@intCast(ops.integer(p.get("concurrency").?)));
+            self.dirty();
+            return self.snapshot(arena);
+        }
+        if (std.mem.eql(u8, method, "hub.priority") or std.mem.eql(u8, method, "hub.reorder") or std.mem.eql(u8, method, "hub.targets")) {
+            if (who != null) _ = try self.binding(source, .controller);
+            const id = ops.integer(p.get("id").?);
+            if (std.mem.eql(u8, method, "hub.priority")) {
+                try self.hub.setPriority(id, signedPriority(p.get("priority").?));
+            } else if (std.mem.eql(u8, method, "hub.reorder")) {
+                try self.hub.reorder(id, if (p.get("before")) |value| ops.integer(value) else null);
+            } else {
+                const declared = try declaredTargets(p.get("targets"));
+                try self.hub.retarget(id, try scopes.capture(declared.list(), runtimeFor));
+            }
+            self.dirty();
+            return self.taskValue(arena, self.hub.task(id).?);
+        }
         if (std.mem.eql(u8, method, "hub.status")) return self.snapshot(arena);
         if (std.mem.eql(u8, method, "hub.task")) {
             const task = try self.lookupTask(arena, ops.integer(p.get("id").?));
@@ -375,7 +517,18 @@ pub const Instance = struct {
         }
         if (std.mem.eql(u8, method, "hub.submit")) {
             const controller = try self.binding(source, .controller);
-            const id = try self.hub.enqueue(a, controller, p.get("key").?.string, p.get("title").?.string, p.get("prompt").?.string);
+            const declared = try declaredTargets(p.get("targets"));
+            const priority_value = if (p.get("priority")) |value| signedPriority(value) else 0;
+            // A lost reply stays retryable after its original selector closes.
+            // Returning the existing ID cannot grant a new writer authority.
+            for (self.hub.tasks.items) |task| {
+                if (!task.origin.eql(controller) or !std.mem.eql(u8, task.key, p.get("key").?.string)) continue;
+                if (task.priority == priority_value and std.mem.eql(u64, task.scope.list(), declared.list()) and
+                    std.mem.eql(u8, task.title, p.get("title").?.string) and std.mem.eql(u8, task.prompt, p.get("prompt").?.string))
+                    return ops.json(arena, .{ .id = task.id, .status = @tagName(task.status) });
+            }
+            const scope = try scopes.capture(declared.list(), runtimeFor);
+            const id = try self.hub.enqueueWith(a, controller, p.get("key").?.string, p.get("title").?.string, p.get("prompt").?.string, .{ .scope = scope, .priority = priority_value });
             self.dirty();
             return ops.json(arena, .{ .id = id, .status = "queued" });
         }
@@ -400,7 +553,7 @@ pub const Instance = struct {
             if (who != null) _ = try self.binding(source, .controller);
             const id = ops.integer(p.get("id").?);
             const retiring = self.hub.task(id) orelse return error.TaskNotFound;
-            if (self.hub.active == id or retiring.status == .queued or retiring.status == .running or retiring.status == .cancelling) return error.TaskActive;
+            if (self.hub.isActive(id) or retiring.status == .queued or retiring.status == .running or retiring.status == .cancelling) return error.TaskActive;
             try self.archive(retiring);
             try self.hub.forget(a, id);
             self.dirty();
@@ -469,40 +622,36 @@ pub const Instance = struct {
         for ([_][:0]const u8{ "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "MARU_SESSION_HOST_ROOT" }) |key| {
             if (std.c.getenv(key)) |value| try mcp_env.append(temp, .{ .key = key, .value = std.mem.span(value) });
         }
+        const slot_index = self.ticketIndex(ticket) orelse return error.StaleStart;
+        const launch_slot = self.slotAt(slot_index);
         var launch = try maru.session.agent_hub_launch.Launch.init(temp, .{
-            .provider = self.hub.slot(ticket.role).provider,
+            .provider = launch_slot.provider,
             .role = ticket.role,
             .maru_executable = executable,
             .prompt = prompt,
-            .model = self.hub.slot(ticket.role).selectedModel(),
+            .model = launch_slot.selectedModel(),
             .mcp_env = mcp_env.items,
         });
         defer launch.deinit();
         const shell = root.resolveConfiguredShell(session.loaded_config.config.shell.command);
-        if (!agent_ops.shellSupportsResumeWrap(shell)) return error.UnsupportedResumeShell;
-        var command: std.ArrayList(u8) = .empty;
-        if (self.store) |store| {
-            const gate = try std.fmt.allocPrint(temp, "{s}/launch-{d}.ready", .{ store.path, ticket.incarnation });
-            try command.appendSlice(temp, "while [ ! -f ");
-            try maru.pty.types.appendSingleQuoted(temp, &command, gate);
-            try command.appendSlice(temp, try std.fmt.allocPrint(temp, " ]; do kill -0 {d} 2>/dev/null || exit 75; /bin/sleep 0.05; done; ", .{std.c.getpid()}));
-        }
-        try command.appendSlice(temp, "exec ");
-        for (launch.argv, 0..) |arg, i| {
-            if (i > 0) try command.append(temp, ' ');
-            try maru.pty.types.appendSingleQuoted(temp, &command, arg);
-        }
+        const gate: ?maru.agent_shell.Gate = if (self.store) |store| .{
+            .path = try std.fmt.allocPrint(temp, "{s}/launch-{d}.ready", .{ store.path, ticket.incarnation }),
+            .parent_pid = @intCast(std.c.getpid()),
+        } else null;
+        var shell_plan = try maru.agent_shell.Plan.init(temp, .{ .shell = shell, .argv = launch.argv, .gate = gate });
+        defer shell_plan.deinit();
         const cfg = session.new_tab_config;
         const rect = session.termRect();
         const size = root.layout_math.gridFromRectPx(session.cell_width_px, session.cell_height_px, rect.w, rect.h);
         var req = root.spawnRequest(cfg, session.loaded_config.config.term, session.loaded_config.config.term_program, session.loaded_config.config.shell, session.loaded_config.config.env, session.shellIntegrationZdotdir(), session.new_tab_ssh_bin);
         req.command = shell;
-        req.args = &.{ "-l", "-i", "-c", command.items };
+        req.args = shell_plan.args;
         req.login = true;
         var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
         if (session.tabs.items.len > 0) session.applySpawnCwd(&req, &cwd_buf, true);
         var env: std.ArrayList([]const u8) = .empty;
         try env.appendSlice(temp, req.env_overrides);
+        try env.appendSlice(temp, shell_plan.env);
         // Task zero marks a managed controller. Restored/orphaned CLIs keep this marker and
         // cannot silently fall back to the ordinary caller's automatic permission policy.
         try env.append(temp, try std.fmt.allocPrint(temp, "MARU_HUB_TASK={d}", .{task orelse 0}));
@@ -514,8 +663,8 @@ pub const Instance = struct {
         tab.activePane().activeTerm().agent_hub_role = ticket.role;
         const bound = try self.hub.bind(ticket, id);
         self.managed.appendAssumeCapacity(.{ .surface = id, .role = ticket.role, .incarnation = ticket.incarnation });
-        self.last_surfaces[@backingInt(ticket.role)] = id;
-        self.runtimes[@backingInt(ticket.role)] = runtimeFor(session, tab.activePane().activeTerm());
+        self.last_surfaces[slot_index] = id;
+        self.runtimes[slot_index] = runtimeFor(session, tab.activePane().activeTerm());
         // A queued worker must not steal focus from the user's current editor or terminal.
         if (task != null and previous_surface != null) {
             _ = session.activateSurfaceById(previous_surface.?);
@@ -524,7 +673,11 @@ pub const Instance = struct {
     }
 
     pub fn pump(self: *Instance, session: *AppSession) void {
+        self.pumpStep(session, true);
+    }
+    fn pumpStep(self: *Instance, session: *AppSession, may_spawn: bool) void {
         if (self.owner != session) return;
+        if (self.stopping_workers) self.advanceStop();
         if (self.storage_fault != null) return;
         if (self.recovering) {
             self.recover() catch |err| {
@@ -536,13 +689,14 @@ pub const Instance = struct {
             self.openGate(ticket) catch {};
             return;
         }
-        for ([_]model.Role{ .controller, .supervisor }) |role| {
-            const bound = self.hub.slot(role).binding orelse continue;
+        for (0..model.max_workers + 1) |index| {
+            const role: model.Role = if (index == 0) .controller else .supervisor;
+            const bound = self.slotAt(index).binding orelse continue;
             const current_window = windowForSurface(bound.surface);
             const loc = if (current_window) |s| term_ops.findTermWhere(s, bound.surface, matches) else null;
             const ended = if (loc) |location| blk: {
                 const term = location.pane.terms.items[location.term_index];
-                const saved = &self.runtimes[@backingInt(role)];
+                const saved = &self.runtimes[index];
                 // Remote spawn metadata can arrive after createTab. Acquire a
                 // birth proof while the exec chain is alive, even if this CLI
                 // never makes an MCP call or the user never requests a stop.
@@ -555,21 +709,27 @@ pub const Instance = struct {
                 }
                 // A failed remote reader also latches surface.process_state=exited.
                 // Only the terminal lifecycle has confirmed process termination.
-                break :blk term.rt.terminated or processStopped(self.runtimes[@backingInt(role)]);
-            } else processStopped(self.runtimes[@backingInt(role)]);
+                break :blk term.rt.terminated or processStopped(self.runtimes[index]);
+            } else processStopped(self.runtimes[index]);
             if (!ended) continue;
             if (role == .supervisor) {
-                if (self.worker) |lease| self.hub.workerExited(lease) catch {};
-                self.worker = null;
+                if (self.leaseAt(index - 1)) |lease| self.hub.workerExited(lease) catch {};
+                self.setLease(index - 1, null);
             }
             _ = self.hub.agentStopped(role, bound);
             self.dirty();
         }
         self.checkpoint() catch return;
-        if (!self.armed or self.worker != null or session.anyOverlayOpen()) return;
-        const next = for (self.hub.tasks.items) |task| {
-            if (task.status == .queued) break task;
-        } else return;
+        if (!may_spawn or !self.armed or self.hub.startedCount() >= self.hub.concurrency or session.anyOverlayOpen()) return;
+        var candidate: ?model.Task = null;
+        for (self.hub.tasks.items) |*task| {
+            if (task.status != .queued) continue;
+            const previous = task.scope;
+            if (!scopes.refresh(&task.scope, runtimeFor)) continue;
+            if (!std.meta.eql(previous, task.scope)) self.dirty();
+            if (self.hub.canClaim(task.id) and canAdmit(task.*) and globallyClaimable(self, task.*) and (candidate == null or task.priority > candidate.?.priority)) candidate = task.*;
+        }
+        const next = candidate orelse return;
         const ticket = self.hub.beginStart(.supervisor, self.selectedProvider(.supervisor)) catch return;
         self.dirty();
         self.checkpoint() catch {
@@ -579,7 +739,8 @@ pub const Instance = struct {
             return;
         };
         const prompt = std.fmt.allocPrint(a, "You are Maru's pane supervisor. Execute only task {d}: {s}\n{s}\n" ++
-            "Use maru_hub MCP tools to inspect and operate exact live pane IDs. Preserve unrelated user work. " ++
+            "Use maru_hub MCP tools to inspect and operate exact live pane IDs. Read hub_task targets before each mutation, " ++
+            "especially after GUI restore; declared_targets are original selectors and may be stale. Preserve unrelated user work. " ++
             "Verify observable results before reporting success; queued or dispatched is not verified completion. " ++
             "Finish by calling hub_complete with id {d}, succeeded, and a concrete result. " ++
             "Then exit immediately. Never start another task, bypass task fencing, or launch detached workers.", .{ next.id, next.title, next.prompt, next.id }) catch {
@@ -597,7 +758,7 @@ pub const Instance = struct {
             self.dirty();
             return;
         };
-        self.worker = self.hub.claim(bound) catch null;
+        self.setLease(self.hub.workerIndex(bound).?, self.hub.claimTask(bound, next.id) catch null);
         self.pending_gate = ticket;
         self.dirty();
         self.openGate(ticket) catch {};
@@ -607,8 +768,11 @@ pub const Instance = struct {
         if (self.owner == null) return;
         if (role == .supervisor) {
             self.armed = false;
-            // A role close is subject to the normal close confirmation. Do not revoke the
-            // running lease before that confirmation succeeds; cancelling it must preserve work.
+            self.stopping_workers = true;
+            self.dirty();
+            self.checkpoint() catch {};
+            self.advanceStop();
+            return;
         }
         self.dirty();
         self.checkpoint() catch {};
@@ -633,12 +797,43 @@ pub const Instance = struct {
         self.dirty();
     }
 
+    fn advanceStop(self: *Instance) void {
+        if (self.stop_waiting) |surface_id| {
+            if (windowForSurface(surface_id) != null) return;
+            self.stop_waiting = null;
+            self.stop_confirm_pending = false;
+        }
+        for (0..model.max_workers) |index| {
+            const bound = self.hub.workerSlot(index).binding orelse continue;
+            const current = self.actor(bound.surface) orelse continue;
+            if (current.role != .supervisor or current.incarnation != bound.incarnation) continue;
+            const window = windowForSurface(bound.surface) orelse continue;
+            if (window.anyOverlayOpen()) return;
+            if (!window.activateSurfaceById(bound.surface)) return;
+            const location = term_ops.findTermWhere(window, bound.surface, matches) orelse continue;
+            for (window.tabs.items[location.tab_index].panes.items, 0..) |pane, pane_index| {
+                if (pane != location.pane) continue;
+                // Request only one normal close at a time. A cancelled or
+                // invalidated confirmation aborts the remaining batch; leases
+                // stay live until their own kernel termination proof arrives.
+                self.stop_waiting = bound.surface;
+                self.stop_confirm_pending = false;
+                agent_ops.closeAgentRow(window, location.tab_index, pane_index, location.term_index);
+                self.stop_confirm_pending = window.pending_confirm == .close;
+                return;
+            }
+        }
+        self.stopping_workers = false;
+    }
+
     fn interruptCancelled(self: *Instance) void {
-        const lease = self.worker orelse return;
-        const task = self.hub.task(lease.task) orelse return;
-        if (task.status == .cancelling) if (windowForSurface(lease.agent.surface)) |session| {
-            _ = session.enqueueInputBytes(lease.agent.surface, "\x03", false);
-        };
+        for (0..model.max_workers) |index| {
+            const lease = self.leaseAt(index) orelse continue;
+            const task = self.hub.task(lease.task) orelse continue;
+            if (task.status == .cancelling) if (windowForSurface(lease.agent.surface)) |session| {
+                _ = session.enqueueInputBytes(lease.agent.surface, "\x03", false);
+            };
+        }
     }
 
     pub fn focus(self: *Instance, role: model.Role) bool {
@@ -658,7 +853,11 @@ pub const Instance = struct {
         self.managed = .empty;
         self.owner = null;
         self.armed = false;
+        self.stopping_workers = false;
+        self.stop_waiting = null;
+        self.stop_confirm_pending = false;
         self.worker = null;
+        self.extra_workers = @splat(null);
         self.last_surfaces = @splat(null);
         self.revision +|= 1;
     }
@@ -669,21 +868,32 @@ pub const Instance = struct {
     }
 
     fn taskValue(self: *Instance, arena: std.mem.Allocator, task: *const model.Task) !std.json.Value {
-        const settled = self.hub.active != task.id and task.status != .queued and task.status != .running and task.status != .cancelling;
-        return ops.json(arena, .{ .id = task.id, .title = task.title, .prompt = task.prompt, .retry_of = task.retry_of, .status = @tagName(task.status), .settled = settled, .result = task.result, .stopped = if (task.stopped) |reason| @tagName(reason) else null });
+        const settled = !self.hub.isActive(task.id) and task.status != .queued and task.status != .running and task.status != .cancelling;
+        const targets = try scopes.currentTargets(task.scope, arena);
+        return ops.json(arena, .{ .id = task.id, .title = task.title, .targets = targets, .declared_targets = task.scope.list(), .waiting_for_targets = !task.scope.exclusive() and targets.len == 0, .priority = task.priority, .prompt = task.prompt, .retry_of = task.retry_of, .status = @tagName(task.status), .settled = settled, .result = task.result, .stopped = if (task.stopped) |reason| @tagName(reason) else null });
     }
 
     fn snapshot(self: *Instance, arena: std.mem.Allocator) !std.json.Value {
         var tasks: std.array_list.Managed(std.json.Value) = .init(arena);
         for (self.hub.tasks.items) |task| try tasks.append(try ops.json(arena, .{ .id = task.id, .title = task.title, .status = @tagName(task.status) }));
+        var workers: std.array_list.Managed(std.json.Value) = .init(arena);
+        for (0..model.max_workers) |index| {
+            const slot = self.hub.workerSlot(index);
+            if (slot.incarnation == 0) continue;
+            const lease = self.leaseAt(index);
+            try workers.append(try ops.json(arena, .{ .index = index, .phase = @tagName(slot.phase), .task = if (lease) |value| value.task else null, .surface = self.verifiedSurface(index + 1) }));
+        }
         return ops.json(arena, .{
             .window = self.window_id,
             .hub_id = self.id[0..],
+            .concurrency = self.hub.concurrency,
+            .active_workers = self.hub.activeCount(),
             .recovering = self.recovering,
             .storage_error = if (self.storage_fault) |err| @errorName(err) else null,
             .view = if (self.owner) |session| @tagName(session.agent_hub_view) else "workspaces",
             .controller = .{ .phase = @tagName(self.hub.slot(.controller).phase), .provider = @tagName(self.hub.slot(.controller).provider), .model = self.hub.slot(.controller).selectedModel(), .surface = self.surface(.controller) },
-            .supervisor = .{ .armed = self.armed, .phase = @tagName(self.hub.slot(.supervisor).phase), .provider = @tagName(self.selectedProvider(.supervisor)), .model = self.hub.slot(.supervisor).selectedModel(), .surface = self.surface(.supervisor) },
+            .supervisor = .{ .armed = self.armed, .phase = @tagName(self.supervisorPhase()), .provider = @tagName(self.selectedProvider(.supervisor)), .model = self.hub.slot(.supervisor).selectedModel(), .surface = self.surface(.supervisor) },
+            .workers = workers.items,
             .tasks = tasks.items,
         });
     }
@@ -695,7 +905,11 @@ pub const Instance = struct {
         self.managed = .empty;
         self.owner = null;
         self.armed = false;
+        self.stopping_workers = false;
+        self.stop_waiting = null;
+        self.stop_confirm_pending = false;
         self.worker = null;
+        self.extra_workers = @splat(null);
         self.last_surfaces = @splat(null);
     }
 
@@ -826,6 +1040,41 @@ pub const Instance = struct {
         try std.testing.expectError(error.SupervisorBusy, self.hub.claim(supervisor));
     }
 
+    test "agent hub native secondary worker identity and settled status stay independent" {
+        var self: Instance = .{};
+        defer self.resetTest();
+        try self.hub.setConcurrency(2);
+        const controller = try self.bindTest(.controller, 101);
+        const first = try self.bindTest(.supervisor, 102);
+        const second = try self.bindTest(.supervisor, 103);
+        try std.testing.expect((try self.binding(103, .supervisor)).eql(second));
+        try std.testing.expectError(error.NotCurrentAgent, self.binding(103, .controller));
+        const one = try self.hub.enqueueWith(a, controller, "one", "First", "work", .{ .scope = try model.Scope.init(&.{201}) });
+        const two = try self.hub.enqueueWith(a, controller, "two", "Second", "work", .{ .scope = try model.Scope.init(&.{202}) });
+        const left = try self.hub.claimTask(first, one);
+        const right = try self.hub.claimTask(second, two);
+        self.setLease(0, left);
+        self.setLease(1, right);
+        try self.hub.finish(a, right, "reported", true);
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const reported = try self.taskValue(arena.allocator(), self.hub.task(two).?);
+        try std.testing.expect(!reported.object.get("settled").?.bool);
+        _ = try self.hub.cancelFromUser(one);
+        try std.testing.expectEqual(two, self.leaseAt(1).?.task);
+        try self.hub.workerExited(right);
+        self.setLease(1, null);
+        const settled = try self.taskValue(arena.allocator(), self.hub.task(two).?);
+        try std.testing.expect(settled.object.get("settled").?.bool);
+        try std.testing.expect(self.hub.isActive(one));
+        try std.testing.expect(self.hub.agentStopped(.supervisor, second));
+        try std.testing.expectError(error.NotCurrentAgent, self.binding(103, .supervisor));
+        try std.testing.expect((try self.binding(102, .supervisor)).eql(first));
+        try std.testing.expectEqual(model.Phase.live, self.supervisorPhase());
+        try std.testing.expect(self.hub.agentStopped(.supervisor, first));
+        try std.testing.expectEqual(model.Phase.stopped, self.supervisorPhase());
+    }
+
     test "agent hub native missing pane retains writer until saved process termination is proved" {
         var self: Instance = .{};
         defer self.resetTest();
@@ -915,8 +1164,12 @@ pub const Instance = struct {
 var instances: std.ArrayList(*Instance) = .empty;
 const empty_hub: model.Hub = .{};
 fn find(session: *const AppSession) ?*Instance {
-    for (instances.items) |instance| if (instance.owner == session) return instance;
-    return null;
+    var fallback: ?*Instance = null;
+    for (instances.items) |instance| if (instance.owner == session) {
+        if (instance.selected) return instance;
+        if (fallback == null) fallback = instance;
+    };
+    return fallback;
 }
 fn ensure(session: *AppSession) !*Instance {
     if (find(session)) |instance| return instance;
@@ -935,8 +1188,8 @@ fn replaceable(instance: *const Instance) bool {
     // Never silently discard another window's independent agent session.
     if (!instance.loaded or instance.recovering or instance.storage_fault != null or instance.armed or
         instance.worker != null or instance.pending_gate != null or instance.managed.items.len != 0 or
-        instance.hub.active != null or instance.hub.tasks.items.len != 0 or
-        instance.hub.next_task != 1 or instance.hub.next_incarnation != 1) return false;
+        instance.hub.activeCount() != 0 or instance.hub.startedCount() != 0 or instance.hub.tasks.items.len != 0 or
+        instance.hub.next_task != 1 or instance.hub.next_incarnation != 1 or instance.hub.concurrency != model.default_concurrency) return false;
     for (instance.hub.slots) |slot| {
         if (slot.provider != .claude or slot.phase != .stopped or slot.binding != null or slot.incarnation != 0) return false;
         for (slot.models) |selected| if (selected.len != 0) return false;
@@ -949,12 +1202,16 @@ fn replaceable(instance: *const Instance) bool {
 /// lease, private store lock and native process proof remain the same objects.
 pub const Move = struct {
     destination: *AppSession,
-    instance: ?*Instance = null,
+    incoming: std.ArrayList(*Instance) = .empty,
     displaced: ?*Instance = null,
+    select_incoming: bool = false,
 
+    pub fn deinit(self: *Move) void {
+        self.incoming.deinit(a);
+        self.* = undefined;
+    }
     pub fn commit(self: Move) void {
-        const instance = self.instance orelse return;
-        const previous = instance.owner orelse unreachable;
+        if (self.incoming.items.len == 0) return;
         if (self.displaced) |old| {
             for (instances.items, 0..) |entry, index| if (entry == old) {
                 old.closing(self.destination);
@@ -963,56 +1220,133 @@ pub const Move = struct {
                 break;
             };
         }
-        instance.owner = self.destination;
-        instance.window_id = 0; // The next dispatcher snapshot supplies its current OS window token.
-        instance.dirty();
-        previous.metal_dirty = true;
-        // A selection/scroll cursor from the other hub must not address this queue.
-        for ([_]*AppSession{ previous, self.destination }) |session| {
-            session.agent_hub_task_selected = null;
-            session.agent_hub_history_before = null;
-            session.agent_hub_model_role = null;
-            session.agent_hub_scroll = 0;
-            if (session.agent_hub_frame) |*frame| frame.invalidate();
+        var selected = false;
+        for (self.incoming.items) |instance| {
+            const previous = instance.owner orelse unreachable;
+            const was_selected = instance.selected;
+            instance.owner = self.destination;
+            instance.selected = self.select_incoming and (!selected and was_selected);
+            selected = selected or instance.selected;
+            instance.window_id = 0;
+            instance.dirty();
+            invalidateSelection(previous);
         }
+        if (self.select_incoming and !selected) self.incoming.items[0].selected = true;
+        invalidateSelection(self.destination);
     }
 };
 
-pub fn prepareMove(src: *AppSession, dst: *AppSession, tabs: []const *root.Tab) error{HubMoveConflict}!Move {
+fn invalidateSelection(session: *AppSession) void {
+    session.agent_hub_task_selected = null;
+    session.agent_hub_history_before = null;
+    session.agent_hub_model_role = null;
+    session.agent_hub_scroll = 0;
+    if (session.agent_hub_frame) |*frame| frame.invalidate();
+    session.metal_dirty = true;
+}
+
+pub fn prepareMove(src: *AppSession, dst: *AppSession, tabs: []const *root.Tab) !Move {
     var result: Move = .{ .destination = dst };
+    errdefer result.deinit();
     if (src == dst) return result;
-    // A whole-window move also carries settings and retained history when no
-    // current role terminal remains to identify the logical hub.
-    if (tabs.len == src.tabs.items.len and tabs.ptr == src.tabs.items.ptr) {
-        if (find(src)) |owned| if (!replaceable(owned)) {
-            result.instance = owned;
-        };
-    }
+    const whole_window = tabs.len == src.tabs.items.len and tabs.ptr == src.tabs.items.ptr;
+    // All allocation precedes topology mutation. Each independent hub keeps its
+    // exact queue, store lock, task IDs and native writer leases.
     for (instances.items) |instance| {
-        const moved = outer: for (tabs) |tab| {
+        if (instance.owner == dst) continue;
+        const moved = (whole_window and instance.owner == src and !replaceable(instance)) or outer: for (tabs) |tab| {
             for (tab.panes.items) |pane| for (pane.terms.items) |term| {
                 for (instance.last_surfaces) |surface| if (surface != null and surface.? == term.surface.id) break :outer true;
             };
         } else false;
-        if (!moved) continue;
-        // A merged workspace cannot combine two independent logical hubs.
-        if (result.instance) |selected| {
-            if (selected != instance) return error.HubMoveConflict;
-        } else result.instance = instance;
+        if (moved) try result.incoming.append(a, instance);
     }
-    const selected = result.instance orelse return result;
-    if (selected.owner == dst) {
-        result.instance = null;
-        return result;
-    }
+    if (result.incoming.items.len == 0) return result;
     if (find(dst)) |existing| {
-        if (!replaceable(existing)) return error.HubMoveConflict;
-        result.displaced = existing;
-    }
+        if (replaceable(existing)) {
+            result.displaced = existing;
+            result.select_incoming = true;
+        }
+    } else result.select_incoming = true;
     return result;
 }
+
+fn signedPriority(value: std.json.Value) i16 {
+    return switch (value) {
+        .integer => @intCast(value.integer),
+        .float => @intFromFloat(value.float),
+        else => unreachable, // The shared registry validates before native dispatch.
+    };
+}
+fn declaredTargets(value: ?std.json.Value) !model.Scope {
+    const raw = value orelse return .{};
+    try maru.session.control_automation.validateField(.{ .name = "targets", .kind = .ids }, raw);
+    var ids: [model.max_targets]u64 = undefined;
+    for (raw.array.items, 0..) |item, index| ids[index] = ops.integer(item);
+    return model.Scope.init(ids[0..raw.array.items.len]);
+}
+pub fn createHub(session: *AppSession) !*Instance {
+    try instances.ensureUnusedCapacity(a, 1);
+    const created = try create(session, null);
+    errdefer {
+        created.closing(session);
+        a.destroy(created);
+    }
+    try created.hub.setConcurrency(model.default_concurrency);
+    created.dirty();
+    try created.checkpoint();
+    for (instances.items) |instance| if (instance.owner == session) {
+        instance.selected = false;
+    };
+    instances.appendAssumeCapacity(created);
+    invalidateSelection(session);
+    return created;
+}
+
+pub fn selectHub(session: *AppSession, id: []const u8) !void {
+    var target: ?*Instance = null;
+    for (instances.items) |instance| if (instance.owner == session and std.ascii.eqlIgnoreCase(&instance.id, id)) {
+        target = instance;
+        break;
+    };
+    const chosen = target orelse return error.HubNotFound;
+    for (instances.items) |instance| if (instance.owner == session) {
+        instance.selected = instance == chosen;
+    };
+    chosen.dirty();
+    invalidateSelection(session);
+}
+
+fn canAdmit(task: model.Task) bool {
+    if (task.scope.exclusive()) return true;
+    // Drain scoped writers for an eligible exclusive task rather than letting
+    // a stream of new independent pane work starve app-wide operations.
+    for (instances.items) |instance| {
+        if (!instance.armed or instance.recovering or instance.storage_fault != null) continue;
+        const owner = instance.owner orelse continue;
+        if (owner.anyOverlayOpen()) continue;
+        for (instance.hub.tasks.items) |queued| if (queued.status == .queued and queued.scope.exclusive()) return false;
+    }
+    return true;
+}
+
+fn globallyClaimable(self: *Instance, task: model.Task) bool {
+    for (instances.items) |other| {
+        if (other == self) continue;
+        for (0..model.max_workers) |index| if (other.hub.activeAt(index)) |id| {
+            const active = other.hub.task(id) orelse return false;
+            if (task.scope.conflicts(active.scope)) return false;
+        };
+    }
+    return true;
+}
+
 pub fn version(session: *const AppSession) u64 {
-    return if (find(session)) |i| i.revision else 0;
+    var value: u64 = 0;
+    for (instances.items) |instance| if (instance.owner == session) {
+        value +%= instance.revision +% 1;
+    };
+    return value;
 }
 pub fn ownsWindow(session: *AppSession) bool {
     _ = session;
@@ -1045,32 +1379,64 @@ pub fn stop(session: *AppSession, role: model.Role) void {
 pub fn focus(session: *AppSession, role: model.Role) bool {
     return if (find(session)) |i| i.focus(role) else false;
 }
+var pump_cursor: usize = 0;
 pub fn pump(session: *AppSession) void {
-    if (find(session)) |i| i.pump(session);
+    if (instances.items.len == 0) return;
+    const start_index = pump_cursor % instances.items.len;
+    pump_cursor +%= 1;
+    var spawned = false;
+    for (0..instances.items.len) |offset| {
+        const instance = instances.items[(start_index + offset) % instances.items.len];
+        if (instance.owner != session) continue;
+        const before = instance.hub.startedCount();
+        instance.pumpStep(session, !spawned);
+        if (instance.hub.startedCount() > before) spawned = true;
+    }
 }
 pub fn closing(session: *AppSession) void {
-    for (instances.items, 0..) |instance, index| if (instance.owner == session) {
+    var index: usize = 0;
+    while (index < instances.items.len) {
+        const instance = instances.items[index];
+        if (instance.owner != session) {
+            index += 1;
+            continue;
+        }
         instance.closing(session);
         a.destroy(instance);
         _ = instances.swapRemove(index);
-        if (instances.items.len == 0) {
-            instances.deinit(a);
-            instances = .empty;
-        }
-        return;
-    };
+    }
+    if (instances.items.len == 0) {
+        instances.deinit(a);
+        instances = .empty;
+    }
 }
 /// The dispatcher supplies a freshly verified OS origin, never request JSON.
 /// Capture this before a remote read failure can make metadata unavailable.
+/// Called by the existing modal owner, before its close intent is consumed.
+/// Cancel/invalidation prevents a batch stop from silently resuming later.
+pub fn stopConfirmation(session: *AppSession, accepted: bool) void {
+    for (instances.items) |instance| {
+        if (!instance.stop_confirm_pending) continue;
+        const surface_id = instance.stop_waiting orelse continue;
+        if (windowForSurface(surface_id) != session) continue;
+        instance.stop_confirm_pending = false;
+        if (!accepted) {
+            instance.stopping_workers = false;
+            instance.stop_waiting = null;
+        }
+    }
+}
+
 pub fn observeOrigin(source: ?u64, proof: maru.session.control_self_origin.Origin) void {
     const instance = sourceInstance(source orelse return) orelse return;
     const actor_entry = instance.actor(source.?) orelse return;
-    const binding = instance.hub.slot(actor_entry.role).binding orelse return;
+    const binding = instance.binding(source.?, actor_entry.role) catch return;
     if (binding.surface != source.? or binding.incarnation != actor_entry.incarnation or
         proof.job_pid <= 1 or proof.job_start_us == 0) return;
     const current = origin.procInfo(proof.job_pid) orelse return;
     if (current.start_us != proof.job_start_us or current.zombie) return;
-    const saved = &instance.runtimes[@backingInt(actor_entry.role)];
+    const index = if (actor_entry.role == .controller) 0 else (instance.hub.workerIndex(binding) orelse return) + 1;
+    const saved = &instance.runtimes[index];
     if (saved.provider_pid == proof.job_pid and saved.provider_started_us == proof.job_start_us) return;
     saved.provider_pid = proof.job_pid;
     saved.provider_started_us = proof.job_start_us;
@@ -1086,10 +1452,17 @@ pub fn execute(arena: std.mem.Allocator, refs: []const ops.Ref, source: u64, req
         for (refs) |ref| if (ref.window_id == ops.integer(value)) break :blk ref.app_session orelse return error.TargetClosed;
         return error.TargetClosed;
     } else null;
+    const owner = explicit orelse windowForSurface(source) orelse return error.TargetClosed;
+    const requested_hub = request.params.?.object.get("hub");
     const instance = if (sourceInstance(source)) |managed_instance| blk: {
         if (explicit != null and managed_instance.owner != explicit) return error.HubInAnotherWindow;
+        if (requested_hub) |id| if (!std.ascii.eqlIgnoreCase(&managed_instance.id, id.string)) return error.HubNotOwned;
         break :blk managed_instance;
-    } else try ensure(explicit orelse windowForSurface(source) orelse return error.TargetClosed);
+    } else if (requested_hub) |id| blk: {
+        if (!store_mod.validId(id.string)) return error.InvalidIdentity;
+        for (instances.items) |candidate| if (candidate.owner == owner and std.ascii.eqlIgnoreCase(&candidate.id, id.string)) break :blk candidate;
+        return error.HubNotFound;
+    } else try ensure(owner);
     for (refs) |ref| if (ref.app_session == instance.owner) {
         instance.window_id = ref.window_id;
         break;
@@ -1169,6 +1542,7 @@ fn create(session: *AppSession, saved_id: ?[]const u8) !*Instance {
     const instance = try a.create(Instance);
     errdefer a.destroy(instance);
     instance.* = .{ .owner = session, .id = makeId(session.io) };
+    try instance.hub.setConcurrency(model.default_concurrency);
     if (saved_id) |id| {
         instance.previously_saved = true;
         if (!store_mod.validId(id)) return error.InvalidIdentity;
@@ -1196,7 +1570,7 @@ fn create(session: *AppSession, saved_id: ?[]const u8) !*Instance {
             return instance;
         };
         instance.hub = restored.hub;
-        instance.runtimes = restored.runtimes;
+        instance.runtimes = restored.runtimes ++ restored.extra_runtimes;
         instance.armed = restored.armed;
         instance.recovering = true;
         instance.persisted_revision = instance.revision;
@@ -1211,6 +1585,76 @@ pub fn identity(session: *AppSession) ![]const u8 {
     if (!instance.previously_saved and instance.storage_fault != null) return "";
     return &instance.id;
 }
+pub fn identities(session: *AppSession, arena: std.mem.Allocator) ![]const []const u8 {
+    _ = try ensure(session);
+    var ids: std.ArrayList([]const u8) = .empty;
+    for (instances.items) |instance| if (instance.owner == session) {
+        instance.checkpoint() catch {};
+        if (!instance.previously_saved and instance.storage_fault != null) return error.StateStorageFailed;
+        try ids.append(arena, try arena.dupe(u8, &instance.id));
+    };
+    return ids.toOwnedSlice(arena);
+}
+
+pub const RestoreGroup = struct {
+    entries: std.ArrayList(Restore) = .empty,
+    displaced: std.ArrayList(*Instance) = .empty,
+    selected_id: ?[36]u8 = null,
+    pub fn discard(self: *RestoreGroup) void {
+        for (self.entries.items) |entry| entry.discard();
+        self.entries.deinit(a);
+        self.displaced.deinit(a);
+        self.* = .{};
+    }
+    pub fn commit(self: *RestoreGroup, session: *AppSession) void {
+        for (self.displaced.items) |old| {
+            for (instances.items, 0..) |instance, index| if (instance == old) {
+                old.closing(session);
+                a.destroy(old);
+                _ = instances.swapRemove(index);
+                break;
+            };
+        }
+        // Group members may themselves be pristine. Do not prune an earlier
+        // member while publishing the next one: its UUID still owns a store.
+        for (instances.items) |instance| if (instance.owner == session) {
+            instance.selected = false;
+        };
+        for (self.entries.items) |entry| if (entry.candidate) |candidate| {
+            candidate.selected = false;
+            instances.appendAssumeCapacity(candidate);
+        };
+        if (self.selected_id) |id| selectHub(session, &id) catch unreachable;
+        self.entries.deinit(a);
+        self.displaced.deinit(a);
+        self.* = .{};
+    }
+};
+pub fn prepareRestoreGroup(session: *AppSession, selected_id: []const u8, saved_ids: []const []const u8) !RestoreGroup {
+    var result: RestoreGroup = .{};
+    errdefer result.discard();
+    const ids = if (saved_ids.len == 0 and selected_id.len != 0) &[_][]const u8{selected_id} else saved_ids;
+    try instances.ensureUnusedCapacity(a, ids.len);
+    try result.entries.ensureTotalCapacity(a, ids.len);
+    for (ids) |id| {
+        const prepared = try prepareRestore(session, id);
+        result.entries.appendAssumeCapacity(prepared);
+        if (std.ascii.eqlIgnoreCase(id, selected_id)) {
+            var value: [36]u8 = undefined;
+            @memcpy(&value, if (prepared.candidate) |candidate| &candidate.id else id);
+            result.selected_id = value;
+        }
+    }
+    if (ids.len != 0 and result.selected_id == null) return error.InvalidIdentity;
+    if (ids.len != 0) for (instances.items) |instance| {
+        if (instance.owner != session or !replaceable(instance)) continue;
+        const explicitly_saved = for (ids) |id| {
+            if (std.ascii.eqlIgnoreCase(&instance.id, id)) break true;
+        } else false;
+        if (!explicitly_saved) try result.displaced.append(a, instance);
+    };
+    return result;
+}
 pub const Restore = struct {
     candidate: ?*Instance,
     pub fn discard(self: Restore) void {
@@ -1223,21 +1667,29 @@ pub const Restore = struct {
     }
     pub fn commit(self: Restore, session: *AppSession) void {
         const instance = self.candidate orelse return;
-        for (instances.items, 0..) |old, index| if (old.owner == session) {
-            old.closing(session);
-            a.destroy(old);
-            instances.items[index] = instance;
-            session.metal_dirty = true;
-            return;
-        };
+        // Only a pristine default may be removed. A used hub retains its own
+        // settings/history even when another workspace is restored into a window.
+        var index: usize = 0;
+        while (index < instances.items.len) {
+            const old = instances.items[index];
+            if (old.owner == session and replaceable(old)) {
+                old.closing(session);
+                a.destroy(old);
+                _ = instances.swapRemove(index);
+            } else {
+                if (old.owner == session) old.selected = false;
+                index += 1;
+            }
+        }
         instances.appendAssumeCapacity(instance);
-        session.metal_dirty = true;
+        instance.selected = true;
+        invalidateSelection(session);
     }
 };
 pub fn prepareRestore(session: *AppSession, id: []const u8) !Restore {
-    if (find(session)) |instance| {
-        if (instance.armed or instance.hub.active != null or instance.hub.slots[0].binding != null or instance.hub.slots[1].binding != null) return error.HubBusy;
-    }
+    for (instances.items) |instance| if (instance.owner == session) {
+        if (instance.armed or instance.hub.activeCount() != 0 or instance.hub.startedCount() != 0 or instance.hub.slots[0].binding != null) return error.HubBusy;
+    };
     if (id.len == 0) return .{ .candidate = null };
     if (!store_mod.validId(id)) return error.InvalidIdentity;
     try instances.ensureUnusedCapacity(a, 1);
@@ -1255,6 +1707,7 @@ pub fn prepareRestore(session: *AppSession, id: []const u8) !Restore {
                 out.provider = source_slot.provider;
                 out.models = source_slot.models;
             }
+            try candidate.hub.setConcurrency(instance.hub.concurrency);
             candidate.dirty();
             try candidate.checkpoint();
             return .{ .candidate = candidate };
@@ -1275,6 +1728,35 @@ pub fn storageError(session: *const AppSession) ?[]const u8 {
     return if (find(session)) |i| (if (i.storage_fault) |err| @errorName(err) else null) else null;
 }
 
+pub fn hubsForView(session: *AppSession, arena: std.mem.Allocator) ![]const maru.chrome.components.agent_hub.HubItem {
+    _ = try ensure(session);
+    var result: std.ArrayList(maru.chrome.components.agent_hub.HubItem) = .empty;
+    for (instances.items) |instance| if (instance.owner == session) {
+        try result.append(arena, .{ .id = instance.id, .selected = instance == find(session), .label = try std.fmt.allocPrint(arena, "{s} {d} · {s}", .{ maru.i18n.t(.hub_group), result.items.len + 1, instance.selectedProvider(.controller).label() }) });
+    };
+    return result.toOwnedSlice(arena);
+}
+pub fn configureConcurrency(session: *AppSession, value: u8) !void {
+    const instance = try ensure(session);
+    if (instance.storage_fault != null or instance.recovering) return error.StateStorageFailed;
+    try instance.hub.setConcurrency(value);
+    instance.dirty();
+    try instance.checkpoint();
+}
+pub fn setPriority(session: *AppSession, id: u64, value: i16) !void {
+    const instance = try ensure(session);
+    if (instance.storage_fault != null or instance.recovering) return error.StateStorageFailed;
+    try instance.hub.setPriority(id, value);
+    instance.dirty();
+    try instance.checkpoint();
+}
+pub fn reorder(session: *AppSession, id: u64, before: ?u64) !void {
+    const instance = try ensure(session);
+    if (instance.storage_fault != null or instance.recovering) return error.StateStorageFailed;
+    try instance.hub.reorder(id, before);
+    instance.dirty();
+    try instance.checkpoint();
+}
 pub const UiTasks = struct {
     items: []const maru.chrome.components.agent_hub.TaskItem = &.{},
     selected: ?*const model.Task = null,
@@ -1316,12 +1798,34 @@ pub fn tasksForView(session: *AppSession, arena: std.mem.Allocator, before: ?u64
     return .{ .items = items.items, .selected = detail, .next = if (cursor > 1) cursor else null, .unreadable = unreadable or (selected != null and detail == null) };
 }
 fn uiTask(instance: *Instance, task: *const model.Task) maru.chrome.components.agent_hub.TaskItem {
-    const settled = instance.hub.active != task.id and task.status != .queued and task.status != .running and task.status != .cancelling;
+    const settled = !instance.hub.isActive(task.id) and task.status != .queued and task.status != .running and task.status != .cancelling;
     const mutable = !instance.recovering and instance.storage_fault == null;
     const retry_pending = for (instance.hub.tasks.items) |candidate| {
         if (candidate.retry_of == task.id and (candidate.status == .queued or candidate.status == .running or candidate.status == .cancelling)) break true;
     } else false;
+    var earlier: ?u64 = null;
+    var after = false;
+    var can_later = false;
+    var later: ?u64 = null;
+    for (instance.hub.tasks.items) |candidate| {
+        if (candidate.status != .queued) continue;
+        if (candidate.id == task.id) {
+            after = true;
+        } else if (!after) {
+            earlier = candidate.id;
+        } else if (!can_later) {
+            can_later = true;
+        } else {
+            later = candidate.id;
+            break;
+        }
+    }
     return .{
+        .priority = task.priority,
+        .can_reorder = mutable and task.status == .queued,
+        .earlier = earlier,
+        .later = later,
+        .can_later = can_later,
         .id = task.id,
         .title = task.title,
         .state = maru.i18n.t(if (!settled and (task.status == .succeeded or task.status == .failed)) .hub_finishing else switch (task.status) {

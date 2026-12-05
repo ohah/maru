@@ -79,6 +79,7 @@ pub const Arg = struct {
     /// `json_value` 의 스키마 `type`(여럿 — 예: object·null).
     json_types: []const []const u8 = &.{},
     agent_address: bool = false,
+    id_array: bool = false,
 };
 
 pub const Tool = struct {
@@ -258,12 +259,13 @@ const automation_tools = blk: {
         for (spec.fields, 0..) |field, fi| {
             args[fi] = .{
                 .key = field.name,
+                .id_array = field.kind == .ids,
                 .kind = switch (field.kind) {
                     .id, .integer => .int,
                     .number => .number,
                     .boolean => .bool_choice,
                     .text, .bytes => .string,
-                    .keys => .json_array,
+                    .keys, .ids => .json_array,
                     .json, .address => .json_value,
                 },
                 .flag = "--" ++ field.name,
@@ -858,6 +860,14 @@ fn writeSchema(s: *std.json.Stringify, tool: *const Tool) !void {
             try s.objectField("exclusiveMinimum");
             try s.write(0);
         }
+        if (a.id_array) {
+            try s.objectField("items");
+            try s.write(.{ .type = "integer", .minimum = 1, .maximum = automation_registry.max_safe_id });
+            try s.objectField("maxItems");
+            try s.write(@import("../session/agent_hub/scope.zig").max_targets);
+            try s.objectField("uniqueItems");
+            try s.write(true);
+        }
         if (a.agent_address) {
             try s.objectField("properties");
             try s.write(.{
@@ -985,6 +995,7 @@ test "automation MCP every command roundtrips through the CLI and rejects inject
                 .bytes => .{ .string = "--help\n한글\u{0}exact" },
                 .json => .{ .bool = true },
                 .address => try jsonOf(a, "{\"runtime_id\":\"00000000000000000000000000000001\",\"incarnation\":\"0000000000000001\"}"),
+                .ids => try jsonOf(a, "[1,2]"),
                 .keys => blk: {
                     var keys: std.json.Array = .init(a);
                     try keys.append(.{ .string = "C-c" });

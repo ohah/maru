@@ -1,5 +1,6 @@
 // Keep the module root at src/: the shared provider contract also owns localized labels.
 comptime {
+    _ = @import("agent_shell.zig");
     _ = @import("session/agent_hub.zig");
     _ = @import("session/agent_hub_launch.zig");
     _ = @import("session/agent_model_catalog.zig");

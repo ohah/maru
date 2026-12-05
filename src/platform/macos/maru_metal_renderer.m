@@ -261,6 +261,7 @@ static void maru_osr_evict(MaruMetalRendererImpl *impl) {
 static bool maru_test_capture_env_allows(void) {
     static const char *const gates[] = {
         "MARU_INSPECTOR_APP_TEST",           /* Independent Inspector AppKit E2E */
+        "MARU_AGENT_HUB_APP_TEST",           /* Isolated hub UI/resize AppKit evidence */
         "MARU_AGENT_SESSION_ARCHIVE_SMOKE", /* AS4-c 아카이브 상태 캡처 */
         "MARU_TAB_DRAG_SMOKE",              /* CIM4b 탭 드래그 — 끄는 도중 프레임 */
         "MARU_SESSION_HOST_CR6C_APPKIT_SMOKE", /* CR6c 복구 행 전후 실제 AppKit 프레임 */

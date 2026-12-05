@@ -51,6 +51,13 @@ pub fn pointer(session: *AppSession, kind: i32, button: i32, x: f64, y: f64) boo
         if (session.sidebar_search_active) return true; // A rejected IME commit keeps its owner.
     }
     switch (action) {
+        .select_hub => |id| broker.selectHub(session, &id) catch {},
+        .new_hub => _ = broker.createHub(session) catch {
+            session.showNoticeKey(.hub_storage_error);
+        },
+        .concurrency => |value| broker.configureConcurrency(session, value) catch session.showNoticeKey(.hub_task_unavailable),
+        .priority => |value| broker.setPriority(session, value.id, value.value) catch session.showNoticeKey(.hub_task_unavailable),
+        .reorder => |value| broker.reorder(session, value.id, value.before) catch session.showNoticeKey(.hub_task_unavailable),
         .agents => session.agent_hub_view = .agents,
         .workspaces => session.agent_hub_view = .workspaces,
         .tasks => |visible| {
@@ -126,21 +133,30 @@ pub fn collect(session: *AppSession, collected: *std.ArrayList(AppSession.Collec
         for ([_]maru.session.agent_hub.Role{ .controller, .supervisor }, 0..) |role, index| {
             const slot = broker.state(session).slot(role);
             const armed = role == .supervisor and broker.supervisorArmed(session);
-            const detail = i18n.t(if (broker.recovering(session) or (armed and slot.phase != .live)) .hub_waiting else switch (slot.phase) {
+            const workers_running = role == .supervisor and broker.state(session).startedCount() != 0;
+            const detail = i18n.t(if (workers_running) .hub_running else if (broker.recovering(session) or (armed and slot.phase != .live)) .hub_waiting else switch (slot.phase) {
                 .stopped => .hub_stopped,
                 .starting, .live => .hub_running,
                 .failed => .hub_failed,
             });
             roles[index] = .{
+                .model_label = if (slot.selectedModel().len == 0) i18n.t(.hub_model_default_short) else slot.selectedModel(),
+                .state = detail,
+                .busy = workers_running or slot.phase == .live or slot.phase == .starting,
                 .provider = broker.selectedProvider(session, role),
                 .title = i18n.t(if (role == .controller) .hub_controller else .hub_supervisor),
-                .detail = std.fmt.allocPrint(a, "{s} · {s} · {s}", .{ if (slot.selectedModel().len == 0) i18n.t(.hub_model) else slot.selectedModel(), broker.selectedProvider(session, role).label(), detail }) catch return,
+                .detail = std.fmt.allocPrint(a, "{s} · {s}", .{ i18n.t(.hub_model), if (slot.selectedModel().len == 0) i18n.t(.hub_model_default) else slot.selectedModel() }) catch return,
                 .can_start = broker.canSelectProvider(session, role),
                 .can_open = broker.canOpen(session, role),
-                .can_stop = broker.ownsWindow(session) and (armed or slot.binding != null),
+                .can_stop = broker.ownsWindow(session) and (armed or workers_running or slot.binding != null),
             };
         }
-        const summary = if (broker.storageError(session) != null) i18n.t(.hub_storage_error) else std.fmt.allocPrint(a, "{s}: {d}", .{ i18n.t(.hub_tasks), (broker.state(session).next_task -| 1) }) catch return;
+        var queued: usize = 0;
+        for (broker.state(session).tasks.items) |task| if (task.status == .queued) {
+            queued += 1;
+        };
+        const active = broker.state(session).activeCount();
+        const summary = if (broker.storageError(session) != null) i18n.t(.hub_storage_error) else if (active != 0 or queued != 0) std.fmt.allocPrint(a, "{s} {d} · {s} {d}", .{ i18n.t(.hub_running), active, i18n.t(.hub_waiting), queued }) catch return else std.fmt.allocPrint(a, "{s}: {d}", .{ i18n.t(.hub_tasks), broker.state(session).tasks.items.len }) catch return;
         var tasks: broker.UiTasks = .{};
         var detail_view: ?c.TaskDetail = null;
         if (session.agent_hub_task_view) {
@@ -161,6 +177,10 @@ pub fn collect(session: *AppSession, collected: *std.ArrayList(AppSession.Collec
         }
         const height = sidebar.sidebarHeaderHeightPx(session);
         frame.rebuild(.{
+            .scale_milli = session.scale_milli,
+            .hubs = broker.hubsForView(session, a) catch return,
+            .concurrency = broker.state(session).concurrency,
+            .max_concurrency = maru.session.agent_hub.max_workers,
             .width = @floatFromInt(session.sidebar_width_px),
             .height = @floatFromInt(height),
             .top = sidebar.sidebarSearchBandTopPx(session) +| session.chromeBarHeightPx(),
@@ -178,7 +198,7 @@ pub fn collect(session: *AppSession, collected: *std.ArrayList(AppSession.Collec
             .storage_error = broker.storageError(session) != null,
             .notice = if (tasks.unreadable) i18n.t(.hub_task_unavailable) else if (broker.storageError(session) != null) i18n.t(.hub_storage_error) else "",
             .epoch = epoch(session),
-            .labels = .{ .tasks = i18n.t(.hub_tasks), .cancel = i18n.t(.hub_cancel), .retry = i18n.t(.hub_retry), .archive = i18n.t(.hub_archive), .more = i18n.t(.hub_history_more), .save = i18n.t(.hub_save_retry), .model = i18n.t(.hub_model), .default_model = i18n.t(.hub_model_default), .back = i18n.t(.hub_back), .agents = i18n.t(.hub_agents), .workspaces = i18n.t(.hub_workspaces), .start = i18n.t(.hub_start), .open = i18n.t(.hub_open), .stop = i18n.t(.hub_stop), .panes = i18n.t(.hub_panes) },
+            .labels = .{ .new_hub = i18n.t(.hub_new), .concurrency = i18n.t(.hub_concurrency), .priority = i18n.t(.hub_priority), .earlier = i18n.t(.hub_earlier), .later = i18n.t(.hub_later), .tasks = i18n.t(.hub_tasks), .cancel = i18n.t(.hub_cancel), .retry = i18n.t(.hub_retry), .archive = i18n.t(.hub_archive), .more = i18n.t(.hub_history_more), .save = i18n.t(.hub_save_retry), .model = i18n.t(.hub_model), .default_model = i18n.t(.hub_model_default), .back = i18n.t(.hub_back), .agents = i18n.t(.hub_agents), .workspaces = i18n.t(.hub_workspaces), .start = i18n.t(.hub_start), .open = i18n.t(.hub_open), .stop = i18n.t(.hub_stop), .panes = i18n.t(.hub_panes) },
             .agents = roles,
             .task_summary = summary,
             .panes = panes.items,
@@ -223,4 +243,69 @@ fn detailColumns(session: *const AppSession) u16 {
     else
         @as(f64, @floatFromInt(@max(session.cell_width_px, 1)));
     return @intFromFloat(@min(@as(f64, @floatFromInt(std.math.maxInt(u16))), @max(1, @floor(@as(f64, @floatFromInt(session.sidebar_width_px -| 16)) / @max(advance, 1)))));
+}
+
+/// Snapshot the same publication consumed by pointer dispatch. Coordinates are
+/// content points, matching app.click/app.scroll, rather than backing pixels.
+pub fn controls(session: *AppSession, allocator: std.mem.Allocator) !std.json.Value {
+    const ops = @import("../control_automation.zig");
+    const frame = if (session.agent_hub_frame) |*value| value else return error.ViewPending;
+    if (frame.epoch != epoch(session)) return error.ViewPending;
+    const scale: f64 = 1000.0 / @as(f64, @floatFromInt(@max(session.scale_milli, 1)));
+    var items: std.array_list.Managed(std.json.Value) = .init(allocator);
+    if (!session.sidebar_collapsed and !session.chrome_minimal) for (frame.actions) |action| {
+        const entry = for (frame.tree.entries) |candidate| {
+            if (candidate.action != null and candidate.action.?.id == action.id) break candidate;
+        } else continue;
+        const rect = maru.chrome.ui.layout.intersectRect(entry.rect, entry.effective_clip orelse entry.rect);
+        if (rect.width <= 0 or rect.height <= 0) continue;
+        var role: ?[]const u8 = null;
+        var provider: ?[]const u8 = null;
+        var model_value: ?[]const u8 = null;
+        var task: ?u64 = null;
+        var visible: ?bool = null;
+        switch (action.intent) {
+            .start, .stop, .open => |value| role = @tagName(value),
+            .models => |value| if (value) |named| {
+                role = @tagName(named);
+            },
+            .select_model => |value| {
+                role = @tagName(value.role);
+                model_value = try allocator.dupe(u8, value.model.slice());
+            },
+            .select_provider => |value| {
+                role = @tagName(value.role);
+                provider = @tagName(value.provider);
+            },
+            .task => |value| task = value,
+            .cancel_task, .retry_task, .archive_task => |value| task = value,
+            .priority => |value| task = value.id,
+            .reorder => |value| task = value.id,
+            .tasks => |value| visible = value,
+            else => {},
+        }
+        try items.append(try ops.json(allocator, .{
+            .control = try std.fmt.allocPrint(allocator, "{x}", .{action.id}),
+            .intent = @tagName(action.intent),
+            .label = if (entry.semantics) |sem| sem.label else "",
+            .enabled = entry.action.?.enabled,
+            .role = role,
+            .provider = provider,
+            .model = model_value,
+            .task = task,
+            .visible = visible,
+            .x = (@as(f64, rect.x) + @as(f64, rect.width) / 2) * scale,
+            .y = (@as(f64, rect.y) + @as(f64, rect.height) / 2) * scale,
+            .width = @as(f64, rect.width) * scale,
+            .height = @as(f64, rect.height) * scale,
+        }));
+    };
+    const top = sidebar.sidebarSearchBandTopPx(session) +| session.chromeBarHeightPx();
+    const bottom = sidebar.sidebarHeaderHeightPx(session) -| rowHeight(session);
+    return ops.json(allocator, .{ .epoch = try std.fmt.allocPrint(allocator, "{x}", .{frame.epoch.?}), .controls = items.items, .scroll = .{
+        .x = @as(f64, @floatFromInt(session.sidebar_width_px)) * scale / 2,
+        .y = @as(f64, @floatFromInt(top + (bottom -| top) / 2)) * scale,
+        .offset = frame.scroll_offset,
+        .max = frame.max_scroll,
+    } });
 }

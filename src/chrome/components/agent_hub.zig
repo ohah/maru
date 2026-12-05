@@ -11,16 +11,22 @@ const tokens = @import("../tokens.zig");
 const Role = @import("../../agent_role.zig").Role;
 const Provider = @import("../../agent_role.zig").Provider;
 const ModelId = @import("../../agent_role.zig").ModelId;
+const typography = @import("../ui/typography.zig");
 pub const fixed_rows = 10;
 
 pub const View = enum { agents, workspaces };
-pub const Intent = union(enum) { agents, workspaces, start: Role, tasks: bool, task: ?u64, cancel_task: u64, retry_task: u64, archive_task: u64, history: u64, save, models: ?Role, select_model: struct { role: Role, model: ModelId }, select_provider: struct { role: Role, provider: Provider }, open: Role, stop: Role, focus_surface: u64 };
-pub const Labels = struct { tasks: []const u8 = "Tasks", cancel: []const u8 = "Cancel", retry: []const u8 = "Retry", archive: []const u8 = "Archive", more: []const u8 = "Older history", save: []const u8 = "Retry saving", model: []const u8 = "Model", default_model: []const u8 = "Provider default", back: []const u8 = "Back", agents: []const u8, workspaces: []const u8, start: []const u8, open: []const u8, stop: []const u8, panes: []const u8 };
-pub const Agent = struct { provider: Provider = .claude, title: []const u8, detail: []const u8, can_start: bool = true, can_open: bool = false, can_stop: bool = false };
-pub const TaskItem = struct { id: u64, title: []const u8, state: []const u8, can_cancel: bool = false, can_retry: bool = false, can_archive: bool = false };
+pub const Intent = union(enum) { select_hub: [36]u8, new_hub, concurrency: u8, priority: struct { id: u64, value: i16 }, reorder: struct { id: u64, before: ?u64 }, agents, workspaces, start: Role, tasks: bool, task: ?u64, cancel_task: u64, retry_task: u64, archive_task: u64, history: u64, save, models: ?Role, select_model: struct { role: Role, model: ModelId }, select_provider: struct { role: Role, provider: Provider }, open: Role, stop: Role, focus_surface: u64 };
+pub const Labels = struct { new_hub: []const u8 = "New hub", concurrency: []const u8 = "Concurrency", priority: []const u8 = "Priority", earlier: []const u8 = "Earlier", later: []const u8 = "Later", tasks: []const u8 = "Tasks", cancel: []const u8 = "Cancel", retry: []const u8 = "Retry", archive: []const u8 = "Archive", more: []const u8 = "Older history", save: []const u8 = "Retry saving", model: []const u8 = "Model", default_model: []const u8 = "Provider default", back: []const u8 = "Back", agents: []const u8, workspaces: []const u8, start: []const u8, open: []const u8, stop: []const u8, panes: []const u8 };
+pub const Agent = struct { model_label: []const u8 = "", state: []const u8 = "", busy: bool = false, provider: Provider = .claude, title: []const u8, detail: []const u8, can_start: bool = true, can_open: bool = false, can_stop: bool = false };
+pub const TaskItem = struct { priority: i16 = 0, can_reorder: bool = false, earlier: ?u64 = null, later: ?u64 = null, can_later: bool = false, id: u64, title: []const u8, state: []const u8, can_cancel: bool = false, can_retry: bool = false, can_archive: bool = false };
 pub const TaskDetail = struct { text: []const u8, lines: []const @import("text_area.zig").VisualLine };
 pub const Pane = struct { surface: u64, caption: []const u8 };
+pub const HubItem = struct { id: [36]u8, label: []const u8, selected: bool };
 pub const Props = struct {
+    scale_milli: u32 = 1000,
+    hubs: []const HubItem = &.{},
+    concurrency: u8 = 0,
+    max_concurrency: u8 = 0,
     width: f32,
     height: f32,
     top: u32,
@@ -46,9 +52,10 @@ pub const Props = struct {
     notice: []const u8 = "",
 };
 const Entry = struct { id: u64, intent: Intent };
-const TextEntry = struct { id: u64, value: []const u8 };
+const TextEntry = struct { id: u64, value: []const u8, role: typography.ChromeTextRole = .control, bold: bool = false, padding_px: u16 = 8 };
 
 pub const Frame = struct {
+    scale_milli: u32 = 1000,
     arena: std.heap.ArenaAllocator,
     tree: tree.UiRectTree = .{ .entries = &.{} },
     actions: []const Entry = &.{},
@@ -101,7 +108,11 @@ pub const Frame = struct {
         var children: std.ArrayList(tree.UiNode) = .empty;
         try children.append(a, tree.container(.{ .id = b.id(), .style = .{ .height = .{ .px = @floatFromInt(p.top) }, .flex = .{ .shrink = 0 } } }, &.{}));
         if (p.embedded) {
-            try children.append(a, try b.text(if (p.task_view) p.labels.tasks else p.labels.agents, @floatFromInt(p.nav_height), .primary));
+            const heading = try a.alloc(tree.UiNode, if (p.hubs.len != 0) 2 else 1);
+            heading[0] = try b.heading(if (p.task_view) p.labels.tasks else p.labels.agents, @floatFromInt(p.nav_height), .group_heading);
+            heading[0].style.width = .{ .percent = if (p.hubs.len != 0) 0.65 else 1.0 };
+            if (p.hubs.len != 0) heading[1] = try b.button(p.labels.new_hub, .new_hub, true, @floatFromInt(p.nav_height), false, 0.35);
+            try children.append(a, tree.container(.{ .id = b.id(), .direction = .row, .style = .{ .height = .{ .px = @floatFromInt(p.nav_height) }, .padding = .{ .left = @as(f32, @floatFromInt(p.row_height)) / 3, .right = @as(f32, @floatFromInt(p.row_height)) / 3 }, .flex = .{ .shrink = 0 } } }, heading));
         } else {
             const navigation = try a.alloc(tree.UiNode, 2);
             navigation[0] = try b.button(p.labels.agents, .agents, true, @floatFromInt(p.nav_height), p.view == .agents, 0.5);
@@ -113,22 +124,51 @@ pub const Frame = struct {
         var offset: u32 = 0;
         if (p.view == .agents) {
             if (p.notice.len != 0) try children.append(a, try b.text(p.notice, row, .muted));
+            if (p.hubs.len > 1) {
+                for (p.hubs) |hub| {
+                    var choice = try b.button(hub.label, .{ .select_hub = hub.id }, true, row, hub.selected, 1.0);
+                    choice.props.button.variant = .ghost;
+                    choice.props.button.paint.background = if (hub.selected) .inset_bg else .surface_bg;
+                    choice.props.button.paint.foreground = if (hub.selected) .surface_fg else .muted_fg;
+                    choice.props.button.paint.border = if (hub.selected) .focus_accent else .surface_bg;
+                    choice.props.button.paint.border_widths_px = .{ 0, 0, 0, if (hub.selected) 2 else 0 };
+                    try children.append(a, choice);
+                }
+            }
+            if (p.concurrency != 0 and (p.task_view or p.model_role == .supervisor)) {
+                const controls = try a.alloc(tree.UiNode, 3);
+                controls[0] = try b.button("−", .{ .concurrency = p.concurrency -| 1 }, p.concurrency > 1, row, false, 0.2);
+                controls[1] = try b.text(try std.fmt.allocPrint(a, "{s}: {d}", .{ p.labels.concurrency, p.concurrency }), row, .primary);
+                controls[1].style.width = .{ .percent = 0.6 };
+                controls[2] = try b.button("+", .{ .concurrency = p.concurrency +| 1 }, p.concurrency < p.max_concurrency, row, false, 0.2);
+                try children.append(a, tree.container(.{ .id = b.id(), .direction = .row, .style = .{ .height = .{ .px = row }, .flex = .{ .shrink = 0 } } }, controls));
+            }
             if (p.task_view) {
                 if (p.selected_task) |selected| {
                     const item: ?TaskItem = for (p.tasks) |candidate_task| {
                         if (candidate_task.id == selected) break candidate_task;
                     } else null;
                     try children.append(a, try b.text(if (item) |value| value.title else p.labels.tasks, row, .primary));
-                    try children.append(a, try b.text(if (item) |value| value.state else "", row, .muted));
+                    try children.append(a, try b.text(if (item) |value| try std.fmt.allocPrint(a, "{s} · {s}: {d}", .{ value.state, p.labels.priority, value.priority }) else "", row, .muted));
                     const actions = try a.alloc(tree.UiNode, 3);
                     actions[0] = try b.button(p.labels.cancel, .{ .cancel_task = selected }, if (item) |value| value.can_cancel else false, row, false, 1.0 / 3.0);
                     actions[1] = try b.button(p.labels.retry, .{ .retry_task = selected }, if (item) |value| value.can_retry else false, row, false, 1.0 / 3.0);
                     actions[2] = try b.button(p.labels.archive, .{ .archive_task = selected }, if (item) |value| value.can_archive else false, row, false, 1.0 / 3.0);
                     try children.append(a, tree.container(.{ .id = b.id(), .direction = .row, .style = .{ .height = .{ .px = row }, .flex = .{ .shrink = 0 } } }, actions));
+                    if (item) |value| if (value.can_reorder) {
+                        const ordering = try a.alloc(tree.UiNode, 4);
+                        ordering[0] = try b.button(try std.fmt.allocPrint(a, "{s} −", .{p.labels.priority}), .{ .priority = .{ .id = selected, .value = value.priority -| 1 } }, value.priority > -100, row, false, 0.25);
+                        ordering[1] = try b.button(try std.fmt.allocPrint(a, "{s} +", .{p.labels.priority}), .{ .priority = .{ .id = selected, .value = value.priority +| 1 } }, value.priority < 100, row, false, 0.25);
+                        ordering[2] = try b.button(p.labels.earlier, .{ .reorder = .{ .id = selected, .before = value.earlier } }, value.earlier != null, row, false, 0.25);
+                        ordering[3] = try b.button(p.labels.later, .{ .reorder = .{ .id = selected, .before = value.later } }, value.can_later, row, false, 0.25);
+                        try children.append(a, tree.container(.{ .id = b.id(), .direction = .row, .style = .{ .height = .{ .px = row }, .flex = .{ .shrink = 0 } } }, ordering));
+                    };
                     try children.append(a, try b.button(p.labels.back, .{ .task = null }, true, row, false, 1.0));
                     if (p.detail) |detail| {
                         const viewport = @max(p.height - @as(f32, @floatFromInt(p.top)) - row, 0);
-                        const prefix = @as(f32, @floatFromInt(p.nav_height)) + row * @as(f32, if (p.notice.len == 0) 4 else 5);
+                        const hub_rows = @as(usize, if (p.hubs.len > 1) p.hubs.len else 0) + @as(usize, if (p.concurrency != 0) 1 else 0);
+                        const ordering_rows: usize = if (item) |value| @intFromBool(value.can_reorder) else 0;
+                        const prefix = @as(f32, @floatFromInt(p.nav_height)) + row * @as(f32, @floatFromInt(hub_rows + ordering_rows + @as(usize, if (p.notice.len == 0) 4 else 5)));
                         const content = prefix + row * @as(f32, @floatFromInt(detail.lines.len + 1));
                         const scroll_px = @min(@as(f32, @floatFromInt(p.scroll_offset)), @max(content - viewport, 0));
                         const first: usize = @min(detail.lines.len, @as(usize, @intFromFloat(@floor(@max(scroll_px - prefix, 0) / row))));
@@ -141,7 +181,7 @@ pub const Frame = struct {
                     try children.append(a, try b.button(p.labels.back, .{ .tasks = false }, true, row, false, 1.0));
                     if (p.storage_error) try children.append(a, try b.button(p.labels.save, .save, true, row, false, 1.0));
                     for (p.tasks) |item| {
-                        const caption = try std.fmt.allocPrint(a, "{d}  {s} · {s}", .{ item.id, item.title, item.state });
+                        const caption = try std.fmt.allocPrint(a, "{d}  {s} · {s} · {d}", .{ item.id, item.title, item.state, item.priority });
                         try children.append(a, try b.button(caption, .{ .task = item.id }, true, row, false, 1.0));
                     }
                     if (p.history_next) |before| try children.append(a, try b.button(p.labels.more, .{ .history = before }, true, row, false, 1.0));
@@ -151,6 +191,10 @@ pub const Frame = struct {
                 for (p.model_options) |option| try children.append(a, try b.button(if (option.len == 0) p.labels.default_model else option.slice(), .{ .select_model = .{ .role = role, .model = option } }, p.agents[@backingInt(role)].can_start, row, false, 1.0));
             } else for (p.agents, 0..) |agent, i| {
                 const role: Role = @fromBackingInt(@intCast(i));
+                if (p.embedded) {
+                    try children.append(a, try b.agentCard(agent, role, p.labels, row));
+                    continue;
+                }
                 const body = try a.alloc(tree.UiNode, 4);
                 body[0] = try b.text(agent.title, row, .primary);
                 body[1] = try b.button(agent.detail, .{ .models = role }, agent.can_start, row, false, 1.0);
@@ -193,7 +237,7 @@ pub const Frame = struct {
             const viewport: u32 = @intFromFloat(@max(p.height - @as(f32, @floatFromInt(p.top)) - row, 0));
             var content_height: f64 = 0;
             for (children.items[1 .. children.items.len - 2]) |node| content_height += switch (node.style.height) {
-                .px => |height| height,
+                .px => |height| height + node.style.margin.top + node.style.margin.bottom,
                 else => 0,
             };
             const content: u32 = @intFromFloat(@min(content_height, @as(f64, @floatFromInt(std.math.maxInt(u32)))));
@@ -226,6 +270,7 @@ pub const Frame = struct {
         self.actions = b.actions.items;
         self.texts = b.texts.items;
         self.epoch = p.epoch;
+        self.scale_milli = p.scale_milli;
         self.max_scroll = maximum;
         self.scroll_offset = offset;
     }
@@ -241,14 +286,14 @@ pub const Frame = struct {
             if (visible.width <= 0 or visible.height <= 0) continue;
             const runs = try a.alloc(draw.Run, 1);
             const label = for (self.texts) |text| {
-                if (text.id == entry.id) break text.value;
+                if (text.id == entry.id) break text;
             } else return error.MissingLabel;
-            runs[0] = .{ .text = label };
+            runs[0] = .{ .text = label.value, .bold = label.bold };
             const rect = pixelRect(entry.rect);
             const parent = if (entry.parent_index) |i| self.tree.entries[i] else entry;
             const button = parent.visual == .button;
             const color = if (button) paint.resolveButton(parent.id, parent.visual.button, parent.action, state, tk).foreground else paint.resolveText(entry.visual.text).foreground;
-            ops[n] = .{ .text = .{ .origin = .{ .x = rect.x + if (button) @as(i32, 0) else 8, .y = rect.y }, .runs = runs, .role = color, .text_role = .control, .max_width_px = if (button) rect.w else rect.w -| 16, .placement = if (button) .{ .center_in_rect = rect } else .origin, .clip = pixelRect(visible) } };
+            ops[n] = .{ .text = .{ .origin = .{ .x = rect.x + if (button) @as(i32, 0) else @as(i32, label.padding_px), .y = rect.y + @as(i32, @intCast((rect.h -| typography.lineHeightPx(label.role, self.scale_milli)) / 2)) }, .runs = runs, .role = color, .text_role = label.role, .max_width_px = if (button) rect.w else rect.w -| (@as(u32, label.padding_px) * 2), .placement = if (button) .{ .center_in_rect = rect } else .origin, .clip = pixelRect(visible) } };
             n += 1;
         }
         return .{ .layer = .sidebar, .ops = ops[0..n] };
@@ -274,6 +319,52 @@ const Builder = struct {
         const owned = try self.a.dupe(u8, value);
         try self.texts.append(self.a, .{ .id = node_id, .value = owned });
         return tree.text(.{ .id = node_id, .value = owned, .tone = tone, .style = .{ .height = .{ .px = height }, .flex = .{ .shrink = 0 } } });
+    }
+    fn heading(self: *Builder, label: []const u8, height: f32, role: typography.ChromeTextRole) !tree.UiNode {
+        const node = try self.text(label, height, .primary);
+        self.texts.items[self.texts.items.len - 1].role = role;
+        self.texts.items[self.texts.items.len - 1].bold = true;
+        self.texts.items[self.texts.items.len - 1].padding_px = 0;
+        return node;
+    }
+    fn agentCard(self: *Builder, agent: Agent, role: Role, labels: Labels, row: f32) !tree.UiNode {
+        const inset = row / 3;
+        const body = try self.a.alloc(tree.UiNode, 3);
+        const heading_nodes = try self.a.alloc(tree.UiNode, 2);
+        heading_nodes[0] = try self.heading(agent.title, row, .control);
+        heading_nodes[0].style.width = .{ .percent = 0.6 };
+        heading_nodes[1] = try self.text(agent.state, row, if (agent.busy) .accent else .muted);
+        self.texts.items[self.texts.items.len - 1].role = .metadata;
+        self.texts.items[self.texts.items.len - 1].padding_px = 0;
+        heading_nodes[1].style.width = .{ .percent = 0.4 };
+        body[0] = tree.container(.{ .id = self.id(), .direction = .row, .style = .{ .height = .{ .px = row }, .flex = .{ .shrink = 0 } } }, heading_nodes);
+        if (agent.can_start) {
+            const choices = try self.a.alloc(tree.UiNode, 3);
+            for ([_]Provider{ .claude, .codex }, choices[0..2]) |provider, *choice| {
+                const selected = agent.provider == provider;
+                choice.* = try self.button(provider.label(), .{ .select_provider = .{ .role = role, .provider = provider } }, true, row, selected, 1.0 / 3.0);
+                choice.props.button.variant = .ghost;
+                choice.props.button.paint.background = if (selected) .inset_bg else .surface_bg;
+                choice.props.button.paint.foreground = if (selected) .surface_fg else .muted_fg;
+                choice.props.button.paint.border = if (selected) .divider else .surface_bg;
+                choice.props.button.paint.border_widths_px = @splat(if (selected) 1 else 0);
+            }
+            choices[2] = try self.button(if (agent.model_label.len == 0) labels.model else agent.model_label, .{ .models = role }, true, row, false, 1.0 / 3.0);
+            body[1] = tree.container(.{ .id = self.id(), .direction = .row, .style = .{ .height = .{ .px = row }, .flex = .{ .shrink = 0 } } }, choices);
+        } else {
+            // Immutable invocation details are information, not dim disabled
+            // commands. The role group exposes the full model to accessibility.
+            body[1] = try self.text(try std.fmt.allocPrint(self.a, "{s} · {s}", .{ agent.provider.label(), agent.model_label }), row, .muted);
+            self.texts.items[self.texts.items.len - 1].role = .metadata;
+            self.texts.items[self.texts.items.len - 1].padding_px = 0;
+        }
+        const secondary = agent.can_stop or (agent.can_start and agent.can_open);
+        const actions = try self.a.alloc(tree.UiNode, if (secondary) 2 else 1);
+        actions[0] = try self.button(if (agent.can_start) labels.start else labels.open, if (agent.can_start) .{ .start = role } else .{ .open = role }, agent.can_start or agent.can_open, row, false, if (secondary) 0.65 else 1.0);
+        actions[0].props.button.variant = .secondary;
+        if (secondary) actions[1] = try self.button(if (agent.can_stop) labels.stop else labels.open, if (agent.can_stop) .{ .stop = role } else .{ .open = role }, true, row, false, 0.35);
+        body[2] = tree.container(.{ .id = self.id(), .direction = .row, .style = .{ .height = .{ .px = row }, .flex = .{ .shrink = 0 } } }, actions);
+        return tree.card(.{ .id = self.id(), .style = .{ .height = .{ .px = row * 3 + inset * 2 }, .padding = .{ .top = inset, .right = inset, .bottom = inset, .left = inset }, .margin = .{ .left = inset, .right = inset, .bottom = inset }, .flex = .{ .shrink = 0 } }, .paint = .{ .border = .divider, .border_widths_px = @splat(1), .corner_radii_px = @splat(@intFromFloat(@min(inset, @as(f32, @floatFromInt(std.math.maxInt(u16)))))) }, .semantics = .{ .role = .group, .label = try std.fmt.allocPrint(self.a, "{s}, {s}, {s}, {s}", .{ agent.title, agent.state, agent.provider.label(), agent.detail }) } }, body);
     }
     fn button(self: *Builder, label: []const u8, intent: Intent, enabled: bool, height: f32, selected: bool, fraction: f32) !tree.UiNode {
         const node_id = self.id();
@@ -305,6 +396,13 @@ test "agent hub UI owns labels and rejects stale or disabled actions" {
     for (f.tree.entries) |e| if (e.action) |action| {
         if (!action.enabled) try std.testing.expect(f.hit(e.rect.x + 1, e.rect.y + 1, 1) == null);
     };
+    var controls = sample();
+    controls.embedded = true;
+    controls.hubs = &.{.{ .id = "12345678-1234-1234-1234-123456789abc".*, .label = "Independent hub", .selected = true }};
+    controls.concurrency = 2;
+    controls.max_concurrency = 8;
+    try f.rebuild(controls);
+    try std.testing.expect(f.tree.entries.len > 0);
 }
 test "agent hub UI virtualizes panes while preserving fixed role and target identities" {
     var f: Frame = .init(std.testing.allocator);

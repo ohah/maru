@@ -117,7 +117,7 @@ fn parseValue(arena: std.mem.Allocator, field: registry.Field, raw: []const u8) 
         .number => .{ .float = std.fmt.parseFloat(f64, raw) catch return error.WrongType },
         .boolean => .{ .bool = try parseBool(raw) },
         .text, .bytes => .{ .string = raw },
-        .json, .address, .keys => blk: {
+        .json, .address, .keys, .ids => blk: {
             // The request's arena owns the parser tree, just like all ObjectMap entries above.
             const parsed = std.json.parseFromSlice(std.json.Value, arena, raw, .{}) catch return error.InvalidJson;
             break :blk parsed.value;

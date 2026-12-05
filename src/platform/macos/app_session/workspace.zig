@@ -316,10 +316,8 @@ pub fn moveWorkspaceToSession(src: *AppSession, dst: *AppSession, idx: usize, ou
     // 범위 게이트(code-review [1]): M3d-2a-i는 비-그룹·비-pinned 워크스페이스만. detach(비가역) **전에** 거부해 source
     // 불변(pinned/group 워크스페이스 이동은 M3d-2a-ii). 안 막으면 adoptTab의 부분 정규화가 pinned prefix·그룹 파티션을 깬다.
     if (!isMovableWorkspace(src, idx)) return error.UnsupportedMove;
-    const hub_move = @import("../control_agent_hub.zig").prepareMove(src, dst, src.tabs.items[idx .. idx + 1]) catch {
-        src.showNoticeKey(.hub_move_busy);
-        return error.UnsupportedMove;
-    };
+    var hub_move = try @import("../control_agent_hub.zig").prepareMove(src, dst, src.tabs.items[idx .. idx + 1]);
+    defer hub_move.deinit();
     // 창당 경로 유일성(§1)은 merge뿐 아니라 **워크스페이스 이동**에도 적용된다 — 이 워크스페이스가 든
     // 파일이 destination에 이미 열려 있으면 이동 뒤 같은 경로가 두 Term으로 공존한다. detach(비가역)
     // 전에 거부한다. 병합처럼 자동 해소하지 않는 이유는 여기서는 **한 워크스페이스만** 옮기는 것이라
@@ -605,7 +603,8 @@ pub fn captureWorkspaceWindow(self: *AppSession, arena: std.mem.Allocator, is_ac
     // 부팅 신원(RB1): 다음 실행이 「이 파일을 쓴 뒤 재부팅됐나」를 판정할 근거다. 모든 창에 같은 값을 싣는다.
     const boot_session = try arena.dupe(u8, currentBootSession());
     const agent_hub_id = try arena.dupe(u8, try @import("../control_agent_hub.zig").identity(self));
-    return .{ .editor_documents = try editors.finish(), .active_tab = self.app_window.active_tab, .active = is_active, .frame = frame, .tabs = try tabs.toOwnedSlice(arena), .dock = dock, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .agent_hub_id = agent_hub_id };
+    const agent_hub_ids = try @import("../control_agent_hub.zig").identities(self, arena);
+    return .{ .agent_hub_ids = agent_hub_ids, .editor_documents = try editors.finish(), .active_tab = self.app_window.active_tab, .active = is_active, .frame = frame, .tabs = try tabs.toOwnedSlice(arena), .dock = dock, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .agent_hub_id = agent_hub_id };
 }
 
 /// 이 창의 workspace 블록(헤더 없는 `window …` 텍스트)을 직렬화해 세션-소유 버퍼로 돌려준다(R5 저장 ABI).
@@ -689,7 +688,7 @@ pub fn applyWorkspaceWindow(self: *AppSession, win: maru.session.workspace.Windo
     if (self.hasProtectedFilePanelsForExit() or file_panel_ops.hasFilePanelCloseTransition(self) or file_panel_ops.fileTreeNamespaceMutationBusy(self))
         return error.UnsupportedMove;
 
-    const hub_restore = try @import("../control_agent_hub.zig").prepareRestore(self, win.agent_hub_id);
+    var hub_restore = try @import("../control_agent_hub.zig").prepareRestoreGroup(self, win.agent_hub_id, win.agent_hub_ids);
     var hub_published = false;
     defer if (!hub_published) hub_restore.discard();
 

@@ -5,7 +5,7 @@ const cp = @import("control_plane.zig");
 
 pub const max_safe_id = 9_007_199_254_740_991;
 pub const max_text_bytes = 1024 * 1024;
-pub const Kind = enum { id, integer, number, boolean, text, bytes, json, address, keys };
+pub const Kind = enum { id, integer, number, boolean, text, bytes, json, address, keys, ids };
 pub const Field = struct {
     name: []const u8,
     kind: Kind,
@@ -26,36 +26,50 @@ pub const Spec = struct {
     fields: []const Field = &.{},
     /// An explicit target surface or window, never an implicit current focus.
     target: ?[]const u8 = null,
+    /// Mutates only the explicit target pane. Structural/global operations
+    /// remain exclusive even when their syntax includes a surface selector.
+    pane_mutation: bool = false,
 };
 const id: Field = .{ .name = "id", .kind = .id, .required = true };
 const window: Field = .{ .name = "window", .kind = .id, .required = true };
 const optional_window: Field = .{ .name = "window", .kind = .id };
+const hub: Field = .{ .name = "hub", .kind = .text, .max_bytes = 36 };
+const targets: Field = .{ .name = "targets", .kind = .ids };
+const priority: Field = .{ .name = "priority", .kind = .integer, .min = -100, .max = 100 };
 const text: Field = .{ .name = "text", .kind = .bytes, .required = true };
 const name: Field = .{ .name = "name", .kind = .text, .required = true, .max_bytes = 4096 };
 
 pub const specs = [_]Spec{
-    .{ .wire = "hub.status", .group = "hub", .verb = "status", .tool = "hub_status", .description = "Read the controller, supervisor and bounded task queue.", .fields = &.{optional_window} },
-    .{ .wire = "hub.start", .group = "hub", .verb = "start", .tool = "hub_start", .description = "Start the interactive controller or arm the task-driven pane supervisor. Omitted provider uses the role selection, initially Claude.", .fields = &.{ .{ .name = "role", .kind = .text, .required = true, .choices = &.{ "controller", "supervisor" } }, .{ .name = "provider", .kind = .text, .choices = &.{ "claude", "codex" } }, optional_window } },
-    .{ .wire = "hub.stop", .group = "hub", .verb = "stop", .tool = "hub_stop", .description = "Stop a hub role through normal close guards.", .fields = &.{ .{ .name = "role", .kind = .text, .required = true, .choices = &.{ "controller", "supervisor" } }, optional_window } },
-    .{ .wire = "hub.submit", .group = "hub", .verb = "submit", .tool = "hub_submit", .description = "Controller-only: enqueue a pane task with an idempotency key; one supervisor executes tasks serially.", .fields = &.{ .{ .name = "key", .kind = .text, .required = true, .max_bytes = 128 }, .{ .name = "title", .kind = .text, .required = true, .max_bytes = 256 }, .{ .name = "prompt", .kind = .text, .required = true, .max_bytes = 64 * 1024 }, optional_window } },
-    .{ .wire = "hub.task", .group = "hub", .verb = "task", .tool = "hub_task", .description = "Read an exact task's status and result. Reported completion retains the execution slot until native exit.", .fields = &.{ id, optional_window } },
-    .{ .wire = "hub.complete", .group = "hub", .verb = "complete", .tool = "hub_complete", .description = "Supervisor-only: report the current task result. The inherited task context and live caller are verified.", .fields = &.{ id, .{ .name = "result", .kind = .text, .required = true, .max_bytes = 64 * 1024 }, .{ .name = "succeeded", .kind = .boolean, .required = true }, optional_window } },
-    .{ .wire = "hub.cancel", .group = "hub", .verb = "cancel", .tool = "hub_cancel", .description = "Cancel a queued or running task. Cancellation revokes new pane mutations and waits for native exit.", .fields = &.{ id, optional_window } },
-    .{ .wire = "hub.forget", .group = "hub", .verb = "forget", .tool = "hub_forget", .description = "Retire a finished task after native execution has stopped, preserving its history while freeing queue capacity.", .fields = &.{ id, optional_window } },
-    .{ .wire = "hub.history", .group = "hub", .verb = "history", .tool = "hub_history", .description = "Read retired task metadata newest first. before is an exclusive task ID cursor; use hub_task for full details.", .fields = &.{ .{ .name = "before", .kind = .id }, .{ .name = "limit", .kind = .integer, .min = 1, .max = 64 }, optional_window } },
-    .{ .wire = "hub.retry", .group = "hub", .verb = "retry", .tool = "hub_retry", .description = "Explicitly retry a settled failed or cancelled task with a fresh task ID. A pending retry is reused. Supply a stable key when retrying a lost RPC response.", .fields = &.{ id, .{ .name = "key", .kind = .text, .required = true, .max_bytes = 128 }, optional_window } },
-    .{ .wire = "hub.save", .group = "hub", .verb = "save", .tool = "hub_save", .description = "Retry a failed hub state write after fixing the filesystem. Does not execute or retry an AI task.", .fields = &.{optional_window} },
-    .{ .wire = "hub.provider", .group = "hub", .verb = "provider", .tool = "hub_provider", .description = "Select a stopped role's next provider without starting it, preserving its per-provider model choices.", .fields = &.{ .{ .name = "role", .kind = .text, .required = true, .choices = &.{ "controller", "supervisor" } }, .{ .name = "provider", .kind = .text, .required = true, .choices = &.{ "claude", "codex" } }, optional_window } },
-    .{ .wire = "hub.model", .group = "hub", .verb = "model", .tool = "hub_model", .description = "Select the role's next provider model. Empty model restores the provider default; live or armed roles must stop first.", .fields = &.{ .{ .name = "role", .kind = .text, .required = true, .choices = &.{ "controller", "supervisor" } }, .{ .name = "model", .kind = .text, .required = true, .max_bytes = 128 }, optional_window } },
+    .{ .wire = "hub.controls", .group = "hub", .verb = "controls", .tool = "hub_controls", .description = "Read visible published hub controls and their content-point coordinates. Disabled controls are marked; resnapshot after every UI change.", .fields = &.{ hub, optional_window } },
+    .{ .wire = "hub.list", .group = "hub", .verb = "list", .tool = "hub_list", .description = "List independent hubs in a window, preserving their settings, task IDs and histories.", .fields = &.{optional_window} },
+    .{ .wire = "hub.create", .group = "hub", .verb = "create", .tool = "hub_create", .description = "Create and select a fresh independent hub in a window without altering existing queues.", .fields = &.{optional_window} },
+    .{ .wire = "hub.select", .group = "hub", .verb = "select", .tool = "hub_select", .description = "Select an owned hub for the window UI. Managed agents retain their own source identity.", .fields = &.{ .{ .name = "hub", .kind = .text, .required = true, .max_bytes = 36 }, optional_window } },
+    .{ .wire = "hub.configure", .group = "hub", .verb = "configure", .tool = "hub_configure", .description = "Set the worker limit. Active workers keep their leases when the limit is lowered.", .fields = &.{ .{ .name = "concurrency", .kind = .integer, .required = true, .min = 1, .max = @import("agent_hub/model.zig").max_workers }, hub, optional_window } },
+    .{ .wire = "hub.priority", .group = "hub", .verb = "priority", .tool = "hub_priority", .description = "Set a queued task priority. Higher values run first; equal values retain queue order.", .fields = &.{ id, .{ .name = "priority", .kind = .integer, .required = true, .min = -100, .max = 100 }, hub, optional_window } },
+    .{ .wire = "hub.reorder", .group = "hub", .verb = "reorder", .tool = "hub_reorder", .description = "Move a queued task before another queued task, adopting that priority. Omit before to move to the queue tail.", .fields = &.{ id, .{ .name = "before", .kind = .id }, hub, optional_window } },
+    .{ .wire = "hub.targets", .group = "hub", .verb = "targets", .tool = "hub_targets", .description = "Explicitly rebind a queued task to live target panes. An empty target array requires exclusive execution.", .fields = &.{ id, .{ .name = "targets", .kind = .ids, .required = true }, hub, optional_window } },
+    .{ .wire = "hub.status", .group = "hub", .verb = "status", .tool = "hub_status", .description = "Read the controller, supervisor and bounded task queue.", .fields = &.{ hub, optional_window } },
+    .{ .wire = "hub.start", .group = "hub", .verb = "start", .tool = "hub_start", .description = "Start the interactive controller or arm the task-driven pane supervisor. Omitted provider uses the role selection, initially Claude.", .fields = &.{ .{ .name = "role", .kind = .text, .required = true, .choices = &.{ "controller", "supervisor" } }, .{ .name = "provider", .kind = .text, .choices = &.{ "claude", "codex" } }, hub, optional_window } },
+    .{ .wire = "hub.stop", .group = "hub", .verb = "stop", .tool = "hub_stop", .description = "Stop a hub role through normal close guards.", .fields = &.{ .{ .name = "role", .kind = .text, .required = true, .choices = &.{ "controller", "supervisor" } }, hub, optional_window } },
+    .{ .wire = "hub.submit", .group = "hub", .verb = "submit", .tool = "hub_submit", .description = "Controller-only: enqueue a pane task with an idempotency key; disjoint target panes may execute concurrently; omitted targets require app-wide exclusivity.", .fields = &.{ .{ .name = "key", .kind = .text, .required = true, .max_bytes = 128 }, .{ .name = "title", .kind = .text, .required = true, .max_bytes = 256 }, .{ .name = "prompt", .kind = .text, .required = true, .max_bytes = 64 * 1024 }, targets, priority, hub, optional_window } },
+    .{ .wire = "hub.task", .group = "hub", .verb = "task", .tool = "hub_task", .description = "Read an exact task's status and result. Reported completion retains the execution slot until native exit.", .fields = &.{ id, hub, optional_window } },
+    .{ .wire = "hub.complete", .group = "hub", .verb = "complete", .tool = "hub_complete", .description = "Supervisor-only: report the current task result. The inherited task context and live caller are verified.", .fields = &.{ id, .{ .name = "result", .kind = .text, .required = true, .max_bytes = 64 * 1024 }, .{ .name = "succeeded", .kind = .boolean, .required = true }, hub, optional_window } },
+    .{ .wire = "hub.cancel", .group = "hub", .verb = "cancel", .tool = "hub_cancel", .description = "Cancel a queued or running task. Cancellation revokes new pane mutations and waits for native exit.", .fields = &.{ id, hub, optional_window } },
+    .{ .wire = "hub.forget", .group = "hub", .verb = "forget", .tool = "hub_forget", .description = "Retire a finished task after native execution has stopped, preserving its history while freeing queue capacity.", .fields = &.{ id, hub, optional_window } },
+    .{ .wire = "hub.history", .group = "hub", .verb = "history", .tool = "hub_history", .description = "Read retired task metadata newest first. before is an exclusive task ID cursor; use hub_task for full details.", .fields = &.{ .{ .name = "before", .kind = .id }, .{ .name = "limit", .kind = .integer, .min = 1, .max = 64 }, hub, optional_window } },
+    .{ .wire = "hub.retry", .group = "hub", .verb = "retry", .tool = "hub_retry", .description = "Explicitly retry a settled failed or cancelled task with a fresh task ID. A pending retry is reused. Supply a stable key when retrying a lost RPC response.", .fields = &.{ id, .{ .name = "key", .kind = .text, .required = true, .max_bytes = 128 }, hub, optional_window } },
+    .{ .wire = "hub.save", .group = "hub", .verb = "save", .tool = "hub_save", .description = "Retry a failed hub state write after fixing the filesystem. Does not execute or retry an AI task.", .fields = &.{ hub, optional_window } },
+    .{ .wire = "hub.provider", .group = "hub", .verb = "provider", .tool = "hub_provider", .description = "Select a stopped role's next provider without starting it, preserving its per-provider model choices.", .fields = &.{ .{ .name = "role", .kind = .text, .required = true, .choices = &.{ "controller", "supervisor" } }, .{ .name = "provider", .kind = .text, .required = true, .choices = &.{ "claude", "codex" } }, hub, optional_window } },
+    .{ .wire = "hub.model", .group = "hub", .verb = "model", .tool = "hub_model", .description = "Select the role's next provider model. Empty model restores the provider default; live or armed roles must stop first.", .fields = &.{ .{ .name = "role", .kind = .text, .required = true, .choices = &.{ "controller", "supervisor" } }, .{ .name = "model", .kind = .text, .required = true, .max_bytes = 128 }, hub, optional_window } },
     .{ .wire = "events.subscribe", .group = "events", .verb = "subscribe", .tool = "events_subscribe", .description = "Subscribe to live surface lifecycle, metadata and selection notifications; collect a bounded batch. Starts now; no replay or durable audit guarantee.", .fields = &.{ .{ .name = "duration_ms", .kind = .integer, .min = 1, .max = 30000 }, .{ .name = "max_events", .kind = .integer, .min = 1, .max = 256 } } },
     .{ .wire = "session.capture", .group = "session", .verb = "capture", .tool = "session_capture", .description = "Read a terminal screen, optionally including bounded scrollback.", .target = "id", .fields = &.{ id, .{ .name = "scrollback", .kind = .boolean }, .{ .name = "lines", .kind = .integer, .min = 1, .max = 100000 } } },
     .{ .wire = "session.readOutput", .group = "session", .verb = "read-output", .tool = "session_read_output", .description = "Read retained raw terminal bytes by offset as base64, with gap and reader epoch. Start at offset 0 without epoch; resume using the returned epoch. History is bounded to 256 KiB and resets on host exec.", .target = "id", .fields = &.{ id, .{ .name = "offset", .kind = .integer, .required = true }, .{ .name = "epoch", .kind = .text, .max_bytes = 32 }, .{ .name = "max_bytes", .kind = .integer, .min = 1, .max = 64 * 1024 } } },
     .{ .wire = "session.subscribeOutput", .group = "session", .verb = "subscribe-output", .tool = "session_subscribe_output", .description = "Collect a bounded live raw-output batch, preserving arbitrary bytes as base64. No historical replay.", .target = "id", .fields = &.{ id, .{ .name = "duration_ms", .kind = .integer, .min = 1, .max = 30000 }, .{ .name = "max_bytes", .kind = .integer, .min = 1, .max = 8 * 1024 * 1024 } } },
-    .{ .wire = "session.sendText", .group = "session", .verb = "send-text", .tool = "session_send_text", .description = "Send exact text bytes to the chosen terminal without bracketed paste or newline conversion.", .target = "id", .fields = &.{ id, text } },
-    .{ .wire = "session.sendKeys", .group = "session", .verb = "send-keys", .tool = "session_send_keys", .description = "Send named keys using the target terminal's negotiated input modes.", .target = "id", .fields = &.{ id, .{ .name = "keys", .kind = .keys, .required = true } } },
-    .{ .wire = "session.focus", .group = "session", .verb = "focus", .tool = "session_focus", .description = "Select the exact surface and bring its owning window forward.", .target = "id", .fields = &.{id} },
-    .{ .wire = "session.close", .group = "session", .verb = "close", .tool = "session_close", .description = "Close the chosen surface through the product's running-job and unsaved-document guards.", .target = "id", .fields = &.{id} },
-    .{ .wire = "session.spawn", .group = "session", .verb = "spawn", .tool = "session_spawn", .description = "Create a terminal, browser or untitled editor in the target pane.", .target = "id", .fields = &.{ id, .{ .name = "kind", .kind = .text, .choices = &.{ "terminal", "browser", "editor" } } } },
+    .{ .wire = "session.sendText", .group = "session", .verb = "send-text", .tool = "session_send_text", .description = "Send exact text bytes to the chosen terminal without bracketed paste or newline conversion.", .target = "id", .pane_mutation = true, .fields = &.{ id, text } },
+    .{ .wire = "session.sendKeys", .group = "session", .verb = "send-keys", .tool = "session_send_keys", .description = "Send named keys using the target terminal's negotiated input modes.", .target = "id", .pane_mutation = true, .fields = &.{ id, .{ .name = "keys", .kind = .keys, .required = true } } },
+    .{ .wire = "session.focus", .group = "session", .verb = "focus", .tool = "session_focus", .description = "Select the exact surface and bring its owning window forward.", .target = "id", .pane_mutation = true, .fields = &.{id} },
+    .{ .wire = "session.close", .group = "session", .verb = "close", .tool = "session_close", .description = "Close the chosen surface through the product's running-job and unsaved-document guards.", .target = "id", .pane_mutation = true, .fields = &.{id} },
+    .{ .wire = "session.spawn", .group = "session", .verb = "spawn", .tool = "session_spawn", .description = "Create a terminal, browser or untitled editor in the target pane.", .target = "id", .pane_mutation = true, .fields = &.{ id, .{ .name = "kind", .kind = .text, .choices = &.{ "terminal", "browser", "editor" } } } },
     .{ .wire = "session.resize", .group = "session", .verb = "resize", .tool = "session_resize", .description = "Resize the chosen terminal's pane using its real layout.", .target = "id", .fields = &.{ id, .{ .name = "cols", .kind = .integer, .required = true, .min = 2, .max = 10000 }, .{ .name = "rows", .kind = .integer, .required = true, .min = 1, .max = 10000 } } },
     .{ .wire = "panes.list", .group = "panes", .verb = "list", .tool = "panes_list", .description = "Inspect pane trees and the surfaces they own.", .fields = &.{optional_window} },
     .{ .wire = "pane.split", .group = "pane", .verb = "split", .tool = "pane_split", .description = "Split the chosen surface's pane horizontally or vertically.", .target = "id", .fields = &.{ id, .{ .name = "direction", .kind = .text, .required = true, .choices = &.{ "horizontal", "vertical" } } } },
@@ -169,6 +183,18 @@ pub fn validateField(field: Field, value: std.json.Value) ValidationError!void {
             if (field.choices.len > 0) {
                 for (field.choices) |choice| if (std.mem.eql(u8, choice, value.string)) return;
                 return error.OutOfRange;
+            }
+        },
+        .ids => {
+            if (value != .array) return error.WrongType;
+            if (value.array.items.len > @import("agent_hub/scope.zig").max_targets) return error.OutOfRange;
+            for (value.array.items, 0..) |item, index| {
+                try validateField(.{ .name = field.name, .kind = .id, .min = 1 }, item);
+                const id_value: f64 = if (item == .integer) @floatFromInt(item.integer) else item.float;
+                for (value.array.items[0..index]) |previous| {
+                    const other: f64 = if (previous == .integer) @floatFromInt(previous.integer) else previous.float;
+                    if (id_value == other) return error.OutOfRange;
+                }
             }
         },
         .keys => {

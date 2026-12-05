@@ -141,13 +141,14 @@ def cleanup_owned(app, runtime):
         app.wait(timeout=10)
 
 
-def run(args):
+def run(args, exercise=None, driver_file=None):
     root = Path(args.output).resolve()
     root.mkdir(parents=True, exist_ok=False, mode=0o700)
     (root / 'binary-manifest.json').write_text(json.dumps({
         'app_sha256': hashlib.sha256(Path(args.app).read_bytes()).hexdigest(),
         'cli_sha256': hashlib.sha256(Path(args.cli).read_bytes()).hexdigest(),
-        'driver_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        'driver_sha256': hashlib.sha256(Path(driver_file or __file__).read_bytes()).hexdigest(),
+        'lifecycle_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
     }, indent=2))
     (root / 'scenario').write_text(args.scenario)
     runtime = Path(tempfile.mkdtemp(prefix='maru-hp-', dir='/tmp'))
@@ -155,7 +156,9 @@ def run(args):
         (runtime / name).mkdir(mode=0o700)
     (root / 'runtime').symlink_to(runtime, target_is_directory=True)
     driver_path = root / 'driver.py'
-    driver_path.write_bytes(Path(__file__).read_bytes())
+    driver_path.write_bytes(Path(driver_file or __file__).read_bytes())
+    if driver_file:
+        (root / 'lifecycle.py').write_bytes(Path(__file__).read_bytes())
     (root / 'helper.py').write_bytes(Path(__file__).with_name('test-agent-hub-native-app.py').read_bytes())
     base = [sys.executable, str(driver_path)]
     for kind in ['claude', 'codex']:
@@ -172,14 +175,34 @@ def run(args):
                MARU_CONFIG=str(root / 'config'), MARU_SESSION_HOST_ROOT=str(runtime / 'host'))
     for key in ['MARU_PANE_ID', 'MARU_HUB_TASK', 'MARU_HUB_INCARNATION', 'MARU_NO_WORKSPACE_RESTORE', 'MARU_SCREENSHOT']:
         env.pop(key, None)
+    if getattr(args, 'screenshot', False):
+        capture_script = root / 'capture-input.txt'
+        capture_lines = f'waitfile {root}/capture-ready\ninspect-main-capture {root}/agents.ppm\n'
+        if getattr(args, 'resize_stress', False):
+            capture_lines += f'waitfile {root}/resize-capture-ready\ninspect-main-capture {root}/resize.ppm\n'
+        capture_script.write_text(capture_lines)
+        env['MARU_WEB_OSR_TEST_INPUT'] = str(capture_script)
+        env['MARU_AGENT_HUB_APP_TEST'] = '1'
+        env['MARU_WEB_OSR_TEST_REPORT'] = str(root / 'capture-report.txt')
     app = None
     logs = []
     d = Driver(root)
 
     def launch(phase):
+        nonlocal app
         log = (root / f'app-{phase}.log').open('w')
         logs.append(log)
-        child = subprocess.Popen([args.app], env=env, stdout=log, stderr=subprocess.STDOUT)
+        child_env = dict(env)
+        if phase != 'seed' and getattr(args, 'screenshot', False):
+            # Restart must not overwrite the pre-restart capture and its provenance.
+            if getattr(args, 'resize_stress', False):
+                resumed_capture = root / f'capture-{phase}.txt'
+                resumed_capture.write_text(f'waitfile {root}/resize-capture-ready\ninspect-main-capture {root}/resize.ppm\n')
+                child_env['MARU_WEB_OSR_TEST_INPUT'] = str(resumed_capture)
+            else:
+                child_env.pop('MARU_WEB_OSR_TEST_INPUT', None)
+        child = subprocess.Popen([args.app], env=child_env, stdout=log, stderr=subprocess.STDOUT)
+        app = child
         (root / f'app-{phase}.pid').write_text(str(child.pid))
         return child
 
@@ -192,6 +215,9 @@ def run(args):
             except (AssertionError, TimeoutError):
                 return None
         panes = wait(ready)
+        if exercise is not None:
+            exercise(root, runtime, d, panes, args, app=app, launch=launch)
+            return
         original = panes[0]['window']
         d.ask('hub', 'start', 'controller', '--window', original)
         wait((root / 'submitted.json').exists)
@@ -269,13 +295,15 @@ def run(args):
         d.ask('hub', 'model', 'controller', '--model=haiku', '--window', busy)
         before_conflict = d.ask('panes', 'list')
         agent_index = next(p['workspace'] for p in before_conflict if p['surface'] == seeded['supervisor']['surface'])
-        denied = d.ask('workspace', 'move', original, '--index', agent_index, '--destination', busy, ok=False)
-        assert denied['code'] != 0 and 'workspace_move_rejected' in denied['stdout'], denied
-        after_conflict = d.ask('panes', 'list')
-        assert [(p['surface'], p['window'], p['workspace']) for p in before_conflict] == [(p['surface'], p['window'], p['workspace']) for p in after_conflict], (before_conflict, after_conflict)
+        accepted = d.ask('workspace', 'move', original, '--index', agent_index, '--destination', busy)
+        after_cohabitation = d.ask('panes', 'list')
+        assert any(p['surface'] == seeded['supervisor']['surface'] and p['window'] == busy for p in after_cohabitation), after_cohabitation
         assert d.ask('hub', 'status', '--window', busy)['controller']['model'] == 'haiku'
-        assert d.ask('hub', 'status', '--window', original)['hub_id'] == seeded['hub_id']
-        (root / 'rejected-move.json').write_text(json.dumps(denied, indent=2))
+        owned = d.ask('hub', 'list', '--window', busy)['hubs']
+        assert len(owned) == 2 and any(h['id'] == seeded['hub_id'] for h in owned), owned
+        independent = d.ask('hub', 'status', '--window', busy, '--hub', seeded['hub_id'])
+        assert independent['hub_id'] == seeded['hub_id'] and len(independent['tasks']) == 2, independent
+        (root / 'cohabitation-move.json').write_text(json.dumps(dict(move=accepted, hubs=owned, preserved=independent), indent=2))
         destination = d.ask('window', 'new')['window']
         before = d.ask('panes', 'list')
         indexes = sorted({p['workspace'] for p in before if p['window'] == original}, reverse=True)

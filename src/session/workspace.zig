@@ -356,6 +356,9 @@ pub const Window = struct {
     boot_session: []const u8 = "",
     /// Additive v1 identity for the independent durable agent hub.
     agent_hub_id: []const u8 = "",
+    /// Independent stores owned by this window. The selected ID stays in the
+    /// legacy field so single-hub checkpoints keep their byte representation.
+    agent_hub_ids: []const []const u8 = &.{},
     tabs: []const Tab,
 };
 
@@ -568,6 +571,15 @@ fn writeWindow(w: *std.Io.Writer, win: Window) !void {
     if (win.agent_hub_id.len != 0) {
         if (!isBootSessionId(win.agent_hub_id)) return error.BadLine;
         try w.print(" agent-hub=\"{s}\"", .{win.agent_hub_id});
+    }
+    if (!validHubIds(win.agent_hub_id, win.agent_hub_ids)) return error.BadLine;
+    if (win.agent_hub_ids.len > 1) {
+        try w.writeAll(" agent-hubs=\"");
+        for (win.agent_hub_ids, 0..) |id, index| {
+            if (index != 0) try w.writeByte(',');
+            try w.writeAll(id);
+        }
+        try w.writeByte('"');
     }
     // 저장소별 비교 기준(§3.5) — 탐색기 root와 같은 인코딩(길이 접두 + escape)이라 커서를 공유한다.
     if (win.scm_bases.len != 0) {
@@ -927,7 +939,29 @@ fn parseWindow(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Par
     };
     const agent_hub_id = try f.getQuoted(a, "agent-hub", "");
     if (f.count("agent-hub") > 1 or (agent_hub_id.len != 0 and !isBootSessionId(agent_hub_id))) return error.BadLine;
-    return .{ .editor_documents = try documents.toOwnedSlice(a), .active_tab = active_tab, .active = active, .frame = frame, .dock = dock_with_presented, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .agent_hub_id = agent_hub_id, .tabs = try tabs.toOwnedSlice(a) };
+    var agent_hub_ids: std.ArrayList([]const u8) = .empty;
+    if (f.count("agent-hubs") > 1) return error.BadLine;
+    if (f.find("agent-hubs")) |_| {
+        const raw = try f.getQuoted(a, "agent-hubs", "");
+        var parts = std.mem.splitScalar(u8, raw, ',');
+        while (parts.next()) |id| try agent_hub_ids.append(a, id);
+        if (!validHubIds(agent_hub_id, agent_hub_ids.items)) return error.BadLine;
+    }
+    return .{ .agent_hub_ids = try agent_hub_ids.toOwnedSlice(a), .editor_documents = try documents.toOwnedSlice(a), .active_tab = active_tab, .active = active, .frame = frame, .dock = dock_with_presented, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .agent_hub_id = agent_hub_id, .tabs = try tabs.toOwnedSlice(a) };
+}
+
+/// UUIDs identify stores, never authority. Reject ambiguous ownership lists
+/// instead of silently dropping one hub and its independent queue/history.
+fn validHubIds(selected: []const u8, ids: []const []const u8) bool {
+    if (ids.len == 0) return true;
+    if (!isBootSessionId(selected)) return false;
+    var found = false;
+    for (ids, 0..) |id, index| {
+        if (!isBootSessionId(id)) return false;
+        if (std.ascii.eqlIgnoreCase(selected, id)) found = true;
+        for (ids[0..index]) |previous| if (std.ascii.eqlIgnoreCase(previous, id)) return false;
+    }
+    return found;
 }
 
 const ExplorerRootsParse = struct { roots: ?[]const []const u8, valid: bool };
@@ -2942,6 +2976,21 @@ test "workspace header policy: additive agent identity preserves v1 and old file
     var restored = try parse(a, text);
     defer restored.deinit();
     try std.testing.expectEqualStrings(id, restored.workspace.windows[0].agent_hub_id);
+    const other = "abcdefab-5678-1234-1234-123456789abc";
+    const multiple = try serialize(a, .{ .windows = &.{.{ .tabs = &.{}, .agent_hub_id = other, .agent_hub_ids = &.{ id, other } }} });
+    defer a.free(multiple);
+    var group = try parse(a, multiple);
+    defer group.deinit();
+    const window = group.workspace.windows[0];
+    try std.testing.expectEqualStrings(other, window.agent_hub_id);
+    try std.testing.expectEqual(@as(usize, 2), window.agent_hub_ids.len);
+    try std.testing.expectEqualStrings(id, window.agent_hub_ids[0]);
+    const again = try serialize(a, group.workspace);
+    defer a.free(again);
+    try std.testing.expectEqualStrings(multiple, again);
+    try std.testing.expectError(error.BadLine, serialize(a, .{ .windows = &.{.{ .tabs = &.{}, .agent_hub_id = id, .agent_hub_ids = &.{ other, other } }} }));
+    try std.testing.expectError(error.BadLine, parse(a, header ++ "\nwindow tabs=0 active-tab=0 agent-hub=\"" ++ id ++ "\" agent-hubs=\"" ++ other ++ "\"\n"));
+    try std.testing.expectError(error.BadLine, parse(a, header ++ "\nwindow tabs=0 active-tab=0 agent-hub=\"" ++ id ++ "\" agent-hubs=\"" ++ id ++ ",12345678-1234-1234-1234-123456789ABC\"\n"));
     var old = try parse(a, header ++ "\nwindow tabs=0 active-tab=0\n");
     defer old.deinit();
     try std.testing.expectEqualStrings("", old.workspace.windows[0].agent_hub_id);

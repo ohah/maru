@@ -64,7 +64,7 @@ const Entry = struct { path: []const u8, count: usize };
 /// 새 파일이 한글 리터럴을 들고 나타나면 원장에 없으므로 실패한다 — 그것이 이 게이트의 본래 목적이다.
 const inventory = [_]Entry{
     // UTF-8 round-trip fixture and expected bytes in an allocation-failure helper; not UI.
-    .{ .path = "src/session/agent_hub_persist.zig", .count = 2 },
+    .{ .path = "src/session/agent_hub/persist.zig", .count = 2 },
     // Unicode argv fixture and expected bytes in process-only judges; not UI text.
     .{ .path = "src/platform/macos/project_search_fd_judges.zig", .count = 2 },
     // ── 영어 고정 표면(§7.1) ──

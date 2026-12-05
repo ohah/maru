@@ -2541,3 +2541,8 @@ host root의 실제 AppKit 앱과 foreground PTY에서 CLI·MCP를 실행한다.
 별도 HOME/host의 실제 AppKit/PTY/CLI/MCP를 통해 창 이동 후 원래 창 종료, 단일 Term 중지 확인 취소/승인,
 첫 MCP 호출 전 중지와 후속 큐 재개를 검사한다. provider는 결정적인 합성 프로세스이며 실제 모델 호출과 구별한다.
 각 실행은 순차 실행하고 기존 출력 경로를 덮어쓰지 않는다.
+
+에이전트 허브의 pane/status bar clip 회귀는 `mise exec -- zig build test-agent-hub-viewport`로
+실행한다. `tools/test-agent-hub-parallel-app.py --restart --screenshot --resize-stress`는
+별도 `--app`, `--cli`, `--output`을 받아 실제 AppKit/PTY와 결정적 provider를 사용한다.
+모델 API 응답 검증과 구별하며, 실행 중인 사용자 앱과 독립된 runtime/HOME을 만든다.

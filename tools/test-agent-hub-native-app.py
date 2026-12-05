@@ -193,28 +193,57 @@ def pane(root, executable, kind):
         assert initial["controller"]["provider"] == initial["supervisor"]["provider"] == "claude", initial
         supervisor_kind = (root / "expected-supervisor").read_text()
         expected = {"controller": kind, "supervisor": supervisor_kind}
-        choice_y = {}
-        def choose(role, provider):
-            def applied():
-                cli(root, executable, "app", "click", window, 45 if provider == "claude" else 135, choice_y[role])
+        def controls():
+            def published():
+                try:
+                    return cli(root, executable, "hub", "controls", "--window", window)
+                except AssertionError:
+                    return None  # A state change has not reached the next published frame yet.
+            return wait_for(published, 5)
+
+        def click_control(intent, *, role=None, provider=None, task="any", model=None, enabled=True, visible=None):
+            def matching(snapshot):
+                return [item for item in snapshot["controls"]
+                        if item["intent"] == intent and item["enabled"] == enabled
+                        and (role is None or item["role"] == role)
+                        and (provider is None or item["provider"] == provider)
+                        and (task == "any" or item["task"] == task)
+                        and (model is None or item["model"] == model)
+                        and (visible is None or item["visible"] == visible)]
+            snapshot = controls()
+            found = matching(snapshot)
+            if not found and snapshot["scroll"]["offset"]:
+                anchor = snapshot["scroll"]
+                cli(root, executable, "app", "scroll", window, "--x", anchor["x"], "--y", anchor["y"], "--dx=0", "--dy=10000")
                 time.sleep(.1)
-                return cli(root, executable, "hub", "status")[role]["provider"] == provider
-            wait_for(applied, 5)
+            for _ in range(64):
+                snapshot = controls()
+                found = matching(snapshot)
+                if found:
+                    target = found[0]
+                    with (root / "ui-controls.jsonl").open("a") as log:
+                        log.write(json.dumps(dict(epoch=snapshot["epoch"], target=target)) + "\n")
+                    cli(root, executable, "app", "click", window, target["x"], target["y"])
+                    time.sleep(.1)
+                    return
+                anchor = snapshot["scroll"]
+                if anchor["offset"] >= anchor["max"]:
+                    break
+                cli(root, executable, "app", "scroll", window, "--x", anchor["x"], "--y", anchor["y"], "--dx=0", "--dy=-4")
+                time.sleep(.1)
+            raise AssertionError(dict(missing=intent, role=role, provider=provider, task=task, model=model, snapshot=snapshot))
+
+        def choose(role, provider):
+            click_control("select_provider", role=role, provider=provider)
+            assert cli(root, executable, "hub", "status")[role]["provider"] == provider
         if mode == "ui":
-            # Fixed 960x600 fixture geometry: search/header 68pt, heading
-            # 40pt, role cards 4x20pt. Scanning arbitrary y positions also hits
-            # Model/Tasks and changes the very view under test.
-            choice_y.update(controller=158, supervisor=238)
+            # Discover the product's published controls instead of guessing
+            # coordinates; app.click still traverses the normal pointer path.
             for role in ["controller", "supervisor"]:
                 choose(role, "codex")
                 choose(role, expected[role])
-            def started():
-                if cli(root, executable, "hub", "status")["controller"]["phase"] == "live":
-                    return True
-                cli(root, executable, "app", "click", window, 30, choice_y["controller"] + 20)
-                time.sleep(.1)
-                return cli(root, executable, "hub", "status")["controller"]["phase"] == "live"
-            wait_for(started, 10)
+            click_control("start", role="controller")
+            wait_for(lambda: cli(root, executable, "hub", "status")["controller"]["phase"] == "live", 10)
         elif mode == "default":
             assert kind == "claude"
             cli(root, executable, "hub", "start", "controller")
@@ -230,12 +259,12 @@ def pane(root, executable, kind):
         wait_for(controller_finished, 60)
         assert not list(root.glob("provider-error-*")), "provider failed"
         if mode == "ui":
+            locked = controls()
             for role in ["controller", "supervisor"]:
-                opposite_x = 135 if expected[role] == "claude" else 45
-                cli(root, executable, "app", "click", window, opposite_x, choice_y[role])
-                time.sleep(.1)
-                assert cli(root, executable, "hub", "status")[role]["provider"] == expected[role], "busy role changed provider"
-            opposite_x = 135 if supervisor_kind == "claude" else 45
+                assert not any(item["intent"] == "select_provider" and item["role"] == role for item in locked["controls"]), locked
+                opposite = "codex" if expected[role] == "claude" else "claude"
+                cli(root, executable, "hub", "provider", role, "--provider", opposite, ok=False)
+                assert cli(root, executable, "hub", "status")[role]["provider"] == expected[role]
             cli(root, executable, "hub", "stop", "supervisor")
             choose("supervisor", "codex" if supervisor_kind == "claude" else "claude")
             choose("supervisor", supervisor_kind)
@@ -254,25 +283,24 @@ def pane(root, executable, kind):
         screen = (root / "screen").read_text()
         if screen == "models":
             cli(root, executable, "hub", "stop", "supervisor")
-            cli(root, executable, "app", "click", window, 85, 218)
-            cli(root, executable, "app", "click", window, 85, 198)  # Claude haiku.
+            click_control("models", role="supervisor")
+            click_control("select_model", role="supervisor", model="haiku")
             assert cli(root, executable, "hub", "status")["supervisor"]["model"] == "haiku"
-            cli(root, executable, "app", "click", window, 85, 218)
+            click_control("models", role="supervisor")
         elif screen == "tasks":
-            # Stop automatic dispatch so the UI's new retry stays queued for cancellation.
             cli(root, executable, "hub", "stop", "supervisor")
-            cli(root, executable, "app", "click", window, 85, 276)
-            cli(root, executable, "app", "click", window, 85, 138)  # Latest task: failed ID 4.
-            cli(root, executable, "app", "click", window, 90, 158)  # Retry.
+            click_control("tasks", visible=True)
+            click_control("task", task=4)
+            click_control("retry_task", task=4)
             retry = cli(root, executable, "hub", "task", 5)
             assert retry["retry_of"] == 4 and retry["status"] == "queued", retry
-            cli(root, executable, "app", "click", window, 90, 158)  # Disabled duplicate retry.
+            click_control("retry_task", task=4, enabled=False)
             assert len(cli(root, executable, "hub", "status")["tasks"]) == 5
-            cli(root, executable, "app", "click", window, 85, 178)  # Back to newest-first list.
-            cli(root, executable, "app", "click", window, 85, 138)  # Retry ID 5.
-            cli(root, executable, "app", "click", window, 30, 158)  # Cancel queued retry.
+            click_control("task", task=None)
+            click_control("task", task=5)
+            click_control("cancel_task", task=5)
             assert cli(root, executable, "hub", "task", 5)["status"] == "cancelled"
-            cli(root, executable, "app", "click", window, 150, 158)  # Archive; details remain readable.
+            click_control("archive_task", task=5)
             assert len(cli(root, executable, "hub", "status")["tasks"]) == 4
             assert cli(root, executable, "hub", "task", 5)["retry_of"] == 4
             assert cli(root, executable, "hub", "history")["tasks"][0]["id"] == 5

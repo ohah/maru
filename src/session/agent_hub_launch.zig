@@ -8,6 +8,7 @@ pub const Options = struct {
     role: hub.Role,
     maru_executable: []const u8,
     prompt: []const u8,
+    model: []const u8 = "",
     mcp_env: []const Environment = &.{},
 };
 pub const Environment = struct { key: []const u8, value: []const u8 };
@@ -22,6 +23,7 @@ pub const Launch = struct {
     }
 
     pub fn init(gpa: std.mem.Allocator, options: Options) !Launch {
+        _ = try hub.ModelId.init(options.model);
         if (!std.fs.path.isAbsolute(options.maru_executable) or
             options.maru_executable.len > 4096 or
             std.mem.indexOfScalar(u8, options.maru_executable, 0) != null or
@@ -47,6 +49,9 @@ pub const Launch = struct {
                 try args.appendSlice(a, &.{
                     "-c", try std.fmt.allocPrint(a, "mcp_servers.maru_hub.command={s}", .{command}),
                     "-c", "mcp_servers.maru_hub.args=[\"mcp\"]",
+                    // The user opted into automatic hub control. Scope that approval to
+                    // our server; Maru still verifies caller identity and the task lease.
+                    "-c", "mcp_servers.maru_hub.default_tools_approval_mode=\"approve\"",
                 });
                 // Codex stdio uses an environment allowlist. Forward the source selector and
                 // set the task/discovery context explicitly; ambient inheritance is insufficient.
@@ -66,8 +71,12 @@ pub const Launch = struct {
                     .maru_hub = .{ .command = options.maru_executable, .args = [_][]const u8{"mcp"}, .env = std.json.Value{ .object = environment } },
                 } }, .{});
                 try args.appendSlice(a, &.{ "--mcp-config", config });
+                // A globally installed server with the same name must not replace the
+                // invocation-local buddy CLI. Approval is scoped to this hub server.
+                try args.appendSlice(a, &.{ "--strict-mcp-config", "--allowedTools", "mcp__maru_hub__*" });
             },
         }
+        if (options.model.len != 0) try args.appendSlice(a, &.{ "--model", try a.dupe(u8, options.model) });
         // End option parsing: a user request beginning with '-' remains prompt data.
         try args.appendSlice(a, &.{ "--", try a.dupe(u8, options.prompt) });
         return .{ .arena = arena, .argv = try args.toOwnedSlice(a) };
@@ -79,10 +88,12 @@ test "agent hub launch scopes MCP to each provider and keeps shell metacharacter
     const executable = "/tmp/a path/$(touch nope)/maru\"quoted";
     for ([_]hub.Provider{ .codex, .claude }) |provider| {
         for ([_]hub.Role{ .controller, .supervisor }) |role| {
-            var launch = try Launch.init(a, .{ .provider = provider, .role = role, .maru_executable = executable, .prompt = "--dangerously-skip-permissions $(touch nope)" });
+            var launch = try Launch.init(a, .{ .provider = provider, .role = role, .maru_executable = executable, .model = "test/model:v1", .prompt = "--dangerously-skip-permissions $(touch nope)" });
             defer launch.deinit();
             try std.testing.expectEqualStrings("--", launch.argv[launch.argv.len - 2]);
             try std.testing.expectEqualStrings("--dangerously-skip-permissions $(touch nope)", launch.argv[launch.argv.len - 1]);
+            try std.testing.expectEqualStrings("--model", launch.argv[launch.argv.len - 4]);
+            try std.testing.expectEqualStrings("test/model:v1", launch.argv[launch.argv.len - 3]);
             try std.testing.expectEqualStrings(if (provider == .codex) "codex" else "claude", launch.argv[0]);
             if (role == .supervisor) try std.testing.expectEqualStrings(if (provider == .codex) "exec" else "--print", launch.argv[1]);
             if (provider == .claude) {
@@ -116,11 +127,14 @@ test "agent hub launch explicitly supplies filtered MCP context and rejects inva
         if (provider == .codex) {
             var task = false;
             var selector = false;
+            var scoped_approval = false;
             for (launch.argv) |arg| {
                 task = task or std.mem.eql(u8, arg, "mcp_servers.maru_hub.env.MARU_HUB_TASK=\"9\"");
                 selector = selector or std.mem.eql(u8, arg, "mcp_servers.maru_hub.env_vars=[\"MARU_PANE_ID\"]");
+                scoped_approval = scoped_approval or std.mem.eql(u8, arg, "mcp_servers.maru_hub.default_tools_approval_mode=\"approve\"");
+                try std.testing.expect(!std.mem.eql(u8, arg, "--dangerously-bypass-approvals-and-sandbox"));
             }
-            try std.testing.expect(task and selector);
+            try std.testing.expect(task and selector and scoped_approval);
         } else {
             const config = try std.json.parseFromSlice(std.json.Value, a, launch.argv[3], .{});
             defer config.deinit();

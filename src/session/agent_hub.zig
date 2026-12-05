@@ -18,7 +18,18 @@ pub const Binding = struct {
     }
 };
 pub const Start = struct { role: Role, incarnation: u64 };
-pub const Slot = struct { provider: Provider = .claude, phase: Phase = .stopped, incarnation: u64 = 0, binding: ?Binding = null };
+pub const ModelId = @import("../agent_role.zig").ModelId;
+
+pub const Slot = struct {
+    provider: Provider = .claude,
+    models: [2]ModelId = @splat(.{}),
+    phase: Phase = .stopped,
+    incarnation: u64 = 0,
+    binding: ?Binding = null,
+    pub fn selectedModel(self: *const Slot) []const u8 {
+        return self.models[@backingInt(self.provider)].slice();
+    }
+};
 pub const Lease = struct { task: u64, agent: Binding };
 pub const Task = struct {
     id: u64,
@@ -30,6 +41,7 @@ pub const Task = struct {
     owner: ?Binding = null,
     result: ?[]u8 = null,
     stopped: ?StopReason = null,
+    retry_of: ?u64 = null,
 };
 
 pub const Hub = struct {
@@ -79,8 +91,15 @@ pub const Hub = struct {
         if (self.next_incarnation > max_id) return error.IdExhausted;
         const incarnation = self.next_incarnation;
         self.next_incarnation += 1;
-        value.* = .{ .provider = provider, .phase = .starting, .incarnation = incarnation };
+        value.* = .{ .provider = provider, .models = value.models, .phase = .starting, .incarnation = incarnation };
         return .{ .role = role, .incarnation = incarnation };
+    }
+    /// Keep a separate choice for each provider; switching away never loses it.
+    pub fn selectModel(self: *Hub, role: Role, model: []const u8) !void {
+        const value = &self.slots[@backingInt(role)];
+        if (value.phase == .live) return error.AlreadyRunning;
+        if (value.phase == .starting) return error.AlreadyStarting;
+        value.models[@backingInt(value.provider)] = try ModelId.init(model);
     }
     pub fn bind(self: *Hub, start: Start, surface: u64) !Binding {
         const value = &self.slots[@backingInt(start.role)];
@@ -231,7 +250,80 @@ pub const Hub = struct {
         a.free(t.prompt);
         if (t.result) |value| a.free(value);
     }
+    /// Retrying is a new explicitly requested job. A pending retry of the same job
+    /// is returned instead of creating a second writer from a double click.
+    pub fn retry(self: *Hub, a: std.mem.Allocator, previous: *const Task, key: []const u8) !u64 {
+        if (self.active == previous.id or (previous.status != .failed and previous.status != .cancelled)) return error.TaskActive;
+        if (key.len == 0 or key.len > 128 or std.mem.indexOfScalar(u8, key, 0) != null or !std.unicode.utf8ValidateSlice(key)) return error.InvalidText;
+        const origin = self.slot(.controller).binding orelse previous.origin;
+        for (self.tasks.items) |queued| {
+            if (queued.retry_of == previous.id and (queued.status == .queued or queued.status == .running or queued.status == .cancelling)) return queued.id;
+            if (queued.origin.eql(origin) and std.mem.eql(u8, queued.key, key)) {
+                if (queued.retry_of == previous.id) return queued.id;
+                return error.RequestConflict;
+            }
+        }
+        if (self.tasks.items.len >= max_tasks) return error.QueueFull;
+        if (self.next_task > max_id) return error.IdExhausted;
+        const owned_key = try a.dupe(u8, key);
+        errdefer a.free(owned_key);
+        const title = try a.dupe(u8, previous.title);
+        errdefer a.free(title);
+        const prompt = try a.dupe(u8, previous.prompt);
+        errdefer a.free(prompt);
+        const id = self.next_task;
+        try self.tasks.append(a, .{ .id = id, .origin = origin, .key = owned_key, .title = title, .prompt = prompt, .retry_of = previous.id });
+        self.next_task += 1;
+        return id;
+    }
 };
+
+test "agent hub remembers a separate model per role and provider across start and stop" {
+    var h: Hub = .{};
+    defer h.deinit(std.testing.allocator);
+    try h.selectModel(.controller, "sonnet");
+    try h.selectProvider(.controller, .codex);
+    try std.testing.expectEqualStrings("", h.slot(.controller).selectedModel());
+    try h.selectModel(.controller, "custom/model:v2");
+    try h.selectProvider(.controller, .claude);
+    try std.testing.expectEqualStrings("sonnet", h.slot(.controller).selectedModel());
+    const controller = try boot(&h, .controller, 10);
+    // boot selects Codex; its previous choice must survive allocation of an incarnation.
+    try std.testing.expectEqualStrings("custom/model:v2", h.slot(.controller).selectedModel());
+    try std.testing.expectError(error.AlreadyRunning, h.selectModel(.controller, "haiku"));
+    try std.testing.expect(h.agentStopped(.controller, controller));
+    try h.selectModel(.controller, "");
+    try std.testing.expectEqualStrings("", h.slot(.controller).selectedModel());
+    try std.testing.expectEqualStrings("", h.slot(.supervisor).selectedModel());
+    for ([_][]const u8{ "-flag", "a b", "a\x00b", "x\n", "$(echo x)", "한글" }) |invalid| {
+        try std.testing.expectError(error.InvalidModel, h.selectModel(.controller, invalid));
+        try std.testing.expectEqualStrings("", h.slot(.controller).selectedModel());
+    }
+    try std.testing.expectError(error.InvalidModel, ModelId.init(&@as([129]u8, @splat('x'))));
+}
+
+fn retryAllocations(a: std.mem.Allocator) !void {
+    var hub: Hub = .{};
+    defer hub.deinit(a);
+    const controller = try boot(&hub, .controller, 10);
+    const id = try hub.enqueue(a, controller, "original", "Retry", "work");
+    _ = try hub.cancelFromUser(id);
+    const previous = hub.task(id).?;
+    const retry_id = try hub.retry(a, previous, "retry-key");
+    try std.testing.expect(retry_id != id);
+    try std.testing.expectEqual(id, hub.task(retry_id).?.retry_of.?);
+    try std.testing.expectEqual(retry_id, try hub.retry(a, hub.task(id).?, "another-double-click"));
+    const supervisor = try boot(&hub, .supervisor, 20);
+    const lease = (try hub.claim(supervisor)).?;
+    try std.testing.expectError(error.TaskActive, hub.retry(a, hub.task(retry_id).?, "while-running"));
+    try hub.finish(a, lease, "failed", false);
+    try std.testing.expectError(error.TaskActive, hub.retry(a, hub.task(retry_id).?, "before-exit"));
+    try hub.workerExited(lease);
+    _ = try hub.retry(a, hub.task(retry_id).?, "after-exit");
+}
+test "agent hub retry preserves failures and deduplicates pending retries across allocation failures" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, retryAllocations, .{});
+}
 
 test "agent hub failed launch terminalizes only its queued task without disturbing a writer" {
     const a = std.testing.allocator;

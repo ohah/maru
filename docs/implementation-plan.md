@@ -138,7 +138,7 @@ macOS 로컬 shell 1개 surface
 - [에이전트 훅 통합 단계 계획](plans/agent-hooks.md)
 - [에이전트 턴 변경분 단계 계획](plans/agent-turn-changes.md)
 - [에이전트 세션 도크 카드 구현 계획](plans/agent-session-list.md)
-- [고정 에이전트 탭과 Pane 총괄 구현 계획](plans/agent-control-hub.md)
+- [에이전트 영역과 Pane 총괄 구현 계획](plans/agent-control-hub.md) · [영속화·모델·창별 운영과 실제 AI 검증](plans/agent-hub-completion.md)
 - [에이전트 활동 뷰 구현 계획](plans/agent-activity-view.md)
 - [원격 에이전트 활동 뷰(RAV1~RAV8 — ssh 너머 세션의 활동을 여기서 읽는다)](plans/remote-agent-activity.md) — **RAV1~RAV8 착지(2026-09-12, RAV8b-2 d621c5020)**. 결정 넷은 2026-09-11 제안대로 확정(§7)
 - [에이전트 이미지 갤러리 구현 계획](plans/agent-image-gallery.md)

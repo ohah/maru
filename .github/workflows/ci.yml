@@ -843,8 +843,9 @@ jobs:
       # (run 38402599021 — 14장 캡처 약 49초, `All 2 tests passed`), 그 뒤로 막는 게이트다.
       - name: Agent hub external CLI wiring (Codex and Claude fixtures)
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
+          mise exec -- zig build test-agent-hub test-agent-hub-native -j2
           for provider in codex claude; do
             supervisor=claude
             [ "$provider" = claude ] && supervisor=codex
@@ -861,6 +862,16 @@ jobs:
             --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
             --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
             --output "$PWD/zig-out/agent-hub-explicit" --provider codex
+          for screen in models tasks; do
+            python3 tools/test-agent-hub-native-app.py \
+              --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
+              --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
+              --output "$PWD/zig-out/agent-hub-$screen" --provider claude --launch default --screen "$screen"
+          done
+          python3 tools/test-agent-hub-persistence-app.py \
+            --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
+            --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
+            --output "$PWD/zig-out/agent-hub-restart"
       - name: Upload agent hub wiring evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -6830,6 +6830,11 @@ pub const AppSession = struct {
     agent_hub_view: chrome.components.agent_hub.View = .workspaces,
     agent_hub_frame: ?chrome.components.agent_hub.Frame = null,
     agent_hub_scroll: u32 = 0,
+    agent_hub_task_view: bool = false,
+    agent_hub_task_selected: ?u64 = null,
+    agent_hub_history_before: ?u64 = null,
+    agent_hub_model_role: ?maru.session.agent_hub.Role = null,
+    agent_hub_models: std.ArrayList(maru.session.agent_hub.ModelId) = .empty,
     agent_hub_text_cache: ?MeasuredTextCache = null,
     sidebar_publication: chrome.components.sidebar.published.Frame = .{},
     file_header_details: inspector_file_header_details_ops.State = .{},
@@ -20051,6 +20056,9 @@ pub const AppSession = struct {
         // 재배치한다. 단일 leaf면 활성 surface 하나를 full term grid로 — 기존 resizeActiveSurface와 동일.
         self.backing_width_px = width_px;
         self.backing_height_px = height_px;
+        // Embedded agent controls reserve a bounded part of the current viewport.
+        // Metrics refresh precedes this assignment, so stamp again using the new size.
+        self.sidebar_header_height_px = sidebar_ops.sidebarHeaderHeightPx(self);
         // A primary launch may intentionally expose only inert Recovered Sessions rows until the
         // user chooses one. That is a real window state, not a half-initialized active tab. Keep
         // backing/sidebar geometry current without inventing a terminal or indexing active_tab.
@@ -24987,6 +24995,7 @@ pub const AppSession = struct {
 
     pub fn deinit(self: *AppSession) void {
         if (self.agent_hub_frame) |*frame| frame.deinit();
+        self.agent_hub_models.deinit(self.allocator);
         @import("control_agent_hub.zig").closing(self);
         @import("app_session/editor/parse/client.zig").releaseWindow(self);
         // 일반 창 닫기는 main queue에서 회수한다. 확정 Quit/fixture 종료는 allocator보다 먼저 정산한다.
@@ -64352,7 +64361,7 @@ test "collector agentInfoWire: none→null, claude/codex × running/idle/unknown
 
 // 실 AppSession(controlled_smoke) 단일 term + 창 사이즈 세팅(split/newTab 선행). initSmokeSessionTwoTerms와 같은
 // 하니스 패턴(§ 위 close-confirm 테스트) — collector는 이 실 트리를 평탄화한다.
-test "agent hub native GUI navigation reaches the published component through product mouse input" {
+test "agent hub native GUI embeds controls below search alongside workspace rows" {
     const a = std.testing.allocator;
     const session = try initSmokeSessionSized(a);
     defer a.destroy(session);
@@ -64360,13 +64369,17 @@ test "agent hub native GUI navigation reaches the published component through pr
     _ = try session.resize(1400, 900, 1000);
     _ = try session.tick();
     const frame = &(session.agent_hub_frame orelse return error.MissingAgentHubFrame);
-    const rect = for (frame.tree.entries) |entry| {
-        if (entry.semantics) |s| if (s.role == .button and std.mem.eql(u8, s.label, maru.i18n.t(.hub_agents))) break entry.rect;
-    } else return error.MissingAgentsNavigation;
-    const x = rect.x + rect.width / 2;
-    const y = rect.y + rect.height / 2;
-    try std.testing.expectEqual(chrome.components.agent_hub.Intent.agents, frame.hit(x, y, frame.epoch.?).?);
-    const previous_count = frame.tree.entries.len;
+    const provider = for (frame.tree.entries) |entry| {
+        if (entry.semantics) |sem| if (sem.role == .button and std.mem.eql(u8, sem.label, "Codex")) break entry.rect;
+    } else return error.MissingProviderChoice;
+    const x = provider.x + provider.width / 2;
+    const y = provider.y + provider.height / 2;
+    try std.testing.expect(!@import("app_session/agent_hub.zig").agents(session));
+    try std.testing.expect(session.sidebar_rows.items.len > 0);
+    try std.testing.expect(session.sidebar_publication.stamp != null);
+    try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.search, sidebar_ops.headerRegionAt(session, x, @as(f64, @floatFromInt(sidebar_ops.sidebarSearchBandTopPx(session))) + 1));
+    try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.none, sidebar_ops.headerRegionAt(session, x, y));
+    try std.testing.expect(y < @as(f64, @floatFromInt(session.sidebar_header_height_px)));
     const generation = frame.generation;
     session.metal_dirty = true;
     _ = try session.tick();
@@ -64375,24 +64388,22 @@ test "agent hub native GUI navigation reaches the published component through pr
     session.sidebar_search_active = true;
     try session.sidebar_search_input.query.appendSlice(a, "draft");
     session.mouse(1, x, y, 0, 0);
-    try std.testing.expectEqual(chrome.components.agent_hub.View.agents, session.agent_hub_view);
     try std.testing.expect(!session.sidebar_search_active);
     try std.testing.expectEqualStrings("draft", session.sidebar_search_input.query.items);
     _ = try session.tick();
-    try std.testing.expect(session.agent_hub_frame.?.tree.entries.len > previous_count);
     // Use the same published action consumed by AppKit; provider selection must reach the broker.
     const provider_rect = for (session.agent_hub_frame.?.tree.entries) |entry| {
         if (entry.semantics) |sem| if (sem.role == .button and std.mem.eql(u8, sem.label, "Codex")) break entry.rect;
     } else return error.MissingProviderChoice;
     const broker = @import("control_agent_hub.zig");
     session.mouse(1, provider_rect.x + provider_rect.width / 2, provider_rect.y + provider_rect.height / 2, 0, 0);
-    try std.testing.expectEqual(maru.session.agent_hub.Provider.codex, broker.selectedProvider(.controller));
+    try std.testing.expectEqual(maru.session.agent_hub.Provider.codex, broker.selectedProvider(session, .controller));
     _ = try session.tick();
     const claude_rect = for (session.agent_hub_frame.?.tree.entries) |entry| {
         if (entry.semantics) |sem| if (sem.role == .button and std.mem.eql(u8, sem.label, "Claude")) break entry.rect;
     } else return error.MissingProviderChoice;
     session.mouse(1, claude_rect.x + claude_rect.width / 2, claude_rect.y + claude_rect.height / 2, 0, 0);
-    try std.testing.expectEqual(maru.session.agent_hub.Provider.claude, broker.selectedProvider(.controller));
+    try std.testing.expectEqual(maru.session.agent_hub.Provider.claude, broker.selectedProvider(session, .controller));
 }
 
 test "agent hub native managed surface lookup follows a cross-window move" {
@@ -64403,6 +64414,14 @@ test "agent hub native managed surface lookup follows a cross-window move" {
     const destination = try initSmokeSessionSized(a);
     defer a.destroy(destination);
     defer destination.deinit();
+    const broker = @import("control_agent_hub.zig");
+    try broker.selectProvider(source, .controller, .codex);
+    try broker.selectModel(source, .controller, "first-window-model");
+    try broker.selectModel(destination, .controller, "haiku");
+    try std.testing.expectEqual(maru.session.agent_hub.Provider.codex, broker.selectedProvider(source, .controller));
+    try std.testing.expectEqual(maru.session.agent_hub.Provider.claude, broker.selectedProvider(destination, .controller));
+    try std.testing.expectEqualStrings("first-window-model", broker.state(source).slot(.controller).selectedModel());
+    try std.testing.expectEqualStrings("haiku", broker.state(destination).slot(.controller).selectedModel());
     const term = pane_ops.activePane(source).activeTerm();
     term.agent_hub_role = .supervisor;
     const id = term.surface.id;
@@ -69382,7 +69401,7 @@ test "sidebar search blurs when clicking outside it (terminal/card) — restores
 
     // 검색 줄(헤더 하단)을 클릭 → 검색 활성, 키 포커스가 검색으로 라우팅.
     const search_x: f64 = @as(f64, @floatFromInt(session.sidebar_width_px)) * 0.5;
-    const search_y: f64 = @as(f64, @floatFromInt(session.sidebar_header_height_px)) * 0.8;
+    const search_y: f64 = @floatFromInt(sidebar_ops.sidebarSearchBandTopPx(session) + session.chromeBarHeightPx() / 2);
     try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.search, chrome.components.sidebar.headerHit(search_x, search_y, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px, sidebar_ops.sidebarSearchBandTopPx(session)));
     session.mouse(1, search_x, search_y, 0, 0);
     try std.testing.expect(session.sidebar_search_active);
@@ -71614,7 +71633,7 @@ test "isWindowDragRegion: only empty header area drags the window (not icons/sea
     const gear_x: f64 = @as(f64, @floatFromInt(session.sidebar_width_px)) - 3 * cw;
     try std.testing.expect(!workspace_ops.isWindowDragRegion(session, gear_x, icon_y));
     // 검색 줄 → 드래그 아님.
-    const search_y: f64 = @as(f64, @floatFromInt(session.sidebar_header_height_px)) * 0.85;
+    const search_y: f64 = @floatFromInt(sidebar_ops.sidebarSearchBandTopPx(session) + session.chromeBarHeightPx() / 2);
     try std.testing.expect(!workspace_ops.isWindowDragRegion(session, 2 * cw, search_y));
     // 헤더 아래 카드 영역 → 드래그 아님.
     const card_y: f64 = @as(f64, @floatFromInt(session.sidebar_header_height_px)) + 5;
@@ -90613,11 +90632,12 @@ test "사이드바 헤더 검색 줄이 폰트 크기와 무관하게 상단 바
 
             // (1) 헤더 높이 = 띠 + 상단 바. 따라서 헤더 하단과 오른쪽 상단 바 하단이 같은 줄이고,
             //     그 아래에서 왼쪽 카드 목록과 오른쪽 본문이 같은 y에서 시작한다.
-            try std.testing.expectEqual(strip + bar * 2, s.sidebar_header_height_px);
+            try std.testing.expect(s.sidebar_header_height_px > strip + bar);
+            try std.testing.expect(s.sidebar_header_height_px < s.backing_height_px);
 
             // (2) 검색 줄은 상단 바 밴드 안 세로 중앙이다 — 오른쪽 탭 바 제목과 같은 기준.
             const search_y = sidebar_ops.sidebarSearchGlyphOriginY(s);
-            const search_top = strip + bar; // One fixed navigation band precedes search.
+            const search_top = strip; // Search precedes both embedded agents and workspaces.
             try std.testing.expectEqual(search_top + (bar -| s.cell_height_px) / 2, search_y);
             try std.testing.expect(search_y >= search_top);
             // 셀이 바보다 **작을 때만** 바 안에 들어간다. 큰 폰트에서는 셀이 40pt 바를 넘어 글자가 아래로
@@ -90666,13 +90686,13 @@ test "사이드바 헤더 검색 줄이 폰트 크기와 무관하게 상단 바
     // 폰트를 크게 바꿔도 같은 불변식이 성립한다. 옛 `cell_height × 3.0`은 여기서 무너졌다 — 24pt 올리면
     // 헤더만 혼자 커져 검색 줄이 상단 바 아래로 빠져나갔다.
     const cell_before = session.cell_height_px;
-    const header_before = session.sidebar_header_height_px;
+    const search_band_before = sidebar_ops.sidebarSearchBandTopPx(session) + session.chromeBarHeightPx();
     session.setFontSize(session.appearance.font.size + 24);
     try std.testing.expect(session.cell_height_px != cell_before); // 폰트가 실제로 바뀌었다
     try Probe.check(session);
 
-    // 헤더 높이 자체가 폰트에 **불변**이다(오른쪽 두 바와 같은 성질). 옛 식에서는 셀에 비례해 늘어났다.
-    try std.testing.expectEqual(header_before, session.sidebar_header_height_px);
+    // Search remains in the same fixed band; the separate agent viewport may resize.
+    try std.testing.expectEqual(search_band_before, sidebar_ops.sidebarSearchBandTopPx(session) + session.chromeBarHeightPx());
 }
 
 // 이 테스트가 증명하는 것: measured 텍스트 캐시 슬롯의 **소유권 규칙**.

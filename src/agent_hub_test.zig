@@ -2,6 +2,8 @@
 comptime {
     _ = @import("session/agent_hub.zig");
     _ = @import("session/agent_hub_launch.zig");
+    _ = @import("session/agent_model_catalog.zig");
+    _ = @import("session/agent_hub_persist.zig");
     _ = @import("chrome/components/agent_hub.zig");
 }
 

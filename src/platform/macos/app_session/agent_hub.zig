@@ -1,4 +1,4 @@
-//! Metal adapter for the fixed Agents/Workspaces navigation. Geometry and action targets are
+//! Metal adapter for the agent controls embedded above the workspace list. Geometry and action targets are
 //! published by the shared UiNode component; native code only supplies live state and effects.
 const std = @import("std");
 const maru = @import("maru");
@@ -10,16 +10,27 @@ const AppSession = root.AppSession;
 const c = maru.chrome.components.agent_hub;
 const i18n = maru.i18n;
 
+fn rowHeight(session: *const AppSession) u32 {
+    return @max(maru.chrome.ui.typography.lineHeightPx(.control, session.scale_milli), session.chromeBarHeightPx() / 2);
+}
 pub fn navHeight(session: *const AppSession) u32 {
     if (session.titlebar_strip_px == 0 or session.chrome_minimal) return 0;
-    return session.chromeBarHeightPx();
+    const row = rowHeight(session);
+    const available = session.backing_height_px -| session.titlebar_strip_px -| session.chromeBarHeightPx() -| @import("status_bar.zig").statusBarHeightPx(session);
+    return @min(session.chromeBarHeightPx() +| row *| 10, available / 2);
 }
 fn epoch(session: *const AppSession) u64 {
-    const values = [_]u64{ session.sidebar_width_px, session.backing_height_px, session.scale_milli, session.titlebar_strip_px, session.cell_width_px, session.cell_height_px, navHeight(session), @backingInt(i18n.lang()), @backingInt(session.agent_hub_view), broker.version(), session.agent_hub_scroll };
+    const values = [_]u64{ session.sidebar_width_px, session.backing_height_px, session.scale_milli, session.titlebar_strip_px, session.cell_width_px, session.cell_height_px, navHeight(session), @backingInt(i18n.lang()), @backingInt(session.agent_hub_view), broker.version(session), session.agent_hub_scroll, @intFromBool(session.agent_hub_task_view), session.agent_hub_task_selected orelse 0, session.agent_hub_history_before orelse 0, if (session.agent_hub_model_role) |r| @as(u64, @backingInt(r)) + 1 else 0 };
     return std.hash.Wyhash.hash(0, std.mem.asBytes(&values));
 }
 pub fn agents(session: *const AppSession) bool {
-    return session.agent_hub_view == .agents;
+    _ = session;
+    return false; // Agent controls and the existing workspace list are simultaneously visible.
+}
+pub fn isRegion(session: *const AppSession, x: f64, y: f64) bool {
+    if (session.sidebar_collapsed or session.chrome_minimal) return false;
+    const frame = if (session.agent_hub_frame) |*f| f else return false;
+    return frame.containsContent(x, y, epoch(session));
 }
 pub fn isControl(session: *const AppSession, x: f64, y: f64) bool {
     if (session.sidebar_collapsed or session.chrome_minimal) return false;
@@ -32,7 +43,7 @@ pub fn pointer(session: *AppSession, kind: i32, button: i32, x: f64, y: f64) boo
     const intent = frame.hit(x, y, epoch(session));
     // Reserve only published component actions and the Agents content region. Icon chrome
     // above the navigation remains with the existing sidebar header owner.
-    if (intent == null and (!agents(session) or y < @as(f64, @floatFromInt(session.titlebar_strip_px)))) return false;
+    if (intent == null and !isRegion(session, x, y)) return false;
     if (kind != 1 or button != 0) return true;
     const action = intent orelse return true;
     if (session.sidebar_search_active) {
@@ -42,12 +53,42 @@ pub fn pointer(session: *AppSession, kind: i32, button: i32, x: f64, y: f64) boo
     switch (action) {
         .agents => session.agent_hub_view = .agents,
         .workspaces => session.agent_hub_view = .workspaces,
-        .start => |role| broker.start(session, role, broker.selectedProvider(role)) catch {
+        .tasks => |visible| {
+            session.agent_hub_task_view = visible;
+            session.agent_hub_task_selected = null;
+            session.agent_hub_history_before = null;
+            session.agent_hub_model_role = null;
+            session.agent_hub_scroll = 0;
+        },
+        .task => |id| {
+            session.agent_hub_task_selected = id;
+            session.agent_hub_scroll = 0;
+        },
+        .history => |before| {
+            session.agent_hub_history_before = before;
+            session.agent_hub_scroll = 0;
+        },
+        .cancel_task => |id| broker.userTaskAction(session, "hub.cancel", id) catch session.showNoticeKey(.hub_task_unavailable),
+        .retry_task => |id| broker.userTaskAction(session, "hub.retry", id) catch session.showNoticeKey(.hub_task_unavailable),
+        .archive_task => |id| broker.userTaskAction(session, "hub.forget", id) catch session.showNoticeKey(.hub_task_unavailable),
+        .save => broker.userTaskAction(session, "hub.save", null) catch session.showNoticeKey(.hub_storage_error),
+        .models => |role| {
+            session.agent_hub_task_view = false;
+            if (role) |r| broker.modelChoices(session, r, &session.agent_hub_models) catch return true;
+            session.agent_hub_model_role = role;
+            session.agent_hub_scroll = 0;
+        },
+        .select_model => |choice| {
+            broker.selectModel(session, choice.role, choice.model.slice()) catch return true;
+            session.agent_hub_model_role = null;
+            session.agent_hub_scroll = 0;
+        },
+        .start => |role| broker.start(session, role, broker.selectedProvider(session, role)) catch {
             session.showNoticeKey(.hub_start_failed);
         },
         .select_provider => |choice| broker.selectProvider(session, choice.role, choice.provider) catch {},
-        .stop => |role| broker.stop(role),
-        .open => |role| _ = broker.focus(role),
+        .stop => |role| broker.stop(session, role),
+        .open => |role| _ = broker.focus(session, role),
         .focus_surface => |id| _ = session.activateSurfaceById(id),
     }
     sidebar.rebuildSidebar(session) catch {};
@@ -55,8 +96,8 @@ pub fn pointer(session: *AppSession, kind: i32, button: i32, x: f64, y: f64) boo
     return true;
 }
 
-pub fn scroll(session: *AppSession, lines: i32) bool {
-    if (!agents(session)) return false;
+pub fn scroll(session: *AppSession, lines: i32, y: f64) bool {
+    if (!isRegion(session, 0, y)) return false;
     const frame = if (session.agent_hub_frame) |*f| f else return true;
     const next = @as(i64, session.agent_hub_scroll) - @as(i64, lines) * session.cell_height_px;
     session.agent_hub_scroll = @intCast(@max(0, @min(@as(i64, frame.max_scroll), next)));
@@ -75,7 +116,7 @@ pub fn collect(session: *AppSession, collected: *std.ArrayList(AppSession.Collec
     defer arena.deinit();
     const a = arena.allocator();
     publish: {
-        if (!agents(session) and frame.epoch == epoch(session)) break :publish;
+        if (frame.epoch == epoch(session)) break :publish;
         var panes: std.ArrayList(c.Pane) = .empty;
         if (agents(session)) for (session.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
             const label = if (term.agent_hub_role) |role| i18n.t(if (role == .controller) .hub_controller else .hub_supervisor) else if (term.auto_title.items.len != 0) term.auto_title.items else tab.custom_name orelse i18n.t(.hub_pane);
@@ -83,33 +124,61 @@ pub fn collect(session: *AppSession, collected: *std.ArrayList(AppSession.Collec
         };
         var roles: [2]c.Agent = undefined;
         for ([_]maru.session.agent_hub.Role{ .controller, .supervisor }, 0..) |role, index| {
-            const slot = broker.state().slot(role);
-            const armed = role == .supervisor and broker.supervisorArmed();
-            const detail = i18n.t(if (armed and slot.phase != .live) .hub_waiting else switch (slot.phase) {
+            const slot = broker.state(session).slot(role);
+            const armed = role == .supervisor and broker.supervisorArmed(session);
+            const detail = i18n.t(if (broker.recovering(session) or (armed and slot.phase != .live)) .hub_waiting else switch (slot.phase) {
                 .stopped => .hub_stopped,
                 .starting, .live => .hub_running,
                 .failed => .hub_failed,
             });
             roles[index] = .{
-                .provider = broker.selectedProvider(role),
+                .provider = broker.selectedProvider(session, role),
                 .title = i18n.t(if (role == .controller) .hub_controller else .hub_supervisor),
-                .detail = std.fmt.allocPrint(a, "{s} · {s}", .{ broker.selectedProvider(role).label(), detail }) catch return,
-                .can_start = broker.ownsWindow(session) and !armed and slot.phase != .live and slot.phase != .starting,
+                .detail = std.fmt.allocPrint(a, "{s} · {s} · {s}", .{ if (slot.selectedModel().len == 0) i18n.t(.hub_model) else slot.selectedModel(), broker.selectedProvider(session, role).label(), detail }) catch return,
+                .can_start = broker.canSelectProvider(session, role),
                 .can_open = broker.canOpen(session, role),
                 .can_stop = broker.ownsWindow(session) and (armed or slot.binding != null),
             };
         }
-        const summary = std.fmt.allocPrint(a, "{s}: {d}", .{ i18n.t(.hub_tasks), broker.state().tasks.items.len }) catch return;
-        const height = session.backing_height_px -| @import("status_bar.zig").statusBarHeightPx(session);
+        const summary = if (broker.storageError(session) != null) i18n.t(.hub_storage_error) else std.fmt.allocPrint(a, "{s}: {d}", .{ i18n.t(.hub_tasks), (broker.state(session).next_task -| 1) }) catch return;
+        var tasks: broker.UiTasks = .{};
+        var detail_view: ?c.TaskDetail = null;
+        if (session.agent_hub_task_view) {
+            tasks = broker.tasksForView(session, a, session.agent_hub_history_before, session.agent_hub_task_selected) catch .{ .unreadable = true };
+            const text = if (tasks.selected) |task| tryText(a, task) orelse return else if (tasks.unreadable) i18n.t(.hub_task_unavailable) else "";
+            if (session.agent_hub_task_selected != null) {
+                const area = maru.chrome.components.text_area;
+                var capacity: usize = 128;
+                while (true) : (capacity *= 2) {
+                    const lines = a.alloc(area.VisualLine, capacity) catch return;
+                    const wrapped = area.wrap(text, detailColumns(session), true, lines);
+                    if (!wrapped.truncated) {
+                        detail_view = .{ .text = text, .lines = wrapped.lines };
+                        break;
+                    }
+                }
+            }
+        }
+        const height = sidebar.sidebarHeaderHeightPx(session);
         frame.rebuild(.{
             .width = @floatFromInt(session.sidebar_width_px),
             .height = @floatFromInt(height),
-            .top = session.titlebar_strip_px,
-            .nav_height = navHeight(session),
-            .row_height = @max(session.cell_height_px, navHeight(session)),
-            .view = session.agent_hub_view,
+            .top = sidebar.sidebarSearchBandTopPx(session) +| session.chromeBarHeightPx(),
+            .nav_height = session.chromeBarHeightPx(),
+            .row_height = rowHeight(session),
+            .view = .agents,
+            .embedded = true,
+            .model_role = session.agent_hub_model_role,
+            .model_options = session.agent_hub_models.items,
+            .task_view = session.agent_hub_task_view,
+            .tasks = tasks.items,
+            .selected_task = session.agent_hub_task_selected,
+            .detail = detail_view,
+            .history_next = tasks.next,
+            .storage_error = broker.storageError(session) != null,
+            .notice = if (tasks.unreadable) i18n.t(.hub_task_unavailable) else if (broker.storageError(session) != null) i18n.t(.hub_storage_error) else "",
             .epoch = epoch(session),
-            .labels = .{ .agents = i18n.t(.hub_agents), .workspaces = i18n.t(.hub_workspaces), .start = i18n.t(.hub_start), .open = i18n.t(.hub_open), .stop = i18n.t(.hub_stop), .panes = i18n.t(.hub_panes) },
+            .labels = .{ .tasks = i18n.t(.hub_tasks), .cancel = i18n.t(.hub_cancel), .retry = i18n.t(.hub_retry), .archive = i18n.t(.hub_archive), .more = i18n.t(.hub_history_more), .save = i18n.t(.hub_save_retry), .model = i18n.t(.hub_model), .default_model = i18n.t(.hub_model_default), .back = i18n.t(.hub_back), .agents = i18n.t(.hub_agents), .workspaces = i18n.t(.hub_workspaces), .start = i18n.t(.hub_start), .open = i18n.t(.hub_open), .stop = i18n.t(.hub_stop), .panes = i18n.t(.hub_panes) },
             .agents = roles,
             .task_summary = summary,
             .panes = panes.items,
@@ -140,4 +209,18 @@ pub fn collect(session: *AppSession, collected: *std.ArrayList(AppSession.Collec
             .colors = .{ .default_fg = session.appearance.theme.foreground },
         } });
     }
+}
+
+fn tryText(a: std.mem.Allocator, task: *const maru.session.agent_hub.Task) ?[]const u8 {
+    return std.fmt.allocPrint(a, "{s}\n{s}\n\n{s}\n{s}", .{ i18n.t(.hub_prompt), task.prompt, i18n.t(.hub_result), task.result orelse "" }) catch null;
+}
+fn detailColumns(session: *const AppSession) u16 {
+    // TextArea and paint both use the fixed 13pt control role. The native fractional
+    // face advance avoids tying wrapping to the user's terminal font size.
+    const point_size = session.appearance.font.size;
+    const advance = if (point_size > 0 and session.glyph_advance_milli_px != 0)
+        @as(f64, @floatFromInt(session.glyph_advance_milli_px)) / 1000.0 / point_size * maru.chrome.ui.typography.token(.control).point_size
+    else
+        @as(f64, @floatFromInt(@max(session.cell_width_px, 1)));
+    return @intFromFloat(@min(@as(f64, @floatFromInt(std.math.maxInt(u16))), @max(1, @floor(@as(f64, @floatFromInt(session.sidebar_width_px -| 16)) / @max(advance, 1)))));
 }

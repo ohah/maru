@@ -5431,6 +5431,10 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     // 마지막 창 닫기·세션 종료·confirm 수락 경로가 **모든 일반 창+quick의 파일 보호를 재확인한 뒤** 세우는
     // 앱-전역 preflight 토큰. applicationShouldTerminate가 같은 종료 요청에 확인을 다시 띄우지 않게 한다.
     private var bypassQuitConfirm = false
+    /// A native menu key can be invoked by the control plane while a request is on
+    /// the stack. Quit must use the existing in-app confirmation path in that case;
+    /// NSApp.terminate would wait in a nested loop before later keys can be delivered.
+    private weak var automationMenuSurface: TerminalSurface?
     // 마지막 일반 창이 닫혔는데 앱은 Dock 에 남아 있는 상태(config `window.quit-after-last-window-closed = false`).
     // 창 0 개 동안엔 세션이 없어 config 를 못 읽으므로 마지막 창이 닫히는 순간(세션이 살아 있을 때) 세운다. 새 창이
     // 생기면 끈다. 이 값이 workspace 「창 0 개」 저장·quick 종료 시 앱 유지·창 0 개 tick 의 체크포인트를 가른다.
@@ -8308,7 +8312,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, characters: characters, charactersIgnoringModifiers: characters.lowercased(),
                     isARepeat: false, keyCode: native.uint16Value),
-                   NSApp.mainMenu?.performKeyEquivalent(with: event) == true { continue }
+                   performAutomationMenuKey(event, surface: live) { continue }
                 let status = input.utf8CString.withUnsafeBufferPointer {
                     maru_macos_control_host_key(session, UnsafeRawPointer($0.baseAddress!).assumingMemoryBound(to: UInt8.self), $0.count - 1)
                 }
@@ -10624,6 +10628,20 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     /// 떠 있으면 아무것도 하지 않는다(두 번째 ⌘Q 를 줄에 남겼다가 취소 뒤 다시 묻지 않게 — 적대 검증).
     @objc func quitFromMenu(_ sender: Any?) {
         if quitConfirmPending { return }
+        if let requestedSurface = automationMenuSurface {
+            if workspaceFinalQuitPending { return }
+            let protected = protectedFilePanelSurface()
+            let target = protected ?? requestedSurface
+            guard let session = target.appSession else { return }
+            if protected == nil { dismissOsrSheetsForQuit() }
+            // This is the same Zig confirmation used by last-window close. There
+            // is no pending AppKit terminate, so drainQuitDecision starts the final
+            // checkpoint after acceptance and cancellation simply leaves the app open.
+            maru_macos_app_session_request_app_quit(session)
+            bringSurfaceForward(target)
+            withSurface(target) { reconcileWebFocus() }
+            return
+        }
         guard !osrDialogSheets.isEmpty || osrBlockedAlert?.window.sheetParent != nil || !downloadAskPanels.isEmpty else {
             NSApp.terminate(sender)
             return
@@ -10636,6 +10654,13 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             if self?.osrQuitRequestGeneration == generation { self?.osrQuitRequested = false }
         }
         DispatchQueue.main.async { NSApp.terminate(sender) }
+    }
+
+    private func performAutomationMenuKey(_ event: NSEvent, surface: TerminalSurface) -> Bool {
+        let previous = automationMenuSurface
+        automationMenuSurface = surface
+        defer { automationMenuSurface = previous }
+        return NSApp.mainMenu?.performKeyEquivalent(with: event) == true
     }
 
     /// 종료가 정해졌다 — 새 대화상자를 보류하고 떠 있는 것을 치운다(W6k).

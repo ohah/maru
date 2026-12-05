@@ -354,6 +354,8 @@ pub const Window = struct {
     /// 형식이 깨진 값은 reader 가 **빈 값으로** 읽는다 — 이 키는 동작을 켜기만 하므로, 없을 때 떨어지는 곳이
     /// 지금의 안전한 동작(묘비·`⏎`)이다. checkpoint 를 통째로 거부하는 쪽이 더 많이 잃는다.
     boot_session: []const u8 = "",
+    /// Additive v1 identity for the independent durable agent hub.
+    agent_hub_id: []const u8 = "",
     tabs: []const Tab,
 };
 
@@ -563,6 +565,10 @@ fn writeWindow(w: *std.Io.Writer, win: Window) !void {
     // 부팅 신원(RB1) — 형식이 맞을 때만 쓴다. 틀린 값을 쓰면 reader 가 어차피 버리므로, 쓰지 않는 것이
     // 파일을 거짓 없이 둔다(빈 값과 같은 뜻). UUID 는 escape 할 문자가 없다(`isBootSessionId` 가 보장).
     if (isBootSessionId(win.boot_session)) try w.print(" boot-session=\"{s}\"", .{win.boot_session});
+    if (win.agent_hub_id.len != 0) {
+        if (!isBootSessionId(win.agent_hub_id)) return error.BadLine;
+        try w.print(" agent-hub=\"{s}\"", .{win.agent_hub_id});
+    }
     // 저장소별 비교 기준(§3.5) — 탐색기 root와 같은 인코딩(길이 접두 + escape)이라 커서를 공유한다.
     if (win.scm_bases.len != 0) {
         try w.print(" scm-bases=\"{d}:", .{win.scm_bases.len});
@@ -919,7 +925,9 @@ fn parseWindow(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Par
         };
         break :blk if (isBootSessionId(value)) value else "";
     };
-    return .{ .editor_documents = try documents.toOwnedSlice(a), .active_tab = active_tab, .active = active, .frame = frame, .dock = dock_with_presented, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .tabs = try tabs.toOwnedSlice(a) };
+    const agent_hub_id = try f.getQuoted(a, "agent-hub", "");
+    if (f.count("agent-hub") > 1 or (agent_hub_id.len != 0 and !isBootSessionId(agent_hub_id))) return error.BadLine;
+    return .{ .editor_documents = try documents.toOwnedSlice(a), .active_tab = active_tab, .active = active, .frame = frame, .dock = dock_with_presented, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .agent_hub_id = agent_hub_id, .tabs = try tabs.toOwnedSlice(a) };
 }
 
 const ExplorerRootsParse = struct { roots: ?[]const []const u8, valid: bool };
@@ -2923,6 +2931,22 @@ test "workspace line field cap accepts 512 neutral fields and rejects the 513th"
     try std.testing.expectEqual(@as(usize, 512), fields.fields.len);
     try line.appendSlice(a, " future-field-overflow=0");
     try std.testing.expectError(error.BadLine, LineFields.parse(arena.allocator(), line.items));
+}
+
+test "workspace header policy: additive agent identity preserves v1 and old files" {
+    const a = std.testing.allocator;
+    const id = "12345678-1234-1234-1234-123456789abc";
+    const text = try serialize(a, .{ .windows = &.{.{ .tabs = &.{}, .agent_hub_id = id }} });
+    defer a.free(text);
+    try std.testing.expect(std.mem.startsWith(u8, text, "maru.workspace.v1\n"));
+    var restored = try parse(a, text);
+    defer restored.deinit();
+    try std.testing.expectEqualStrings(id, restored.workspace.windows[0].agent_hub_id);
+    var old = try parse(a, header ++ "\nwindow tabs=0 active-tab=0\n");
+    defer old.deinit();
+    try std.testing.expectEqualStrings("", old.workspace.windows[0].agent_hub_id);
+    try std.testing.expectError(error.BadLine, parse(a, header ++ "\nwindow tabs=0 active-tab=0 agent-hub=\"../other\"\n"));
+    try std.testing.expectError(error.BadLine, parse(a, header ++ "\nwindow tabs=0 active-tab=0 agent-hub=\"" ++ id ++ "\" agent-hub=\"" ++ id ++ "\"\n"));
 }
 
 test "workspace dock FP1: 기본 상태는 키를 생략하고 옛 파일은 기본 도크로 읽힌다" {

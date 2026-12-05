@@ -29,9 +29,12 @@ pub fn model(self: *const AppSession) c.Model {
         return m;
     }
     if (self.sidebar_header_height_px == 0 or self.sidebar_width_px / self.cell_width_px < maru.chrome.components.sidebar.header_icon_min_cols) return m;
-    const top = maru.chrome.components.sidebar.headerSearchBandTop(self.sidebar_header_height_px, sidebar.sidebarSearchBandTopPx(self), self.cell_height_px);
+    // Agent controls now occupy a separate region below search. They reserve list
+    // height, but must never enlarge the search field's hit or IME rectangle.
+    const search_bottom = sidebar.sidebarSearchBandTopPx(self) +| self.chromeBarHeightPx();
+    const top = maru.chrome.components.sidebar.headerSearchBandTop(search_bottom, sidebar.sidebarSearchBandTopPx(self), self.cell_height_px);
     m.icon_clip = .{ .width = @floatFromInt(self.sidebar_width_px), .height = @floatFromInt(top) };
-    m.rects[@backingInt(c.Part.search)] = .{ .y = @floatFromInt(top), .width = @floatFromInt(self.sidebar_width_px), .height = @floatFromInt(self.sidebar_header_height_px - top) };
+    m.rects[@backingInt(c.Part.search)] = .{ .y = @floatFromInt(top), .width = @floatFromInt(self.sidebar_width_px), .height = @floatFromInt(search_bottom - top) };
     for ([_]maru.chrome.components.sidebar.HeaderRegion{ .view_options, .new_workspace, .toggle_sidebar, .notifications }) |region| if (sidebar.rawHeaderIconHoverPlateRect(self, region)) |r| {
         m.rects[@backingInt(part(region).?)] = .{ .x = r.x, .y = r.y, .width = r.w, .height = r.h };
     };

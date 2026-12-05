@@ -868,7 +868,7 @@ jobs:
               --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
               --output "$PWD/zig-out/agent-hub-$screen" --provider claude --launch default --screen "$screen"
           done
-          python3 tools/test-agent-hub-parallel-app.py --restart --screenshot \
+          python3 tools/test-agent-hub-parallel-app.py --restart --primary-first --screenshot \
             --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
             --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
             --output "$PWD/zig-out/agent-hub-parallel-restart"

@@ -376,4 +376,6 @@ pub const agent_stream_mixed = @import("session/agent_stream_mixed.zig");
 
 pub const codex_hook_receipt = @import("session/codex_hook_receipt.zig");
 pub const agent_hub = @import("session/agent_hub.zig");
+pub const agent_hub_persist = @import("session/agent_hub_persist.zig");
+pub const agent_model_catalog = @import("session/agent_model_catalog.zig");
 pub const agent_hub_launch = @import("session/agent_hub_launch.zig");

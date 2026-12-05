@@ -86,7 +86,7 @@ pub fn sidebarHeaderHeightPx(self: *const AppSession) u32 {
 /// 헤더 검색 줄이 놓이는 밴드의 상단 y(= 띠 아래, 상단 바 시작). 렌더(검색 frame origin)·hit-test·caret이 공유하는
 /// 단일 출처다 — 셋이 갈리면 "보이는 곳 ≠ 눌리는 곳"이 된다.
 pub fn sidebarSearchBandTopPx(self: *const AppSession) u32 {
-    return self.titlebar_strip_px +| @import("agent_hub.zig").navHeight(self);
+    return self.titlebar_strip_px;
 }
 
 /// 헤더 아이콘 줄(🔔◧⚙+)의 셀 **상단** y — **이 값이 그 줄이 그려지는 자리 자체다.** 헤더 frame 을 놓을 때
@@ -199,11 +199,10 @@ pub fn headerRegionAt(self: *const AppSession, x_px: f64, y_px: f64) chrome.comp
     const sb = chrome.components.sidebar;
     const band = sidebarSearchBandTopPx(self);
     const navigation = @import("agent_hub.zig").navHeight(self);
-    const top: f64 = @floatFromInt(self.titlebar_strip_px);
-    if (y_px >= top and y_px < @as(f64, @floatFromInt(band))) return .none;
+    if (y_px >= @as(f64, @floatFromInt(band +| self.chromeBarHeightPx()))) return .none;
     // The legacy helper couples icon centering and search start. Remove the inserted
     // navigation band from its coordinates instead of stretching the icon strip.
-    const legacy_y = if (y_px >= @as(f64, @floatFromInt(band))) y_px - @as(f64, @floatFromInt(navigation)) else y_px;
+    const legacy_y = y_px;
     const legacy_height = self.sidebar_header_height_px -| navigation;
     const zone = sb.headerHit(x_px, legacy_y, self.sidebar_width_px, self.cell_width_px, self.cell_height_px, legacy_height, self.titlebar_strip_px);
     if (zone == .search) return if (@import("inspector_sidebar_header.zig").searchContains(self, x_px, y_px)) .search else .none;

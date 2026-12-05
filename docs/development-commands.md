@@ -1,6 +1,6 @@
 # 개발 명령
 
-`mise exec -- zig build test-agent-hub test-agent-hub-native -j2`는 고정 에이전트 탭의
+`mise exec -- zig build test-agent-hub test-agent-hub-native -j2`는 검색창 아래 에이전트 영역의
 역할·작업 수명·provider argv·published geometry와 native 위임·입력 경계를 검증한다.
 `python3 tools/test-agent-hub-native-app.py --app <검증 앱> --cli <같은 빌드의 maru>
 --output <새 증거 디렉터리> --provider codex`는 격리 HOME·실제 AppKit/PTY·CLI/MCP에 가짜
@@ -8,6 +8,12 @@
 `--launch ui`는 역할별 선택 버튼과 시작을 실제 AppKit 입력으로 검증한다.
 `--supervisor-provider`로 혼합 provider를 검사하고 `--launch default --provider claude`는
 provider를 생략한 CLI 시작의 Claude 기본값을 검사한다. 제품 Metal PPM을 PNG로 변환해 보존한다. [허브 계약](agent-control-hub.md)을 따른다.
+
+`--screen models`와 `--screen tasks`는 모델 선택 및 작업 재시도·취소·보관을 실제 UI 클릭으로 검사한다.
+`python3 tools/test-agent-hub-persistence-app.py --app <앱 실행 파일> --cli <maru> --output <새 디렉터리>`는
+별도 HOME/host에서 정상 Quit·취소·재실행과 두 창의 설정·큐·동일 provider PID 복원을 검사한다.
+`python3 tools/test-agent-hub-real-ai.py --provider claude --app <앱 실행 파일> --cli <maru> --output <새 디렉터리>`는
+실제 모델 호출을 사용하는 opt-in 검사다(`codex`도 가능). 기존 로그인은 읽기만 사용하며 모델 사용량이 발생한다.
 
 워커 완료부터 실제 표시까지의 마지막 입력 귀속은
 [단계 진단 명령과 검증 범위](../tools/editor-input-stream/parse-stage-results.md)를 따른다.

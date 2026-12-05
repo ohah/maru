@@ -5,6 +5,7 @@ No paid provider calls or global configuration writes. Only the spawned app and 
 processes are stopped. Provider flags, native caller proof, CLI and MCP paths are real.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -176,12 +177,7 @@ def pane(root, executable, kind):
                 return cli(root, executable, "hub", "status")[role]["provider"] == provider
             wait_for(applied, 5)
         if mode == "ui":
-            for y in [26, 34, 42, 50, 58]:
-                cli(root, executable, "app", "click", window, 40, y)
-                time.sleep(.1)
-                if cli(root, executable, "hub", "status")["view"] == "agents":
-                    break
-            for role, interval in [("controller", range(90, 210, 8)), ("supervisor", range(250, 370, 8))]:
+            for role, interval in [("controller", range(100, 190, 6)), ("supervisor", range(195, 300, 6))]:
                 for y in interval:
                     cli(root, executable, "app", "click", window, 135, y)
                     time.sleep(.06)
@@ -193,7 +189,7 @@ def pane(root, executable, kind):
             def started():
                 if cli(root, executable, "hub", "status")["controller"]["phase"] == "live":
                     return True
-                cli(root, executable, "app", "click", window, 30, choice_y["controller"] + 40)
+                cli(root, executable, "app", "click", window, 30, choice_y["controller"] + 20)
                 time.sleep(.1)
                 return cli(root, executable, "hub", "status")["controller"]["phase"] == "live"
             wait_for(started, 10)
@@ -233,12 +229,33 @@ def pane(root, executable, kind):
         old = next(x for x in launches if x["task"] == 1)
         cli(root, executable, "panes", "list", ok=False,
             extra_env={"MARU_HUB_TASK": str(old["task"]), "MARU_HUB_INCARNATION": str(old["incarnation"])})
-        for y in [26, 34, 42, 50, 58]:
-            cli(root, executable, "app", "click", window, 40, y)
-            time.sleep(.15)
-            if cli(root, executable, "hub", "status")["view"] == "agents":
-                break
-        assert cli(root, executable, "hub", "status")["view"] == "agents"
+        screen = (root / "screen").read_text()
+        if screen == "models":
+            cli(root, executable, "hub", "stop", "supervisor")
+            cli(root, executable, "app", "click", window, 85, 218)
+            cli(root, executable, "app", "click", window, 85, 198)  # Claude haiku.
+            assert cli(root, executable, "hub", "status")["supervisor"]["model"] == "haiku"
+            cli(root, executable, "app", "click", window, 85, 218)
+        elif screen == "tasks":
+            # Stop automatic dispatch so the UI's new retry stays queued for cancellation.
+            cli(root, executable, "hub", "stop", "supervisor")
+            cli(root, executable, "app", "click", window, 85, 276)
+            cli(root, executable, "app", "click", window, 85, 138)  # Latest task: failed ID 4.
+            cli(root, executable, "app", "click", window, 90, 158)  # Retry.
+            retry = cli(root, executable, "hub", "task", 5)
+            assert retry["retry_of"] == 4 and retry["status"] == "queued", retry
+            cli(root, executable, "app", "click", window, 90, 158)  # Disabled duplicate retry.
+            assert len(cli(root, executable, "hub", "status")["tasks"]) == 5
+            cli(root, executable, "app", "click", window, 85, 178)  # Back to newest-first list.
+            cli(root, executable, "app", "click", window, 85, 138)  # Retry ID 5.
+            cli(root, executable, "app", "click", window, 30, 158)  # Cancel queued retry.
+            assert cli(root, executable, "hub", "task", 5)["status"] == "cancelled"
+            cli(root, executable, "app", "click", window, 150, 158)  # Archive; details remain readable.
+            assert len(cli(root, executable, "hub", "status")["tasks"]) == 4
+            assert cli(root, executable, "hub", "task", 5)["retry_of"] == 4
+            assert cli(root, executable, "hub", "history")["tasks"][0]["id"] == 5
+        # Agent controls and workspace rows share the sidebar; no navigation switch.
+        assert cli(root, executable, "hub", "status")["view"] == "workspaces"
         (root / "result.json").write_text(json.dumps(dict(passed=True, window=window, launches=launches)))
     except Exception as exc:
         (root / "result.json").write_text(json.dumps(dict(passed=False, error=repr(exc))))
@@ -249,7 +266,13 @@ def pane(root, executable, kind):
 def run(args):
     root = Path(args.output).resolve()
     root.mkdir(parents=True, exist_ok=False)
+    (root / 'binary-manifest.json').write_text(json.dumps({
+        'app_sha256': hashlib.sha256(Path(args.app).read_bytes()).hexdigest(),
+        'cli_sha256': hashlib.sha256(Path(args.cli).read_bytes()).hexdigest(),
+        'driver_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+    }, indent=2))
     (root / "launch-mode").write_text(args.launch)
+    (root / "screen").write_text(args.screen)
     (root / "expected-supervisor").write_text(args.supervisor_provider or (args.provider if args.launch == "ui" else "claude"))
     for name in ["home", "bin"]:
         (root / name).mkdir()
@@ -311,5 +334,6 @@ if __name__ == "__main__":
         parser.add_argument("--provider", choices=["codex", "claude"], default="claude")
         parser.add_argument("--supervisor-provider", choices=["codex", "claude"])
         parser.add_argument("--launch", choices=["cli", "ui", "default"], default="cli")
+        parser.add_argument("--screen", choices=["agents", "models", "tasks"], default="agents")
         parser.add_argument("--language", choices=["auto", "ko", "en"], default="auto")
         run(parser.parse_args())

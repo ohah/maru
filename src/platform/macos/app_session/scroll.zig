@@ -445,7 +445,7 @@ pub fn scrollWheel(self: *AppSession, delta_y: f64, delta_x: f64, precise: bool,
     // 사이드바 위 휠이 뒤 터미널을 굴리는 위화감을 막는다. 한 줄(cell 높이)을 픽셀 단위로 환산해 스무스 스크롤한다 —
     // 위(lines>0=과거)면 콘텐츠를 아래로(offset↓), 아래면 위로(offset↑). 가로(탭 바)는 사이드바와 무관해 건너뛴다.
     if (self.sidebar_width_px > 0 and sidebar_ops.inSidebar(self, x_px)) {
-        if (@import("agent_hub.zig").scroll(self, lines)) return;
+        if (@import("agent_hub.zig").scroll(self, lines, y_px)) return;
         const max = sidebar_ops.sidebarMaxScroll(self);
         if (lines != 0 and max > 0) { // 안 넘치면 소비만(아래 return) — 헛 rebuild 안 함
             const step: i64 = @as(i64, lines) * @as(i64, @intCast(self.cell_height_px));

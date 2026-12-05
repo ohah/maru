@@ -599,7 +599,8 @@ pub fn captureWorkspaceWindow(self: *AppSession, arena: std.mem.Allocator, is_ac
     const last_agent_session: []const u8 = if (self.last_agent_session) |sid| try arena.dupe(u8, sid) else "";
     // 부팅 신원(RB1): 다음 실행이 「이 파일을 쓴 뒤 재부팅됐나」를 판정할 근거다. 모든 창에 같은 값을 싣는다.
     const boot_session = try arena.dupe(u8, currentBootSession());
-    return .{ .editor_documents = try editors.finish(), .active_tab = self.app_window.active_tab, .active = is_active, .frame = frame, .tabs = try tabs.toOwnedSlice(arena), .dock = dock, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session };
+    const agent_hub_id = try arena.dupe(u8, try @import("../control_agent_hub.zig").identity(self));
+    return .{ .editor_documents = try editors.finish(), .active_tab = self.app_window.active_tab, .active = is_active, .frame = frame, .tabs = try tabs.toOwnedSlice(arena), .dock = dock, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .agent_hub_id = agent_hub_id };
 }
 
 /// 이 창의 workspace 블록(헤더 없는 `window …` 텍스트)을 직렬화해 세션-소유 버퍼로 돌려준다(R5 저장 ABI).
@@ -682,6 +683,10 @@ pub fn applyWorkspaceWindow(self: *AppSession, win: maru.session.workspace.Windo
     // window가 생기므로 admission의 첫 read-only gate로 둔다.
     if (self.hasProtectedFilePanelsForExit() or file_panel_ops.hasFilePanelCloseTransition(self) or file_panel_ops.fileTreeNamespaceMutationBusy(self))
         return error.UnsupportedMove;
+
+    const hub_restore = try @import("../control_agent_hub.zig").prepareRestore(self, win.agent_hub_id);
+    var hub_published = false;
+    defer if (!hub_published) hub_restore.discard();
 
     // restore build가 OOM/후속 surface 실패로 publish되지 않으면 후보 Term이 올린 notice/drop 회계도 존재하지 않았던
     // 일이어야 한다. 모델 교체와 같은 transaction에 묶어 다음 tick/재시도에 유령 count가 남지 않게 한다.
@@ -821,6 +826,9 @@ pub fn applyWorkspaceWindow(self: *AppSession, win: maru.session.workspace.Windo
             for (pane.terms.items) |term| term.rt.restored_existing = false;
         }
     }
+
+    hub_restore.commit(self);
+    hub_published = true;
 
     // 3) 기존 탭 teardown(closeTab의 teardown과 같은 순서 — 마지막-탭 latch는 안 탄다) 후 새 탭 설치.
     // 하나 풀 때마다 목록에서 먼저 뺀다(TAB-UAF — `destroyAllTabsForApprovedWindowClose` 와 같은 이유).
@@ -983,7 +991,7 @@ pub fn isWindowDragRegion(self: *const AppSession, x_px: f64, y_px: f64) bool {
     // New sidebar navigation is absent from the legacy header-region enum. Use the same
     // published UiNode action rectangles as paint and pointer dispatch before treating
     // an otherwise empty header region as a native window-drag surface.
-    if (@import("agent_hub.zig").isControl(self, x_px, y_px)) return false;
+    if (@import("agent_hub.zig").isRegion(self, x_px, y_px)) return false;
     // ① 사이드바 헤더(펼침): 3줄 헤더의 빈 영역.
     if (self.sidebar_width_px > 0 and self.sidebar_header_height_px > 0 and sidebar_ops.inSidebar(self, x_px)) {
         if (y_px >= @as(f64, @floatFromInt(self.sidebar_header_height_px))) return false;

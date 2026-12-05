@@ -10,12 +10,15 @@ const draw = @import("../draw.zig");
 const tokens = @import("../tokens.zig");
 const Role = @import("../../agent_role.zig").Role;
 const Provider = @import("../../agent_role.zig").Provider;
+const ModelId = @import("../../agent_role.zig").ModelId;
 pub const fixed_rows = 10;
 
 pub const View = enum { agents, workspaces };
-pub const Intent = union(enum) { agents, workspaces, start: Role, select_provider: struct { role: Role, provider: Provider }, open: Role, stop: Role, focus_surface: u64 };
-pub const Labels = struct { agents: []const u8, workspaces: []const u8, start: []const u8, open: []const u8, stop: []const u8, panes: []const u8 };
+pub const Intent = union(enum) { agents, workspaces, start: Role, tasks: bool, task: ?u64, cancel_task: u64, retry_task: u64, archive_task: u64, history: u64, save, models: ?Role, select_model: struct { role: Role, model: ModelId }, select_provider: struct { role: Role, provider: Provider }, open: Role, stop: Role, focus_surface: u64 };
+pub const Labels = struct { tasks: []const u8 = "Tasks", cancel: []const u8 = "Cancel", retry: []const u8 = "Retry", archive: []const u8 = "Archive", more: []const u8 = "Older history", save: []const u8 = "Retry saving", model: []const u8 = "Model", default_model: []const u8 = "Provider default", back: []const u8 = "Back", agents: []const u8, workspaces: []const u8, start: []const u8, open: []const u8, stop: []const u8, panes: []const u8 };
 pub const Agent = struct { provider: Provider = .claude, title: []const u8, detail: []const u8, can_start: bool = true, can_open: bool = false, can_stop: bool = false };
+pub const TaskItem = struct { id: u64, title: []const u8, state: []const u8, can_cancel: bool = false, can_retry: bool = false, can_archive: bool = false };
+pub const TaskDetail = struct { text: []const u8, lines: []const @import("text_area.zig").VisualLine };
 pub const Pane = struct { surface: u64, caption: []const u8 };
 pub const Props = struct {
     width: f32,
@@ -30,6 +33,17 @@ pub const Props = struct {
     task_summary: []const u8,
     panes: []const Pane = &.{},
     scroll_offset: u32 = 0,
+    /// Embedded above the existing workspace list; there is no navigation toggle.
+    embedded: bool = false,
+    model_role: ?Role = null,
+    model_options: []const ModelId = &.{},
+    task_view: bool = false,
+    tasks: []const TaskItem = &.{},
+    selected_task: ?u64 = null,
+    detail: ?TaskDetail = null,
+    history_next: ?u64 = null,
+    storage_error: bool = false,
+    notice: []const u8 = "",
 };
 const Entry = struct { id: u64, intent: Intent };
 const TextEntry = struct { id: u64, value: []const u8 };
@@ -63,6 +77,17 @@ pub const Frame = struct {
         for (self.actions) |entry| if (entry.id == action.id) return entry.intent;
         return null;
     }
+    /// Content ownership includes disabled buttons and blank card/scroll space. The
+    /// native window must not begin dragging behind those published component nodes.
+    pub fn containsContent(self: *const Frame, x: f64, y: f64, epoch: u64) bool {
+        if (self.epoch == null or self.epoch.? != epoch or !std.math.isFinite(x) or !std.math.isFinite(y)) return false;
+        for (self.tree.entries) |entry| {
+            if (entry.kind == .container) continue; // Includes the transparent header spacer.
+            const rect = layout.intersectRect(entry.rect, entry.effective_clip orelse entry.rect);
+            if (x >= rect.x and y >= rect.y and x < rect.x + rect.width and y < rect.y + rect.height) return true;
+        }
+        return false;
+    }
     pub fn rebuild(self: *Frame, p: Props) !void {
         errdefer self.invalidate();
         if (!std.math.isFinite(p.width) or !std.math.isFinite(p.height) or p.width < 0 or p.height < 0 or
@@ -73,21 +98,62 @@ pub const Frame = struct {
         errdefer candidate.deinit();
         const a = candidate.allocator();
         var b: Builder = .{ .a = a };
-        const navigation = try a.alloc(tree.UiNode, 2);
-        navigation[0] = try b.button(p.labels.agents, .agents, true, @floatFromInt(p.nav_height), p.view == .agents, 0.5);
-        navigation[1] = try b.button(p.labels.workspaces, .workspaces, true, @floatFromInt(p.nav_height), p.view == .workspaces, 0.5);
         var children: std.ArrayList(tree.UiNode) = .empty;
         try children.append(a, tree.container(.{ .id = b.id(), .style = .{ .height = .{ .px = @floatFromInt(p.top) }, .flex = .{ .shrink = 0 } } }, &.{}));
-        try children.append(a, tree.container(.{ .id = b.id(), .direction = .row, .style = .{ .height = .{ .px = @floatFromInt(p.nav_height) }, .flex = .{ .shrink = 0 } } }, navigation));
+        if (p.embedded) {
+            try children.append(a, try b.text(if (p.task_view) p.labels.tasks else p.labels.agents, @floatFromInt(p.nav_height), .primary));
+        } else {
+            const navigation = try a.alloc(tree.UiNode, 2);
+            navigation[0] = try b.button(p.labels.agents, .agents, true, @floatFromInt(p.nav_height), p.view == .agents, 0.5);
+            navigation[1] = try b.button(p.labels.workspaces, .workspaces, true, @floatFromInt(p.nav_height), p.view == .workspaces, 0.5);
+            try children.append(a, tree.container(.{ .id = b.id(), .direction = .row, .style = .{ .height = .{ .px = @floatFromInt(p.nav_height) }, .flex = .{ .shrink = 0 } } }, navigation));
+        }
         const row: f32 = @floatFromInt(p.row_height);
         var maximum: u32 = 0;
         var offset: u32 = 0;
         if (p.view == .agents) {
-            for (p.agents, 0..) |agent, i| {
+            if (p.notice.len != 0) try children.append(a, try b.text(p.notice, row, .muted));
+            if (p.task_view) {
+                if (p.selected_task) |selected| {
+                    const item: ?TaskItem = for (p.tasks) |candidate_task| {
+                        if (candidate_task.id == selected) break candidate_task;
+                    } else null;
+                    try children.append(a, try b.text(if (item) |value| value.title else p.labels.tasks, row, .primary));
+                    try children.append(a, try b.text(if (item) |value| value.state else "", row, .muted));
+                    const actions = try a.alloc(tree.UiNode, 3);
+                    actions[0] = try b.button(p.labels.cancel, .{ .cancel_task = selected }, if (item) |value| value.can_cancel else false, row, false, 1.0 / 3.0);
+                    actions[1] = try b.button(p.labels.retry, .{ .retry_task = selected }, if (item) |value| value.can_retry else false, row, false, 1.0 / 3.0);
+                    actions[2] = try b.button(p.labels.archive, .{ .archive_task = selected }, if (item) |value| value.can_archive else false, row, false, 1.0 / 3.0);
+                    try children.append(a, tree.container(.{ .id = b.id(), .direction = .row, .style = .{ .height = .{ .px = row }, .flex = .{ .shrink = 0 } } }, actions));
+                    try children.append(a, try b.button(p.labels.back, .{ .task = null }, true, row, false, 1.0));
+                    if (p.detail) |detail| {
+                        const viewport = @max(p.height - @as(f32, @floatFromInt(p.top)) - row, 0);
+                        const prefix = @as(f32, @floatFromInt(p.nav_height)) + row * @as(f32, if (p.notice.len == 0) 4 else 5);
+                        const content = prefix + row * @as(f32, @floatFromInt(detail.lines.len + 1));
+                        const scroll_px = @min(@as(f32, @floatFromInt(p.scroll_offset)), @max(content - viewport, 0));
+                        const first: usize = @min(detail.lines.len, @as(usize, @intFromFloat(@floor(@max(scroll_px - prefix, 0) / row))));
+                        const end = @min(detail.lines.len, first + @as(usize, @intFromFloat(@ceil(viewport / row))) + 2);
+                        try children.append(a, b.spacer(row * @as(f32, @floatFromInt(first))));
+                        for (detail.lines[first..end]) |line| try children.append(a, try b.text(detail.text[line.start..line.end], row, .primary));
+                        try children.append(a, b.spacer(row * @as(f32, @floatFromInt(detail.lines.len - end))));
+                    }
+                } else {
+                    try children.append(a, try b.button(p.labels.back, .{ .tasks = false }, true, row, false, 1.0));
+                    if (p.storage_error) try children.append(a, try b.button(p.labels.save, .save, true, row, false, 1.0));
+                    for (p.tasks) |item| {
+                        const caption = try std.fmt.allocPrint(a, "{d}  {s} · {s}", .{ item.id, item.title, item.state });
+                        try children.append(a, try b.button(caption, .{ .task = item.id }, true, row, false, 1.0));
+                    }
+                    if (p.history_next) |before| try children.append(a, try b.button(p.labels.more, .{ .history = before }, true, row, false, 1.0));
+                }
+            } else if (p.model_role) |role| {
+                try children.append(a, try b.button(p.labels.back, .{ .models = null }, true, row, false, 1.0));
+                for (p.model_options) |option| try children.append(a, try b.button(if (option.len == 0) p.labels.default_model else option.slice(), .{ .select_model = .{ .role = role, .model = option } }, p.agents[@backingInt(role)].can_start, row, false, 1.0));
+            } else for (p.agents, 0..) |agent, i| {
                 const role: Role = @fromBackingInt(@intCast(i));
                 const body = try a.alloc(tree.UiNode, 4);
                 body[0] = try b.text(agent.title, row, .primary);
-                body[1] = try b.text(agent.detail, row, .muted);
+                body[1] = try b.button(agent.detail, .{ .models = role }, agent.can_start, row, false, 1.0);
                 const choices = try a.alloc(tree.UiNode, 2);
                 for ([_]Provider{ .claude, .codex }, choices) |provider, *choice| {
                     choice.* = try b.button(provider.label(), .{ .select_provider = .{ .role = role, .provider = provider } }, agent.can_start, row, agent.provider == provider, 0.5);
@@ -100,8 +166,8 @@ pub const Frame = struct {
                 body[3] = tree.container(.{ .id = b.id(), .direction = .row, .style = .{ .height = .{ .px = row }, .flex = .{ .shrink = 0 } } }, actions);
                 try children.append(a, tree.card(.{ .id = b.id(), .style = .{ .height = .{ .px = row * 4 }, .flex = .{ .shrink = 0 } } }, body));
             }
-            try children.append(a, try b.text(p.task_summary, row, .muted));
-            try children.append(a, try b.text(p.labels.panes, row, .primary));
+            try children.append(a, try b.button(if (p.task_view) p.labels.agents else p.task_summary, .{ .tasks = !p.task_view }, true, row, false, 1.0));
+            try children.append(a, try b.text(if (p.embedded) p.labels.workspaces else p.labels.panes, row, .primary));
             const reserved: f64 = @as(f64, @floatFromInt(p.top)) + @as(f64, @floatFromInt(p.nav_height)) + row * fixed_rows;
             const viewport: u32 = @intFromFloat(@max(@as(f64, p.height) - reserved, 0));
             const content = std.math.mul(u32, std.math.cast(u32, p.panes.len) orelse return error.TooManyPanes, p.row_height) catch return error.TooManyPanes;
@@ -109,8 +175,8 @@ pub const Frame = struct {
             offset = @min(p.scroll_offset, maximum);
             const first = @min(p.panes.len, offset / p.row_height);
             const end = @min(p.panes.len, first +| (viewport / p.row_height + 2));
-            const rows = try a.alloc(tree.UiNode, end - first);
-            for (p.panes[first..end], rows) |pane, *node| {
+            const rows = try a.alloc(tree.UiNode, if (p.embedded) 0 else end - first);
+            for (p.panes[first .. first + rows.len], rows) |pane, *node| {
                 if (pane.surface == 0) return error.InvalidSurface;
                 const caption = try std.fmt.allocPrint(a, "{d}  {s}", .{ pane.surface, pane.caption });
                 node.* = try b.button(caption, .{ .focus_surface = pane.surface }, true, row, false, 1.0);
@@ -120,6 +186,29 @@ pub const Frame = struct {
                 .style = .{ .height = .{ .fill = 1 } },
                 .scroll = .{ .offset_px = offset, .content_h_px = content, .first_item_origin_y_px = -@as(i32, @intCast(offset % p.row_height)) },
             }, rows));
+        }
+        if (p.embedded) {
+            // The agent region scrolls independently, leaving the workspace heading and
+            // workspace list visible even when the window is short or the font is large.
+            const viewport: u32 = @intFromFloat(@max(p.height - @as(f32, @floatFromInt(p.top)) - row, 0));
+            var content_height: f64 = 0;
+            for (children.items[1 .. children.items.len - 2]) |node| content_height += switch (node.style.height) {
+                .px => |height| height,
+                else => 0,
+            };
+            const content: u32 = @intFromFloat(@min(content_height, @as(f64, @floatFromInt(std.math.maxInt(u32)))));
+            maximum = content -| viewport;
+            offset = @min(p.scroll_offset, maximum);
+            const body = try a.dupe(tree.UiNode, children.items[1 .. children.items.len - 2]);
+            // Exclude the pane scroll area and keep the workspace heading outside it.
+            const heading = children.items[children.items.len - 2];
+            const spacer = children.items[0];
+            children.clearRetainingCapacity();
+            try children.appendSlice(a, &.{ spacer, tree.scrollArea(.{
+                .id = b.id(),
+                .style = .{ .height = .{ .px = @floatFromInt(viewport) }, .flex = .{ .shrink = 0 } },
+                .scroll = .{ .offset_px = offset, .content_h_px = content, .first_item_origin_y_px = -@as(i32, @intCast(offset)) },
+            }, body), heading });
         }
         const root = tree.container(.{ .id = b.id(), .overflow = .clip }, children.items);
         const count: usize = @intCast(b.next - base);
@@ -168,6 +257,10 @@ pub const Frame = struct {
 
 const base: u64 = 0x4147554200000000;
 const Builder = struct {
+    fn spacer(self: *Builder, height: f32) tree.UiNode {
+        return tree.container(.{ .id = self.id(), .style = .{ .height = .{ .px = height }, .flex = .{ .shrink = 0 } } }, &.{});
+    }
+
     a: std.mem.Allocator,
     next: u64 = base,
     actions: std.ArrayList(Entry) = .empty,
@@ -286,4 +379,118 @@ test "agent hub UI provider choices publish exact roles selection and busy guard
         }
         try std.testing.expectEqual(@as(usize, 4), found);
     }
+}
+
+test "agent hub UI embedded agent region keeps workspace heading visible and scrolls controls without navigation" {
+    var frame: Frame = .init(std.testing.allocator);
+    defer frame.deinit();
+    var p = sample();
+    p.embedded = true;
+    p.height = 190;
+    p.top = 60;
+    p.agents[1].can_start = true;
+    p.scroll_offset = std.math.maxInt(u32);
+    try frame.rebuild(p);
+    try std.testing.expect(frame.max_scroll > 0);
+    try std.testing.expectEqual(frame.max_scroll, frame.scroll_offset);
+    var workspace_heading = false;
+    var supervisor_start = false;
+    for (frame.texts) |text| {
+        if (!std.mem.eql(u8, text.value, p.labels.workspaces)) continue;
+        for (frame.tree.entries) |entry| if (entry.id == text.id) {
+            try std.testing.expectEqual(@as(f32, p.height - @as(f32, @floatFromInt(p.row_height))), entry.rect.y);
+            workspace_heading = true;
+        };
+    }
+    for (frame.actions) |action| switch (action.intent) {
+        .agents, .workspaces, .focus_surface => return error.UnexpectedNavigation,
+        .start => |role| if (role == .supervisor) {
+            for (frame.tree.entries) |entry| if (entry.action != null and entry.action.?.id == action.id) {
+                const hit = frame.hit(entry.rect.x + 1, entry.rect.y + 1, p.epoch) orelse continue;
+                try std.testing.expectEqual(Role.supervisor, hit.start);
+                supervisor_start = true;
+            };
+        },
+        else => {},
+    };
+    try std.testing.expect(workspace_heading and supervisor_start);
+    try std.testing.expect(frame.hit(1, 59, p.epoch) == null);
+    try std.testing.expect(frame.hit(1, 191, p.epoch) == null);
+    p.epoch += 1;
+    p.scroll_offset = 0;
+    try frame.rebuild(p);
+    try std.testing.expectEqual(@as(u32, 0), frame.scroll_offset);
+    try std.testing.expect(frame.hit(1, 100, p.epoch - 1) == null);
+}
+
+test "agent hub UI model menu owns exact model identity and keeps busy choices inert" {
+    var frame: Frame = .init(std.testing.allocator);
+    defer frame.deinit();
+    var options = [_]ModelId{ .{}, try ModelId.init("sonnet"), try ModelId.init("opus") };
+    var p = sample();
+    p.embedded = true;
+    p.model_role = .controller;
+    p.model_options = &options;
+    try frame.rebuild(p);
+    options[1] = try ModelId.init("changed");
+    var found = false;
+    for (frame.actions) |action| {
+        if (action.intent != .select_model or !std.mem.eql(u8, action.intent.select_model.model.slice(), "sonnet")) continue;
+        for (frame.tree.entries) |entry| if (entry.action != null and entry.action.?.id == action.id) {
+            const hit = frame.hit(entry.rect.x + 1, entry.rect.y + 1, p.epoch).?;
+            try std.testing.expectEqualStrings("sonnet", hit.select_model.model.slice());
+            found = true;
+        };
+    }
+    try std.testing.expect(found);
+    p.agents[0].can_start = false;
+    p.epoch += 1;
+    try frame.rebuild(p);
+    for (frame.actions) |action| if (action.intent == .select_model) {
+        for (frame.tree.entries) |entry| if (entry.action != null and entry.action.?.id == action.id) {
+            try std.testing.expect(frame.hit(entry.rect.x + 1, entry.rect.y + 1, p.epoch) == null);
+        };
+    };
+}
+
+test "agent hub UI task details virtualize long content and publish disabled mutation guards" {
+    var frame: Frame = .init(std.testing.allocator);
+    defer frame.deinit();
+    const area = @import("text_area.zig");
+    var lines: [5000]area.VisualLine = undefined;
+    for (&lines) |*line| line.* = .{ .start = 0, .end = 4, .logical = 0, .piece = 0 };
+    lines[lines.len - 1] = .{ .start = 5, .end = 9, .logical = 1, .piece = 0 };
+    var p = sample();
+    p.embedded = true;
+    p.task_view = true;
+    p.selected_task = 7;
+    p.tasks = &.{.{ .id = 7, .title = "Reported result", .state = "Waiting for exit" }};
+    p.detail = .{ .text = "body last", .lines = &lines };
+    p.height = 190;
+    p.top = 60;
+    p.scroll_offset = std.math.maxInt(u32);
+    try frame.rebuild(p);
+    try std.testing.expect(frame.tree.entries.len < 100);
+    try std.testing.expect(frame.max_scroll > 100000);
+    const last_present = for (frame.texts) |text| {
+        if (std.mem.eql(u8, text.value, "last")) break true;
+    } else false;
+    try std.testing.expect(last_present);
+    p.scroll_offset = 0;
+    p.epoch += 1;
+    try frame.rebuild(p);
+    var disabled: usize = 0;
+    for (frame.actions) |action| switch (action.intent) {
+        .cancel_task, .retry_task, .archive_task => {
+            for (frame.tree.entries) |entry| if (entry.action != null and entry.action.?.id == action.id) {
+                const x = entry.rect.x + 1;
+                const y = entry.rect.y + 1;
+                try std.testing.expect(frame.hit(x, y, p.epoch) == null);
+                try std.testing.expect(frame.containsContent(x, y, p.epoch));
+                disabled += 1;
+            };
+        },
+        else => {},
+    };
+    try std.testing.expectEqual(@as(usize, 3), disabled);
 }

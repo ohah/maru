@@ -78,6 +78,7 @@ pub const Arg = struct {
     max_items: usize = 0,
     /// `json_value` 의 스키마 `type`(여럿 — 예: object·null).
     json_types: []const []const u8 = &.{},
+    agent_address: bool = false,
 };
 
 pub const Tool = struct {
@@ -263,7 +264,7 @@ const automation_tools = blk: {
                     .boolean => .bool_choice,
                     .text, .bytes => .string,
                     .keys => .json_array,
-                    .json => .json_value,
+                    .json, .address => .json_value,
                 },
                 .flag = "--" ++ field.name,
                 .flag_false = "--no-" ++ field.name,
@@ -271,7 +272,8 @@ const automation_tools = blk: {
                 .description = field.name,
                 .min = @intFromFloat(field.min),
                 .max = @intFromFloat(field.max),
-                .json_types = &.{ "object", "array", "string", "number", "boolean", "null" },
+                .json_types = if (field.kind == .address) &.{"object"} else &.{ "object", "array", "string", "number", "boolean", "null" },
+                .agent_address = field.kind == .address,
             };
         }
         const owned_args = args;
@@ -856,6 +858,17 @@ fn writeSchema(s: *std.json.Stringify, tool: *const Tool) !void {
             try s.objectField("exclusiveMinimum");
             try s.write(0);
         }
+        if (a.agent_address) {
+            try s.objectField("properties");
+            try s.write(.{
+                .runtime_id = .{ .type = "string", .pattern = "^[0-9a-f]{32}$", .description = "Exact runtime_id from agent_self or agents_list" },
+                .incarnation = .{ .type = "string", .pattern = "^[0-9a-f]{16}$", .description = "Exact provider birth from the same address" },
+            });
+            try s.objectField("required");
+            try s.write([_][]const u8{ "runtime_id", "incarnation" });
+            try s.objectField("additionalProperties");
+            try s.write(false);
+        }
         try s.objectField("description");
         try s.write(a.description);
         try s.endObject();
@@ -971,6 +984,7 @@ test "automation MCP every command roundtrips through the CLI and rejects inject
                 .text => .{ .string = if (field.choices.len > 0) field.choices[0] else "/tmp/example" },
                 .bytes => .{ .string = "--help\n한글\u{0}exact" },
                 .json => .{ .bool = true },
+                .address => try jsonOf(a, "{\"runtime_id\":\"00000000000000000000000000000001\",\"incarnation\":\"0000000000000001\"}"),
                 .keys => blk: {
                     var keys: std.json.Array = .init(a);
                     try keys.append(.{ .string = "C-c" });
@@ -1426,6 +1440,17 @@ test "W9f 적대 리뷰 1 회차: 거짓 플래그는 싣지 않고, 정수 값�
     for (parsed.value.object.get("result").?.object.get("tools").?.array.items) |t| {
         const schema = t.object.get("inputSchema").?.object;
         try testing.expect(!schema.get("additionalProperties").?.bool);
+        const tool_name = t.object.get("name").?.string;
+        if (std.mem.eql(u8, tool_name, "agent_send") or std.mem.eql(u8, tool_name, "agent_reply")) {
+            const key = if (std.mem.eql(u8, tool_name, "agent_send")) "recipient" else "sender";
+            const address = schema.get("properties").?.object.get(key).?.object;
+            try testing.expect(!address.get("additionalProperties").?.bool);
+            try testing.expectEqual(@as(usize, 2), address.get("required").?.array.items.len);
+            const properties = address.get("properties").?.object;
+            try testing.expectEqual(@as(usize, 2), properties.count());
+            try testing.expectEqualStrings("^[0-9a-f]{32}$", properties.get("runtime_id").?.object.get("pattern").?.string);
+            try testing.expectEqualStrings("^[0-9a-f]{16}$", properties.get("incarnation").?.object.get("pattern").?.string);
+        }
         if (std.mem.eql(u8, t.object.get("name").?.string, "browser_wait")) {
             const props = schema.get("properties").?.object;
             try testing.expectEqual(@as(i64, 1), props.get("timeout_ms").?.object.get("minimum").?.integer);

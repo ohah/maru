@@ -5,7 +5,7 @@ const cp = @import("control_plane.zig");
 
 pub const max_safe_id = 9_007_199_254_740_991;
 pub const max_text_bytes = 1024 * 1024;
-pub const Kind = enum { id, integer, number, boolean, text, bytes, json, keys };
+pub const Kind = enum { id, integer, number, boolean, text, bytes, json, address, keys };
 pub const Field = struct {
     name: []const u8,
     kind: Kind,
@@ -15,7 +15,9 @@ pub const Field = struct {
     max_bytes: usize = max_text_bytes,
     choices: []const []const u8 = &.{},
 };
+pub const Transport = enum { control, agent };
 pub const Spec = struct {
+    transport: Transport = .control,
     wire: []const u8,
     group: []const u8,
     verb: []const u8,
@@ -47,6 +49,7 @@ pub const specs = [_]Spec{
     .{ .wire = "hub.model", .group = "hub", .verb = "model", .tool = "hub_model", .description = "Select the role's next provider model. Empty model restores the provider default; live or armed roles must stop first.", .fields = &.{ .{ .name = "role", .kind = .text, .required = true, .choices = &.{ "controller", "supervisor" } }, .{ .name = "model", .kind = .text, .required = true, .max_bytes = 128 }, optional_window } },
     .{ .wire = "events.subscribe", .group = "events", .verb = "subscribe", .tool = "events_subscribe", .description = "Subscribe to live surface lifecycle, metadata and selection notifications; collect a bounded batch. Starts now; no replay or durable audit guarantee.", .fields = &.{ .{ .name = "duration_ms", .kind = .integer, .min = 1, .max = 30000 }, .{ .name = "max_events", .kind = .integer, .min = 1, .max = 256 } } },
     .{ .wire = "session.capture", .group = "session", .verb = "capture", .tool = "session_capture", .description = "Read a terminal screen, optionally including bounded scrollback.", .target = "id", .fields = &.{ id, .{ .name = "scrollback", .kind = .boolean }, .{ .name = "lines", .kind = .integer, .min = 1, .max = 100000 } } },
+    .{ .wire = "session.readOutput", .group = "session", .verb = "read-output", .tool = "session_read_output", .description = "Read retained raw terminal bytes by offset as base64, with gap and reader epoch. Start at offset 0 without epoch; resume using the returned epoch. History is bounded to 256 KiB and resets on host exec.", .target = "id", .fields = &.{ id, .{ .name = "offset", .kind = .integer, .required = true }, .{ .name = "epoch", .kind = .text, .max_bytes = 32 }, .{ .name = "max_bytes", .kind = .integer, .min = 1, .max = 64 * 1024 } } },
     .{ .wire = "session.subscribeOutput", .group = "session", .verb = "subscribe-output", .tool = "session_subscribe_output", .description = "Collect a bounded live raw-output batch, preserving arbitrary bytes as base64. No historical replay.", .target = "id", .fields = &.{ id, .{ .name = "duration_ms", .kind = .integer, .min = 1, .max = 30000 }, .{ .name = "max_bytes", .kind = .integer, .min = 1, .max = 8 * 1024 * 1024 } } },
     .{ .wire = "session.sendText", .group = "session", .verb = "send-text", .tool = "session_send_text", .description = "Send exact text bytes to the chosen terminal without bracketed paste or newline conversion.", .target = "id", .fields = &.{ id, text } },
     .{ .wire = "session.sendKeys", .group = "session", .verb = "send-keys", .tool = "session_send_keys", .description = "Send named keys using the target terminal's negotiated input modes.", .target = "id", .fields = &.{ id, .{ .name = "keys", .kind = .keys, .required = true } } },
@@ -86,6 +89,13 @@ pub const specs = [_]Spec{
     .{ .wire = "settings.get", .group = "settings", .verb = "get", .tool = "settings_get", .description = "Read an exact setting or current configuration.", .fields = &.{.{ .name = "key", .kind = .text, .max_bytes = 4096 }} },
     .{ .wire = "settings.set", .group = "settings", .verb = "set", .tool = "settings_set", .description = "Validate and save a setting using the product config path.", .fields = &.{ .{ .name = "key", .kind = .text, .required = true, .max_bytes = 4096 }, .{ .name = "value", .kind = .json, .required = true } } },
     .{ .wire = "settings.reset", .group = "settings", .verb = "reset", .tool = "settings_reset", .description = "Restore an exact setting to its product default.", .fields = &.{.{ .name = "key", .kind = .text, .required = true, .max_bytes = 4096 }} },
+    .{ .transport = .agent, .wire = "agent.self", .group = "agent", .verb = "self", .tool = "agent_self", .description = "Read this actual foreground Claude/Codex address and the host awake-clock seconds. An environment selector is not proof of identity." },
+    .{ .transport = .agent, .wire = "agent.list", .group = "agent", .verb = "list", .tool = "agents_list", .description = "List live Claude/Codex addresses on this runtime owner (app or persistent host). Use the exact runtime_id and incarnation when sending." },
+    .{ .transport = .agent, .wire = "agent.send", .group = "agent", .verb = "send", .tool = "agent_send", .description = "Send a bounded request to an exact live agent. expires_at uses agent_self.now seconds, at most 3600 seconds ahead. Retrying the same request_id requires identical content. Messages transfer no pane permissions.", .fields = &.{ .{ .name = "recipient", .kind = .address, .required = true, .max_bytes = 256 }, .{ .name = "request_id", .kind = .id, .required = true }, .{ .name = "body", .kind = .bytes, .required = true, .max_bytes = 16 * 1024 }, .{ .name = "expires_at", .kind = .integer, .required = true, .min = 1 } } },
+    .{ .transport = .agent, .wire = "agent.receive", .group = "agent", .verb = "receive", .tool = "agent_receive", .description = "Read this verified agent's oldest pending request without consuming it. Reply to acknowledge it." },
+    .{ .transport = .agent, .wire = "agent.reply", .group = "agent", .verb = "reply", .tool = "agent_reply", .description = "Reply to an exact sender and request_id. Only the addressed live incarnation can reply. A retry must preserve the reply bytes.", .fields = &.{ .{ .name = "sender", .kind = .address, .required = true, .max_bytes = 256 }, .{ .name = "request_id", .kind = .id, .required = true }, .{ .name = "body", .kind = .bytes, .required = true, .max_bytes = 16 * 1024 } } },
+    .{ .transport = .agent, .wire = "agent.status", .group = "agent", .verb = "status", .tool = "agent_status", .description = "Read this sender's request receipt: pending, answered, recipient_exited or expired.", .fields = &.{.{ .name = "request_id", .kind = .id, .required = true }} },
+    .{ .transport = .agent, .wire = "agent.wait", .group = "agent", .verb = "wait", .tool = "agent_wait", .description = "Wait for this sender's request receipt with a bounded timeout (default 30 seconds, maximum 300). Timing out never resends a request.", .fields = &.{ .{ .name = "request_id", .kind = .id, .required = true }, .{ .name = "timeout_seconds", .kind = .integer, .min = 1, .max = 300 } } },
 };
 
 /// Live event wire names are shared by the main-thread producer and CLI/MCP collector.
@@ -169,6 +179,7 @@ pub fn validateField(field: Field, value: std.json.Value) ValidationError!void {
                 if (item.string.len == 0) return error.OutOfRange;
             }
         },
+        .address => if (@import("control_agent_request.zig").parseAddress(value) == null) return error.WrongType,
         .json => {}, // A setting's own schema validates its value before persistence.
     }
 }

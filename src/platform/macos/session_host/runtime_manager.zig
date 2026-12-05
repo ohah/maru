@@ -27,6 +27,8 @@ const builtin = @import("builtin");
 const c = std.c;
 const posix = std.posix;
 const maru = @import("maru");
+const agent_request = maru.session.control_agent_request;
+const AgentAddress = maru.session.control_agent_mailbox.Agent;
 const server = @import("server.zig");
 const reg = @import("registry.zig");
 const core_command_wire = @import("core_command_wire.zig");
@@ -353,6 +355,8 @@ pub const RuntimeManager = struct {
     /// Stable OSC delivery state belongs to the host, not to any GUI connection. It is final-address
     /// for the same reason as RuntimeManager itself and is mutated only by the daemon owner tick.
     notification_journal: notification_journal.Journal,
+    /// Same owner tick as runtimes; survives GUI detach and same-PID exec handoff.
+    agent_mailbox: maru.session.control_agent_mailbox.Mailbox,
     notification_metadata: notification_delivery.MetadataStore,
     notification_os_machine: notification_os_delivery.Machine,
     notification_os_adapter: ?notification_os_delivery.Adapter = null,
@@ -466,6 +470,7 @@ pub const RuntimeManager = struct {
         self.surface_runtime = SurfaceRuntime.init(allocator);
         self.backend_impl = InProcessTermBackend.init(allocator, io, &self.live_registry, &self.surface_runtime);
         self.host_registry = host_registry;
+        self.agent_mailbox = .{};
         self.notification_journal.initInPlace(allocator, host_id, notification_limits) catch unreachable;
         self.notification_metadata = notification_delivery.MetadataStore.init(allocator);
         self.notification_os_machine.initInPlace();
@@ -644,6 +649,7 @@ pub const RuntimeManager = struct {
         self.screen_changes.deinit(self.allocator);
         self.bell_counts.deinit(self.allocator);
         self.notification_journal.deinit() catch @panic("notification journal owner moved");
+        self.agent_mailbox.deinit(self.allocator);
         self.notification_metadata.deinit();
         {
             var it = self.clipboards.valueIterator();
@@ -658,7 +664,7 @@ pub const RuntimeManager = struct {
 
     /// server.zig가 dispatch에 넘길 중립 vtable. `ctx`는 이 매니저다.
     pub fn runtimeOps(self: *RuntimeManager) server.RuntimeOps {
-        return .{ .ctx = self, .spawn = spawnOp, .terminate = terminateOp, .write_input = writeInputOp, .resize = resizeOp, .resize_with_cell = resizeWithCellOp, .snapshot = snapshotBlobOp, .delta = deltaBlobOp, .snapshot_with_images = snapshotImagesOp, .delta_with_images = deltaImagesOp, .screen_change_token = screenChangeTokenOp, .metadata_change_token = metadataChangeTokenOp, .sample_metadata_sources = sampleMetadataSourcesOp, .advance_animations = advanceAnimationsOp, .notification_peek = notificationPeekOp, .notification_commit = notificationCommitOp, .notification_config_update = notificationConfigUpdateOp, .core_command = coreCommandOp, .selected_text = selectedTextOp, .capture_text = captureTextOp, .open_output = openOutputOp, .select_op = selectOpOp, .find = findOp, .observation = observationOp, .cached_observation = cachedObservationOp, .report_mouse = reportMouseOp, .link_at = linkAtOp, .clipboard_write = clipboardWriteOp, .observation_urgent = observationUrgentOp };
+        return .{ .ctx = self, .verify_runtime_origin = verifyRuntimeOriginOp, .agent_request = agentRequestOp, .agent_list = agentListOp, .spawn = spawnOp, .terminate = terminateOp, .write_input = writeInputOp, .resize = resizeOp, .resize_with_cell = resizeWithCellOp, .snapshot = snapshotBlobOp, .delta = deltaBlobOp, .snapshot_with_images = snapshotImagesOp, .delta_with_images = deltaImagesOp, .screen_change_token = screenChangeTokenOp, .metadata_change_token = metadataChangeTokenOp, .sample_metadata_sources = sampleMetadataSourcesOp, .advance_animations = advanceAnimationsOp, .notification_peek = notificationPeekOp, .notification_commit = notificationCommitOp, .notification_config_update = notificationConfigUpdateOp, .core_command = coreCommandOp, .selected_text = selectedTextOp, .capture_text = captureTextOp, .open_output = openOutputOp, .select_op = selectOpOp, .find = findOp, .observation = observationOp, .cached_observation = cachedObservationOp, .report_mouse = reportMouseOp, .link_at = linkAtOp, .clipboard_write = clipboardWriteOp, .observation_urgent = observationUrgentOp };
     }
 
     pub const OwnerDrainSummary = struct {
@@ -804,6 +810,11 @@ pub const RuntimeManager = struct {
                 return error.UnsafeFrontier,
             .runtime_count = count,
         };
+        const agent_mailbox_handoff = if (self.agent_mailbox.entries.items.len != 0)
+            try self.agent_mailbox.encodeHandoff(allocator)
+        else
+            null;
+        defer if (agent_mailbox_handoff) |bytes| allocator.free(bytes);
         const notification_handoff = self.notification_journal.encodeHandoff(
             allocator,
             self.notification_permanent_drops,
@@ -857,6 +868,7 @@ pub const RuntimeManager = struct {
             .next_handle = self.next_handle,
             .runtimes = views[0..count],
             .notification_handoff = notification_handoff,
+            .agent_mailbox_handoff = agent_mailbox_handoff,
             .notification_metadata_handoff = notification_metadata_handoff,
         }, upgrade_limits.max_handoff_commit_bytes) catch |err| {
             // **여기가 `state_too_large` 의 실제 자리다.** 한도는 이 호출의 인자라 초과는 여기서
@@ -887,6 +899,8 @@ pub const RuntimeManager = struct {
         next_handle: u64,
         resources: []UpgradeResource,
         views: []handoff_codec.RuntimeView,
+        agent_mailbox_handoff: ?[]u8 = null,
+        agent_mailbox_digest: [32]u8 = @splat(0),
         notification_handoff: []u8,
         notification_digest: notification_journal.LogicalDigest,
         notification_metadata_handoff: []u8,
@@ -896,6 +910,7 @@ pub const RuntimeManager = struct {
             self.allocator.free(self.views);
             self.allocator.free(self.resources);
             self.allocator.free(self.notification_handoff);
+            if (self.agent_mailbox_handoff) |bytes| self.allocator.free(bytes);
             self.allocator.free(self.notification_metadata_handoff);
             self.* = undefined;
         }
@@ -926,6 +941,7 @@ pub const RuntimeManager = struct {
                 .runtimes = self.views,
                 .attempt_record = attempt_record,
                 .notification_handoff = self.notification_handoff,
+                .agent_mailbox_handoff = self.agent_mailbox_handoff,
                 .notification_metadata_handoff = self.notification_metadata_handoff,
             });
         }
@@ -939,6 +955,7 @@ pub const RuntimeManager = struct {
             const resources = self.resources;
             allocator.free(self.views);
             allocator.free(self.notification_handoff);
+            if (self.agent_mailbox_handoff) |mailbox_bytes| allocator.free(mailbox_bytes);
             allocator.free(self.notification_metadata_handoff);
             self.* = undefined;
             return .{ .allocator = allocator, .bytes = bytes, .resources = resources };
@@ -1572,6 +1589,9 @@ pub const RuntimeManager = struct {
             live_initialized = false;
             surface_initialized = false;
         }
+        if (host.agent_mailbox_handoff) |mailbox_bytes| {
+            try self.agent_mailbox.restoreHandoff(self.allocator, mailbox_bytes);
+        }
         if (host.notification_handoff) |notification_bytes| {
             self.notification_permanent_drops = try self.notification_journal.restoreHandoff(notification_bytes);
         }
@@ -1740,6 +1760,11 @@ pub const RuntimeManager = struct {
         errdefer allocator.free(resources);
         const views = allocator.alloc(handoff_codec.RuntimeView, count) catch return error.OutOfMemory;
         errdefer allocator.free(views);
+        const agent_mailbox_handoff = if (self.agent_mailbox.entries.items.len != 0)
+            try self.agent_mailbox.encodeHandoff(allocator)
+        else
+            null;
+        errdefer if (agent_mailbox_handoff) |bytes| allocator.free(bytes);
         const notification_handoff = self.notification_journal.encodeHandoff(
             allocator,
             self.notification_permanent_drops,
@@ -1796,6 +1821,8 @@ pub const RuntimeManager = struct {
             .resources = resources,
             .views = views,
             .notification_handoff = notification_handoff,
+            .agent_mailbox_handoff = agent_mailbox_handoff,
+            .agent_mailbox_digest = self.agent_mailbox.logicalDigest(),
             .notification_digest = self.notification_journal.logicalDigest(self.notification_permanent_drops),
             .notification_metadata_handoff = notification_metadata_handoff,
             .notification_metadata_digest = self.notification_metadata.logicalDigest(),
@@ -1812,6 +1839,13 @@ pub const RuntimeManager = struct {
             capture.resources.len != capture.views.len or
             capture.resources.len != self.host_registry.count())
             return error.UnsafeFrontier;
+        if (self.agent_mailbox.entries.items.len == 0) {
+            if (capture.agent_mailbox_handoff != null) return error.UnsafeFrontier;
+        } else {
+            if (capture.agent_mailbox_handoff == null) return error.UnsafeFrontier;
+            const current = self.agent_mailbox.logicalDigest();
+            if (!std.mem.eql(u8, &capture.agent_mailbox_digest, &current)) return error.UnsafeFrontier;
+        }
         const current_notification_digest = self.notification_journal.logicalDigest(self.notification_permanent_drops);
         if (!std.mem.eql(u8, &capture.notification_digest, &current_notification_digest))
             return error.UnsafeFrontier;
@@ -1872,6 +1906,93 @@ pub const RuntimeManager = struct {
     fn terminateOp(ctx: *anyopaque, runtime_id: u128) void {
         const self: *RuntimeManager = @ptrCast(@alignCast(ctx));
         self.terminateRuntime(runtime_id);
+    }
+
+    fn verifyRuntimeOriginOp(ctx: *anyopaque, fd: c.fd_t, runtime_id: u128) ?server.RuntimeOrigin {
+        const self: *RuntimeManager = @ptrCast(@alignCast(ctx));
+        const pid = @import("socket_server.zig").peerProcessId(fd) orelse return null;
+        const handle = self.handleFor(runtime_id) orelse return null;
+        const terminal_slot = self.backend_impl.terminalForHostLifecycle(handle) orelse return null;
+        // An unreaped child cannot have had its PID recycled. The provider's
+        // kernel ancestry proof accepts tool children even after setsid.
+        if (terminal_slot.live_pty.session.childExitedWithoutReap() catch true) return null;
+        const agent = terminal_slot.live_pty.session.foregroundAgent(pid) orelse return null;
+        return .{ .agent = .{
+            .provider = switch (agent.provider) {
+                .claude => .claude,
+                .codex => .codex,
+            },
+            .incarnation = agent_request.formatIncarnation(agent.birth),
+            .process_pid = agent.pid,
+        } };
+    }
+
+    fn agentListOp(ctx: *anyopaque, fd: c.fd_t, runtime_id: u128, out_allocator: std.mem.Allocator) anyerror![]u8 {
+        const self: *RuntimeManager = @ptrCast(@alignCast(ctx));
+        const origin = verifyRuntimeOriginOp(ctx, fd, runtime_id) orelse return error.Unauthorized;
+        if (origin.agent == null) return error.Unauthorized;
+        const AgentInfo = struct {
+            address: agent_request.WireAddress,
+            provider: []const u8,
+            self: bool,
+        };
+        var agents: std.ArrayList(AgentInfo) = .empty;
+        defer agents.deinit(out_allocator);
+        var entries = self.host_registry.entries.iterator();
+        var visited: usize = 0;
+        while (visited < upgrade_limits.max_runtime_count) : (visited += 1) {
+            const entry = entries.next() orelse break;
+            const slot = entry.value_ptr.*.runtime orelse continue;
+            const terminal_slot = self.backend_impl.terminalForHostLifecycle(@intFromPtr(slot)) orelse continue;
+            const agent = terminal_slot.live_pty.session.foregroundAgent(null) orelse continue;
+            const id = entry.key_ptr.*;
+            try agents.append(out_allocator, .{
+                .address = .fromAgent(.{ .runtime_id = id, .incarnation = agent.birth }),
+                .provider = @tagName(agent.provider),
+                .self = id == runtime_id,
+            });
+        }
+        std.mem.sort(AgentInfo, agents.items, {}, struct {
+            fn less(_: void, a: AgentInfo, b: AgentInfo) bool {
+                return std.mem.order(u8, &a.address.runtime_id, &b.address.runtime_id) == .lt;
+            }
+        }.less);
+        return std.json.Stringify.valueAlloc(out_allocator, .{
+            .agents = agents.items,
+            .truncated = visited < self.host_registry.count(),
+        }, .{});
+    }
+
+    fn agentRequestOp(ctx: *anyopaque, fd: c.fd_t, runtime_id: u128, request: agent_request.Request, now: u64) anyerror!agent_request.Result {
+        const self: *RuntimeManager = @ptrCast(@alignCast(ctx));
+        const origin = verifyRuntimeOriginOp(ctx, fd, runtime_id) orelse return error.Unauthorized;
+        const agent = origin.agent orelse return error.Unauthorized;
+        const birth = std.fmt.parseInt(u64, &agent.incarnation, 16) catch unreachable;
+        if (request == .send) self.agent_mailbox.expire(self.allocator, now);
+        self.agent_mailbox.reapProcesses(self.allocator, maru.pty.session.processHasEnded);
+        const recipient_pid = if (request == .send) blk: {
+            const handle = self.handleFor(request.send.recipient.runtime_id) orelse return error.UnknownRecipient;
+            const terminal_slot = self.backend_impl.terminalForHostLifecycle(handle) orelse return error.UnknownRecipient;
+            const target = terminal_slot.live_pty.session.foregroundAgent(null) orelse return error.UnknownRecipient;
+            if (target.birth != request.send.recipient.incarnation) return error.UnknownRecipient;
+            break :blk target.pid;
+        } else 0;
+        const result = try agent_request.execute(&self.agent_mailbox, self.allocator, .{
+            .caller = .{ .runtime_id = runtime_id, .incarnation = birth },
+            .context = self,
+            .can_send = canSendAgentMessage,
+        }, request, now);
+        if (request == .send) self.agent_mailbox.noteProcesses(.{ .runtime_id = runtime_id, .incarnation = birth }, request.send.id, agent.process_pid, recipient_pid);
+        return result;
+    }
+
+    fn canSendAgentMessage(ctx: *const anyopaque, _: AgentAddress, recipient: AgentAddress) bool {
+        // The owner tick serializes this live inspection with request admission.
+        const self: *RuntimeManager = @ptrCast(@alignCast(@constCast(ctx)));
+        const handle = self.handleFor(recipient.runtime_id) orelse return false;
+        const terminal_slot = self.backend_impl.terminalForHostLifecycle(handle) orelse return false;
+        const agent = terminal_slot.live_pty.session.foregroundAgent(null) orelse return false;
+        return agent.birth == recipient.incarnation;
     }
 
     fn writeInputOp(ctx: *anyopaque, runtime_id: u128, bytes: []const u8) anyerror!void {
@@ -3274,6 +3395,7 @@ pub const RuntimeManager = struct {
     /// runtime을 종료한다(§8 `runtime end`). 멱등 — 없는 id/handle 미기록은 무시한다. registry entry의 opaque 슬롯에서
     /// handle을 되읽어 backend 수명을 끝내고(closeAndDetach → remove), registry에서 뗀다.
     fn terminateRuntime(self: *RuntimeManager, runtime_id: u128) void {
+        self.agent_mailbox.runtimeExited(self.allocator, runtime_id);
         const entry = self.host_registry.get(runtime_id) orelse return; // 없는 id — 멱등 no-op.
         // 그 이름(`runtime_id`)은 다시 쓰이지 않으므로 남기면 아무도 읽지 않는 파일이 쌓인다. GUI 는 이
         // 칸의 소유자가 아니라 정리하지 않는다(docs/agent-hooks.md §4).

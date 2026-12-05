@@ -95,6 +95,11 @@ fn osGetPeerCredentials(
 }
 
 /// socket path가 sun_path에 종단 NUL 포함해 들어가는가. 어떤 syscall 전에도 순수하게 판정(§11).
+/// Kernel peer PID is evidence for membership, never a caller-supplied selector.
+pub fn peerProcessId(fd: c.fd_t) ?c.pid_t {
+    return @import("maru").pty.session.peerProcessId(fd);
+}
+
 pub fn socketPathFits(len: usize) bool {
     return len + 1 <= sun_path_cap;
 }

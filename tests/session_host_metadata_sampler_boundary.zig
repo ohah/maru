@@ -20,7 +20,7 @@ test "P4 E3b runtime sampler is the sole metadata producer gate and owns actual 
     const allocator = std.testing.allocator;
     const manager = try read(allocator, "src/platform/macos/session_host/runtime_manager.zig", 512 * 1024);
     defer allocator.free(manager);
-    const server = try read(allocator, "src/platform/macos/session_host/server.zig", 512 * 1024);
+    const server = try read(allocator, "src/platform/macos/session_host/server.zig", 1024 * 1024);
     defer allocator.free(server);
     // 512 KiB: 이미지 채널 판정자(IC2a)가 더해져 256 KiB 의 97% 에 닿았다 — 상한은 크기 판정이 아니라 읽기 버퍼다.
     const poll_owner = try read(allocator, "src/platform/macos/session_host/poll_owner.zig", 512 * 1024);

@@ -23,6 +23,8 @@ var jobs: std.ArrayList(*Job) = .empty;
 var running: std.atomic.Value(usize) = .init(0);
 var next_id: u64 = 1;
 
+pub const History = struct { offset: u64, epoch: ?u128 = null };
+
 const Job = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -46,6 +48,7 @@ const Job = struct {
     wake: usize,
     terminal_enqueued: bool = false,
     ack_sent: bool = false,
+    history: ?History = null,
 
     fn release(self: *Job) void {
         if (self.references.fetchSub(1, .acq_rel) != 1) return;
@@ -216,8 +219,12 @@ const Job = struct {
             if (comptime builtin.os.tag == .macos) peer.deinit();
         };
         var cursor: u64 = 0;
+        var epoch: u128 = 0;
         switch (self.source) {
-            .local => |lease| cursor = lease.cursor(),
+            .local => |lease| {
+                cursor = lease.cursor();
+                if (self.history != null) epoch = try lease.epoch();
+            },
             .remote => |target| {
                 if (comptime builtin.os.tag != .macos) return error.UnsupportedPlatform;
                 var base_buffer: [std.fs.max_path_bytes]u8 = undefined;
@@ -232,12 +239,46 @@ const Job = struct {
                 self.remote_fd = prepared.?.client.fd;
                 if (self.cancelled.load(.acquire) != 0) _ = std.c.shutdown(self.remote_fd, std.c.SHUT.RDWR);
                 self.mutex.unlock(self.io);
-                const opened = try self.remoteCall(&prepared.?, 4, 0, 64 * 1024);
+                const opened = try self.remoteCall(&prepared.?, if (self.history != null) 6 else 4, 0, 64 * 1024);
                 defer opened.deinit();
                 cursor = try unsigned(opened.value, "offset");
+                if (self.history != null) {
+                    const value = opened.value.object.get("epoch") orelse return error.UnsupportedOutputHistory;
+                    if (value != .string or value.string.len != 32) return error.InvalidOutput;
+                    epoch = try std.fmt.parseInt(u128, value.string, 16);
+                }
             },
         }
         if (!self.authorized() or self.cancelled.load(.acquire) != 0) return error.Cancelled;
+        if (self.history) |history| {
+            if (history.epoch) |expected| {
+                if (expected != epoch) return error.OutputEpochChanged;
+            } else if (history.offset != 0) return error.OutputEpochRequired;
+            const read = switch (self.source) {
+                .local => |lease| try lease.read(self.allocator, history.offset, self.max_bytes),
+                .remote => try self.readRemote(&prepared.?, history.offset, self.max_bytes),
+            };
+            defer read.deinit(self.allocator);
+            const encoder = std.base64.standard.Encoder;
+            const encoded = try self.allocator.alloc(u8, encoder.calcSize(read.data.len));
+            defer self.allocator.free(encoded);
+            _ = encoder.encode(encoded, read.data);
+            const hex = std.fmt.bytesToHex(std.mem.toBytes(std.mem.nativeToBig(u128, epoch)), .lower);
+            const body = try std.json.Stringify.valueAlloc(self.allocator, .{ .epoch = @as([]const u8, &hex), .offset = read.offset, .next_offset = read.next_offset, .end_offset = read.end_offset, .gap = read.gap, .closed = read.closed, .encoding = "base64", .data = encoded }, .{});
+            defer self.allocator.free(body);
+            const parsed = try std.json.parseFromSlice(std.json.Value, self.allocator, body, .{});
+            defer parsed.deinit();
+            const bytes = try cp.serializeMessage(self.allocator, .{ .response = .{ .id = self.request_id, .result = parsed.value } });
+            self.mutex.lockUncancelable(self.io);
+            defer self.mutex.unlock(self.io);
+            if (!self.authorized() or self.cancelled.load(.acquire) != 0) {
+                self.allocator.free(bytes);
+                self.finishLocked(self.authorized(), .cancelled, 0, 0, 0, error.Cancelled);
+                return;
+            }
+            self.terminal_enqueued = self.sendLocked(bytes, true);
+            return;
+        }
         try self.ack();
         const deadline = std.Io.Clock.awake.now(self.io).nanoseconds + @as(i128, self.duration_ms) * std.time.ns_per_ms;
         var count: usize = 0;
@@ -315,7 +356,7 @@ pub fn active() bool {
 }
 
 /// Consumes source on success AND failure. All fields that cross threads are owned or scalar.
-pub fn start(server: *server_mod.ControlServer, pending: *server_mod.PendingRequest, id: cp.Id, source: Source, target: u64, duration: u32, max_bytes: usize) !void {
+pub fn start(server: *server_mod.ControlServer, pending: *server_mod.PendingRequest, id: cp.Id, source: Source, target: u64, duration: u32, max_bytes: usize, history: ?History) !void {
     errdefer source.release();
     const proof = pending.peer_origin orelse return error.Unauthorized;
     if (jobs.items.len >= 8 or next_id > maru.session.control_automation.max_safe_id) return error.ResourceBusy;
@@ -333,7 +374,7 @@ pub fn start(server: *server_mod.ControlServer, pending: *server_mod.PendingRequ
     // Generic reaping must not free a PendingRequest while its I/O worker borrows the channel.
     // This owner has a separate hard deadline and clears that borrow before completion/abort.
     const async_id = try server.deferRequest(pending, std.math.maxInt(i128));
-    job.* = .{ .allocator = a, .io = server.io, .source = source, .origin = proof, .request_id = request_id, .async_id = async_id, .subscription_id = next_id, .target = target, .caller = pending.browser_pane.?, .duration_ms = duration, .max_bytes = max_bytes, .outbound = pending.outbound, .caller_fd = pending.connection_fd, .hard_deadline = std.Io.Clock.awake.now(server.io).nanoseconds + (@as(i128, duration) + 20000) * std.time.ns_per_ms, .wake = server.main_wakeup.load(.acquire) };
+    job.* = .{ .allocator = a, .io = server.io, .source = source, .origin = proof, .request_id = request_id, .async_id = async_id, .subscription_id = next_id, .target = target, .caller = pending.browser_pane.?, .duration_ms = duration, .max_bytes = max_bytes, .outbound = pending.outbound, .caller_fd = pending.connection_fd, .hard_deadline = std.Io.Clock.awake.now(server.io).nanoseconds + (@as(i128, duration) + 20000) * std.time.ns_per_ms, .wake = server.main_wakeup.load(.acquire), .history = history };
     next_id += 1;
     const thread = std.Thread.spawn(.{}, Job.run, .{job}) catch {
         source.release();

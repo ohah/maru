@@ -133,7 +133,7 @@ pub fn execute(a: std.mem.Allocator, refs: []const Ref, spec: *const registry.Sp
         const session = ref.app_session.?;
         const location = term_ops.findTermWhere(session, target, matchesSurface) orelse return error.TargetClosed;
         const term = location.pane.terms.items[location.term_index];
-        if (is(method, "session.subscribeOutput")) {
+        if (is(method, "session.subscribeOutput") or is(method, "session.readOutput")) {
             if (term.kind != .terminal or !term.rt.live_initialized or term.rt.ended_placeholder) return error.NotTerminal;
             if (term.surface.remote != null) {
                 const remote = if (app_session.app_remote_backend) |*value| value else return error.TargetClosed;

@@ -97,7 +97,11 @@ def provider(root, executable, kind, arguments):
                 child_env[key.removeprefix("mcp_servers.maru_hub.env.")] = json.loads(value)
     else:
         config = json.loads(arguments[arguments.index("--mcp-config") + 1])
-        child_env.update(config["mcpServers"]["maru_hub"].get("env", {}))
+        for key, value in config["mcpServers"]["maru_hub"].get("env", {}).items():
+            # Synthetic provider expansion; actual Claude is checked separately.
+            if value.startswith("${") and value.endswith(":-}"):
+                value = os.environ.get(value[2:-3], "")
+            child_env[key] = value
     mcp = MCP(executable, root, child_env)
     try:
         if task == 0:

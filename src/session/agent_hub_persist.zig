@@ -10,6 +10,8 @@ pub const Runtime = struct {
     present: bool = false,
     leader: i32 = 0,
     started_us: u64 = 0,
+    provider_pid: i32 = 0,
+    provider_started_us: u64 = 0,
     host: [32]u8 = @splat(0),
     id: [32]u8 = @splat(0),
 };
@@ -79,6 +81,8 @@ pub fn decode(a: std.mem.Allocator, bytes: []const u8) !Restored {
         if (slot.binding) |bound| {
             if (!bindingValid(bound) or bound.incarnation != slot.incarnation or slot.phase != .live) return error.InvalidState;
         } else if (slot.phase == .live) return error.InvalidState;
+        if (runtime.provider_pid < 0 or runtime.provider_pid == 1 or
+            (runtime.provider_pid == 0) != (runtime.provider_started_us == 0)) return error.InvalidState;
         if (runtime.present) {
             for (runtime.host ++ runtime.id) |ch| if (!std.ascii.isHex(ch)) return error.InvalidState;
         }
@@ -126,9 +130,11 @@ fn roundTrip(a: std.mem.Allocator) !void {
     const supervisor = try hub.bind(try hub.beginStart(.supervisor, .codex), 20);
     const id = try hub.enqueue(a, controller, "key", "Task", "한글\nwork");
     _ = try hub.claim(supervisor);
-    const bytes = try encode(a, &hub, .{});
+    const bytes = try encode(a, &hub, .{ .runtimes = .{ .{ .provider_pid = 123, .provider_started_us = 456 }, .{} } });
     defer a.free(bytes);
     var restored = try decode(a, bytes);
+    try std.testing.expectEqual(@as(i32, 123), restored.runtimes[0].provider_pid);
+    try std.testing.expectEqual(@as(u64, 456), restored.runtimes[0].provider_started_us);
     defer restored.deinit(a);
     try std.testing.expectEqual(id, restored.hub.active.?);
     try std.testing.expectEqualStrings("sonnet", restored.hub.slot(.controller).selectedModel());
@@ -152,7 +158,7 @@ test "agent hub persistence rejects corrupt counters roles retries and queue own
     _ = try hub.claim(supervisor);
     const bytes = try encode(a, &hub, .{});
     defer a.free(bytes);
-    for (0..12) |attack| {
+    for (0..16) |attack| {
         const parsed = try std.json.parseFromSlice(Wire, a, bytes, .{ .allocate = .alloc_always });
         defer parsed.deinit();
         var wire = parsed.value;
@@ -170,6 +176,10 @@ test "agent hub persistence rejects corrupt counters roles retries and queue own
             9 => tasks[1].owner = supervisor,
             10 => tasks[1].key = tasks[0].key,
             11 => wire.slots[0].incarnation = 0,
+            12 => wire.runtimes[0].provider_started_us = 1,
+            13 => wire.runtimes[0].provider_pid = -1,
+            14 => wire.runtimes[0].provider_pid = 1,
+            15 => wire.runtimes[0].provider_pid = 123,
             else => unreachable,
         }
         const damaged = try std.json.Stringify.valueAlloc(a, wire, .{});

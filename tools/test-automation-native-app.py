@@ -5,6 +5,7 @@ The child-pane mode is intentionally not a fake socket server. OS caller proof, 
 ownership and AppKit dispatch run unchanged. Artifacts include every request and response.
 """
 import base64
+import traceback
 import argparse
 import json
 import os
@@ -94,6 +95,21 @@ def pane(root, cli):
         command("session", "capture", caller)
         new_id = command("pane", "split", caller, "horizontal")["id"]
         assert new_id != caller
+        # Nothing has subscribed to this PTY yet: read its already-produced bytes.
+        deadline = time.monotonic() + 3
+        while True:
+            historical = command("session", "read-output", new_id, "0", "--max-bytes=5")
+            epoch = historical["epoch"]
+            assert len(epoch) == 32 and not historical["gap"], historical
+            rest = command("session", "read-output", new_id, historical["next_offset"], "--epoch=" + epoch)
+            if b"FIXTURE_READY" in base64.b64decode(historical["data"], validate=True) + base64.b64decode(rest["data"], validate=True):
+                break
+            assert time.monotonic() < deadline, (historical, rest)
+            time.sleep(.05)
+        for offset, supplied in [(1, None), (0, "0" * 32), (0, "abc")]:
+            rejected = command("session", "read-output", new_id, offset, *([] if supplied is None else ["--epoch=" + supplied]), ok=False)
+            assert "error" in rejected, rejected
+        (root / "raw-history.json").write_text(json.dumps(dict(first=historical, rest=rest)))
         empty = command("session", "subscribe-output", new_id, "--duration-ms=40")
         assert empty["bytes"] == len(base64.b64decode(empty["data"], validate=True)), empty
         (root / "generate-raw").touch()
@@ -101,6 +117,9 @@ def pane(root, cli):
         decoded = base64.b64decode(raw["data"], validate=True)
         assert b"RAW_BEGIN\x1b[31m\x00\xffRAW_END" in decoded and len(decoded) == raw["bytes"], raw
         (root / "raw-output.json").write_text(json.dumps(raw, indent=2))
+        historical = command("session", "read-output", new_id, 0)
+        assert b"RAW_BEGIN\x1b[31m\x00\xffRAW_END" in base64.b64decode(historical["data"], validate=True), historical
+
         mcp = subprocess.Popen([cli, "mcp"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             mcp.stdin.write(json.dumps(dict(jsonrpc="2.0", id="raw", method="tools/call",
@@ -111,6 +130,16 @@ def pane(root, cli):
             raw_mcp = json.loads(reply["result"]["content"][0]["text"])["result"]
             assert b"RAW_BEGIN\x1b[31m\x00\xffRAW_END" in base64.b64decode(raw_mcp["data"], validate=True), reply
             (root / "raw-mcp.json").write_text(json.dumps(reply, indent=2))
+            mcp.stdin.write(json.dumps(dict(jsonrpc="2.0", id="history", method="tools/call",
+                params=dict(name="session_read_output", arguments=dict(id=new_id, offset=0)))) + "\n")
+            mcp.stdin.flush()
+            reply = mcp_line(mcp)
+            assert reply["id"] == "history" and not reply["result"].get("isError", False), reply
+            history_mcp = json.loads(reply["result"]["content"][0]["text"])["result"]
+            assert history_mcp["epoch"] == epoch, history_mcp
+            assert b"RAW_BEGIN\x1b[31m\x00\xffRAW_END" in base64.b64decode(history_mcp["data"], validate=True)
+            (root / "raw-history-mcp.json").write_text(json.dumps(reply, indent=2))
+
         finally:
             mcp.stdin.close()
             mcp.wait(timeout=5)
@@ -438,7 +467,7 @@ def pane(root, cli):
         deadline = time.monotonic() + 10
         while True:
             large = command("session", "capture", large_id, "--scrollback")
-            if "CAPTURE_COMPLETE_한글" in large["text"]:
+            if "CAPTURE_COMPLETE_한글" in large["text"] and "FIXTURE_READY" in large["text"]:
                 assert len(large["text"].encode()) > 512 * 1024, len(large["text"].encode())
                 break
             assert time.monotonic() < deadline, "bulk PTY output did not complete"
@@ -457,8 +486,8 @@ def pane(root, cli):
             mcp.stdin.flush()
             reply = mcp_line(mcp)
             assert not reply["result"].get("isError", False), reply
-            assert json.loads(reply["result"]["content"][0]["text"])["result"] == large
             (root / "bulk-mcp.json").write_text(json.dumps(reply, ensure_ascii=False))
+            assert json.loads(reply["result"]["content"][0]["text"])["result"] == large, "stable bulk CLI/MCP capture mismatch; inspect bulk-mcp.json and requests.json"
         finally:
             mcp.stdin.close()
             mcp.wait(timeout=5)
@@ -471,7 +500,7 @@ def pane(root, cli):
         command("session", "focus", caller)
         (root / "result.json").write_text(json.dumps(dict(passed=True, caller=caller, window=window)))
     except Exception as exc:
-        (root / "result.json").write_text(json.dumps(dict(passed=False, error=str(exc))))
+        (root / "result.json").write_text(json.dumps(dict(passed=False, error=repr(exc), traceback=traceback.format_exc())))
     while True:
         time.sleep(10)
 

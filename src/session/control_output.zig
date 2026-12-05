@@ -19,6 +19,10 @@ pub const Lease = struct {
     cursor_fn: *const fn (*anyopaque) u64,
     read_fn: *const fn (*anyopaque, std.mem.Allocator, u64, usize) anyerror!Read,
     release_fn: *const fn (*anyopaque) void,
+    epoch_fn: ?*const fn (*anyopaque) u128 = null,
+    pub fn epoch(self: Lease) !u128 {
+        return (self.epoch_fn orelse return error.UnsupportedOutputHistory)(self.ctx);
+    }
     pub fn cursor(self: Lease) u64 {
         return self.cursor_fn(self.ctx);
     }

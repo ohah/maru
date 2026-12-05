@@ -19,7 +19,7 @@ CLI 인자를 그대로 사용한다. 모델의 MCP 호출 기록, 앱 상태, �
 다른 MCP 서버나 셸 sandbox 정책을 변경하지 않는다. Maru 내부의 출처·incarnation·lease 검증은 계속 적용한다.
 설정 근거는 [Codex MCP 구성](https://developers.openai.com/codex/mcp/)의
 `default_tools_approval_mode`다. 실제 재실행 결과가 나오기 전에는 수정 검증 완료로 세지 않는다.
-Claude는 사용자 재로그인 뒤 실제 호출을 확인했다. 최신 CLI의 도구 목록 85개와 Claude의
+Claude는 사용자 재로그인 뒤 실제 호출을 확인했다. 당시 CLI의 도구 목록 85개와 Claude의
 허브 도구 8개 노출도 확인했다. 사용자 첨부 화면의 browser-only 목록은 이 환경에서 재현되지
 않았으므로 실행 바이너리·연결 설정 차이를 확정 원인으로 단정하지 않는다. Claude launcher는
 `--strict-mcp-config`와 서버 범위 `--allowedTools`를 사용한다.
@@ -118,16 +118,110 @@ writer의 자리를 풀었다. 이제 저장된 PID와 kernel 시작 시각으�
 현재 자동화 registry/도구 목록/자동 허용을 예전 구현으로 덮어쓰지 않는다.
 아래 항목이 끝나기 전에는 #4769 또는 전체 요청을 완료·머지로 표시하지 않는다.
 
-- [ ] raw PTY 출력의 bounded offset 조회를 현재 output lease와 CLI/MCP 공통 계약에 연결한다.
+- [x] raw PTY 출력의 bounded offset 조회를 현재 output lease와 CLI/MCP 공통 계약에 연결한다.
   cursor의 수명·gap·host exec 전후 구분을 명시하고, 기존 live subscription과 producer 비차단을 유지한다.
-- [ ] 일반 Claude/Codex 간 self/list/send/receive/reply/status/wait를 실제 foreground 신원에 연결한다.
+- [x] 일반 Claude/Codex 간 self/list/send/receive/reply/status/wait를 실제 foreground 신원에 연결한다.
   사용자 제공 runtime/주소는 credential로 쓰지 않는다. Hub 역할의 현재 변경 권한도 우회하지 않는다.
-- [ ] 메일박스가 비어 있지 않다는 이유만으로 upgrade를 막는 원래 임시 guard를 가져오지 않는다.
+- [x] 메일박스가 비어 있지 않다는 이유만으로 upgrade를 막는 원래 임시 guard를 가져오지 않는다.
   실제 필요한 request/reply receipt를 handoff의 호환 가능한 section으로 보존하고 실행 후 대조한다.
-- [ ] 실제 앱/두 provider 왕복, CLI/MCP 동등성과 20개 적대적 조건을 최종 통합 tree에서 재검증한다.
-- [ ] 기존 Draft #4769의 최종 범위와 증거를 갱신하고 필수 CI 후 머지 상태를 확인한다.
+- [x] 실제 앱/두 provider 왕복, CLI/MCP 동등성과 20개 적대적 조건을 최종 통합 tree에서 재검증한다.
+- PR·필수 CI·머지 상태는 [#4769](https://github.com/ohah/maru/pull/4769)의 GitHub 상태가 권위다. 로컬 통과와 머지를 같은 뜻으로 쓰지 않는다.
 
 저장·UI 후보에 대해 순수/native 검사와 정상 Quit/취소/두 창 복원/작업 관리 UI를 다섯 번 반복했다.
 실제 모델의 성공은 별도 한 작업씩의 검증이다. Claude는 controller가 위임 prompt에 포함한
 태그를 처음 명령으로 전달해 실패한 뒤, 캡처를 확인하고 올바른 명령으로 수정해 성공했다.
 첫 시도를 깨끗한 성공으로 세지 않으며 최종 파일과 pane 캡처를 독립 대조했다.
+
+
+### CLI/MCP 통합 후보 검증 기록
+
+일반 mailbox는 앱 소유 PTY와 영속 host에 같은 순수 정책을 연결했다. self/list는 실제
+Codex·Claude 각각에서 확인했고, Claude controller→Codex supervisor의 send/receive/reply/wait
+왕복 및 후속 bash 명령도 실제 provider가 수행했다. 초기 왕복 실행은 최종 검증을 통과하지
+못했다. 마지막 controller 응답 전에 harness가 종료한 경우, 모델이 sender 전용 wait를 recipient에서
+호출한 경우, 주소에 provider를 추가해 strict parser가 거부한 경우를 서로 구분해 보존했다.
+이 결과를 모든 도구 호출이 오류 없이 성공한 것으로 기록하지 않는다. 주소 schema는
+runtime_id·incarnation만 받는 중첩 객체로 명시했다.
+
+영속 경로에서는 worker가 종료되는 순간 화면 배치의 일부만 socket에 쓴 상태에서 purge가
+PartialFrame으로 공용 연결을 닫았다. 이미 쓴 배치의 끝까지 drain한 뒤 해당 tracker만 은퇴하도록
+고쳤다. 동일 회귀의 이전 동작은 ended-retirement-red.log에서 실제 실패하고, 후보는 형제/control
+FIFO·tracker generation·메모리 정산을 보존한다. read_error도 surface를 exited로 표시하므로
+이를 provider 종료로 쓰지 않는다. 초기 remote metadata의 PID가 0인 경우도 있어 dispatcher가
+검증한 foreground job의 PID·kernel 시작 시각을 별도로 저장하고 종료/교체를 판정한다.
+
+session_read_output은 256 KiB raw ring과 epoch를 사용한다. 실제 영속 AppKit/PTY fixture
+raw-history-host-native-02에서 첫 observer 전 출력, 5-byte offset 이어 읽기, NUL/ANSI/0xff,
+CLI/MCP 일치와 잘못된 epoch/epoch 없는 resume 거부를 확인했다. 이 fixture는 짧은 /tmp 경로에서
+실행하고 정상 종료 후 regular evidence를 Documents로 복사했다. 첫 긴 경로 실행은 Unix endpoint
+길이 제한으로 실패한 harness 환경 사례이며 제품 통과로 계산하지 않는다.
+
+순수 mailbox 10개, handoff codec 1개, kernel/PTY proof 및 spawn 계약 29개, 공통 automation 47개,
+MCP 계약 64개를 실행했다. provider 종료 proof도 receipt와 함께 handoff codec에서 보존하고,
+답변 뒤 recipient가 끝나도 TTL까지 답을 읽는다. kernel 조회 실패를 죽음으로 간주하지 않는다.
+
+첫 통합 후보에서 남았던 gate는 실제 host exec 전후 receipt 대조, 최종 후보 실제 provider/두 PTY 경로 재검증,
+통합 적대적 검증 5회 및 전체 boundary·CI다. 앞선 저장/UI 후보의 5회 결과를 이 추가 변경의
+최종 검증으로 대체하지 않는다. mailbox-boundaries-01.log는 scanner의 server 소스 512 KiB
+읽기 한도와 새 capability를 켜지 않은 전체 feature fixture에서 실패했으며 아직 전체 통과가 아니다.
+
+
+추가 마감 검증에서 로컬 agent wait의 무응답 socket read가 지정 1초를 넘겨 2.5초에도
+끝나지 않는 반례를 재현했다. 로컬 connect/write/read/poll과 host connect/status polling이
+하나의 마감을 공유하도록 수정했다. 합성 Unix peer 7조건(즉시 답, pending 뒤 답, 무응답,
+pending 뒤 무응답, trickle, 반복 알림, 계속 pending)을 검사하고, native fd를 닫아 같은 번호에
+다른 socket을 붙이는 반례도 실행했다. 원본 fd를 빌리면 새 socket이 shutdown되고, 별도
+CLOEXEC duplicate를 등록하면 새 소유자가 유지된다. 이는 GUI 인증 증거와 구분한다.
+
+실제 Claude controller와 Codex supervisor의 양쪽 PTY 경로는 오류 없는 도구 호출, 메시지 ACK,
+명령 파일·pane 대조, native worker 종료와 보관까지 완료했다. 증거는
+mailbox-real-mixed-host-05 및 mailbox-real-mixed-local-02다. 이들은 마감 보강 이전 후보이며,
+최종 보강 뒤 실행을 별도로 남긴다. 첫 통합 5회는 25개 substep이 통과했고, 마감 보강을
+포함한 두 번째 최종 5회는 별도로 기록한다.
+
+개발용 서로 다른 generation 바이너리의 실제 same-PID exec에서 RuntimeManager의 PTY 두 개,
+pending/answered receipt, exec 뒤 reply와 동일 요청 retry, core 화면 및 후속 입력, 새 raw epoch를
+대조했다. test-agent-mailbox-exec는 Apple release authorizer를 우회하는 제품 기능이 아니라
+별도의 개발 fixture다. 이 머신의 유효 코드 서명 identity가 0개라 기존 signed-release gate는
+실행하지 않았고, 제품의 Apple signer 검증도 약화하지 않았다.
+
+
+### 최종 로컬 후보 (마감·fd 소유권 보강 포함)
+
+mailbox-final-adversarial-v2/results.json의 25개 substep이 모두 exit 0이다. 아래 20개
+독립 조건을 포함한 계약 검사와 실제 exec, Quit/취소/두 창 복원, 작업 UI, 실제 앱 소유/영속
+PTY의 CLI·MCP 경로를 다섯 번 반복했다. 이전 후보의 다섯 번으로 최종 보강을 대신하지 않았다.
+
+| 독립 조건 | 실행과 판정 |
+|---|---|
+| 요청 본문으로 caller를 주장 | 순수 parser가 추가 identity를 거부 |
+| 다른 recipient/incarnation으로 수신·응답 | 잘못된 birth와 recipient 거부 |
+| 같은 request ID·같은 payload 재전송 | 한 receipt 유지 |
+| 같은 request ID의 다른 payload/expiry | conflict 거부 |
+| 다른 sender/request에 답하거나 답을 바꾸기 | 상관관계·동일 reply 바이트만 허용 |
+| 64/128-bit 주소의 JSON 왕복 | 최대 정수도 fixed-width hex로 손실 없이 유지 |
+| sender/runtime 종료 | 해당 incarnation/전체 runtime의 요청 제거 |
+| 답변 뒤 recipient 종료 | 이미 받은 답은 TTL까지 유지 |
+| handoff 중 모든 allocation OOM | 누수·기존 상태 유실 없이 실패 |
+| 손상 handoff·알 수 없는 required section | 기존 receipt 보존·호환 불가 거부 |
+| receipt/PID proof의 각 field 변경 | 최종 capture digest 불일치 감지 |
+| 실제 generation 1→2 exec | 같은 host/PTY PID·receipt·후속 reply/retry 유지 |
+| kernel 조회 불가·PID 재사용·pane 부재 | 모름은 유지, 확인된 종료/교체만 writer 해제 |
+| observer 전 출력·NUL/ANSI/0xff·ring wrap | raw byte 보존·gap과 offset 명시 |
+| producer/read lock 경합 | producer 비차단·빠진 구간은 gap |
+| reader 교체·미래 offset | 새 epoch·잘못된 cursor 거부 |
+| 일부 화면 배치 전송 중 runtime 종료 | 배치 끝까지 drain, 형제/control FIFO와 정산 유지 |
+| 무응답/조각/알림 반복/pending polling | 지정 마감을 넘겨 기다리지 않음 |
+| native Client 원본 fd 종료·재사용 | negative control은 새 socket 손상, duplicate 등록은 보존 |
+| 실제 UI·Quit·두 창·재시도/취소/보관 | 설정·큐·같은 PID 유지, 후속 writer 직렬 수행 |
+
+최종 실제 provider 실행 mailbox-final-real-host-01과 mailbox-final-real-local-01도
+모델 tool trace·별도 파일·pane 출력·native exit를 대조해 통과했다. 실제 provider 호출은
+합성 fixture의 다섯 번과 구별하고, 이 통제된 작업의 결과를 모델의 일반 성공률로 해석하지 않는다.
+
+전체 check-boundaries는 mailbox-boundaries-03.log, exit 0이다. 초기 두 실행의 실패는
+같은 디렉터리에 보존했다. 최종 focused 검사는 Hub 32개, native Hub 17개, mailbox 10개와
+handoff 1개, kernel/PTY·spawn 29개, automation 48개, MCP 64개다. 별도 native automation
+14개와 workspace header 32개·boundary 2개도 통과했다. 실제 release signer 경계는 위에 적은
+인증서 제약으로 미검증이며, 원래 hub 창 종료 뒤 이동한 role의 소유권 이전과 OS 재부팅·전원 차단은
+이 fixture가 검증한 경계가 아니다.

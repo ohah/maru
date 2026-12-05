@@ -1,4 +1,4 @@
-//! Opt-in, bounded raw PTY output. Producer never waits for a subscriber or does socket I/O.
+//! Bounded raw PTY output history. Producer never waits for a subscriber or does socket I/O.
 //! Owner-thread publication precedes reader use; the owner releases only after joining the reader.
 const std = @import("std");
 const output = @import("../session/control_output.zig");
@@ -11,6 +11,7 @@ pub const Tap = struct {
     references: std.atomic.Value(u32) = .init(1),
     dropped: std.atomic.Value(u64) = .init(0),
     bytes: []u8,
+    epoch_id: u128,
     end: u64 = 0,
     retained: usize = 0,
     closed: std.atomic.Value(bool) = .init(false),
@@ -18,7 +19,9 @@ pub const Tap = struct {
     pub fn create(allocator: std.mem.Allocator, io: std.Io) !*Tap {
         const tap = try allocator.create(Tap);
         errdefer allocator.destroy(tap);
-        tap.* = .{ .allocator = allocator, .io = io, .bytes = try allocator.alloc(u8, capacity) };
+        var identity: [16]u8 = undefined;
+        io.random(&identity);
+        tap.* = .{ .epoch_id = std.mem.readInt(u128, &identity, .big), .allocator = allocator, .io = io, .bytes = try allocator.alloc(u8, capacity) };
         return tap;
     }
 
@@ -28,11 +31,11 @@ pub const Tap = struct {
             _ = self.references.fetchSub(1, .acq_rel);
             return error.TooManyOutputSubscribers;
         }
-        return .{ .ctx = self, .cursor_fn = cursor, .read_fn = read, .release_fn = release };
+        return .{ .ctx = self, .cursor_fn = cursor, .read_fn = read, .release_fn = release, .epoch_fn = epoch };
     }
 
     pub fn append(self: *Tap, bytes: []const u8) void {
-        if (self.references.load(.acquire) <= 1 or bytes.len == 0) return;
+        if (bytes.len == 0) return;
         if (!self.mutex.tryLock()) {
             _ = self.dropped.fetchAdd(bytes.len, .release);
             return;
@@ -67,6 +70,11 @@ pub const Tap = struct {
             allocator.free(self.bytes);
             allocator.destroy(self);
         }
+    }
+
+    fn epoch(ctx: *anyopaque) u128 {
+        const self: *Tap = @ptrCast(@alignCast(ctx));
+        return self.epoch_id;
     }
 
     fn cursor(ctx: *anyopaque) u64 {
@@ -154,4 +162,23 @@ test "automation output tap never parks the producer behind a reader and reports
     defer next.deinit(a);
     try std.testing.expect(!next.gap);
     try std.testing.expectEqualStrings("after", next.data);
+}
+
+// Historical reads must include bytes produced before the first observer and
+// must distinguish a replacement reader whose byte offsets start over.
+test "automation output history predates observers and replacement epochs differ" {
+    const a = std.testing.allocator;
+    const first = try Tap.create(a, std.testing.io);
+    defer Tap.release(first);
+    first.append("before\x00\xff");
+    const lease = try first.lease();
+    defer lease.release();
+    const read = try lease.read(a, 0, 64);
+    defer read.deinit(a);
+    try std.testing.expectEqualStrings("before\x00\xff", read.data);
+    const second = try Tap.create(a, std.testing.io);
+    defer Tap.release(second);
+    const other = try second.lease();
+    defer other.release();
+    try std.testing.expect(try lease.epoch() != try other.epoch());
 }

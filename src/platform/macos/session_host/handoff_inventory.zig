@@ -480,7 +480,7 @@ pub const pty_reader_groups = [_]Group{
             "start_aborted",
             "start_gate_reached",
             "output_byte_counter",
-            "output_tap_addr", // Process-local observer leases end on exec; a new reader activates an empty tap lazily.
+            "output_tap_addr", // Process-local raw history and leases end on exec; the successor creates a fresh epoch before reading.
             "sync_held_buf",
             "sync_bypass",
             "kitty_media_cap", // 코어 한도의 락 아래 사본 — 다음 청크가 다시 채운다
@@ -719,8 +719,8 @@ pub const live_pty_session_groups = [_]Group{
 pub const runtime_manager_groups = [_]Group{
     .{
         .disposition = .serialized,
-        .fields = &.{ "next_handle", "notification_journal", "notification_metadata", "notification_permanent_drops" },
-        .why = "restored handles must not collide with a handle issued before exec; host-lifetime notification IDs, pending delivery bits, and bounded drop evidence cannot reset at the exec boundary",
+        .fields = &.{ "next_handle", "agent_mailbox", "notification_journal", "notification_metadata", "notification_permanent_drops" },
+        .why = "restored handles must not collide with a handle issued before exec; bounded agent request/reply receipts and native provider identity proofs survive exec; host-lifetime notification IDs, pending delivery bits, and bounded drop evidence cannot reset at the exec boundary",
     },
     .{
         .disposition = .reconstructed,

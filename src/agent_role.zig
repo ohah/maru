@@ -5,6 +5,15 @@ pub const Provider = enum {
     claude,
     codex,
 
+    /// PTY and GUI use the same resolved process-name classification.
+    pub fn fromProcessName(name: ?[]const u8) ?Provider {
+        const value = name orelse return null;
+        inline for ([_]struct { []const u8, Provider }{ .{ "claude", .claude }, .{ "codex", .codex } }) |entry| {
+            if (value.len >= entry[0].len and std.ascii.eqlIgnoreCase(value[0..entry[0].len], entry[0])) return entry[1];
+        }
+        return null;
+    }
+
     pub fn label(self: Provider) []const u8 {
         return switch (self) {
             .claude => "Claude",

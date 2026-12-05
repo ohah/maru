@@ -56,7 +56,7 @@ pub const Launch = struct {
                 // Codex stdio uses an environment allowlist. Forward the source selector and
                 // set the task/discovery context explicitly; ambient inheritance is insufficient.
                 // Contract: https://developers.openai.com/codex/mcp/ (env and env_vars).
-                try args.appendSlice(a, &.{ "-c", "mcp_servers.maru_hub.env_vars=[\"MARU_PANE_ID\"]" });
+                try args.appendSlice(a, &.{ "-c", "mcp_servers.maru_hub.env_vars=[\"MARU_PANE_ID\",\"MARU_HOOK_INSTANCE\",\"MARU_HOOK_PANE\"]" });
                 for (options.mcp_env) |entry| {
                     const value = try std.json.Stringify.valueAlloc(a, entry.value, .{});
                     try args.appendSlice(a, &.{ "-c", try std.fmt.allocPrint(a, "mcp_servers.maru_hub.env.{s}={s}", .{ entry.key, value }) });
@@ -66,6 +66,11 @@ pub const Launch = struct {
                 try args.append(a, "claude");
                 if (options.role == .supervisor) try args.append(a, "--print");
                 var environment: std.json.ObjectMap = .empty;
+                // Claude expands these in the provider's environment, after PTY
+                // creation. The GUI's own hook identity belongs to a different pane.
+                // Contract: https://code.claude.com/docs/en/mcp#environment-variable-expansion-in-mcp-json
+                try environment.put(a, "MARU_HOOK_INSTANCE", .{ .string = "${MARU_HOOK_INSTANCE:-}" });
+                try environment.put(a, "MARU_HOOK_PANE", .{ .string = "${MARU_HOOK_PANE:-}" });
                 for (options.mcp_env) |entry| try environment.put(a, entry.key, .{ .string = entry.value });
                 const config = try std.json.Stringify.valueAlloc(a, .{ .mcpServers = .{
                     .maru_hub = .{ .command = options.maru_executable, .args = [_][]const u8{"mcp"}, .env = std.json.Value{ .object = environment } },
@@ -130,7 +135,7 @@ test "agent hub launch explicitly supplies filtered MCP context and rejects inva
             var scoped_approval = false;
             for (launch.argv) |arg| {
                 task = task or std.mem.eql(u8, arg, "mcp_servers.maru_hub.env.MARU_HUB_TASK=\"9\"");
-                selector = selector or std.mem.eql(u8, arg, "mcp_servers.maru_hub.env_vars=[\"MARU_PANE_ID\"]");
+                selector = selector or std.mem.eql(u8, arg, "mcp_servers.maru_hub.env_vars=[\"MARU_PANE_ID\",\"MARU_HOOK_INSTANCE\",\"MARU_HOOK_PANE\"]");
                 scoped_approval = scoped_approval or std.mem.eql(u8, arg, "mcp_servers.maru_hub.default_tools_approval_mode=\"approve\"");
                 try std.testing.expect(!std.mem.eql(u8, arg, "--dangerously-bypass-approvals-and-sandbox"));
             }
@@ -140,6 +145,8 @@ test "agent hub launch explicitly supplies filtered MCP context and rejects inva
             defer config.deinit();
             const env = config.value.object.get("mcpServers").?.object.get("maru_hub").?.object.get("env").?.object;
             try std.testing.expectEqualStrings("9", env.get("MARU_HUB_TASK").?.string);
+            try std.testing.expectEqualStrings("${MARU_HOOK_INSTANCE:-}", env.get("MARU_HOOK_INSTANCE").?.string);
+            try std.testing.expectEqualStrings("${MARU_HOOK_PANE:-}", env.get("MARU_HOOK_PANE").?.string);
             try std.testing.expectEqualStrings("/tmp/a path/\"quoted\"", env.get("XDG_CACHE_HOME").?.string);
         }
     }

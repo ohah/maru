@@ -82,6 +82,68 @@ comptime {
     if (@sizeOf(RusageInfoV0) != 96) @compileError("rusage_info_v0 레이아웃이 헤더와 어긋난다");
 }
 
+/// Darwin LOCAL_PEERPID. Both control transports use this single kernel adapter.
+pub fn peerProcessId(fd: c_int) ?i32 {
+    var pid: std.c.pid_t = 0;
+    var size: std.c.socklen_t = @sizeOf(std.c.pid_t);
+    if (std.c.getsockopt(fd, 0, 2, &pid, &size) != 0 or size != @sizeOf(std.c.pid_t) or pid <= 0) return null;
+    return pid;
+}
+
+fn processBirth(pid: c_int) ?u64 {
+    var info: RusageInfoV0 = undefined;
+    if (pid <= 0 or proc_pid_rusage(pid, rusage_info_v0, &info) != 0 or
+        info.proc_start_abstime == 0 or info.proc_exit_abstime != 0) return null;
+    return info.proc_start_abstime;
+}
+
+/// Failure to inspect a live process is unknown, not proof of death.
+pub fn processHasEnded(pid: i32, birth: u64) bool {
+    if (pid <= 1 or birth == 0) return false;
+    var info: RusageInfoV0 = undefined;
+    if (proc_pid_rusage(pid, rusage_info_v0, &info) == 0) {
+        if (info.proc_start_abstime == 0) return false;
+        return info.proc_start_abstime != birth or info.proc_exit_abstime != 0;
+    }
+    const rc = std.c.kill(pid, @fromBackingInt(@as(u8, 0)));
+    return rc != 0 and std.posix.errno(rc) == .SRCH;
+}
+
+/// Follow kernel parent IDs with a fixed depth bound. Checking in this
+/// direction avoids enumerating an agent's unrelated worker processes.
+fn processDescendsFrom(pid: c_int, ancestor: c_int) bool {
+    const short_bsd_info = 13; // Darwin PROC_PIDT_SHORTBSDINFO.
+    var current = pid;
+    for (0..64) |_| {
+        if (current <= 1 or ancestor <= 1) return false;
+        if (current == ancestor) return true;
+        // Darwin proc_bsdshortinfo is 64 bytes. Only its first two fields
+        // (pid and ppid) are needed.
+        var info: [16]u32 = undefined;
+        if (proc_pidinfo(current, short_bsd_info, 0, &info, @sizeOf(@TypeOf(info))) != @sizeOf(@TypeOf(info)) or
+            info[0] != @as(u32, @intCast(current)) or info[1] > std.math.maxInt(c_int)) return false;
+        const parent: c_int = @intCast(info[1]);
+        if (parent == current) return false;
+        current = parent;
+    }
+    return false;
+}
+
+test "macOS foreground agent process evidence uses live birth and kernel ancestry" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const self = std.c.getpid();
+    const parent = std.c.getppid();
+    const birth = processBirth(self) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(?u64, birth), processBirth(self));
+    try std.testing.expect(!processHasEnded(self, birth));
+    try std.testing.expect(processHasEnded(self, birth + 1));
+    try std.testing.expect(!processHasEnded(0, birth));
+    try std.testing.expect(processDescendsFrom(self, self));
+    try std.testing.expect(processDescendsFrom(self, parent));
+    try std.testing.expect(!processDescendsFrom(parent, self));
+    try std.testing.expect(!processDescendsFrom(0, self));
+}
+
 /// 한 pid의 자원 표본. 실패(죽은 pid·권한 밖)면 null — **구조체를 읽지 않는다.**
 /// `rc != 0`이면 out이 안 채워져 쓰레기가 나온다(실측: 7.6e12 MB). 샘플링 중 프로세스가 사라지는 것은 정상이다.
 pub fn processResourceSample(pid: std.c.pid_t) ?types.ProcessResourceSample {
@@ -1191,6 +1253,33 @@ pub const PtySession = struct {
             count += 1;
         }
         return count;
+    }
+
+    pub const ForegroundAgent = struct {
+        provider: @import("../agent_role.zig").Provider,
+        pid: c_int,
+        birth: u64,
+    };
+
+    /// Product state uses the same live process names as the agent observer.
+    /// The process birth stamp fences PID reuse and agent restarts.
+    pub fn foregroundAgent(self: *PtySession, peer_pid: ?c_int) ?ForegroundAgent {
+        var names: [64]types.ForegroundProcessName = undefined;
+        const count = self.foregroundProcessNames(&names);
+        var candidate: ?ForegroundAgent = null;
+        for (names[0..count]) |name| {
+            const provider = @import("../agent_role.zig").Provider.fromProcessName(name.slice()) orelse continue;
+            if (peer_pid) |peer| {
+                if (!processDescendsFrom(peer, name.pid)) continue;
+            }
+            if (candidate != null) return null;
+            const birth = processBirth(name.pid) orelse return null;
+            candidate = .{ .provider = provider, .pid = name.pid, .birth = birth };
+        }
+        const agent = candidate orelse return null;
+        const pgid = self.foregroundProcessGroup() orelse return null;
+        if (getpgid(agent.pid) != pgid or processBirth(agent.pid) != agent.birth) return null;
+        return agent;
     }
 
     fn resolveProcessName(pid: c_int, out: []u8) ?[]const u8 {

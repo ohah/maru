@@ -483,6 +483,7 @@ pub const Client = struct {
             .outstanding_segments = outstandingImageSegmentsOp,
         };
         self.connection.runtime_ops = options.runtime_ops;
+        self.connection.peer_fd = fd;
         self.connection.upgrade_ops = options.upgrade_ops;
         self.connection.admin_admission = options.admin_admission;
         if (options.upgrade_preflight != null) {
@@ -1364,7 +1365,7 @@ pub const Client = struct {
         const tracker = self.trackers.fetchRemove(stream) orelse return;
         const slot = self.reactor.get(self.admission) catch |err|
             return self.beginCloseAtErr("ended_slot_lookup", @errorName(err), .socket_error);
-        slot.purgeAndDestroyScreenTracker(tracker.value) catch |err|
+        slot.retireEndedScreenTracker(tracker.value) catch |err|
             return self.beginCloseAtErr("ended_purge_tracker", @errorName(err), .socket_error);
         slot.detachStream() catch |err|
             return self.beginCloseAtErr("ended_detach_stream", @errorName(err), .socket_error);
@@ -4814,6 +4815,9 @@ test "ended tracker cleanup retains exact close site and error" {
             0 => try slot.purgeAndDestroyScreenTracker(tracker),
             1 => {
                 try slot.enqueueScreen(tracker, "frame");
+                // An unterminated batch is still a framing error; a valid short
+                // write is now drained safely by retireEndedScreenTracker.
+                slot.chunks[slot.chunk_head].screen_batch_end = false;
                 try slot.consumeWritten(1);
             },
             2, 3 => {},

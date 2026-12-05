@@ -29,13 +29,15 @@ pub fn windowForSurface(id: u64) ?*AppSession {
     return null;
 }
 
-fn readOnly(method: []const u8) bool {
+fn isNonPaneOperation(method: []const u8) bool {
     for ([_][]const u8{
-        "sessions.list",    "session.get",        "session.capture", "session.subscribeOutput",
-        "panes.list",       "workspaces.list",    "windows.list",    "app.state",
-        "app.actions",      "settings.schema",    "settings.get",    "events.subscribe",
-        "browser.snapshot", "browser.screenshot", "browser.tabs",    "browser.console",
-        "browser.network",
+        "sessions.list",   "session.get",     "session.capture",  "session.subscribeOutput", "session.readOutput",
+        "panes.list",      "workspaces.list", "windows.list",     "app.state",               "app.actions",
+        "settings.schema", "settings.get",    "events.subscribe", "browser.snapshot",        "browser.screenshot",
+        "browser.tabs",    "browser.console", "browser.network",
+        // Messages carry data, never another agent's pane permission or writer lease.
+         "agent.self",              "agent.list",
+        "agent.send",      "agent.receive",   "agent.reply",      "agent.status",            "agent.wait",
     }) |name| if (std.mem.eql(u8, method, name)) return true;
     return false;
 }
@@ -134,7 +136,13 @@ pub const Instance = struct {
                 continue;
             };
             if (windowForSurface(surface_id)) |window| {
-                if (term_ops.findTermWhere(window, surface_id, matches)) |loc| self.runtimes[index] = runtimeFor(window, loc.pane.terms.items[loc.term_index]);
+                if (term_ops.findTermWhere(window, surface_id, matches)) |loc| {
+                    var actual = runtimeFor(window, loc.pane.terms.items[loc.term_index]);
+                    // Native caller proof is independent of transient remote metadata.
+                    actual.provider_pid = self.runtimes[index].provider_pid;
+                    actual.provider_started_us = self.runtimes[index].provider_started_us;
+                    self.runtimes[index] = actual;
+                }
             } else if (bound == null) self.runtimes[index] = .{};
         }
         const bytes = persistence.encode(a, &self.hub, .{ .runtimes = self.runtimes, .armed = self.armed }) catch |err| {
@@ -307,7 +315,7 @@ pub const Instance = struct {
             return;
         };
         const method = request.method;
-        if (readOnly(method) or std.mem.startsWith(u8, method, "hub.")) return;
+        if (isNonPaneOperation(method) or std.mem.startsWith(u8, method, "hub.")) return;
         if (entry.role == .controller) return error.DelegationRequired;
         if (self.storage_fault != null or self.recovering) return error.StateStorageFailed;
         const context = request.maru_hub orelse return error.TaskContextRequired;
@@ -456,7 +464,7 @@ pub const Instance = struct {
             .{ .key = "MARU_HUB_TASK", .value = try std.fmt.allocPrint(temp, "{d}", .{task orelse 0}) },
             .{ .key = "MARU_HUB_INCARNATION", .value = try std.fmt.allocPrint(temp, "{d}", .{ticket.incarnation}) },
         });
-        for ([_][:0]const u8{ "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA" }) |key| {
+        for ([_][:0]const u8{ "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "MARU_SESSION_HOST_ROOT" }) |key| {
             if (std.c.getenv(key)) |value| try mcp_env.append(temp, .{ .key = key, .value = std.mem.span(value) });
         }
         var launch = try maru.session.agent_hub_launch.Launch.init(temp, .{
@@ -505,6 +513,7 @@ pub const Instance = struct {
         const bound = try self.hub.bind(ticket, id);
         self.managed.appendAssumeCapacity(.{ .surface = id, .role = ticket.role, .incarnation = ticket.incarnation });
         self.last_surfaces[@backingInt(ticket.role)] = id;
+        self.runtimes[@backingInt(ticket.role)] = runtimeFor(session, tab.activePane().activeTerm());
         // A queued worker must not steal focus from the user's current editor or terminal.
         if (task != null and previous_surface != null) {
             _ = session.activateSurfaceById(previous_surface.?);
@@ -531,7 +540,9 @@ pub const Instance = struct {
             const loc = if (current_window) |s| term_ops.findTermWhere(s, bound.surface, matches) else null;
             const ended = if (loc) |location| blk: {
                 const term = location.pane.terms.items[location.term_index];
-                break :blk term.rt.terminated or term.surface.process_state == .exited;
+                // A failed remote reader also latches surface.process_state=exited.
+                // Only the terminal lifecycle has confirmed process termination.
+                break :blk term.rt.terminated or processStopped(self.runtimes[@backingInt(role)]);
             } else processStopped(self.runtimes[@backingInt(role)]);
             if (!ended) continue;
             if (role == .supervisor) {
@@ -805,12 +816,16 @@ pub const Instance = struct {
         const pid = std.c.getpid();
         const info = origin.procInfo(pid) orelse return error.TestUnexpectedResult;
         self.runtimes[@backingInt(model.Role.supervisor)] = .{ .leader = pid, .started_us = info.start_us };
+        self.runtimes[@backingInt(model.Role.supervisor)].provider_pid = pid;
+        self.runtimes[@backingInt(model.Role.supervisor)].provider_started_us = info.start_us;
+        // A stale PTY-root timestamp must not override the verified live provider.
+        self.runtimes[@backingInt(model.Role.supervisor)].started_us += 1;
         self.pump(session);
         try std.testing.expectEqual(@as(?u64, id), self.hub.active);
         try std.testing.expectEqual(model.Status.running, self.hub.task(id).?.status);
         // A different kernel start time proves this numeric PID is no longer the
         // saved process. This is a controlled identity counterexample, not a PID-reuse soak.
-        self.runtimes[@backingInt(model.Role.supervisor)].started_us += 1;
+        self.runtimes[@backingInt(model.Role.supervisor)].provider_started_us += 1;
         self.pump(session);
         try std.testing.expect(self.hub.active == null);
         try std.testing.expectEqual(model.Status.failed, self.hub.task(id).?.status);
@@ -940,6 +955,23 @@ pub fn closing(session: *AppSession) void {
         return;
     };
 }
+/// The dispatcher supplies a freshly verified OS origin, never request JSON.
+/// Capture this before a remote read failure can make metadata unavailable.
+pub fn observeOrigin(source: ?u64, proof: maru.session.control_self_origin.Origin) void {
+    const instance = sourceInstance(source orelse return) orelse return;
+    const actor_entry = instance.actor(source.?) orelse return;
+    const binding = instance.hub.slot(actor_entry.role).binding orelse return;
+    if (binding.surface != source.? or binding.incarnation != actor_entry.incarnation or
+        proof.job_pid <= 1 or proof.job_start_us == 0) return;
+    const current = origin.procInfo(proof.job_pid) orelse return;
+    if (current.start_us != proof.job_start_us or current.zombie) return;
+    const saved = &instance.runtimes[@backingInt(actor_entry.role)];
+    if (saved.provider_pid == proof.job_pid and saved.provider_started_us == proof.job_start_us) return;
+    saved.provider_pid = proof.job_pid;
+    saved.provider_started_us = proof.job_start_us;
+    instance.dirty();
+}
+
 pub fn authorize(source: ?u64, request: maru.session.control_plane.Request) !void {
     if (sourceInstance(source orelse 0)) |instance| return instance.authorize(source, request);
     if (request.maru_hub != null) return error.NotCurrentAgent;
@@ -1009,9 +1041,12 @@ fn runtimeFor(session: *AppSession, term: *root.Term) persistence.Runtime {
     return result;
 }
 fn processStopped(saved: persistence.Runtime) bool {
-    if (saved.leader <= 1 or saved.started_us == 0) return false;
-    if (origin.procInfo(saved.leader)) |info| return info.start_us != saved.started_us or info.zombie;
-    return std.c.kill(saved.leader, @fromBackingInt(@intCast(0))) != 0 and std.posix.errno(-1) == .SRCH;
+    const pid = if (saved.provider_pid > 1) saved.provider_pid else saved.leader;
+    const started = if (saved.provider_pid > 1) saved.provider_started_us else saved.started_us;
+    if (pid <= 1 or started == 0) return false;
+    if (origin.procInfo(pid)) |info| return info.start_us != started or info.zombie;
+    const rc = std.c.kill(pid, @fromBackingInt(@intCast(0)));
+    return rc != 0 and std.posix.errno(rc) == .SRCH;
 }
 fn makeId(io: std.Io) [36]u8 {
     var random: [16]u8 = undefined;

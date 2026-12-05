@@ -76,7 +76,7 @@ host-owned 불변 history를 pin/read/release한다. per-connection 4개·각 8M
   기본 1초·1MiB이며 과거 출력 재생은 capture/scrollback을 쓴다. wire는 ack →
   base64 raw 청크 → terminal marker이고 CLI/MCP는 전체 검증 후 base64 결과를 반환한다.
   ANSI·NUL·비 UTF-8 바이트를 보존한다. 취소/권한 상실/누락/느린 구독자는 부분 성공이 아니다.
-- PTY producer는 opt-in 256KiB 고정 ring에 기록한다. 구독자 읽기와 경합하면 기다리지 않고
+- PTY reader는 시작 전에 256KiB 고정 ring을 준비하고 producer가 기록한다. 구독자 읽기와 경합하면 기다리지 않고
   gap을 기록한다. 구독자가 생산자를 막지 않으며, gap은 명시적 subscriber_lagged 오류다.
   local lease는 reader 종료 뒤에도 참조 수로 살아 있고 host-backed 구독은 별도 read-only
   observer 연결을 가진다. GUI ClientSlot/Term/AppSession 포인터를 worker로 넘기지 않는다.

@@ -61,10 +61,7 @@ extern "c" fn getsockopt(fd: c.fd_t, level: c_int, name: c_int, value: ?*anyopaq
 
 /// 소켓에 마지막으로 쓴 프로세스의 pid(실패면 null).
 pub fn peerPid(fd: c.fd_t) ?i32 {
-    var pid: c.pid_t = 0;
-    var len: c.socklen_t = @sizeOf(c.pid_t);
-    if (getsockopt(fd, sol_local, local_peerpid, &pid, &len) != 0 or len != @sizeOf(c.pid_t) or pid <= 0) return null;
-    return pid;
+    return maru.pty.session.peerProcessId(fd);
 }
 
 pub fn procInfo(pid: i32) ?so.ProcInfo {

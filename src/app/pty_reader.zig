@@ -868,6 +868,8 @@ pub const PtyReader = struct {
 
     pub fn start(self: *PtyReader) !void {
         std.debug.assert(self.thread == null);
+        // Allocate bounded history on the owner before any producer byte arrives.
+        try self.ensureOutputHistory(self.queue.io);
         self.thread = try std.Thread.spawn(.{}, run, .{self});
     }
 
@@ -881,6 +883,8 @@ pub const PtyReader = struct {
             self.start_aborted.store(false, .release);
             self.start_gate_reached.store(false, .release);
         }
+        // Allocate bounded history on the owner before any producer byte arrives.
+        try self.ensureOutputHistory(self.queue.io);
         self.thread = try std.Thread.spawn(.{}, run, .{self});
     }
 
@@ -969,15 +973,20 @@ pub const PtyReader = struct {
         _ = counter.fetchAdd(@intCast(amount), .release);
     }
 
-    /// Owner-thread lazy activation. The stable address is released only after reader join.
-    pub fn outputLease(self: *PtyReader, io: std.Io) !@import("../session/control_output.zig").Lease {
+    /// Owner-thread initialization before start, or for a not-yet-started read lease.
+    /// The stable address is released only after reader join.
+    fn ensureOutputHistory(self: *PtyReader, io: std.Io) error{OutOfMemory}!void {
         var address = self.output_tap_addr.load(.acquire);
         if (address == 0) {
             const tap = try @import("output_tap.zig").Tap.create(self.allocator, io);
             address = @intFromPtr(tap);
             self.output_tap_addr.store(address, .release);
         }
-        const tap: *@import("output_tap.zig").Tap = @ptrFromInt(address);
+    }
+
+    pub fn outputLease(self: *PtyReader, io: std.Io) !@import("../session/control_output.zig").Lease {
+        try self.ensureOutputHistory(io);
+        const tap: *@import("output_tap.zig").Tap = @ptrFromInt(self.output_tap_addr.load(.acquire));
         if (self.pause_state.load(.acquire) == .terminal) tap.close();
         return tap.lease();
     }

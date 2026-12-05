@@ -5,7 +5,7 @@ AppKit/PTY에서 직렬 작업·취소·실패·오래된 변경 거부를 검�
 제외와 제품 Metal PNG, 기존 헤더 골든 회귀를 검증했다.
 [진행과 증거 범위](plans/agent-control-hub.md)를 따른다. provider fixture와 실제 모델 호출은 구분한다.
 
-에이전트 허브 확장은 **진행 중**: Codex와 Claude의 실제 컨트롤러→위임→MCP 입력→별도 bash 명령→캡처·파일 내용 대조→완료·native 종료를 검증했다. 왼쪽 통합 배치와 영속화·세부 모델·작업 관리·창별 운영의 완료 검증은 별도로 추적한다. [범위와 제한](plans/agent-hub-completion.md).
+에이전트 허브 확장은 **로컬 후보 검증 완료**: 왼쪽 통합 배치·provider별 모델·창별 큐/이력 저장·작업 UI·정상 Quit/두 창 복원을 검증했다. 일반 메시지와 원시 출력 CLI/MCP를 실제 앱 소유·영속 PTY에 연결하고, 독립 조건 20개를 포함한 최종 통합 5회와 실제 Claude↔Codex 왕복·파일/화면·native 종료를 대조했다. 개발용 실제 same-PID exec는 통과했고 Apple release signer 경계는 별도다. PR/CI/머지와 한계는 [범위와 증거](plans/agent-hub-completion.md)를 따른다.
 
 표시 외부 추적은 **부분 구현**: 진단 앱 빌드·검사 156개·독립 GPU label 추적·Darwin 시작 알림을 검증했다. 실제 편집기 예비 수집과 surface/compositor 연결은 미검증이다. [계약과 진행](plans/editor-external-display-trace.md).
 

@@ -66,7 +66,7 @@ CI 실행 및 머지 상태는 [PR #4772](https://github.com/ohah/maru/pull/4772
 
 ### 검증 기록
 
-`test-agent-hub` 44개, `test-agent-hub-native` 30개, viewport/상태표시줄 39개,
+`test-agent-hub` 44개, `test-agent-hub-native` 31개, viewport/상태표시줄 39개,
 CLI 49개, MCP 64개가 통과했다. 실제 AppKit/PTY와 결정적 provider로 서로 다른 pane의 동시 실행,
 같은 pane의 대기, 완료 보고 뒤 native 종료 전 잠금, 독립 허브 설정 및 두 실행의 앱 재시작 복구를 확인했다.
 이는 실제 모델 응답 검증이나 최종 CI 완료를 뜻하지 않는다.
@@ -104,3 +104,8 @@ PR에 별도로 기록하며, 위 결정적 provider 결과를 모델 호출 결
 실제 Claude 컨트롤러→Codex 총괄 및 Codex 컨트롤러→Claude 총괄 양방향에서 MCP 메시지
 요청/응답을 교환한 뒤 지정 pane만 조작하고 파일·capture·hub 완료를 대조했다.
 결정적 provider 결과와 독립된 모델 API 실행이다. CI/머지 상태는 PR에서 확인한다.
+
+전체 AppSession CI에서 RB2-8의 이전 shell 문자열 prefix 비교가 실패했다. 새 argv data transport와
+맞지 않는 구현 표현 검사를, 기록된 session ID/권한 모드/model/cwd 및 실제 SpawnRequest 환경 전달
+검사로 바꿨다. RB2-8을 좁은 native gate에도 포함해 해당 재개 경로가 기본 허브 검증에서 빠지지
+않도록 한다. 이 변경은 product 실행 코드를 바꾸지 않으며 실패 로그는 별도 보존한다.

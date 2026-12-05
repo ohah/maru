@@ -2063,10 +2063,10 @@ pub fn build(b: *std.Build) void {
         }),
     });
     macos_app_host_abi_tests.root_module.addIncludePath(b.path("src/platform/macos"));
-    const agent_hub_native_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{"agent hub native"} });
+    const agent_hub_native_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{ "agent hub native", "LW1 마지막 창 정책:", "SG4/SG5-1:", "그룹핀 리뷰 #1:" } });
     const run_agent_hub_native_tests = b.addRunArtifact(agent_hub_native_tests);
-    run_agent_hub_native_tests.addArg("--maru-expect-tests=17");
-    run_agent_hub_native_tests.addArg("--maru-expect-passed=17");
+    run_agent_hub_native_tests.addArg("--maru-expect-tests=20");
+    run_agent_hub_native_tests.addArg("--maru-expect-passed=20");
     run_agent_hub_native_tests.setCwd(b.path("."));
     b.step("test-agent-hub-native", "Verify native agent delegation and task fencing without launching user providers").dependOn(&run_agent_hub_native_tests.step);
     support.attachAppHostAbiCImport(b, macos_app_host_abi_tests.root_module);

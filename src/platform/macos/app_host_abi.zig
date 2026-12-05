@@ -574,7 +574,14 @@ test "LW1 마지막 창 정책: 앱을 끝내는 갈래 셋이 설정을 보고,
     const br_cond = std.mem.indexOf(u8, bring, "if surface === quick, let panel = surface.window, !panel.isVisible || quickAnimating {") orelse return error.MissingBringQuick;
     const br_show = std.mem.indexOf(u8, bring, "showQuickTerminalAnimated(panel)") orelse return error.MissingBringShow;
     try std.testing.expect(br_cond < br_show);
-    try std.testing.expectEqual(@as(usize, 6), std.mem.count(u8, source, "bringSurfaceForward(")); // 정의 1 + ⌘Q 둘·보호 둘·hold 하나
+    try std.testing.expectEqual(@as(usize, 7), std.mem.count(u8, source, "bringSurfaceForward(")); // 정의 1 + ⌘Q 둘·보호 둘·hold 하나·automation 메뉴 하나
+    const menu_quit = try swiftFunctionBody(source, "    @objc func quitFromMenu(_ sender: Any?) {");
+    const automation_at = std.mem.indexOf(u8, menu_quit, "if let requestedSurface = automationMenuSurface {") orelse return error.MissingAutomationQuit;
+    const protected_at = std.mem.indexOf(u8, menu_quit, "let target = protected ?? requestedSurface") orelse return error.MissingProtectedTarget;
+    const request_at = std.mem.indexOf(u8, menu_quit, "maru_macos_app_session_request_app_quit(session)") orelse return error.MissingQuitRequest;
+    const bring_at = std.mem.indexOf(u8, menu_quit, "bringSurfaceForward(target)") orelse return error.MissingAutomationBring;
+    try std.testing.expect(automation_at < protected_at and protected_at < request_at and request_at < bring_at);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, menu_quit, "bringSurfaceForward(target)"));
     try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, should_terminate, "makeKeyAndOrderFront"));
     try std.testing.expect(std.mem.indexOf(u8, should_terminate, "if let surface = quitConfirmSurface { bringSurfaceForward(surface) }") != null);
     // 이미 수락돼 마지막 저장 중이면 새 확인 없이 그 종료에 합류한다(그래야 finish/cancel 이 이 보류에 답한다).

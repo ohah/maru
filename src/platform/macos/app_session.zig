@@ -34518,7 +34518,9 @@ test "그룹핀 리뷰 #1: 잃은 mouse-up 뒤 카드 재-arm이 stale 프리뷰
     });
     defer session.deinit();
     session.window_padding_px = .{};
-    _ = try session.resize(session.sidebar_width_px + 800, 600, session.scale_milli);
+    // The embedded agent region reserves sidebar height. This no-scroll drag
+    // fixture must keep every addressed card inside the actual viewport.
+    _ = try session.resize(session.sidebar_width_px + 800, 1200, session.scale_milli);
     inline for (0..3) |_| _ = try tab_ops.newTab(session); // [t0..t3] 전부 최상위 카드
     const t0 = session.tabs.items[0];
     const t1 = session.tabs.items[1];
@@ -34546,6 +34548,7 @@ test "그룹핀 리뷰 #1: 잃은 mouse-up 뒤 카드 재-arm이 stale 프리뷰
     try std.testing.expect(std.meta.activeTag(session.sidebar_drag_preview.?.plan) == .card); // up이 커밋하면 재배치될 plan
 
     // ★ 잃은 mouse-up 시뮬 — up 없이 다른 카드 t3(row3)에서 새 down(재-arm). 재-arm이 stale 프리뷰를 지운다.
+    try std.testing.expect(rowY(session, 3, header_h) < @as(f64, @floatFromInt(sidebar_ops.sidebarViewport(session).bottom)));
     session.mouse(1, x, rowY(session, 3, header_h), 0, 0);
     try std.testing.expect(session.sidebar_drag_preview == null); // ★ 재-arm이 옛 프리뷰 클리어(잃은 up 정상화)
     try std.testing.expectEqual(@as(usize, 3), session.pointer_gesture_owner.sidebar_tab.index); // 새 origin(t3)
@@ -36924,7 +36927,9 @@ test "SG4/SG5-1: 두 그룹 사이 이동(펼친 헤더 from>M) + 마커 탭 카
     });
     defer session.deinit();
     session.window_padding_px = .{};
-    _ = try session.resize(session.sidebar_width_px + 800, 600, session.scale_milli);
+    // The embedded agent region reserves sidebar height. This no-scroll drag
+    // fixture must keep every addressed card inside the actual viewport.
+    _ = try session.resize(session.sidebar_width_px + 800, 1200, session.scale_milli);
     inline for (0..3) |_| _ = try tab_ops.newTab(session); // [t0, t1, t2, t3]
     const t0 = session.tabs.items[0];
     const t1 = session.tabs.items[1];
@@ -36997,6 +37002,7 @@ test "SG4/SG5-1: 두 그룹 사이 이동(펼친 헤더 from>M) + 마커 탭 카
     // 드래그 전 self.tabs 스냅샷(드래그 중 불변 확인용).
     var pre_drag: [8]*Tab = undefined;
     for (session.tabs.items, 0..) |t, i| pre_drag[i] = t;
+    try std.testing.expect(t1_card_y < @as(f64, @floatFromInt(sidebar_ops.sidebarViewport(session).bottom)));
     session.mouse(1, x, t1_card_y, 0, 0);
     try std.testing.expect(session.pointerGestureIs(.sidebar_tab));
     try std.testing.expect(session.tabs.items[session.pointer_gesture_owner.sidebar_tab.index].group_start == null); // 마커 아님(t1)

@@ -2536,3 +2536,8 @@ host root의 실제 AppKit 앱과 foreground PTY에서 CLI·MCP를 실행한다.
 
 `zig build test-automation-transport -j2`는 위 세 합성 peer 검사를 같은 CLI 산출물로 실행하며
 기본 test와 macOS-only test에도 연결된다. 합성 전송 검사는 Native 앱 인증을 대신하지 않는다.
+
+`python3 tools/test-agent-hub-lifecycle-app.py --app <후보 앱 실행 파일> --cli <같은 빌드 maru> --scenario <move|stop|stop-idle|stop-sibling|worker-exit-idle> --output <새 경로>`는
+별도 HOME/host의 실제 AppKit/PTY/CLI/MCP를 통해 창 이동 후 원래 창 종료, 단일 Term 중지 확인 취소/승인,
+첫 MCP 호출 전 중지와 후속 큐 재개를 검사한다. provider는 결정적인 합성 프로세스이며 실제 모델 호출과 구별한다.
+각 실행은 순차 실행하고 기존 출력 경로를 덮어쓰지 않는다.

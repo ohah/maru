@@ -98,6 +98,27 @@ pub fn sessionOf(pid: i32) ?i32 {
     return if (sid > 0) sid else null;
 }
 
+extern "c" fn proc_listchildpids(ppid: c_int, buffer: ?*anyopaque, buffersize: c_int) c_int;
+
+/// macOS login is privileged, so its BSD birth record may be unreadable to the
+/// GUI. Its single user child is the exec chain that launches the provider.
+/// Require direct parentage, uid and the PTY session; ambiguity stays unknown.
+pub fn sessionChild(leader: i32) ?so.ProcInfo {
+    if (leader <= 1) return null;
+    var children: [8]i32 = undefined;
+    const count = proc_listchildpids(leader, &children, @sizeOf(@TypeOf(children)));
+    if (count <= 0 or count >= children.len) return null;
+    var result: ?so.ProcInfo = null;
+    for (children[0..@intCast(count)]) |pid| {
+        const info = procInfo(pid) orelse continue;
+        if (info.ppid != leader or info.uid != std.c.getuid() or info.zombie or
+            info.start_us == 0 or sessionOf(pid) != leader) continue;
+        if (result != null) return null;
+        result = info;
+    }
+    return result;
+}
+
 fn lookupThunk(_: *anyopaque, pid: i32) ?so.ProcInfo {
     return procInfo(pid);
 }

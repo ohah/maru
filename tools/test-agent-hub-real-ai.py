@@ -103,19 +103,40 @@ def verify_trace(root, kind, target, supervisor_kind=None):
     return calls
 
 
-def command(root, cli, *args):
-    result = subprocess.run([cli, *map(str, args)], capture_output=True, text=True, timeout=15)
-    with (root / 'requests.jsonl').open('a') as out:
-        out.write(json.dumps(dict(args=args, code=result.returncode, stdout=result.stdout, stderr=result.stderr)) + '\n')
-    assert result.returncode == 0, (args, result.stderr, result.stdout)
-    value = json.loads(result.stdout)
-    assert 'error' not in value, value
-    return value.get('result', value)
+def command(root, cli, *args, retry_busy=False):
+    deadline = time.monotonic() + 20
+    while True:
+        result = subprocess.run([cli, *map(str, args)], capture_output=True, text=True, timeout=15)
+        with (root / 'requests.jsonl').open('a') as out:
+            out.write(json.dumps(dict(args=args, code=result.returncode, stdout=result.stdout, stderr=result.stderr)) + '\n')
+        value = json.loads(result.stdout) if result.stdout.strip() else {}
+        # Host admin reads are serialized. Retry only this explicit busy reply
+        # on observational commands; never replay mutations or auth failures.
+        if retry_busy and value.get('error', {}).get('message') == 'AdminBusy' and time.monotonic() < deadline:
+            time.sleep(.1)
+            continue
+        assert result.returncode == 0, (args, result.stderr, result.stdout)
+        assert 'error' not in value, value
+        return value.get('result', value)
 
 
 def pane(root, cli):
     try:
-        target = command(root, cli, 'panes', 'list')[0]['surface']
+        fd = os.open(root / 'observer.started', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+    except FileExistsError:
+        env = dict(os.environ, PROMPT_COMMAND=': > ' + shlex.quote(str(root / 'target.ready')))
+        os.execve('/bin/bash', ['bash', '--noprofile', '--norc', '-i'], env)
+    try:
+        observer = command(root, cli, 'panes', 'list')[0]['surface']
+        # Keep the verifier in its own foreground terminal. When the model runs
+        # tee in the target, that terminal's foreground group changes; an
+        # observer left in that same pane correctly loses native caller proof.
+        target = command(root, cli, 'pane', 'split', observer, '--direction=horizontal')['id']
+        deadline = time.monotonic() + 20
+        while not (root / 'target.ready').exists():
+            assert time.monotonic() < deadline, 'target shell never reached its first prompt'
+            time.sleep(.1)
         (root / 'target').write_text(str(target))
         command(root, cli, 'hub', 'start', 'supervisor', '--provider', (root / 'supervisor-provider').read_text())
         command(root, cli, 'hub', 'start', 'controller', '--provider', (root / 'provider').read_text())
@@ -125,7 +146,7 @@ def pane(root, cli):
                 deadline = time.monotonic() + 240
                 seen = []
                 while time.monotonic() < deadline:
-                    status = command(root, cli, 'hub', 'status')
+                    status = command(root, cli, 'hub', 'status', retry_busy=True)
                     seen.extend(t for t in status['tasks'] if t not in seen)
                     task = next((t for t in status['tasks'] if t['title'] == 'Real AI pane proof'), None)
                     if task is None:
@@ -133,13 +154,13 @@ def pane(root, cli):
                     if not task and (root / 'controller-exit.json').exists():
                         raise AssertionError('controller exited before submitting a task; inspect model tool results')
                     if task:
-                        detail = command(root, cli, 'hub', 'task', task['id'])
+                        detail = command(root, cli, 'hub', 'task', task['id'], retry_busy=True)
                         (root / 'task-latest.json').write_text(json.dumps(detail))
                         if detail['status'] in ['failed', 'cancelled']:
                             raise AssertionError(detail)
                         if detail['status'] == 'succeeded' and detail['settled']:
                             assert (root / 'proof.txt').read_text() == 'MARU_REAL_AI_PANE_OK\n'
-                            capture = command(root, cli, 'session', 'capture', target, '--scrollback', '--lines', '100')
+                            capture = command(root, cli, 'session', 'capture', target, '--scrollback', '--lines', '100', retry_busy=True)
                             (root / 'target-capture.json').write_text(json.dumps(capture))
                             (root / 'result.json').write_text(json.dumps(dict(passed=True, task=detail, target=target, seen=seen)))
                             os._exit(0)

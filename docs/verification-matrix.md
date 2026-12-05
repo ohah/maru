@@ -7,10 +7,11 @@ AppKit/PTY에서 직렬 작업·취소·실패·오래된 변경 거부를 검�
 
 에이전트 허브 확장은 **로컬 후보 검증 완료**: 왼쪽 통합 배치·provider별 모델·창별 큐/이력 저장·작업 UI·정상 Quit/두 창 복원을 검증했다. 일반 메시지와 원시 출력 CLI/MCP를 실제 앱 소유·영속 PTY에 연결하고, 독립 조건 20개를 포함한 최종 통합 5회와 실제 Claude↔Codex 왕복·파일/화면·native 종료를 대조했다. 개발용 실제 same-PID exec는 통과했고 Apple release signer 경계는 별도다. PR/CI/머지와 한계는 [범위와 증거](plans/agent-hub-completion.md)를 따른다.
 
-에이전트 자원별 병렬·복수 허브·셸 확장은 **부분 구현(최종 검증 중)**: pane 자원 잠금,
+에이전트 자원별 병렬·복수 허브·셸 확장은 **구현(로컬 검증 통과)**: pane 자원 잠금,
 허브별 큐/ID/설정과 재시작 복구, CLI/MCP 공통 제어, 10종 셸의 실제 controlling PTY 재개를
 검사했다. 제품 Metal 카드 배치와 터미널/상태바 clip, 실제 PTY 크기 변경도 별도 검사한다.
-[범위·남은 검증](plans/agent-hub-parallel.md)을 따른다. 실제 AI 응답·최종 CI/머지는 별도 결과다.
+[범위와 검증](plans/agent-hub-parallel.md)을 따른다. 실제 Claude↔Codex 양방향 실행도 통과했다.
+CI/머지는 [PR #4772](https://github.com/ohah/maru/pull/4772)의 결과를 따른다.
 
 표시 외부 추적은 **부분 구현**: 진단 앱 빌드·검사 156개·독립 GPU label 추적·Darwin 시작 알림을 검증했다. 실제 편집기 예비 수집과 surface/compositor 연결은 미검증이다. [계약과 진행](plans/editor-external-display-trace.md).
 

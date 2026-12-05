@@ -98,3 +98,7 @@ worker-exit-idle 회귀도 통과했다. 첫 worker 선종료 때 전체가 stop
 실제 커널 PTY 크기와 capture의 행 수/마지막 행 마커를 네 차례 resize에서 대조하고
 제품 Metal PNG에서 상태표시줄과 출력의 경계를 확인했다. 최종 CI와 실제 모델 호출 결과는
 PR에 별도로 기록하며, 위 결정적 provider 결과를 모델 호출 결과로 계산하지 않는다.
+
+실제 Claude 컨트롤러→Codex 총괄 및 Codex 컨트롤러→Claude 총괄 양방향에서 MCP 메시지
+요청/응답을 교환한 뒤 지정 pane만 조작하고 파일·capture·hub 완료를 대조했다.
+결정적 provider 결과와 독립된 모델 API 실행이다. CI/머지 상태는 PR에서 확인한다.

@@ -1073,6 +1073,11 @@ pub const Instance = struct {
         try std.testing.expectEqual(model.Phase.live, self.supervisorPhase());
         try std.testing.expect(self.hub.agentStopped(.supervisor, first));
         try std.testing.expectEqual(model.Phase.stopped, self.supervisorPhase());
+        const restarted_primary = try self.bindTest(.supervisor, 104);
+        _ = try self.bindTest(.supervisor, 105);
+        try std.testing.expect(self.hub.agentStopped(.supervisor, restarted_primary));
+        try std.testing.expectEqual(model.Phase.stopped, self.hub.workerSlot(0).phase);
+        try std.testing.expectEqual(model.Phase.live, self.supervisorPhase());
     }
 
     test "agent hub native missing pane retains writer until saved process termination is proved" {

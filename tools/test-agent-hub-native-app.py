@@ -18,6 +18,26 @@ import tempfile
 import time
 
 
+
+def ppm_is_complete(path):
+    """The Metal writer creates the file before the last pixel write finishes."""
+    try:
+        with path.open("rb") as stream:
+            magic = stream.readline(64)
+            dimensions = stream.readline(64)
+            maximum = stream.readline(64)
+            if magic != b"P6\n" or not dimensions.endswith(b"\n") or maximum != b"255\n":
+                return False
+            try:
+                width, height = map(int, dimensions.split())
+            except ValueError:
+                return False
+            size = width * height * 3
+            return 0 < width and 0 < height and size <= 64 * 1024 * 1024 and os.fstat(stream.fileno()).st_size == stream.tell() + size
+    except FileNotFoundError:
+        return False
+
+
 def wait_for(predicate, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -310,7 +330,7 @@ def run(args):
                 assert process.poll() is None, "isolated app exited"
                 return json.loads((root / "result.json").read_text()) if (root / "result.json").exists() else None
             report = wait_for(result, 100)
-            wait_for(lambda: (root / "agents.ppm").exists(), 40)
+            wait_for(lambda: ppm_is_complete(root / "agents.ppm"), 40)
             subprocess.run(["/usr/bin/sips", "-s", "format", "png", str(root / "agents.ppm"), "--out", str(root / "agents.png")], check=True, capture_output=True, timeout=10)
             assert report["passed"], report
             print(json.dumps(dict(passed=True, provider=args.provider, evidence=str(root))))

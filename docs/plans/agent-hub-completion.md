@@ -220,7 +220,7 @@ PTY의 CLI·MCP 경로를 다섯 번 반복했다. 이전 후보의 다섯 번�
 합성 fixture의 다섯 번과 구별하고, 이 통제된 작업의 결과를 모델의 일반 성공률로 해석하지 않는다.
 
 전체 check-boundaries는 mailbox-boundaries-03.log, exit 0이다. 초기 두 실행의 실패는
-같은 디렉터리에 보존했다. 최종 focused 검사는 Hub 32개, native Hub 17개, mailbox 10개와
+같은 디렉터리에 보존했다. 초기 통합판의 focused 검사는 Hub 32개, native Hub 17개, mailbox 10개와
 handoff 1개, kernel/PTY·spawn 29개, automation 48개, MCP 64개다. 별도 native automation
 14개와 workspace header 32개·boundary 2개도 통과했다. 실제 release signer 경계는 위에 적은
 인증서 제약으로 미검증이며, 원래 hub 창 종료 뒤 이동한 role의 소유권 이전과 OS 재부팅·전원 차단은
@@ -261,3 +261,29 @@ send는 수락됐으나 wait가 `recipient_exited`를 돌려 pane 작업을 하�
 `ci-repair-real-local-deadline/verified-result.json`에서 명시된 대기 창의 실제
 Claude→Codex local 교환·지정 pane 작업이 succeeded/settled로 통과했다.
 `ci-repair-boundaries-final.log`는 전체 경계 검사 exit 0이다.
+
+### 전체 AppSession suite의 기존 fixture 정합
+
+최초 후속 CI의 전체 AppSession 7,566개 중 3개가 실패했다. LW1은 자동화 Quit의
+보호 대상 포커스 호출을 허용 목록에 반영하지 않아 6 대 7로 어긋났다. 새 허용
+자리의 protected 우선 선택과 quit request 뒤 포커스 순서를 추가로 검증한다.
+두 no-scroll 그룹 드래그 fixture는 agent 영역이 차지하는 높이를 빼고도 고정
+600px 창의 마지막 카드 좌표를 클릭했다. 실제 viewport 안의 카드만 누르도록
+1200px fixture와 명시적 bottom 사전 조건을 사용한다. 제품은 화면 밖 클릭을
+받도록 바꾸지 않았고 기존 재-arm/고스트/commit 판정을 유지한다.
+
+`full-suite-sidebar-red.log`에서 LW1과 SG4 실패를 로컬 재현했고, 재-arm 실패의
+CI 원본도 보존했다. 세 회귀를 `test-agent-hub-native`에 추가해 20개가
+`full-suite-sidebar-green.log`에서 모두 통과했다. 앞선 7,566개 전체 결과는
+세 실패를 포함한 결과로 유지하며 최종 HEAD의 새 CI 결과와 구분한다.
+
+재실행의 `full-suite-repair-adversarial/round-1-ui`는 제품 동작 판정은 통과했지만
+생성 직후의 PPM을 sips가 읽어 exit 13이 됐다. fixture의 exists()는 최종 픽셀
+쓰기 완료가 아니었다. `ppm-readiness/result.json`에서 P6 magic/헤더/부분 body의
+변환 실패(13)와 완성 body 성공(0)을 통제 재현했다. 이제 정해진 P6 헤더와
+width×height×3 전체 바이트 크기가 맞은 뒤에만 변환하며 단순 지연을 추가하지 않는다.
+
+최종 후속 fixture 판의 `full-suite-repair-adversarial-v2/results.json`은
+5회 × 5단계 모두 exit 0이고, native focused 20개와 전체
+`full-suite-repair-boundaries.log`도 exit 0이다. 제품 bytes는 이 fixture-only
+후속에서 바뀌지 않았으며 실제 모델 호출의 앞선 성공·조기 종료 표본을 함께 보존한다.

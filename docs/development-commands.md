@@ -1,5 +1,11 @@
 # 개발 명령
 
+`mise exec -- zig build test-agent-mailbox test-agent-wait-transport test-session-host-ended-retirement test-session-host-ended-tracker-diagnostics test-automation-control test-automation-mcp-contracts -j2`는
+일반 에이전트 요청/응답·handoff codec·kernel provider proof·부분 전송 종료와 CLI/MCP schema를 검사한다.
+실제 provider 왕복은 `tools/test-agent-hub-real-ai.py --exchange --provider claude --supervisor-provider codex --persistent ...`로 별도 실행한다.
+`--persistent`를 빼면 앱 소유 PTY다. `tools/test-automation-native-app.py`는 raw read-output의 이전
+출력·offset·epoch·MCP 동등성도 검사한다. Unix socket 길이 때문에 짧은 `/tmp` 실행 경로를 쓴다.
+
 `mise exec -- zig build test-agent-hub test-agent-hub-native -j2`는 검색창 아래 에이전트 영역의
 역할·작업 수명·provider argv·published geometry와 native 위임·입력 경계를 검증한다.
 `python3 tools/test-agent-hub-native-app.py --app <검증 앱> --cli <같은 빌드의 maru>

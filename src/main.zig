@@ -332,13 +332,14 @@ fn dispatch(
         return;
     }
 
-    for ([_][]const u8{ "panes", "pane", "workspaces", "workspace", "windows", "window", "app", "settings", "events", "hub" }) |group| {
+    for ([_][]const u8{ "panes", "pane", "workspaces", "workspace", "windows", "window", "app", "settings", "events", "hub", "agent" }) |group| {
         if (std.mem.eql(u8, command, group)) {
             var arena = std.heap.ArenaAllocator.init(allocator);
             defer arena.deinit();
             var argv: std.ArrayList([]const u8) = .empty;
             try argv.append(arena.allocator(), group);
             while (args.next()) |arg| try argv.append(arena.allocator(), try arena.allocator().dupe(u8, arg));
+            if (std.mem.eql(u8, group, "agent")) maru.cli.control_client.installAgentTransport(runNativeAgentTransport);
             try runAutomationArgs(io, allocator, arena.allocator(), argv.items, stdout, stderr);
             return;
         }
@@ -391,6 +392,7 @@ fn dispatch(
 
     // W9f: MCP stdio 서버 — 에이전트 설정에 `maru mcp` 로 넣는다(표준 출력은 MCP 메시지만).
     if (std.mem.eql(u8, command, "mcp")) {
+        maru.cli.control_client.installAgentTransport(runNativeAgentTransport);
         try maru.cli.mcp_run.run(io, allocator, &args, stdout, stderr);
         return;
     }
@@ -16290,6 +16292,39 @@ fn runSessionCli(
         },
         .request => |req| try runSessionRequest(io, allocator, req, stdout, stderr),
     }
+}
+
+fn runNativeAgentTransport(io: std.Io, allocator: std.mem.Allocator, req: maru.cli.automation.Request, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !void {
+    if (comptime builtin.os.tag != .macos) return error.UnsupportedAgentTransport;
+    const cp = maru.session.control_plane;
+    const instance = if (std.c.getenv(maru.session.agent_hook_command.instance_env)) |value| std.mem.span(value) else "";
+    if (!std.mem.startsWith(u8, instance, maru.session.agent_hook_command.host_instance_prefix)) {
+        return maru.cli.control_client.runLocalAgent(io, allocator, req, stdout, stderr);
+    }
+    const raw = @import("platform/macos/session_host/agent_cli.zig").call(io, allocator, req.spec.verb, req.params) catch |err| {
+        const encoded = try cp.serializeError(allocator, .{ .number = 1 }, .internal_error, @errorName(err), null);
+        defer allocator.free(encoded);
+        try stdout.writeAll(encoded);
+        try stdout.writeAll("\n");
+        try stdout.flush();
+        return error.RemoteError;
+    };
+    defer allocator.free(raw);
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, raw, .{});
+    defer parsed.deinit();
+    if (parsed.value == .object and parsed.value.object.contains("error")) {
+        const encoded = try cp.serializeError(allocator, .{ .number = 1 }, .unauthorized, "AgentHostRejected", parsed.value);
+        defer allocator.free(encoded);
+        try stdout.writeAll(encoded);
+        try stdout.writeAll("\n");
+        try stdout.flush();
+        return error.RemoteError;
+    }
+    const encoded = try cp.serializeMessage(allocator, .{ .response = .{ .id = .{ .number = 1 }, .result = parsed.value } });
+    defer allocator.free(encoded);
+    try stdout.writeAll(encoded);
+    try stdout.writeAll("\n");
+    try stdout.flush();
 }
 
 fn runAutomationArgs(io: std.Io, allocator: std.mem.Allocator, arena: std.mem.Allocator, args: []const []const u8, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !void {

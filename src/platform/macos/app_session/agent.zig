@@ -4364,10 +4364,10 @@ pub fn buildResumeShellCommand(allocator: std.mem.Allocator, argv: []const []con
 /// 포그라운드 process group 구성원 이름 하나를 에이전트 종류로 분류한다(대소문자 무시 prefix 일치).
 /// PTY backend가 comm이 interpreter면 argv[1], 버전 문자열이면 argv[0]으로 먼저 해소한다.
 pub fn classifyAgent(name: ?[]const u8) AgentKind {
-    const n = name orelse return .none;
-    if (startsWithCi(n, "claude")) return .claude;
-    if (startsWithCi(n, "codex")) return .codex;
-    return .none;
+    return if (maru.agent_role.Provider.fromProcessName(name)) |provider| switch (provider) {
+        .claude => .claude,
+        .codex => .codex,
+    } else .none;
 }
 
 // --- `app_session.zig`에서 함께 옮겨 온 파일 레벨 헬퍼 ---

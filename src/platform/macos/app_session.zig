@@ -25546,6 +25546,7 @@ pub const AppSession = struct {
                         // §7 종료 placeholder도 같다 — `live_initialized=false` + `remote == null` + `kind == .terminal`이라
                         // 이 조건에 명시하지 않으면 **어느 분기도 타지 않아 registry 슬롯이 누수**된다(위 remote 분기는
                         // `remote != null`을 요구하고 아래 조건은 live/web만 봤다).
+                        @import("control_agent_messages.zig").runtimeEnded(term.surface.id);
                         self.live_registry.remove(term.surface.id) catch {}; // 번들/sentinel deinit(custom_name + surface.deinit + 슬롯)
                         term.rt.live_initialized = false;
                     }

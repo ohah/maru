@@ -10,6 +10,38 @@ tmux(`list-panes`/`send-keys`/`capture-pane`) 같은 도구가 푸는 문제를 
 > surface를 제어한다. 향후 `maru-sessiond`의 `runtime_id`, screen attach stream, process lifetime RPC는 별도
 > 별도 MRSH session-host transport(현재 major v2) 설계다. 기존 `session.*` method의 의미나 ID를 조용히 바꾸지 않는다.
 
+## 에이전트 메시지와 원시 출력
+
+CLI `maru agent self|list|send|receive|reply|status|wait`와 MCP `agent_self`, `agents_list`,
+`agent_send`, `agent_receive`, `agent_reply`, `agent_status`, `agent_wait`는 같은 mailbox 정책을 쓴다.
+앱 소유 PTY는 앱 control socket, 영속 PTY는 소유 host에 연결한다. 주소는 runtime 32자리 hex와
+provider의 kernel 시작 시각 16자리 hex다. 주소·환경변수는 routing hint이며 실제 소켓 peer와
+foreground provider의 kernel 조상 관계가 일치해야 한다. 현재는 같은 소유 앱 또는 같은 host
+안의 에이전트끼리 통신한다. 서로 다른 host를 가로지르는 message relay는 제공하지 않는다.
+
+요청은 sender incarnation별 request ID, 정확한 recipient incarnation, UTF-8 body, awake-clock
+초 단위 expires_at으로 묶는다. 최대 128개·body/reply 각각 16 KiB·수명 1시간이며, 같은 payload의
+재전송만 idempotent하다. receive는 reply 전까지 재조회할 수 있다. wait는 기본 30초·최대 300초의
+client-side polling으로 UI/host owner를 막지 않는다. 연결·partial write·읽기·재시도에는
+하나의 absolute deadline을 적용하며, 무응답/조각 응답/반복 알림이 이를 연장하지 않는다.
+MCP 취소의 host fd는 별도 CLOEXEC duplicate로 소유해 원본 fd의 poison/재사용과 분리한다. 프로세스 검사를 못 하거나 background로
+바뀌었다는 이유로 exit를 만들지 않는다. 확인된 kernel 종료/교체만 sender를 제거하거나
+recipient_exited를 만든다. 이미 받은 답은 recipient 종료 후에도 TTL까지 조회할 수 있다.
+영속 host의 receipt는 required handoff section으로 보존하고, 이를 모르는 구 successor는
+누락 복원 대신 거부한다. 이 메시지는 pane 변경 권한을 전달하지 않는다.
+
+`maru session read-output <id> <offset> [--epoch=<32 hex>] [--max-bytes=<1..65536>]`와
+MCP `session_read_output`은 기존 text capture와 별도로 **raw bytes**를 base64로 반환한다.
+첫 조회는 offset 0에서 시작하고, 후속 조회는 반환된 epoch와 next_offset을 함께 사용한다.
+offset·next_offset·end_offset·gap·closed를 반환하며 wrap 또는 producer contention으로
+잃은 구간은 gap으로 드러낸다. 미래 offset과 다른 epoch는 거부한다.
+
+PTY reader를 시작하기 전에 256 KiB ring을 하나 할당하므로 첫 조회 전의 출력도 남는다.
+producer는 할당·socket I/O·blocking lock 없이 tryLock으로 기록한다. 터미널 하나당 최대
+256 KiB 추가 보관이며 observer가 없어도 유지한다. reader 교체/host exec는 이 volatile
+history를 새 epoch로 시작한다. GUI만 재시작하고 host가 유지되면 ring도 유지된다.
+기존 `session_subscribe_output`은 요청 이후의 bounded live batch 계약을 유지한다.
+
 ## Live Terminal Inspector 조회
 
 고정 에이전트 탭의 역할·작업 전달·task fencing은 [에이전트 컨트롤 허브](agent-control-hub.md)를 따른다.

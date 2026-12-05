@@ -64,11 +64,13 @@ const section_runtime: u32 = 3;
 const section_attempt_record: u32 = 4;
 const section_notification_journal: u32 = 5;
 const section_notification_metadata: u32 = 6;
+const section_agent_mailbox: u32 = 7;
 pub const max_runtime_count = upgrade_limits.max_runtime_count;
 pub const max_attempt_record_bytes = upgrade_limits.max_attempt_record_bytes;
 pub const max_notification_handoff_bytes: usize = 2 * 1024 * 1024;
 pub const max_notification_metadata_handoff_bytes: usize = 128 * 1024;
-const max_section_count: usize = max_runtime_count + 4;
+pub const max_agent_mailbox_handoff_bytes = maru.session.control_agent_mailbox.max_handoff_bytes;
+const max_section_count: usize = max_runtime_count + 5;
 
 pub const Error = std.mem.Allocator.Error || error{
     BadMagic,
@@ -1213,6 +1215,9 @@ pub const HostView = struct {
     /// the new successor while a writer that advertises the section is validated strictly.
     notification_handoff: ?[]const u8 = null,
     notification_metadata_handoff: ?[]const u8 = null,
+    /// Present only when request receipts exist. A consumer without the mailbox
+    /// feature must reject this state instead of silently replaying/loss of requests.
+    agent_mailbox_handoff: ?[]const u8 = null,
 };
 
 pub const RuntimeState = struct {
@@ -1251,6 +1256,7 @@ pub const HostState = struct {
     attempt_record: ?[]u8,
     notification_handoff: ?[]u8 = null,
     notification_metadata_handoff: ?[]u8 = null,
+    agent_mailbox_handoff: ?[]u8 = null,
 
     pub fn deinit(self: *HostState) void {
         for (self.runtimes) |*runtime| runtime.deinit();
@@ -1258,6 +1264,7 @@ pub const HostState = struct {
         if (self.attempt_record) |record| self.allocator.free(record);
         if (self.notification_handoff) |record| self.allocator.free(record);
         if (self.notification_metadata_handoff) |record| self.allocator.free(record);
+        if (self.agent_mailbox_handoff) |record| self.allocator.free(record);
         self.* = undefined;
     }
 };
@@ -1348,6 +1355,13 @@ pub fn encodeHostWithMaxBytes(
         try writer.endTlv(metadata_start);
     }
 
+    if (host.agent_mailbox_handoff) |record| {
+        if (record.len == 0 or record.len > max_agent_mailbox_handoff_bytes) return error.LimitExceeded;
+        const mailbox_start = try writer.beginTlv(section_agent_mailbox, 0);
+        try writer.append(record);
+        try writer.endTlv(mailbox_start);
+    }
+
     for (host.runtimes) |runtime| {
         if (runtime.child_pid <= 0 or runtime.cols < 2 or runtime.rows < 1 or
             runtime.fd_slot < 3 or runtime.core.response.items.len != 0) return error.InvalidValue;
@@ -1385,7 +1399,7 @@ pub fn encodeHostWithMaxBytes(
     }
     return finishEnvelope(&writer, @intCast(host.runtimes.len + 1 +
         @intFromBool(host.attempt_record != null) + @intFromBool(host.notification_handoff != null) +
-        @intFromBool(host.notification_metadata_handoff != null)));
+        @intFromBool(host.notification_metadata_handoff != null) + @intFromBool(host.agent_mailbox_handoff != null)));
 }
 
 /// 40 줄(`line000`..`line039`)을 3 행 화면에 써 38 줄을 스크롤백으로 보내고, 2x2 이미지 하나(i=7)를 전송해 둔다.
@@ -1694,6 +1708,8 @@ pub fn decodeHost(allocator: std.mem.Allocator, bytes: []const u8) Error!HostSta
     errdefer if (attempt_record) |record| allocator.free(record);
     var notification_handoff: ?[]u8 = null;
     errdefer if (notification_handoff) |record| allocator.free(record);
+    var agent_mailbox_handoff: ?[]u8 = null;
+    errdefer if (agent_mailbox_handoff) |record| allocator.free(record);
     var notification_metadata_handoff: ?[]u8 = null;
     errdefer if (notification_metadata_handoff) |record| allocator.free(record);
     var payload = Reader{ .bytes = envelope.payload };
@@ -1730,6 +1746,12 @@ pub fn decodeHost(allocator: std.mem.Allocator, bytes: []const u8) Error!HostSta
                 notification_handoff = allocator.dupe(u8, section.bytes) catch return error.OutOfMemory;
                 section.pos = section.bytes.len;
             },
+            section_agent_mailbox => {
+                if (flags != 0 or agent_mailbox_handoff != null or section.bytes.len == 0 or
+                    section.bytes.len > max_agent_mailbox_handoff_bytes) return error.InvalidValue;
+                agent_mailbox_handoff = allocator.dupe(u8, section.bytes) catch return error.OutOfMemory;
+                section.pos = section.bytes.len;
+            },
             section_notification_metadata => {
                 if (flags & flag_optional == 0 or notification_metadata_handoff != null or section.bytes.len == 0 or
                     section.bytes.len > max_notification_metadata_handoff_bytes) return error.InvalidValue;
@@ -1764,6 +1786,7 @@ pub fn decodeHost(allocator: std.mem.Allocator, bytes: []const u8) Error!HostSta
         .attempt_record = attempt_record,
         .notification_handoff = notification_handoff,
         .notification_metadata_handoff = notification_metadata_handoff,
+        .agent_mailbox_handoff = agent_mailbox_handoff,
     };
 }
 
@@ -3006,4 +3029,50 @@ test "agent log format handoff preserves v1 bytes and requires v2 knowledge" {
         var repeated: Reader = .{ .bytes = duplicate.items };
         try std.testing.expectError(error.DuplicateField, decodeRuntime(a, &repeated));
     }
+}
+
+test "agent mailbox handoff preserves receipts and rejects an unknown required consumer" {
+    const allocator = std.testing.allocator;
+    const mailbox_mod = maru.session.control_agent_mailbox;
+    var mailbox: mailbox_mod.Mailbox = .{};
+    defer mailbox.deinit(allocator);
+    const sender: mailbox_mod.Agent = .{ .runtime_id = 1, .incarnation = 2 };
+    const recipient: mailbox_mod.Agent = .{ .runtime_id = 3, .incarnation = 4 };
+    try mailbox.send(allocator, sender, recipient, 7, "review", 0, 60);
+    try mailbox.answer(allocator, recipient, sender, 7, "reviewed", 1);
+    const receipts = try mailbox.encodeHandoff(allocator);
+    defer allocator.free(receipts);
+    var view: HostView = .{ .host_id = 1, .upgrade_epoch = 2, .next_handle = 1, .runtimes = &.{} };
+    const old = try encodeHost(allocator, view);
+    defer allocator.free(old);
+    var legacy = try decodeHost(allocator, old);
+    defer legacy.deinit();
+    try std.testing.expect(legacy.agent_mailbox_handoff == null);
+    view.agent_mailbox_handoff = receipts;
+    const encoded = try encodeHost(allocator, view);
+    defer allocator.free(encoded);
+    var host = try decodeHost(allocator, encoded);
+    defer host.deinit();
+    var restored: mailbox_mod.Mailbox = .{};
+    defer restored.deinit(allocator);
+    try restored.restoreHandoff(allocator, host.agent_mailbox_handoff.?);
+    try std.testing.expectEqualStrings("reviewed", restored.status(sender, 7, 2).?.answered);
+    const unknown = try allocator.dupe(u8, encoded);
+    defer allocator.free(unknown);
+    var pos: usize = envelope_header_len;
+    var found = false;
+    while (pos < unknown.len) {
+        const tag = std.mem.readInt(u32, unknown[pos..][0..4], .big);
+        const len: usize = @intCast(std.mem.readInt(u64, unknown[pos + 8 ..][0..8], .big));
+        if (tag == section_agent_mailbox) {
+            try std.testing.expectEqual(@as(u16, 0), std.mem.readInt(u16, unknown[pos + 4 ..][0..2], .big));
+            std.mem.writeInt(u32, unknown[pos..][0..4], 99, .big);
+            found = true;
+            break;
+        }
+        pos += tlv_header_len + len;
+    }
+    try std.testing.expect(found);
+    refreshEnvelope(unknown, 2);
+    try std.testing.expectError(error.UnknownRequiredField, decodeHost(allocator, unknown));
 }

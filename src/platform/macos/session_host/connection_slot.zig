@@ -273,6 +273,7 @@ pub const ScreenTracker = struct {
     last_resync_attempt_ns: ?u64 = null,
     global_pressure_retry_after_ns: u64 = 0,
     pressure_notice_pending: bool = false,
+    retire_after_batch: bool = false,
 };
 
 pub const resync_retry_backoff_ns: u64 = std.time.ns_per_s;
@@ -432,6 +433,18 @@ pub const Slot = struct {
         self.destroyScreenTracker(key) catch |err| switch (err) {
             error.Stale => return error.Stale,
             error.Busy => unreachable,
+        };
+    }
+
+    /// Runtime end must finish an already-written batch rather than truncate its
+    /// wire prefix or close the shared connection. No further production is admitted.
+    pub fn retireEndedScreenTracker(self: *Slot, key: ScreenTrackerKey) error{ Stale, PartialFrame }!void {
+        self.purgeAndDestroyScreenTracker(key) catch |err| switch (err) {
+            error.Stale => return err,
+            error.PartialFrame => {
+                _ = try self.beginPressureInvalidation(key);
+                (try self.trackerEntry(key)).tracker.?.retire_after_batch = true;
+            },
         };
     }
 
@@ -980,6 +993,13 @@ pub const Slot = struct {
                         tracker.last_resync_attempt_ns = null;
                     }
                     self.global.releaseScreen(charge);
+                    if (completed_screen_batch and tracker.retire_after_batch) {
+                        const entry = &self.screen_trackers[tracker_index.?];
+                        const key: ScreenTrackerKey = .{ .owner = self.key, .index = @intCast(tracker_index.?), .generation = entry.generation };
+                        tracker.pressure_notice_pending = false;
+                        self.releaseBaseState(key) catch unreachable;
+                        self.destroyScreenTracker(key) catch unreachable;
+                    }
                 } else {
                     self.global.releaseControl(self.control_resident_bytes, charge);
                     self.control_resident_bytes -= charge;
@@ -3342,4 +3362,34 @@ test "혼합 배치가 넣은 화면 청크도 압력 회수에서 배치 끝을
         return error.MixedBatchChunkMissingBatchEnd;
     };
     try std.testing.expectEqual(Slot.PressureInvalidation.drain_current_batch, outcome);
+}
+
+// A real terminal exit can coincide with a short socket write. Preserve the
+// complete current batch and sibling/control frames, then retire only its owner.
+test "ended runtime drains written batch without closing siblings or leaking accounting" {
+    const a = std.testing.allocator;
+    const reactor = try ReactorCore.create(a);
+    defer reactor.destroy();
+    const slot = try reactor.get(try reactor.admit());
+    const ended = try slot.createScreenTracker();
+    const sibling = try slot.createScreenTracker();
+    const chunks = [_][]u8{ try a.dupe(u8, "begin"), try a.dupe(u8, "end") };
+    try slot.enqueueOwnedScreenBatch(ended, &chunks);
+    try slot.enqueueScreen(ended, "discard");
+    try slot.enqueueControl("ended-event");
+    try slot.enqueueScreen(sibling, "sibling");
+    try slot.consumeWritten(1);
+    try slot.retireEndedScreenTracker(ended);
+    try std.testing.expectEqualStrings("egin", slot.firstPending().?.bytes);
+    try std.testing.expectError(error.ScreenInvalidated, slot.enqueueScreen(ended, "late"));
+    try slot.consumeWritten(4);
+    try std.testing.expectEqualStrings("end", slot.firstPending().?.bytes);
+    try slot.consumeWritten(3);
+    try std.testing.expectError(error.Stale, slot.screenState(ended));
+    try std.testing.expectEqualStrings("ended-event", slot.firstPending().?.bytes);
+    try slot.consumeWritten("ended-event".len);
+    try std.testing.expectEqualStrings("sibling", slot.firstPending().?.bytes);
+    try slot.consumeWritten("sibling".len);
+    try std.testing.expectEqual(@as(usize, 0), slot.pending_bytes);
+    try std.testing.expectEqual(@as(usize, 0), slot.resident_bytes);
 }

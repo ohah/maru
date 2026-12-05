@@ -27,7 +27,7 @@ test "P4 E3a product token and actual scale evidence stay on reviewed owners" {
         std.testing.io,
         "src/platform/macos/session_host/server.zig",
         allocator,
-        .limited(512 * 1024),
+        .limited(1024 * 1024),
     );
     defer allocator.free(server);
     const e2e = try std.Io.Dir.cwd().readFileAlloc(

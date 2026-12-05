@@ -3,6 +3,15 @@ const std = @import("std");
 const terminal = @import("../terminal.zig");
 const types = @import("types.zig");
 
+/// Native peer facts are separate from the pure caller-authorization policy.
+pub fn peerProcessId(fd: i32) ?i32 {
+    return if (comptime builtin.os.tag == .macos) @import("macos.zig").peerProcessId(fd) else null;
+}
+
+pub fn processHasEnded(pid: i32, birth: u64) bool {
+    return if (comptime builtin.os.tag == .macos) @import("macos.zig").processHasEnded(pid, birth) else false;
+}
+
 pub const PtySession = switch (builtin.os.tag) {
     .macos => @import("macos.zig").PtySession,
     .windows => @import("windows.zig").PtySession,

@@ -7577,6 +7577,7 @@ fn handleControlRequest(
     const now_ns: i128 = std.Io.Clock.awake.now(appHostIo()).nanoseconds;
     const now: u64 = @intCast(@max(@as(i128, 0), @divFloor(now_ns, std.time.ns_per_s)));
     resolveSelfOrigin(refs, pending);
+    if (pending.peer_origin) |proof| @import("control_agent_hub.zig").observeOrigin(pending.browser_pane, proof);
     if (tryHubRequest(arena.allocator(), pending.request_bytes) catch null) |hub_request| {
         @import("control_agent_hub.zig").authorize(pending.browser_pane, hub_request) catch |err| {
             const response = control_plane.serializeError(server.cross_gpa, hub_request.id, .unauthorized, @errorName(err), null) catch null;
@@ -7678,6 +7679,15 @@ fn handleAutomationRequest(server: *control_server_mod.ControlServer, refs: []co
                     automationError(server, pending, req.id, err);
                     return true;
                 } };
+            } else if (std.mem.startsWith(u8, req.spec.wire, "agent.")) blk: {
+                const peer = pending.peer_origin orelse {
+                    automationError(server, pending, req.id, error.Unauthorized);
+                    return true;
+                };
+                break :blk .{ .value = @import("control_agent_messages.zig").execute(arena, refs, pending.browser_pane.?, peer.peer_pid, req.spec, req.params) catch |err| {
+                    automationError(server, pending, req.id, err);
+                    return true;
+                } };
             } else automation_ops.execute(arena, refs, req.spec, req.params) catch |err| {
                 automationError(server, pending, req.id, err);
                 return true;
@@ -7692,7 +7702,15 @@ fn handleAutomationRequest(server: *control_server_mod.ControlServer, refs: []co
                 },
                 .output => |source| {
                     const params = req.params.object;
-                    automation_output_stream.start(server, pending, req.id, source, automation_ops.integer(params.get("id").?), if (params.get("duration_ms")) |v| @intCast(automation_ops.integer(v)) else 1000, if (params.get("max_bytes")) |v| @intCast(automation_ops.integer(v)) else 1024 * 1024) catch |err|
+                    automation_output_stream.start(server, pending, req.id, source, automation_ops.integer(params.get("id").?), if (params.get("duration_ms")) |v| @intCast(automation_ops.integer(v)) else 1000, if (params.get("max_bytes")) |v| @intCast(automation_ops.integer(v)) else if (std.mem.eql(u8, req.spec.wire, "session.readOutput")) 64 * 1024 else 1024 * 1024, if (std.mem.eql(u8, req.spec.wire, "session.readOutput")) .{ .offset = automation_ops.integer(params.get("offset").?), .epoch = if (params.get("epoch")) |v| if (v.string.len != 32) {
+                        if (source == .local) source.local.release();
+                        automationError(server, pending, req.id, error.InvalidOutputEpoch);
+                        return true;
+                    } else std.fmt.parseInt(u128, v.string, 16) catch {
+                        if (source == .local) source.local.release();
+                        automationError(server, pending, req.id, error.InvalidOutputEpoch);
+                        return true;
+                    } else null } else null) catch |err|
                         automationError(server, pending, req.id, err);
                 },
                 .capture => |capture| {

@@ -5375,8 +5375,8 @@ pub fn build(b: *std.Build) void {
         macos_only_test_step.dependOn(&run_automation_native.step);
     }
     const run_automation_control = b.addRunArtifact(automation_control_tests);
-    run_automation_control.addArg("--maru-expect-tests=46");
-    run_automation_control.addArg("--maru-expect-passed=46");
+    run_automation_control.addArg("--maru-expect-tests=48");
+    run_automation_control.addArg("--maru-expect-passed=48");
     b.step("test-automation-control", "Verify shared automation arguments, keys and read-only text capture").dependOn(&run_automation_control.step);
     const automation_host_contracts = addProjectTest(b, .{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/platform/macos/session_host/generation_attachment_contract.zig"),
@@ -9589,6 +9589,81 @@ pub fn build(b: *std.Build) void {
     remote_runtime_fixture_init_step.dependOn(&run_remote_runtime_fixture_init.step);
     boundary_step.dependOn(remote_runtime_fixture_init_step);
 
+    const agent_mailbox_step = b.step("test-agent-mailbox", "Verify authenticated mailbox policy and upgrade receipt state");
+    const agent_mailbox_tests = addProjectTest(b, .{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/session/control_agent_request.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) });
+    const run_agent_mailbox = b.addRunArtifact(agent_mailbox_tests);
+    run_agent_mailbox.addArg("--maru-expect-tests=10");
+    run_agent_mailbox.addArg("--maru-expect-passed=10");
+    agent_mailbox_step.dependOn(&run_agent_mailbox.step);
+    if (target.result.os.tag == .macos) {
+        const agent_process_tests = addProjectTest(b, .{ .root_module = maru_mod, .filters = &.{"macOS foreground agent process evidence"} });
+        const run_agent_process = b.addRunArtifact(agent_process_tests);
+        run_agent_process.addArg("--maru-expect-tests=29");
+        run_agent_process.addArg("--maru-expect-passed=29");
+        agent_mailbox_step.dependOn(&run_agent_process.step);
+        const wait_transport = b.addSystemCommand(&.{ "python3", "tools/test-agent-wait-transport.py", "--cli" });
+        wait_transport.addArtifactArg(exe);
+        wait_transport.addArgs(&.{ "--output", "zig-out/agent-wait-transport" });
+        const wait_transport_step = b.step("test-agent-wait-transport", "Verify bounded agent waits against silent, fragmented and retrying synthetic peers");
+        wait_transport_step.dependOn(&wait_transport.step);
+        agent_mailbox_step.dependOn(wait_transport_step);
+        test_step.dependOn(wait_transport_step);
+        macos_only_test_step.dependOn(wait_transport_step);
+
+        // The process fixture proves RuntimeManager state survives a real exec.
+        // Apple release-signing authorization is intentionally a separate opt-in gate.
+        const mailbox_host_module = b.createModule(.{
+            .root_source_file = b.path("src/platform/macos/session_host.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .imports = &.{.{ .name = "maru", .module = maru_mod }},
+        });
+        var mailbox_images: [2]*std.Build.Step.Compile = undefined;
+        for (0..2) |index| {
+            const options = b.addOptions();
+            options.addOption(u8, "generation", @intCast(index + 1));
+            mailbox_images[index] = b.addExecutable(.{
+                .name = if (index == 0) "maru-agent-mailbox-exec-source" else "maru-agent-mailbox-exec-target",
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path("tests/fixtures/agent_mailbox_exec.zig"),
+                    .target = target,
+                    .optimize = optimize,
+                    .link_libc = true,
+                    .imports = &.{
+                        .{ .name = "maru", .module = maru_mod },
+                        .{ .name = "session_host", .module = mailbox_host_module },
+                        .{ .name = "fixture_generation", .module = options.createModule() },
+                    },
+                }),
+            });
+        }
+        for (mailbox_images) |image| support.attachArrayRepeatImports(b, image.root_module);
+        const run_mailbox_exec = b.addRunArtifact(mailbox_images[0]);
+        run_mailbox_exec.addArtifactArg(mailbox_images[1]);
+        const mailbox_exec_step = b.step("test-agent-mailbox-exec", "Verify receipt and live PTY restoration through a real development same-PID exec");
+        mailbox_exec_step.dependOn(&run_mailbox_exec.step);
+        agent_mailbox_step.dependOn(mailbox_exec_step);
+        test_step.dependOn(mailbox_exec_step);
+        macos_only_test_step.dependOn(mailbox_exec_step);
+    }
+
+    const agent_mailbox_handoff_tests = addProjectTest(b, .{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/platform/macos/session_host/handoff_codec.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "maru", .module = maru_mod }},
+    }), .filters = &.{"agent mailbox handoff"} });
+    const run_agent_mailbox_handoff = b.addRunArtifact(agent_mailbox_handoff_tests);
+    run_agent_mailbox_handoff.addArg("--maru-expect-tests=1");
+    run_agent_mailbox_handoff.addArg("--maru-expect-passed=1");
+    agent_mailbox_step.dependOn(&run_agent_mailbox_handoff.step);
+    session_host_step.dependOn(agent_mailbox_step);
+
     const session_host_handoff_exhaustive_step = b.step(
         "test-session-host-handoff-exhaustive",
         "Verify every stable handoff core field with valid non-default canonical round trips",
@@ -12493,6 +12568,11 @@ pub fn build(b: *std.Build) void {
             macos_only_test_step.dependOn(&run_read_fence_tests.step);
         }
     }
+    const ended_retirement_tests = addProjectTest(b, .{ .root_module = session_host_connection_slot_mod, .filters = &.{"ended runtime drains written batch"} });
+    const run_ended_retirement_tests = b.addRunArtifact(ended_retirement_tests);
+    run_ended_retirement_tests.addArg("--maru-expect-tests=1");
+    run_ended_retirement_tests.addArg("--maru-expect-passed=1");
+    b.step("test-session-host-ended-retirement", "Verify a partial written batch drains before runtime retirement").dependOn(&run_ended_retirement_tests.step);
     const ended_tracker_diagnostics_step = b.step(
         "test-session-host-ended-tracker-diagnostics",
         "Verify ended tracker close diagnostics and healthy cleanup in Debug and ReleaseFast",

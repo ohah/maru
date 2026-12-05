@@ -17,8 +17,67 @@ const cp = @import("../session/control_plane.zig");
 const sessions = @import("sessions.zig");
 const automation = @import("automation.zig");
 
+/// Installed by native main before serving CLI/MCP. This stateless adapter owns
+/// no caller credentials and keeps the shared CLI package independent of host modules.
+pub const AgentTransport = *const fn (std.Io, std.mem.Allocator, automation.Request, *std.Io.Writer, *std.Io.Writer) anyerror!void;
+var agent_transport: ?AgentTransport = null;
+pub fn installAgentTransport(run: AgentTransport) void {
+    std.debug.assert(agent_transport == null or agent_transport.? == run);
+    agent_transport = run;
+}
+
 /// CLI and MCP deliberately share transport, caller proof, response and error semantics.
 pub fn runAutomation(io: std.Io, allocator: std.mem.Allocator, req: automation.Request, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !void {
+    if (req.spec.transport == .agent) {
+        try checkCallCancellation();
+        const run = agent_transport orelse return error.UnsupportedAgentTransport;
+        return run(io, allocator, req, stdout, stderr);
+    }
+    return runControlAutomation(io, allocator, req, stdout, stderr);
+}
+
+/// Client-side wait keeps the application's owner thread free to deliver the reply.
+pub fn runLocalAgent(io: std.Io, allocator: std.mem.Allocator, req: automation.Request, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !void {
+    if (!std.mem.eql(u8, req.spec.verb, "wait")) return runControlAutomation(io, allocator, req, stdout, stderr);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var params: std.json.ObjectMap = .empty;
+    try params.put(a, "request_id", req.params.object.get("request_id").?);
+    const status: automation.Request = .{ .spec = @import("../session/control_automation.zig").find("agent.status").?, .params = .{ .object = params } };
+    const wire = try status.wire(a, .{ .number = 1 });
+    const seconds = if (req.params.object.get("timeout_seconds")) |value| value.integer else 30;
+    const end = std.Io.Clock.awake.now(io).nanoseconds + @as(i128, seconds) * std.time.ns_per_s;
+    while (std.Io.Clock.awake.now(io).nanoseconds < end) {
+        try checkCallCancellation();
+        const response = fetchResponseAsUntil(io, allocator, wire, stderr, .pane, .{ .io = io, .end_ns = end }) catch |err| switch (err) {
+            error.DeadlineExceeded => break,
+            else => return err,
+        };
+        defer allocator.free(response);
+        const parsed = try cp.parseMessage(allocator, response);
+        defer parsed.deinit();
+        if (parsed.message != .response) return error.InvalidResponse;
+        const reply = parsed.message.response;
+        const value = reply.result;
+        const pending = if (value) |result| result == .object and result.object.get("status") != null and
+            result.object.get("status").? == .string and std.mem.eql(u8, result.object.get("status").?.string, "pending") else false;
+        if (reply.err != null or !pending) {
+            try stdout.writeAll(response);
+            try stdout.writeAll("\n");
+            try stdout.flush();
+            if (reply.err != null) return error.RemoteError;
+            return;
+        }
+        const left = end - std.Io.Clock.awake.now(io).nanoseconds;
+        if (left > 0) try std.Io.sleep(io, .fromNanoseconds(@intCast(@min(left, 250 * std.time.ns_per_ms))), .awake);
+    }
+    try stdout.writeAll("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"status\":\"timed_out\"}}\n");
+    try stdout.flush();
+}
+
+/// Also used by the native agent adapter for app-owned (non-host) terminals.
+pub fn runControlAutomation(io: std.Io, allocator: std.mem.Allocator, req: automation.Request, stdout: *std.Io.Writer, stderr: *std.Io.Writer) !void {
     if (comptime gate != null) {
         try stderr.print("{s}\n", .{gate.?});
         return error.UnsupportedPlatform;
@@ -340,6 +399,64 @@ pub fn writeAllFd(fd: std.c.fd_t, bytes: []const u8) bool {
     return true;
 }
 
+/// Used only by bounded local agent waits. Ordinary browser requests retain
+/// their user-driven approval lifetime. One absolute deadline covers every
+/// partial write, notification, fragmented response and retry.
+const WaitDeadline = struct {
+    io: std.Io,
+    end_ns: i128,
+
+    fn ready(self: WaitDeadline, fd: std.c.fd_t, events: i16) !void {
+        while (true) {
+            try checkCallCancellation();
+            const left = self.end_ns - std.Io.Clock.awake.now(self.io).nanoseconds;
+            if (left <= 0) return error.DeadlineExceeded;
+            const ms: c_int = @intCast(@min(@divFloor(left + std.time.ns_per_ms - 1, std.time.ns_per_ms), std.math.maxInt(c_int)));
+            var fds = [_]std.c.pollfd{.{ .fd = fd, .events = events, .revents = 0 }};
+            const rc = std.c.poll(&fds, 1, ms);
+            if (rc < 0) {
+                if (std.posix.errno(rc) == .INTR) continue;
+                return error.SocketPollFailed;
+            }
+            if (rc == 0) continue;
+            return; // HUP/ERR is consumed by read/write or SO_ERROR, never mistaken for success.
+        }
+    }
+
+    fn writeAll(self: WaitDeadline, fd: std.c.fd_t, bytes: []const u8) !bool {
+        var offset: usize = 0;
+        while (offset < bytes.len) {
+            try self.ready(fd, std.c.POLL.OUT);
+            const rc = std.c.write(fd, bytes.ptr + offset, bytes.len - offset);
+            if (rc < 0) {
+                switch (std.posix.errno(rc)) {
+                    .INTR, .AGAIN => continue,
+                    else => return false,
+                }
+            }
+            if (rc == 0) return false;
+            offset += @intCast(rc);
+        }
+        return true;
+    }
+
+    fn read(self: WaitDeadline, fd: std.c.fd_t, bytes: []u8) !isize {
+        while (true) {
+            try self.ready(fd, std.c.POLL.IN);
+            const rc = std.c.read(fd, bytes.ptr, bytes.len);
+            if (rc < 0) switch (std.posix.errno(rc)) {
+                .INTR, .AGAIN => continue,
+                else => return rc,
+            };
+            return rc;
+        }
+    }
+};
+
+fn writeAllUntil(fd: std.c.fd_t, bytes: []const u8, deadline: ?WaitDeadline) !bool {
+    return if (deadline) |limit| limit.writeAll(fd, bytes) else writeAllFd(fd, bytes);
+}
+
 /// **컨트롤 소켓 발견→connect→auth→요청 전송(sessions/browser/screenshot CLI 공유)**: 결정론 경로(§4.2)에서 살아있는
 /// 인스턴스 소켓 하나를 찾아 connect → `auth.self`(selector=`MARU_PANE_ID`·cap_nonce=null) → `request_bytes` 전송까지 한다.
 /// 성공 시 **열린 fd**를 반환한다 — caller가 응답/chunk를 읽고 **close**한다(단일 응답=`fetchResponse`, chunk
@@ -356,6 +473,10 @@ pub fn connectSend(io: std.Io, allocator: std.mem.Allocator, request_bytes: []co
 pub const Anchor = enum { pane, none };
 
 fn connectSendAs(io: std.Io, allocator: std.mem.Allocator, request_bytes: []const u8, stderr: *std.Io.Writer, anchor: Anchor) !std.c.fd_t {
+    return connectSendAsUntil(io, allocator, request_bytes, stderr, anchor, null);
+}
+
+fn connectSendAsUntil(io: std.Io, allocator: std.mem.Allocator, request_bytes: []const u8, stderr: *std.Io.Writer, anchor: Anchor, deadline: ?WaitDeadline) !std.c.fd_t {
     // Windows에는 이 transport가 아직 없다(백로그 — 계약 §8 "컨트롤 플레인 transport"). **인스턴스 없음으로
     // 접는다**: 그것이 이미 있는 graceful 경로이고(소켓 디렉터리가 없을 때와 같은 결과), CLI가 crash 대신
     // exit 1로 끝난다. 이 early return은 comptime 참이라 아래 POSIX 본문이 **의미 분석조차 되지 않아**
@@ -418,14 +539,31 @@ fn connectSendAs(io: std.Io, allocator: std.mem.Allocator, request_bytes: []cons
     const fd = c.socket(posix.AF.UNIX, posix.SOCK.STREAM, 0);
     if (fd < 0) return noInstance(stderr, "cannot create the socket");
     errdefer closeConnection(fd); // 에러 반환 시 닫는다 — 성공 반환(return fd) 시엔 caller가 소유·close
+    if (deadline != null) {
+        const flags = c.fcntl(fd, c.F.GETFL, @as(c_int, 0));
+        const nonblocking: c_int = @bitCast(posix.O{ .NONBLOCK = true });
+        if (flags < 0 or c.fcntl(fd, c.F.SETFL, flags | nonblocking) < 0) return error.SocketFlagsFailed;
+    }
     if (call_cancellation) |token| if (!token.attach(fd)) return error.CallCancelled;
     var addr = posix.sockaddr.un{ .family = posix.AF.UNIX, .path = undefined };
     @memset(&addr.path, 0);
     if (socket_path.len >= addr.path.len) return noInstance(stderr, null); // 경로가 sun_path 초과(비정상) → graceful
     @memcpy(addr.path[0..socket_path.len], socket_path);
     // 서버 부재(ENOENT)·stale 소켓(ECONNREFUSED) 등은 전부 graceful "인스턴스 없음"으로 접는다(crash·트레이스 금지).
-    if (c.connect(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un)) != 0)
-        return noInstance(stderr, null);
+    const connected = c.connect(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un));
+    if (connected != 0) {
+        if (deadline) |limit| {
+            switch (posix.errno(connected)) {
+                .INPROGRESS, .AGAIN, .INTR => {},
+                else => return noInstance(stderr, null),
+            }
+            try limit.ready(fd, c.POLL.OUT);
+            var socket_error: c_int = 0;
+            var length: c.socklen_t = @sizeOf(c_int);
+            if (c.getsockopt(fd, posix.SOL.SOCKET, posix.SO.ERROR, &socket_error, &length) != 0 or
+                length != @sizeOf(c_int) or socket_error != 0) return noInstance(stderr, null);
+        } else return noInstance(stderr, null);
+    }
 
     // Cancellation can win before connect completed, when shutdown had no connected
     // socket to wake. Recheck the latched state before sending any authentication/request.
@@ -440,7 +578,7 @@ fn connectSendAs(io: std.Io, allocator: std.mem.Allocator, request_bytes: []cons
         null;
     const auth_bytes = try cp.serializeAuthSelf(allocator, selector, null);
     defer allocator.free(auth_bytes);
-    if (!writeAllFd(fd, auth_bytes) or !writeAllFd(fd, "\n"))
+    if (!try writeAllUntil(fd, auth_bytes, deadline) or !try writeAllUntil(fd, "\n", deadline))
         return noInstance(stderr, "failed to send the auth selector");
 
     // ── 요청 전송(응답/chunk 읽기는 caller) ──
@@ -466,7 +604,7 @@ fn connectSendAs(io: std.Io, allocator: std.mem.Allocator, request_bytes: []cons
             fenced = try cp.serializeMessage(allocator, .{ .request = request });
         }
         if (requestTooLarge(fenced orelse request_bytes, stderr)) return error.UnknownCommand;
-        if (!writeAllFd(fd, fenced orelse request_bytes) or !writeAllFd(fd, "\n"))
+        if (!try writeAllUntil(fd, fenced orelse request_bytes, deadline) or !try writeAllUntil(fd, "\n", deadline))
             return noInstance(stderr, "failed to send the request");
     }
     return fd; // 성공 — caller가 읽고 close(errdefer 미발동)
@@ -490,8 +628,12 @@ pub fn fetchResponse(io: std.Io, allocator: std.mem.Allocator, request_bytes: []
 
 /// `fetchResponse` 에 셀렉터 여부를 고르게 한 것(`Anchor`).
 pub fn fetchResponseAs(io: std.Io, allocator: std.mem.Allocator, request_bytes: []const u8, stderr: *std.Io.Writer, anchor: Anchor) ![]u8 {
+    return fetchResponseAsUntil(io, allocator, request_bytes, stderr, anchor, null);
+}
+
+fn fetchResponseAsUntil(io: std.Io, allocator: std.mem.Allocator, request_bytes: []const u8, stderr: *std.Io.Writer, anchor: Anchor, deadline: ?WaitDeadline) ![]u8 {
     const c = std.c;
-    const fd = try connectSendAs(io, allocator, request_bytes, stderr, anchor);
+    const fd = try connectSendAsUntil(io, allocator, request_bytes, stderr, anchor, deadline);
     defer closeConnection(fd);
 
     var framer: cp.Framer = .{};
@@ -507,7 +649,7 @@ pub fn fetchResponseAs(io: std.Io, allocator: std.mem.Allocator, request_bytes: 
             return allocator.dupe(u8, line); // 첫 응답(line은 framer 버퍼라 반환 전 복사)
         }
         var buf: [4096]u8 = undefined;
-        const n = c.read(fd, &buf, buf.len); // browser grant held면 사용자 클릭까지 블록(§9.6)
+        const n = if (deadline) |limit| try limit.read(fd, &buf) else c.read(fd, &buf, buf.len); // browser grant held면 사용자 클릭까지 블록(§9.6)
         if (n <= 0) break; // EOF/에러 — 응답 없이 종료(grant 무응답 timeout 서버 reap 포함)
         framer.push(allocator, buf[0..@intCast(n)]) catch return error.OutOfMemory;
     }
@@ -584,6 +726,13 @@ pub const CallCancellation = struct {
         return true;
     }
 
+    fn detach(self: *CallCancellation, fd: std.c.fd_t) void {
+        if (comptime gate != null) return;
+        _ = std.c.pthread_mutex_lock(&self.mutex);
+        defer _ = std.c.pthread_mutex_unlock(&self.mutex);
+        if (self.fd == fd) self.fd = null;
+    }
+
     pub fn isCancelled(self: *CallCancellation) bool {
         if (comptime gate != null) return self.cancelled;
         _ = std.c.pthread_mutex_lock(&self.mutex);
@@ -599,6 +748,32 @@ pub const CallCancellation = struct {
 
 // Only the MCP worker installs this. Ordinary CLI calls retain their existing behavior.
 threadlocal var call_cancellation: ?*CallCancellation = null;
+
+/// A host Client may poison and close its original fd during a call. Hold a
+/// separate CLOEXEC duplicate so cancellation cannot hit a reused descriptor.
+/// Shutdown still reaches the same socket; only this registration owns the duplicate.
+pub const CancellationFd = struct {
+    token: ?*CallCancellation,
+    fd: std.c.fd_t,
+    pub fn deinit(self: CancellationFd) void {
+        const token = self.token orelse return;
+        if (comptime gate != null) return;
+        _ = std.c.pthread_mutex_lock(&token.mutex);
+        defer _ = std.c.pthread_mutex_unlock(&token.mutex);
+        if (token.fd == self.fd) token.fd = null;
+        _ = std.c.close(self.fd);
+    }
+};
+pub fn registerCancellationFd(fd: std.c.fd_t) !CancellationFd {
+    const token = call_cancellation orelse return .{ .token = null, .fd = -1 };
+    if (comptime gate != null) return error.CallCancelled;
+    const duplicate = std.c.fcntl(fd, std.c.F.DUPFD_CLOEXEC, @as(c_int, 3));
+    if (duplicate < 0) return error.SocketDuplicateFailed;
+    errdefer _ = std.c.close(duplicate);
+    if (!token.attach(duplicate)) return error.CallCancelled;
+    return .{ .token = token, .fd = duplicate };
+}
+
 pub fn setCallCancellation(token: ?*CallCancellation) void {
     call_cancellation = token;
 }
@@ -619,4 +794,64 @@ pub fn closeConnection(fd: std.c.fd_t) void {
 /// Cooperative checkpoint for local output publication after a socket call completed.
 pub fn checkCallCancellation() !void {
     if (call_cancellation) |token| if (token.isCancelled()) return error.CallCancelled;
+}
+
+// A host Client owns its original fd; cancellation owns a separate duplicate.
+// Detach/close and original-fd reuse must never shut down a new socket owner.
+test "automation cancellation relinquishes a separate native fd before owner close" {
+    if (comptime gate != null) return error.SkipZigTest;
+    var fds: [2]std.c.fd_t = undefined;
+    try std.testing.expect(std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds) == 0);
+    defer _ = std.c.close(fds[0]);
+    defer _ = std.c.close(fds[1]);
+    var token: CallCancellation = .{};
+    defer token.deinit();
+    setCallCancellation(&token);
+    defer setCallCancellation(null);
+    const registration = try registerCancellationFd(fds[0]);
+    try std.testing.expect(token.fd != null and token.fd.? != fds[0]);
+    registration.deinit();
+    token.cancel();
+    var poll = [_]std.c.pollfd{.{ .fd = fds[0], .events = std.c.POLL.IN, .revents = 0 }};
+    try std.testing.expectEqual(@as(c_int, 0), std.c.poll(&poll, 1, 0));
+    try std.testing.expectEqual(@as(isize, 1), std.c.write(fds[1], "x", 1));
+    var byte: [1]u8 = undefined;
+    try std.testing.expectEqual(@as(isize, 1), std.c.read(fds[0], &byte, 1));
+    try std.testing.expectEqualStrings("x", &byte);
+    try std.testing.expectError(error.CallCancelled, registerCancellationFd(fds[0]));
+    const Reuse = struct {
+        fn run(duplicate: bool) !bool {
+            var original: [2]std.c.fd_t = undefined;
+            try std.testing.expect(std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &original) == 0);
+            var owns_original = true;
+            defer if (owns_original) {
+                _ = std.c.close(original[0]);
+            };
+            defer _ = std.c.close(original[1]);
+            var replacement: [2]std.c.fd_t = undefined;
+            try std.testing.expect(std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &replacement) == 0);
+            defer _ = std.c.close(replacement[0]);
+            defer _ = std.c.close(replacement[1]);
+            var active: CallCancellation = .{};
+            defer active.deinit();
+            setCallCancellation(&active);
+            defer setCallCancellation(null);
+            const lease = if (duplicate) try registerCancellationFd(original[0]) else blk: {
+                try std.testing.expect(active.attach(original[0]));
+                break :blk CancellationFd{ .token = null, .fd = -1 };
+            };
+            defer if (duplicate) lease.deinit() else active.detach(original[0]);
+            // Model native Client poison closing its own fd before this caller returns.
+            _ = std.c.close(original[0]);
+            owns_original = false;
+            try std.testing.expect(std.c.dup2(replacement[0], original[0]) == original[0]);
+            owns_original = true;
+            active.cancel();
+            var ready = [_]std.c.pollfd{.{ .fd = original[0], .events = std.c.POLL.IN, .revents = 0 }};
+            return std.c.poll(&ready, 1, 0) != 0;
+        }
+    };
+    // Executed negative control: borrowing the original shuts down its new owner.
+    try std.testing.expect(try Reuse.run(false));
+    try std.testing.expect(!try Reuse.run(true));
 }

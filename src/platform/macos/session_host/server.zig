@@ -15,6 +15,7 @@
 const array_repeat = @import("array_repeat");
 
 const std = @import("std");
+const agent_request = @import("maru").session.control_agent_request;
 const protocol = @import("protocol.zig");
 const framing = @import("framing.zig");
 const reg = @import("registry.zig");
@@ -258,7 +259,22 @@ pub fn canonicalizeObservation(
 /// resize 요청에 실려 오는 셀 픽셀(글꼴 크기 변경). wire 의 `cell_width`·`cell_height` — 둘 다 0 이 아닐 때만 있다.
 pub const CellPixels = struct { width: u16, height: u16 };
 
+pub const RuntimeOrigin = struct {
+    verified: bool = true,
+    agent: ?Agent = null,
+
+    pub const Agent = struct {
+        provider: enum { claude, codex },
+        // JSON clients must be able to round-trip this 64-bit stamp unmodified.
+        incarnation: [16]u8,
+        process_pid: i32 = 0,
+    };
+};
+
 pub const RuntimeOps = struct {
+    verify_runtime_origin: ?*const fn (ctx: *anyopaque, fd: std.c.fd_t, runtime_id: u128) ?RuntimeOrigin = null,
+    agent_request: ?*const fn (ctx: *anyopaque, fd: std.c.fd_t, runtime_id: u128, request: agent_request.Request, now: u64) anyerror!agent_request.Result = null,
+    agent_list: ?*const fn (ctx: *anyopaque, fd: std.c.fd_t, runtime_id: u128, allocator: std.mem.Allocator) anyerror![]u8 = null,
     ctx: *anyopaque,
     /// 실 PTY runtime을 띄우고 발급한 `runtime_id`(u128, §4)를 돌려준다. 실패는 anyerror(host 내부 오류로 매핑).
     spawn: *const fn (ctx: *anyopaque, params: RuntimeSpawnParams) anyerror!u128,
@@ -1000,6 +1016,7 @@ pub const Connection = struct {
     live_host_status: ?*const HostStatus = null,
     /// 실 runtime 소유 위임(host만 설정). null이면 read-only host라 spawn/terminate/input/resize가 unauthorized다.
     runtime_ops: ?RuntimeOps = null,
+    peer_fd: ?std.c.fd_t = null,
     /// `prepare`는 pending attempt 게시까지만 하고 즉시 반환해야 한다. Quiesce/exec는 reply-and-close와 gate lease
     /// release 뒤 daemon outer loop가 실행한다.
     upgrade_ops: ?upgrade_wire.Ops = null,
@@ -1564,6 +1581,9 @@ pub const Connection = struct {
             .runtime_report_mouse => self.dispatchReportMouse(frame.header.request_id, params),
             .runtime_selected_text => self.dispatchSelectedText(frame.header.request_id, params),
             .runtime_capture => self.dispatchCapture(frame.header.request_id, params),
+            .runtime_verify_origin => self.dispatchVerifyRuntimeOrigin(frame.header.request_id, params),
+            .agent_list => self.dispatchAgentList(frame.header.request_id, params),
+            .agent_send, .agent_receive, .agent_reply, .agent_status => self.dispatchAgentRequest(frame.header.request_id, method, params, now_ns),
             .runtime_clipboard_write => self.dispatchClipboardWrite(frame.header.request_id, params),
             .runtime_link_at => self.dispatchLinkAt(frame.header.request_id, params),
             .runtime_select_op => self.dispatchSelectOp(frame.header.request_id, params),
@@ -1590,6 +1610,69 @@ pub const Connection = struct {
             .reply => |bytes| .{ .image_channel_abandon = bytes },
             else => |other| other,
         };
+    }
+
+    fn dispatchVerifyRuntimeOrigin(self: *Connection, request_id: u64, params: ?std.json.ObjectMap) HandleError!Action {
+        // Requests mutate receipts only while the owner is serving. Capture after
+        // quiesce must remain an immutable source for the successor.
+        if (self.currentHostStatus().lifecycle != .ready) return self.replyError(request_id, .host_shutting_down);
+        const fields = params orelse return self.replyError(request_id, .invalid_request);
+        if (fields.count() != 1) return self.replyError(request_id, .invalid_request);
+        const runtime_id = parseExactHex128(strField(fields, "runtime_id") orelse "") orelse return self.replyError(request_id, .invalid_request);
+        const fd = self.peer_fd orelse return self.replyError(request_id, .unauthorized);
+        const ops = self.runtime_ops orelse return self.replyError(request_id, .unauthorized);
+        const verify = ops.verify_runtime_origin orelse return self.replyError(request_id, .unauthorized);
+        const origin = verify(ops.ctx, fd, runtime_id) orelse return self.replyError(request_id, .unauthorized);
+        const body = try std.json.Stringify.valueAlloc(self.allocator, origin, .{ .emit_null_optional_fields = false });
+        defer self.allocator.free(body);
+        return self.replyResult(request_id, body);
+    }
+
+    fn dispatchAgentList(self: *Connection, request_id: u64, params: ?std.json.ObjectMap) HandleError!Action {
+        // Requests mutate receipts only while the owner is serving. Capture after
+        // quiesce must remain an immutable source for the successor.
+        if (self.currentHostStatus().lifecycle != .ready) return self.replyError(request_id, .host_shutting_down);
+        const fields = params orelse return self.replyError(request_id, .invalid_request);
+        if (fields.count() != 1) return self.replyError(request_id, .invalid_request);
+        const runtime_id = parseExactHex128(strField(fields, "runtime_id") orelse "") orelse
+            return self.replyError(request_id, .invalid_request);
+        const fd = self.peer_fd orelse return self.replyError(request_id, .unauthorized);
+        const ops = self.runtime_ops orelse return self.replyError(request_id, .unauthorized);
+        const list = ops.agent_list orelse return self.replyError(request_id, .unauthorized);
+        const body = list(ops.ctx, fd, runtime_id, self.allocator) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return self.replyError(request_id, .unauthorized),
+        };
+        defer self.allocator.free(body);
+        return self.replyResult(request_id, body);
+    }
+
+    fn dispatchAgentRequest(self: *Connection, request_id: u64, method: RequestMethod, params: ?std.json.ObjectMap, now_ns: u64) HandleError!Action {
+        // Requests mutate receipts only while the owner is serving. Capture after
+        // quiesce must remain an immutable source for the successor.
+        if (self.currentHostStatus().lifecycle != .ready) return self.replyError(request_id, .host_shutting_down);
+        const fields = params orelse return self.replyError(request_id, .invalid_request);
+        const runtime_id = parseExactHex128(strField(fields, "runtime_id") orelse "") orelse
+            return self.replyError(request_id, .invalid_request);
+        const arguments = fields.get("arguments");
+        const expected_fields: usize = if (arguments == null) 1 else 2;
+        if (fields.count() != expected_fields) return self.replyError(request_id, .invalid_request);
+        const parsed = agent_request.parse(agent_request.Method.parse(method.wireName()).?, arguments) catch
+            return self.replyError(request_id, .invalid_request);
+        const fd = self.peer_fd orelse return self.replyError(request_id, .unauthorized);
+        const ops = self.runtime_ops orelse return self.replyError(request_id, .unauthorized);
+        const dispatch = ops.agent_request orelse return self.replyError(request_id, .unauthorized);
+        const result = dispatch(ops.ctx, fd, runtime_id, parsed, now_ns / std.time.ns_per_s) catch |err| {
+            return self.replyError(request_id, switch (err) {
+                error.Unauthorized, error.UnknownRequest => .unauthorized,
+                error.MailboxFull => .resource_exhausted,
+                error.OutOfMemory => return error.OutOfMemory,
+                else => .invalid_request,
+            });
+        };
+        const body = try agent_request.serializeResult(self.allocator, result);
+        defer self.allocator.free(body);
+        return self.replyResult(request_id, body);
     }
 
     fn dispatchNotificationConfigUpdate(self: *Connection, request_id: u64, params: ?std.json.ObjectMap) HandleError!Action {
@@ -3023,13 +3106,23 @@ pub const Connection = struct {
         return self.replyResult(request_id, body);
     }
 
+    fn historyOpened(self: *Connection, lease: @import("maru").session.control_output.Lease) ![]u8 {
+        const epoch = try lease.epoch();
+        const hex = std.fmt.bytesToHex(std.mem.toBytes(std.mem.nativeToBig(u128, epoch)), .lower);
+        return self.stringify(.{ .offset = lease.cursor(), .epoch = @as([]const u8, &hex) });
+    }
+
     fn dispatchRawOutput(self: *Connection, request_id: u64, p: std.json.ObjectMap, stream: u64, runtime_id: u128, action: u64) HandleError!Action {
         const index: ?usize = for (self.raw_outputs.items, 0..) |source, index| {
             if (source.stream == stream) break index;
         } else null;
-        if (action == 4) {
+        if (action == 4 or action == 6) {
             if (index) |i| {
-                const body = try self.stringify(.{ .offset = self.raw_outputs.items[i].lease.cursor() });
+                const lease = self.raw_outputs.items[i].lease;
+                const body = if (action == 6) self.historyOpened(lease) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => return self.replyError(request_id, .invalid_request),
+                } else try self.stringify(.{ .offset = lease.cursor() });
                 defer self.allocator.free(body);
                 return self.replyResult(request_id, body);
             }
@@ -3039,7 +3132,10 @@ pub const Connection = struct {
             self.raw_outputs.ensureUnusedCapacity(self.allocator, 1) catch return error.OutOfMemory;
             const lease = open(ops.ctx, runtime_id) catch return self.replyError(request_id, .resource_exhausted);
             errdefer lease.release();
-            const body = try self.stringify(.{ .offset = lease.cursor() });
+            const body = if (action == 6) self.historyOpened(lease) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return self.replyError(request_id, .invalid_request),
+            } else try self.stringify(.{ .offset = lease.cursor() });
             defer self.allocator.free(body);
             const response = try self.replyResult(request_id, body);
             self.raw_outputs.appendAssumeCapacity(.{ .stream = stream, .lease = lease });
@@ -4011,6 +4107,9 @@ pub const Connection = struct {
         append(buf, &count, "runtime_selected_text_v1");
         if (self.runtime_ops) |ops| if (ops.capture_text != null) append(buf, &count, "runtime_capture_v1");
         if (self.runtime_ops) |ops| if (ops.open_output != null) append(buf, &count, "runtime_output_v1");
+        if (self.runtime_ops) |ops| {
+            if (ops.verify_runtime_origin != null and ops.agent_request != null and ops.agent_list != null) append(buf, &count, "agent_mailbox_v1");
+        }
         append(buf, &count, "runtime_selection_state_v1");
         append(buf, &count, "runtime_link_at_v1");
         append(buf, &count, "runtime_clipboard_v1");
@@ -4477,6 +4576,7 @@ const hello_capability_candidates = [_][]const u8{
     "runtime_selected_text_v1",
     "runtime_capture_v1",
     "runtime_output_v1",
+    "agent_mailbox_v1",
     "runtime_selection_state_v1",
     "runtime_link_at_v1",
     "runtime_clipboard_v1",
@@ -4507,6 +4607,12 @@ const RequestMethod = enum {
     runtime_list,
     runtime_inventory,
     runtime_get,
+    runtime_verify_origin,
+    agent_list,
+    agent_send,
+    agent_receive,
+    agent_reply,
+    agent_status,
     runtime_spawn,
     runtime_spawn_full,
     runtime_terminate,
@@ -4541,6 +4647,12 @@ const RequestMethod = enum {
             .runtime_list => "runtime.list",
             .runtime_inventory => "runtime.inventory",
             .runtime_get => "runtime.get",
+            .runtime_verify_origin => "runtime.verify_origin",
+            .agent_list => "agent.list",
+            .agent_send => "agent.send",
+            .agent_receive => "agent.receive",
+            .agent_reply => "agent.reply",
+            .agent_status => "agent.status",
             .runtime_spawn => "runtime.spawn",
             .runtime_spawn_full => "runtime.spawn_full",
             .runtime_terminate => "runtime.terminate",
@@ -4582,6 +4694,7 @@ fn requestPolicy(method: RequestMethod) RequestPolicy {
     return switch (method) {
         .host_info, .runtime_list, .runtime_inventory, .runtime_get, .runtime_viewports => .admin_read,
         .runtime_terminate => .admin_mutation,
+        .runtime_verify_origin, .agent_list, .agent_send, .agent_receive, .agent_reply, .agent_status => .privileged,
         .host_upgrade_prepare,
         .host_upgrade_status,
         .runtime_spawn,
@@ -9626,6 +9739,15 @@ test "image channel hello: 기능 후보 전부를 켠 hello_ack 가 버퍼를 �
     defer conn.deinit();
     conn.runtime_ops = fake.ops();
     const ReadSources = struct {
+        fn verify(_: *anyopaque, _: std.c.fd_t, _: u128) ?RuntimeOrigin {
+            return null;
+        }
+        fn request(_: *anyopaque, _: std.c.fd_t, _: u128, _: agent_request.Request, _: u64) anyerror!agent_request.Result {
+            return error.UnexpectedCall;
+        }
+        fn list(_: *anyopaque, _: std.c.fd_t, _: u128, _: std.mem.Allocator) anyerror![]u8 {
+            return error.UnexpectedCall;
+        }
         fn capture(_: *anyopaque, _: u128, _: @import("maru").session.control_text.Options, _: std.mem.Allocator) anyerror!@import("maru").session.control_text.Capture {
             return error.UnexpectedCall;
         }
@@ -9635,6 +9757,9 @@ test "image channel hello: 기능 후보 전부를 켠 hello_ack 가 버퍼를 �
     };
     conn.runtime_ops.?.capture_text = ReadSources.capture;
     conn.runtime_ops.?.open_output = ReadSources.output;
+    conn.runtime_ops.?.verify_runtime_origin = ReadSources.verify;
+    conn.runtime_ops.?.agent_request = ReadSources.request;
+    conn.runtime_ops.?.agent_list = ReadSources.list;
     conn.image_channel = owner.ops();
     conn.host_status.manifest_capable = true;
     conn.host_status.upgrade_capable = true;

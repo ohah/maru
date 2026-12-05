@@ -845,7 +845,7 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 8
         run: |
-          mise exec -- zig build test-agent-hub test-agent-hub-native -j2
+          mise exec -- zig build test-agent-hub test-agent-hub-native test-agent-mailbox test-agent-mailbox-exec test-agent-wait-transport test-session-host-ended-retirement test-session-host-ended-tracker-diagnostics -j2
           for provider in codex claude; do
             supervisor=claude
             [ "$provider" = claude ] && supervisor=codex

@@ -819,6 +819,7 @@ fn destroyTermWithAbandonBackend(
     abandon_backend: ?*app_session_mod.session_host.remote_term_backend.RemoteTermBackend,
 ) void {
     const surface_id = term.surface.id;
+    if (term.surface.remote == null) @import("../control_agent_messages.zig").runtimeEnded(surface_id);
     // **마커 프리뷰의 스테이징과 열린 프리뷰를 거둔다**(계약 §4.2 A18). 안 거두면 죽은 surface 의
     // PNG 바이트가 세션 끝까지 남고, 열린 프리뷰는 다시 활성이 될 수 없는 pane 을 가리킨 채 픽셀을
     // 든다. 닫는 자리에서 텍스처 회수 표시도 함께 선다(`closeMarkerPreview`).

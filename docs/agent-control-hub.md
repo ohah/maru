@@ -155,3 +155,8 @@ helper의 종료 상태와 `&&`로 시작 gate를 보호한다. 구문 근거와
 worker의 phase, task, 현재 검증된 surface를 제공한다. 첫 worker가 먼저 종료되어도 다른 worker가
 실행 중이면 총괄은 실행 중으로 표시하고 Open은 살아 있는 worker를 우선한다. 복구 중에는 저장된
 surface 숫자를 현재 창의 포커스 대상으로 사용하지 않는다.
+
+복원으로 resource epoch가 갱신돼도 원래 selector의 GUI epoch는 바뀌지 않는다.
+`control_agent_hub_scope.refresh`는 그 출처가 과거 이미지이면 이후 모든 재검사에도
+host/runtime anchor를 사용한다. 원래 숫자 ID가 현재의 다른 pane에 재사용돼도 새 권한을
+만들지 않는다. 반복 복원·취소·retry의 실제 검증은 [초단명 출력/안정성 계획](plans/pty-short-exit-output.md)을 따른다.

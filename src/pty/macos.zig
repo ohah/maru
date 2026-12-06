@@ -2077,6 +2077,16 @@ fn childExec(
     if (std.c.dup2(slave_fd, 1) < 0) childSetupFailed(setup_fd, .stdout, 126);
     if (std.c.dup2(slave_fd, 2) < 0) childSetupFailed(setup_fd, .stderr, 126);
 
+    // TIOCSCTTY alone does not retain Darwin's session tty reference. If the
+    // child exits before the parent closes its slave, that last parent close
+    // can discard unread output. cttyopen retains the reference through exec;
+    // session-leader exit then drains output before releasing it. No FD leaks.
+    // Platform basis: XNU tty_tty.c cttyopen and kern_exit.c session teardown
+    // (aca3beaa3dfbd42498b42c5e5ce20a938e6554e5); see docs/pty-operating-model.md.
+    const controlling_tty = std.c.open("/dev/tty", .{ .ACCMODE = .RDWR, .NOCTTY = true, .CLOEXEC = true });
+    if (controlling_tty < 0) childSetupFailed(setup_fd, .terminal, 126);
+    _ = std.c.close(controlling_tty);
+
     _ = std.c.close(master_fd);
     if (slave_fd > 2) _ = std.c.close(slave_fd);
 

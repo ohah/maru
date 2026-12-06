@@ -894,6 +894,19 @@ jobs:
               --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
               --scenario "$scenario" --output "$PWD/zig-out/agent-hub-lifecycle-$scenario"
           done
+      - name: Agent hub mixed cancellation movement and restore
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: |
+          python3 tools/test-agent-hub-stability-app.py \
+            --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
+            --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
+            --output "$PWD/zig-out/agent-hub-mixed-stability" \
+            --cycles 3 --restart-every 3 --screenshot --ack-restore-info
+          python3 tools/test-pty-fast-output-app.py \
+            --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
+            --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
+            --output "$PWD/zig-out/agent-hub-fast-pty-output" --samples 20 --screenshot
       - name: Upload agent hub wiring evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -908,6 +921,7 @@ jobs:
             zig-out/agent-hub-*/driver.py
             zig-out/agent-hub-*/config
             zig-out/agent-hub-*/runtime-path.txt
+            zig-out/agent-hub-mixed-stability/providers/**
           if-no-files-found: warn
           retention-days: 14
       - name: 헤더 hover 판 시각 골든

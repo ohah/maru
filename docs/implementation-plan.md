@@ -32,6 +32,7 @@ macOS 로컬 shell 1개 surface
 단계·이니셔티브별 구현 계획과 완료 이력은 `docs/plans/` 아래 파일이 소유한다. 이 문서는 인덱스와
 모든 계획에 공통인 원칙만 들고, 개별 단계의 서술은 갖지 않는다.
 
+- [초단명 PTY 출력 보존과 혼합 허브 안정성](plans/pty-short-exit-output.md)
 - [Live Terminal Inspector — GUI와 CLI 진단](plans/terminal-inspector.md)
 - [UI 요소 인스펙터 — published tree 계층·검색·sidebar 상단 도구/카드/하위 세션·닫기·pane 탭·도크 뷰 바·파일 mode/breadcrumb/상태/충돌 도구·hover·선택·CLI](plans/ui-inspector.md)
 - [1~7단계 — facade·snapshot·parser·PTY·runtime·E2E·renderer 구현 계획](plans/core-slices.md)

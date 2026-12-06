@@ -2478,7 +2478,7 @@ CI의 `macOS-only gates`는 세 worker의 manifest와 실행 receipt를 검증�
 
 
 `mise exec -- zig build test-pty-stdio -j2`는 macOS 실제 PTY를 Debug·ReleaseFast 각각
-49개로 검사한다. 기존20개와 [fork 초기화 실패 전달](plans/pty-fork-setup-status.md)의
+53개로 검사한다. ACK 없는 즉시 종료·FD 조합·byte-exact 큰 출력·pending-output close·tty reference open 실패를 포함하며 [초단명 출력 계획](plans/pty-short-exit-output.md)을 따른다. 기존20개와 [fork 초기화 실패 전달](plans/pty-fork-setup-status.md)의
 28개 stage/errno·프레임·timeout/회수·동시 spawn 및 부모 지연/report ACK 1조건이다.
 프로브의 측정과 종료 수명은 [PTY 보고 경계](pty-operating-model.md#표준-입출력-프로브의-보고수명-경계)를 따른다.
 `MARU_INTERACTIVE_SHELL=/bin/sh mise exec -- zig build test-pty -j2` 및 `-Doptimize=ReleaseFast`는
@@ -2557,3 +2557,9 @@ host root의 실제 AppKit 앱과 foreground PTY에서 CLI·MCP를 실행한다.
 종료를 요청했을 때 외부 프로세스에서 PID 소멸을 검사한다. 요청자 응답에 의존하지 않는다.
 `tools/test-agent-hub-real-ai.py --exchange --persistent --close-target`는 실제 모델의 MCP
 session_close, pane 제거, 원래 PID 종료와 완료 lease까지 검사하는 opt-in 확장이다.
+
+혼합 허브 장기 검증: `python3 tools/test-agent-hub-stability-app.py --app <앱 실행 파일> --cli <maru> --output <새 증거 경로> --cycles 20 --restart-every 3 --screenshot --ack-restore-info`. 동일 host의 독립 hub 2개를 유지하며 running/queued 취소·retry·native settlement·창 이동·정상 Quit/복원을 섞는다. fixture provider와 실제 모델 API를 구분한다.
+
+앱의 초단명 C target 관측: `python3 tools/test-pty-fast-output-app.py --app <앱 실행 파일> --cli <maru> --output <새 경로> --samples 20 --screenshot`. C subprocess가 ACK/sleep 없이 실제 종료한 뒤 살아 있는 terminal owner의 AppKit host/core/CLI viewport에서 stdout/stderr를 확인한다. 별도 leader-exit target의 history 거절 또는 자동 제거 뒤 sibling의 host history 조회를 확인하고 fixture surface만 정리한다. PTY leader의 즉시 종료 출력 보증은 PTS22/PTS23으로 분리한다.
+
+- 종료된 stream의 capture 거절이 공유 연결을 poison하지 않는지: `mise exec -- zig build test-session-host-capture-rejection` (Debug/Fast 각2개). 실제 앱의 viewport 출력 보존과 history 거절 뒤 sibling 동작은 `tools/test-pty-fast-output-app.py`로 구분해 검사한다.

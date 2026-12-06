@@ -100,7 +100,11 @@ pub fn refresh(scope: *Scope, comptime runtimeFor: anytype) bool {
     result.resources = @splat(0);
     result.resource_len = 0;
     result.anchors = @splat(null);
-    if (std.mem.eql(u8, &scope.epoch, &current)) {
+    // Rebinding updates the resource epoch, not the provenance of original
+    // selectors. On every later refresh those old numbers must still resolve
+    // through runtime anchors, even if another pane now reuses the same ID.
+    const selectors_current = std.mem.allEqual(u8, &scope.selector_epoch, 0) or std.mem.eql(u8, &scope.selector_epoch, &current);
+    if (std.mem.eql(u8, &scope.epoch, &current) and selectors_current) {
         for (scope.list()) |id| {
             const pane = paneFor(id) orelse return restoreAnchors(scope, runtimeFor, current);
             addResource(&result, pane) catch return false;

@@ -530,6 +530,9 @@ fn drainRuntimeQueueUntilExitWithDeadline(
         }
 
         if (started.untilNow(std.testing.io, .awake).toMilliseconds() >= timeout_ms) {
+            // Keep partial wire output when shell readiness or exit times out;
+            // otherwise the failing startup sequence disappears with this buffer.
+            try artifacts.writeText("tests/artifacts/integration/pty/interactive-shell.timeout.raw.txt", bytes.items);
             return error.InteractiveShellTimedOut;
         }
         try sleepMillis(10);

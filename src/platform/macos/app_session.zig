@@ -64589,6 +64589,39 @@ test "agent hub native declared targets fence sibling Terms and disjoint panes t
     try std.testing.expect(core.canClaim(task_ids[1]));
 }
 
+test "agent hub native repeated target refresh never reuses an old GUI selector" {
+    const allocator = std.testing.allocator;
+    const session = try initSmokeSessionSized(allocator);
+    defer allocator.destroy(session);
+    defer session.deinit();
+    const original = pane_ops.activePane(session).activeTerm();
+    const original_id = original.surface.id;
+    try pane_ops.splitActivePane(session, .horizontal);
+    const unrelated_id = pane_ops.activePane(session).activeTerm().surface.id;
+    const scopes = @import("control_agent_hub_scope.zig");
+    const Runtime = struct {
+        var original_term: ?*Term = null;
+        fn get(_: *AppSession, term: *Term) maru.session.agent_hub_persist.Runtime {
+            return .{ .present = true, .host = @splat('a'), .id = if (term == original_term) @splat('1') else @splat('2') };
+        }
+    };
+    Runtime.original_term = original;
+    defer Runtime.original_term = null;
+    var scope = try scopes.capture(&.{original_id}, Runtime.get);
+    // An old GUI's numeric selector now names a different pane. Its persisted
+    // runtime anchor still identifies the original target across every refresh.
+    scope.ids[0] = unrelated_id;
+    scope.epoch[0] = if (scope.epoch[0] == 'a') 'b' else 'a';
+    scope.selector_epoch = scope.epoch;
+    try std.testing.expect(!std.mem.eql(u8, &scope.epoch, &(try scopes.epoch())));
+    for (0..3) |_| {
+        try std.testing.expect(scopes.refresh(&scope, Runtime.get));
+        try std.testing.expect(scopes.allows(scope, original_id));
+        try std.testing.expect(!scopes.allows(scope, unrelated_id));
+        try std.testing.expectEqual(unrelated_id, scope.list()[0]);
+    }
+}
+
 test "agent hub native pool stop cancellation preserves remaining workers and leases" {
     const allocator = std.testing.allocator;
     const session = try initSmokeSessionTwoTerms(allocator);

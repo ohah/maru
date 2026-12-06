@@ -26,7 +26,7 @@
 openpty
 -> master/slave fd 획득
 -> fork
--> child: setsid + TIOCSCTTY + dup2(slave, stdin/stdout/stderr) + exec
+-> child: setsid + TIOCSCTTY + dup2 + open/close(/dev/tty) + exec
 -> parent: slave close, master fd 보관
 ```
 
@@ -265,7 +265,21 @@ session/group/winsize/누수 관측값과 flush가 정상이더라도 부모 출
 arm64에서 Debug/Fast 각각 재현했다. CI의 macOS 15.8.2 arm64 원본 실패는 stderr가 닫혀 누락된
 필드/바이트를 남기지 못했으므로, 원본 실패의 세부 유형까지 그 실험과 같다고 단정하지 않는다.
 
-- [ ] raw `PtySession.spawn` 뒤 첫 read 전에 종료하는 leader의 출력 보존 계약과 제품 수집 경계를 별도로 확정한다.
+2026-12-06 후속 보정은 `childExec`에서 stdio 연결 뒤 `/dev/tty`를 RDWR/NOCTTY/CLOEXEC로
+열고 즉시 닫는다. TIOCSCTTY만으로는 없는 session tty reference를 확보해, child가 먼저 종료한 뒤
+부모가 마지막 slave FD를 닫는 순서에서도 unread output이 유실되지 않게 한다. descriptor는 exec에
+남지 않고, open 실패는 기존 terminal stage/errno로 보고한다. 기존 fork/login/cwd/close 소유권은 유지한다.
+
+근거는 Apple XNU `aca3beaa3dfbd42498b42c5e5ce20a938e6554e5`의
+[`cttyopen`](https://github.com/apple-oss-distributions/xnu/blob/aca3beaa3dfbd42498b42c5e5ce20a938e6554e5/bsd/kern/tty_tty.c)과
+[session-leader exit의 ttywait/revoke](https://github.com/apple-oss-distributions/xnu/blob/aca3beaa3dfbd42498b42c5e5ce20a938e6554e5/bsd/kern/kern_exit.c)다.
+플랫폼의 syscall 효과를 독립 C 실험과 실제 Maru PTY로 대조했으며 외부 구현 코드를 복사하지 않았다.
+
+호출자는 출력 drain을 진행해야 한다. 읽지 않고 blocking wait로 child 종료만 기다리는 새 계약은
+제공하지 않는다. 명시적 close는 기존 bounded terminate 경로에서 unread master를 회수해 종료를
+진행시킨다. 강제 종료 전에 쓰지 않은 데이터나 명시적 close로 버린 출력까지 보존한다고 주장하지 않는다.
+보고 ACK와 별개인 target 즉시 종료, 0..1MiB byte-exact 수집, raw/readEvent, status, pending-output
+close, open 실패·FD/reap 검증은 [초단명 출력 계획](plans/pty-short-exit-output.md)을 따른다.
 
 재현 소스·자식 측정 JSON·실패 binary/probe와 CI 로그는 에이전트 전용 화면 검증 증거의 PTY
 capsule로 보존한다. 일반 shell 명령, FD oracle, 초단명 leader 실험을 같은 증거로 합산하지 않는다.

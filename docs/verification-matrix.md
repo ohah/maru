@@ -1,5 +1,7 @@
 # 검증 매트릭스
 
+초단명 PTY 출력 보존은 [구현·검증 계획](plans/pty-short-exit-output.md)을 따른다. Debug/Fast의 ACK 없는 즉시 종료·FD 조합·0..1MiB byte-exact 수집·pending-output close와 실제 hub 장기 검증을 구별하며, 전체 CI/merge는 해당 PR 결과로 확인한다.
+
 에이전트 전용 화면은 [구현 계획](plans/agent-dedicated-view.md)의 로컬 후보 검증을 완료했다. CI/머지 상태는 해당 PR에서 별도로 확인한다.
 `test-agent-view-state`는 표시 metadata와 codec/OOM 경계, `test-agent-hub-native`는 표시/권한 분리와
 정확한 종료 대상을 검사한다. 실제 `test-agent-view-app.py`와 `test-automation-close-app.py`는

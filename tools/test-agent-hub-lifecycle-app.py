@@ -112,6 +112,27 @@ class Driver:
         return record
 
 
+def click_hub_control(driver, window, intent, role=None):
+    """Use the visible product control, including its scroll and settings hierarchy."""
+    def snapshot():
+        return driver.ask('hub', 'controls', '--window', window)
+    current = snapshot()
+    if role == 'supervisor' and any(c['intent'] == 'advanced' and c['visible'] is True for c in current['controls']):
+        click_hub_control(driver, window, 'advanced')
+    for _ in range(64):
+        current = snapshot()
+        found = [c for c in current['controls'] if c['intent'] == intent and c['enabled'] and (role is None or c['role'] == role)]
+        if found:
+            c = found[0]
+            driver.ask('app', 'click', window, c['x'], c['y'])
+            return
+        scroll = current['scroll']
+        assert scroll['offset'] < scroll['max'], current
+        driver.ask('app', 'scroll', window, '--x', scroll['x'], '--y', scroll['y'], '--dx=0', '--dy=-4')
+        time.sleep(.1)
+    raise AssertionError('hub control did not become visible')
+
+
 def cleanup_owned(app, runtime):
     # Daemons outlive the GUI. Only exact owners of locks in this fixture's host
     # directory and their descendants are included; no process-name killing.
@@ -252,7 +273,7 @@ def run(args, exercise=None, driver_file=None):
             pids = [v['pid'] for v in launches.values()] + [r['leader'] for r in saved['runtimes'] if r['leader'] > 1]
             (root / 'processes-before-stop.txt').write_text(subprocess.run(['ps', '-p', ','.join(map(str, pids)), '-o', 'pid=,ppid=,pgid=,sess=,stat=,comm='], capture_output=True, text=True).stdout)
             (root / 'panes-before-stop.json').write_text(json.dumps(d.ask('panes', 'list')))
-            d.ask('hub', 'stop', 'supervisor', '--window', original)
+            click_hub_control(d, original, 'stop', role='supervisor')
             (root / 'panes-after-request.json').write_text(json.dumps(d.ask('panes', 'list')))
             time.sleep(.3)
             d.ask('app', 'send-keys', original, 'Escape', ok=False)
@@ -261,7 +282,7 @@ def run(args, exercise=None, driver_file=None):
             assert [t['status'] for t in cancelled['tasks']] == ['running', 'queued'], cancelled
             worker = next(v for v in launches.values() if v['task'] == 1)
             os.kill(worker['pid'], 0)
-            d.ask('hub', 'stop', 'supervisor', '--window', original)
+            click_hub_control(d, original, 'stop', role='supervisor')
             time.sleep(.3)
             d.ask('app', 'send-keys', original, 'Enter', ok=False)
             (root / 'panes-after-enter.json').write_text(json.dumps(d.ask('panes', 'list')))

@@ -241,7 +241,11 @@ pub const Pane = struct {
 };
 
 /// 한 워크스페이스(사이드바 탭) — pane split 트리 + 그 leaf들이 가리키는 pane 섹션들. active-pane = 포커스 panel.
+pub const AgentView = @import("agent_hub/presentation.zig").Identity;
+
 pub const Tab = struct {
+    /// Display membership only; native runtime proof still owns role authority.
+    agent_view: ?AgentView = null,
     active_pane: usize = 0,
     // 사용자 지정 이름(rename). 워크스페이스는 자동 제목 출처가 없어 custom_name 하나뿐(""=없음). 없으면 사이드바
     // 라벨은 활성 Term 라벨로 폴백한다(표시 해석은 platform이 app.label.pick으로). 예전 placeholder `title`을 대체.
@@ -325,6 +329,8 @@ pub const ExplorerPersistedState = struct {
 
 /// 한 OS 창 = 한 AppSession. 탭들 + 활성 탭.
 pub const Window = struct {
+    /// Ordinary workspace to return to when hiding a dedicated agent view.
+    agent_return_tab: ?usize = null,
     editor_documents: []const editor_state.Document = &.{},
     active_tab: usize = 0,
     // 재시작 시 다시 focus할 활성(key) 창 마커(M3e — docs/window-surface-mobility.md §8A.8). 순수 additive 스칼라라
@@ -572,6 +578,10 @@ fn writeWindow(w: *std.Io.Writer, win: Window) !void {
         if (!isBootSessionId(win.agent_hub_id)) return error.BadLine;
         try w.print(" agent-hub=\"{s}\"", .{win.agent_hub_id});
     }
+    if (win.agent_return_tab) |index| {
+        if (index >= win.tabs.len or win.tabs[index].agent_view != null) return error.BadLine;
+        try w.print(" agent-return-tab={d}", .{index});
+    }
     if (!validHubIds(win.agent_hub_id, win.agent_hub_ids)) return error.BadLine;
     if (win.agent_hub_ids.len > 1) {
         try w.writeAll(" agent-hubs=\"");
@@ -664,6 +674,10 @@ fn writeTab(w: *std.Io.Writer, tab: Tab) !void {
     try w.print("tab panes={d} active-pane={d} custom-name=\"", .{ tab.panes.len, tab.active_pane });
     try writeEscaped(w, tab.custom_name);
     try w.print("\" pinned={d} background-color={d} accent-color={d}", .{ @intFromBool(tab.pinned), tab.background_color, tab.accent_color });
+    if (tab.agent_view) |view| {
+        if (!isBootSessionId(&view.hub)) return error.BadLine;
+        try w.print(" agent-view-hub=\"{s}\" agent-view-role=\"{s}\"", .{ view.hub, @tagName(view.role) });
+    }
     // 그룹 시작 마커(docs/sidebar-groups.md §4). null이면 키 자체를 생략한다 — 빈 문자열("")은 "이름 없는 그룹
     // 시작"과 구분해야 하므로 null을 빈 값으로 인코딩하지 않고 키 부재로 표현한다. reader는 group-start 키가 없으면
     // null(그룹 아님)로 읽어 round-trip이 고정된다. group-collapsed는 그룹 시작 탭에만 의미라 함께 쓴다.
@@ -937,6 +951,9 @@ fn parseWindow(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Par
         };
         break :blk if (isBootSessionId(value)) value else "";
     };
+    if (f.count("agent-return-tab") > 1) return error.BadLine;
+    const agent_return_tab: ?usize = if (f.find("agent-return-tab") != null) try f.requireUint("agent-return-tab", usize) else null;
+    if (agent_return_tab) |index| if (index >= tabs.items.len or tabs.items[index].agent_view != null) return error.BadLine;
     const agent_hub_id = try f.getQuoted(a, "agent-hub", "");
     if (f.count("agent-hub") > 1 or (agent_hub_id.len != 0 and !isBootSessionId(agent_hub_id))) return error.BadLine;
     var agent_hub_ids: std.ArrayList([]const u8) = .empty;
@@ -947,7 +964,7 @@ fn parseWindow(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Par
         while (parts.next()) |id| try agent_hub_ids.append(a, id);
         if (!validHubIds(agent_hub_id, agent_hub_ids.items)) return error.BadLine;
     }
-    return .{ .agent_hub_ids = try agent_hub_ids.toOwnedSlice(a), .editor_documents = try documents.toOwnedSlice(a), .active_tab = active_tab, .active = active, .frame = frame, .dock = dock_with_presented, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .agent_hub_id = agent_hub_id, .tabs = try tabs.toOwnedSlice(a) };
+    return .{ .agent_return_tab = agent_return_tab, .agent_hub_ids = try agent_hub_ids.toOwnedSlice(a), .editor_documents = try documents.toOwnedSlice(a), .active_tab = active_tab, .active = active, .frame = frame, .dock = dock_with_presented, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .agent_hub_id = agent_hub_id, .tabs = try tabs.toOwnedSlice(a) };
 }
 
 /// UUIDs identify stores, never authority. Reject ambiguous ownership lists
@@ -1130,6 +1147,17 @@ fn parseTab(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) ParseE
 
     // 스칼라 속성(순서 무관·없으면 기본값 = additive 하위호환). background-color·accent-color는 나중 추가돼도
     // 옛 파일이 안 깨지고 0(없음)으로 복원된다(docs/workspace-restore.md "직렬화 진화 계획").
+    var agent_view: ?AgentView = null;
+    if (f.find("agent-view-hub") != null or f.find("agent-view-role") != null) {
+        if (f.count("agent-view-hub") != 1 or f.count("agent-view-role") != 1) return error.BadLine;
+        const hub = try f.getQuoted(a, "agent-view-hub", "");
+        const role_text = try f.getQuoted(a, "agent-view-role", "");
+        if (!isBootSessionId(hub)) return error.BadLine;
+        const role = std.meta.stringToEnum(@import("../agent_role.zig").Role, role_text) orelse return error.BadLine;
+        var identity: AgentView = .{ .hub = undefined, .role = role };
+        @memcpy(&identity.hub, hub);
+        agent_view = identity;
+    }
     const active_pane = try f.getUint("active-pane", usize, 0);
     const custom_name = try f.getQuoted(a, "custom-name", "");
     const pinned = (try f.getUint("pinned", u8, 0)) != 0;
@@ -1165,7 +1193,7 @@ fn parseTab(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) ParseE
     var panes: std.ArrayList(Pane) = .empty;
     var i: usize = 0;
     while (i < pane_count) : (i += 1) try panes.append(a, try parsePane(a, lines, limits));
-    return .{ .active_pane = active_pane, .custom_name = custom_name, .pinned = pinned, .background_color = background_color, .accent_color = accent_color, .group_start = group_start, .group_collapsed = group_collapsed, .group_depth = group_depth, .group_color = group_color, .local_pinned = local_pinned, .top_level = top_level, .agents_collapsed = agents_collapsed, .tree = try tree.toOwnedSlice(a), .panes = try panes.toOwnedSlice(a) };
+    return .{ .agent_view = agent_view, .active_pane = active_pane, .custom_name = custom_name, .pinned = pinned, .background_color = background_color, .accent_color = accent_color, .group_start = group_start, .group_collapsed = group_collapsed, .group_depth = group_depth, .group_color = group_color, .local_pinned = local_pinned, .top_level = top_level, .agents_collapsed = agents_collapsed, .tree = try tree.toOwnedSlice(a), .panes = try panes.toOwnedSlice(a) };
 }
 
 /// 한 subtree를 preorder로 읽어 out에 append(self-delimiting). split는 뒤따르는 두 subtree(a,b)를 재귀로 소비.
@@ -3703,6 +3731,77 @@ test "workspace editor restore codec 모든 할당 실패를 누수 없이 반�
             defer a.free(bytes);
             var parsed = try parse(a, bytes);
             defer parsed.deinit();
+        }
+    }.run, .{});
+}
+
+fn agentViewFixture(allocator: std.mem.Allocator) ![]u8 {
+    const surfaces = [_]Surface{.{ .cwd = "/tmp", .command = "/bin/sh", .cols = 80, .rows = 24 }};
+    const panes = [_]Pane{.{ .surfaces = &surfaces }};
+    const tree = [_]TreeNode{.{ .leaf = 0 }};
+    const tabs = [_]Tab{
+        .{ .custom_name = "User workspace", .tree = &tree, .panes = &panes },
+        .{ .agent_view = .{ .hub = "11111111-2222-4333-8444-555555555555".*, .role = .controller }, .tree = &tree, .panes = &panes },
+    };
+    return serialize(allocator, .{ .windows = &.{.{ .active_tab = 1, .agent_return_tab = 0, .tabs = &tabs }} });
+}
+
+test "agent view workspace display membership and return workspace round trip without a header bump" {
+    const a = std.testing.allocator;
+    const bytes = try agentViewFixture(a);
+    defer a.free(bytes);
+    try std.testing.expect(std.mem.startsWith(u8, bytes, "maru.workspace.v1\n"));
+    var parsed = try parse(a, bytes);
+    defer parsed.deinit();
+    const win = parsed.workspace.windows[0];
+    try std.testing.expectEqual(@as(?usize, 0), win.agent_return_tab);
+    try std.testing.expect(win.tabs[0].agent_view == null);
+    try std.testing.expectEqual(@import("../agent_role.zig").Role.controller, win.tabs[1].agent_view.?.role);
+    const again = try serialize(a, parsed.workspace);
+    defer a.free(again);
+    try std.testing.expectEqualStrings(bytes, again);
+    const legacy = try std.mem.replaceOwned(u8, a, bytes, " agent-view-hub=\"11111111-2222-4333-8444-555555555555\" agent-view-role=\"controller\"", "");
+    defer a.free(legacy);
+    var old = try parse(a, legacy);
+    defer old.deinit();
+    try std.testing.expect(old.workspace.windows[0].tabs[1].agent_view == null);
+}
+
+test "agent view workspace rejects partial duplicate malformed and agent return targets" {
+    const a = std.testing.allocator;
+    const bytes = try agentViewFixture(a);
+    defer a.free(bytes);
+    const attacks = [_]struct { from: []const u8, to: []const u8 }{
+        .{ .from = " agent-view-role=\"controller\"", .to = "" },
+        .{ .from = " agent-view-hub=\"11111111-2222-4333-8444-555555555555\"", .to = "" },
+        .{ .from = "11111111-2222-4333-8444-555555555555", .to = "bad" },
+        .{ .from = "agent-view-role=\"controller\"", .to = "agent-view-role=\"executor\"" },
+        .{ .from = "agent-view-role=\"controller\"", .to = "agent-view-role=\"controller\" agent-view-role=\"controller\"" },
+        .{ .from = "agent-view-hub=\"11111111-2222-4333-8444-555555555555\"", .to = "agent-view-hub=\"11111111-2222-4333-8444-555555555555\" agent-view-hub=\"11111111-2222-4333-8444-555555555555\"" },
+        .{ .from = "agent-return-tab=0", .to = "agent-return-tab=99" },
+        .{ .from = "agent-return-tab=0", .to = "agent-return-tab=1" },
+        .{ .from = "agent-return-tab=0", .to = "agent-return-tab=0 agent-return-tab=0" },
+        .{ .from = "agent-return-tab=0", .to = "agent-return-tab=-1" },
+    };
+    for (attacks) |attack| {
+        const damaged = try std.mem.replaceOwned(u8, a, bytes, attack.from, attack.to);
+        defer a.free(damaged);
+        var accepted = parse(a, damaged) catch continue;
+        accepted.deinit();
+        return error.AcceptedInvalidAgentView;
+    }
+}
+
+test "agent view workspace codec keeps ownership atomic across every allocation failure" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn run(a: std.mem.Allocator) !void {
+            const bytes = try agentViewFixture(a);
+            defer a.free(bytes);
+            var parsed = try parse(a, bytes);
+            defer parsed.deinit();
+            const again = try serialize(a, parsed.workspace);
+            defer a.free(again);
+            try std.testing.expectEqualStrings(bytes, again);
         }
     }.run, .{});
 }

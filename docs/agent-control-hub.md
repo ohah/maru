@@ -1,10 +1,20 @@
 # 에이전트 컨트롤 허브
 
 사이드바 검색창 아래에 에이전트 영역과 기존 워크스페이스 목록을 함께 표시한다.
-에이전트 영역에는 컨트롤, Pane 총괄과 현재 창의 실제 Pane 목록이 있다. 각 역할의 열기는
-그 역할의 터미널을 선택한다. 실행이 끝난 터미널도 자동으로 닫지 않아 출력 내용을 볼 수 있다.
-중지는 일반 터미널 닫기 보호를 사용한다. 새 UI의 배치·paint·hit-test·창 이동 제외 판정은
-하나의 published UiNode 트리를 사용한다.
+에이전트 영역의 대화·작업 현황 아래에 실행 기록을 둔다. 실행용 AI·동시 실행 수·독립 허브
+선택과 생성은 설정에서 관리한다. 일반 화면에는 대화 AI의 provider/model과 실행·대기 수를
+표시한다. 실행 기록은 해당 허브의 실제 터미널만 연다. 별도 Pane 총괄 워크스페이스는 만들지 않는다.
+
+대화와 실행 터미널은 기존 PTY/runtime을 쓰는 전용 화면이다. 일반 워크스페이스 목록·검색·
+번호 단축키·탭 순환에서 제외한다. `hub show controller|supervisor`와 `hub hide`는 표시만
+바꾸며 프로세스·큐·작업 ID를 유지한다. UI 접기와 전용 화면의 Cmd+W도 숨기기다. 이전 일반
+워크스페이스가 사라졌으면 다른 일반 화면으로, 하나도 없으면 새 일반 화면을 준비한 뒤 전환한다.
+전환 준비 실패는 현재 실행을 끝내지 않는다. GUI 설정의 종료는 기존 확인 보호를 사용한다.
+
+workspace v1의 선택적 `agent-view-hub`/`agent-view-role`과 `agent-return-tab`은 표시 복원용이다.
+이 값만으로 agent 권한이나 종료 대상을 얻지 못한다. 권한·실행 종료는 기존 kernel/runtime proof를
+사용한다. CLI `workspaces list`는 기존 index 계약을 유지하고 `category=agent|workspace`를 추가한다.
+새 UI의 배치·paint·hit-test·창 이동 제외 판정은 하나의 published UiNode 트리를 사용한다.
 
 ## 실행
 
@@ -86,7 +96,14 @@ CLI `hub` 명령과 MCP `hub_*` 도구는 같은 registry·전송·검증을 쓴
 이동 준비의 메모리 확보가 실패하면 기존 소유권과 물리 트리를 유지한다.
 
 중지는 정확한 에이전트 Term을 기존 에이전트 행 닫기 경로로 닫는다. 마지막 Term이면 pane,
-마지막 pane이면 workspace까지 기존 확인 정책에 따라 닫는다. 확인 취소는 실행 lease를 해제하지 않는다.
+마지막 pane이면 workspace까지 닫는다. GUI 종료 확인 취소는 실행 lease를 해제하지 않는다.
+명시적 CLI/MCP `hub.stop` 및 session/pane/workspace close는 running-job modal을 만들지 않는다.
+`session.close`는 마지막 Term일 때 GUI Cmd+W와 같은 빈 pane→workspace→window cascade를 따른다.
+여러 Term이 있는 pane에서는 지정한 Term만 닫는다.
+미저장 문서·브라우저 확인·다른 overlay·미확정 상태는 `UnsavedChanges`, `BrowserConfirmationRequired`,
+`OverlayBusy`, `CloseStatePending` 등의 비성공 결과로 보존한다. 다른 대상의 확인창을 자동 수락하지 않는다.
+복원 중 신원 확인 전 역할 종료는 `RecoveryPending`으로 거절한다. 종료 요청만으로 lease를 해제하지 않고
+실제 native exit까지 기다린다. 자기 pane을 닫는 호출자는 응답 전에 끝날 수 있으므로 외부 observer로 확인한다.
 종료 판정은 그 Term을 소유한 backend의 PID와 kernel 시작 시각을 사용하므로 첫 MCP 호출 전에도
 host-backed 프로세스를 추적한다. Pane 삭제만으로 살아 있는 writer의 자리를 풀지 않는다.
 

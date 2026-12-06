@@ -1,5 +1,10 @@
 # 검증 매트릭스
 
+에이전트 전용 화면은 [구현 계획](plans/agent-dedicated-view.md)의 로컬 후보 검증을 완료했다. CI/머지 상태는 해당 PR에서 별도로 확인한다.
+`test-agent-view-state`는 표시 metadata와 codec/OOM 경계, `test-agent-hub-native`는 표시/권한 분리와
+정확한 종료 대상을 검사한다. 실제 `test-agent-view-app.py`와 `test-automation-close-app.py`는
+숨김/정상 Quit 복원 및 CLI/MCP 종료를 검사하며 fixture provider와 실제 모델 호출을 구별한다.
+
 고정 에이전트 허브는 **구현**: 모델·UI·프로토콜 24개와 native 계약 13개, CLI·MCP 및 실제
 AppKit/PTY에서 직렬 작업·취소·실패·오래된 변경 거부를 검증했다. 상단 탭의 native 창 이동
 제외와 제품 Metal PNG, 기존 헤더 골든 회귀를 검증했다.
@@ -5655,8 +5660,8 @@ fork/helper 양쪽에서 대조한다. PID·rc·값·append 순서와 커널 크
 
 ## PTY fork 초기화 실패 전달
 
-`mise exec -- zig build test-pty-stdio -j2`는 Debug·ReleaseFast 각각48조건을 검사한다.
-기존20조건과 실제 fork 자식의 오류·채널 경계·회수·동시 spawn28조건을 구분한다.
+`mise exec -- zig build test-pty-stdio -j2`는 Debug·ReleaseFast 각각49조건을 검사한다.
+기존20조건과 실제 fork 자식의 오류·채널 경계·회수·동시 spawn28조건 및 부모 지연/report ACK 1조건을 구분한다.
 [실제 전달 경계와 미검증 범위](plans/pty-fork-setup-status.md)를 따른다.
 
 ## MCP 세션 조회와 호출 수명

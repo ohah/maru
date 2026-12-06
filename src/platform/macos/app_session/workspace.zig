@@ -604,7 +604,11 @@ pub fn captureWorkspaceWindow(self: *AppSession, arena: std.mem.Allocator, is_ac
     const boot_session = try arena.dupe(u8, currentBootSession());
     const agent_hub_id = try arena.dupe(u8, try @import("../control_agent_hub.zig").identity(self));
     const agent_hub_ids = try @import("../control_agent_hub.zig").identities(self, arena);
-    return .{ .agent_hub_ids = agent_hub_ids, .editor_documents = try editors.finish(), .active_tab = self.app_window.active_tab, .active = is_active, .frame = frame, .tabs = try tabs.toOwnedSlice(arena), .dock = dock, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .agent_hub_id = agent_hub_id };
+    const return_tab: ?usize = if (self.agent_hub_return_workspace) |previous| blk: {
+        for (self.tabs.items, 0..) |tab, index| if (tab == previous and tab.agent_view == null) break :blk index;
+        break :blk null;
+    } else null;
+    return .{ .agent_return_tab = return_tab, .agent_hub_ids = agent_hub_ids, .editor_documents = try editors.finish(), .active_tab = self.app_window.active_tab, .active = is_active, .frame = frame, .tabs = try tabs.toOwnedSlice(arena), .dock = dock, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .agent_hub_id = agent_hub_id };
 }
 
 /// 이 창의 workspace 블록(헤더 없는 `window …` 텍스트)을 직렬화해 세션-소유 버퍼로 돌려준다(R5 저장 ABI).
@@ -845,6 +849,10 @@ pub fn applyWorkspaceWindow(self: *AppSession, win: maru.session.workspace.Windo
     }
     self.app_window.tabs = self.surface_ptrs.items;
     self.app_window.active_tab = @min(win.active_tab, self.tabs.items.len - 1);
+    self.agent_hub_return_workspace = if (win.agent_return_tab) |index|
+        if (index < self.tabs.items.len and self.tabs.items[index].agent_view == null) self.tabs.items[index] else null
+    else
+        null;
     // deferred restore 세션은 이 publish 지점까지 PTY/surface/frame loop가 0개였다. 저장 모델의 Term들이 모두
     // stage된 뒤에만 첫 surface를 활성화하므로 성공 복원은 throwaway fresh shell을 만들지 않는다.
     term_ops.finishInitialSurface(self);

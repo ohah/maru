@@ -314,6 +314,8 @@ pub fn Model(comptime Rt: type) type {
 
         /// 워크스페이스(사이드바 탭)의 panel들 + split 트리 루트. tree leaf가 각 Pane의 활성 Term surface를 가리킨다.
         pub const Tab = struct {
+            /// Dedicated agent display; excluded from ordinary workspace navigation.
+            agent_view: ?workspace.AgentView = null,
             panes: std.ArrayList(*Pane) = .empty,
             active_pane: usize = 0,
             /// SplitTree 루트(split 모델). 단일 leaf면 panel 1개 = 풀 탭. split이 leaf를 split 노드로 바꾼다.

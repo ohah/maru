@@ -4592,6 +4592,7 @@ pub const AppSession = struct {
     }
 
     pub fn workspaceChanged(self: *AppSession, kind: maru.app.workspace_checkpoint_product.ChangeKind) void {
+        if (kind == .topology) _ = @import("app_session/agent_view.zig").enforceSuffix(self);
         if (!self.workspace_checkpoint_mutations_enabled) return;
         app_runtime.workspace_checkpoint.markChanged(kind) catch {};
     }
@@ -6828,6 +6829,10 @@ pub const AppSession = struct {
     sidebar_rows: std.ArrayList(chrome.components.sidebar.Row) = .empty,
     sidebar_header_publication: chrome.components.sidebar.header.Frame = .{},
     agent_hub_view: chrome.components.agent_hub.View = .workspaces,
+    /// Stable live pointer, converted to an ordinary workspace index only at capture.
+    agent_hub_return_workspace: ?*Tab = null,
+    agent_hub_advanced: bool = false,
+    agent_hub_records: bool = false,
     agent_hub_frame: ?chrome.components.agent_hub.Frame = null,
     agent_hub_scroll: u32 = 0,
     agent_hub_task_view: bool = false,
@@ -10463,6 +10468,11 @@ pub const AppSession = struct {
     /// 닫기 진입점 게이트(in-app 경로). 닫힐 대상에 실행 중 명령이 있으면 확인 모달을 띄우고 보류, 없으면 즉시 실행.
     /// 창 닫기(빨간 버튼)는 Swift 핸드셰이크가 달라 requestWindowClose가 따로 맡는다.
     pub fn requestClose(self: *AppSession, target: PendingClose) void {
+        const agent_view = @import("app_session/agent_view.zig");
+        if (agent_view.active(self) != null and (target == .active_term or target == .term_or_pane or target == .pane_or_tab)) {
+            _ = agent_view.hide(self) catch false;
+            return;
+        }
         const scope = self.resolveCloseScope(target); // cascade 단일 출처(판정·실행 공유). 아래 두 분기가 이 범위를 함께 쓴다.
         if (scope == .term and target != .agent_term and @import("app_session/editor/save/as.zig").deferClose(self, pane_ops.activePane(self).activeTerm(), target)) return;
         if (scope == .session and file_panel_ops.blockSessionExitForFilePanels(self)) return;
@@ -10535,6 +10545,26 @@ pub const AppSession = struct {
         } else {
             self.executeClose(target);
         }
+    }
+
+    /// An authenticated automation close already expresses intent to terminate the
+    /// selected terminal job. Never open a GUI confirmation that its caller cannot
+    /// answer; document/browser decisions remain explicit non-success outcomes.
+    pub fn requestAutomationClose(self: *AppSession, target: PendingClose) !void {
+        if (self.anyOverlayOpen()) return error.OverlayBusy;
+        const scope = self.resolveCloseScope(target);
+        if (scope == .none) return error.TargetClosed;
+        if (self.scopeHasUnsavedEditor(scope)) return error.UnsavedChanges;
+        if (scope == .session) {
+            if (self.hasProtectedFilePanelsForExit()) return error.UnsavedChanges;
+        } else if (file_panel_ops.closeTargetHasProtectedFilePanel(self, target, scope)) {
+            return error.UnsavedChanges;
+        }
+        if (web_ops.scopeHasWebBrowser(self, scope)) return error.BrowserConfirmationRequired;
+        if (self.syncDirtyBeforeScopeClose(target, scope)) return error.CloseStatePending;
+        // Reuse the exact cascade/teardown owner. Only running-job confirmation is
+        // omitted; GUI requestClose and its manual confirmation state stay untouched.
+        self.executeClose(target);
     }
 
     /// 되살릴 신원의 문자열 상한(U4d) — 원격 경로도 로컬 경로도 `max_path_bytes` 안이다. 예약을 **값으로**
@@ -11600,17 +11630,36 @@ pub const AppSession = struct {
 
     pub fn dispatchAppAction(self: *AppSession, action: config_mod.Action) void {
         find_ops.syncDiffFind(self);
+        // User workspace commands must not add ordinary content to an internally
+        // classified agent view. Explicit automation targets retain their own routing.
+        const workspace_action = switch (action) {
+            .new_term,
+            .new_web_tab,
+            .new_editor_tab,
+            .split_horizontal,
+            .split_vertical,
+            .create_group,
+            .create_sibling_group,
+            .ungroup,
+            .rename_group,
+            .remove_from_group,
+            .promote_to_top_level,
+            .rename_workspace,
+            => true,
+            else => false,
+        };
+        if (workspace_action and @import("app_session/agent_view.zig").active(self) != null) {
+            _ = @import("app_session/agent_view.zig").hide(self) catch return;
+        }
         switch (action) {
             .new_tab => if (!self.tabsBlocked()) {
                 _ = tab_ops.newTab(self) catch return;
             },
-            .next_tab => if (self.tabs.items.len > 0) {
-                _ = tab_ops.switchTab(self, (self.app_window.active_tab + 1) % self.tabs.items.len);
+            .next_tab => @import("app_session/agent_view.zig").cycle(self, false),
+            .previous_tab => @import("app_session/agent_view.zig").cycle(self, true),
+            .select_tab => |index| if (@import("app_session/agent_view.zig").ordinaryIndex(self, index)) |actual| {
+                _ = tab_ops.switchTab(self, actual);
             },
-            .previous_tab => if (self.tabs.items.len > 0) {
-                _ = tab_ops.switchTab(self, (self.app_window.active_tab + self.tabs.items.len - 1) % self.tabs.items.len);
-            },
-            .select_tab => |index| _ = tab_ops.switchTab(self, index),
             // close_tab(액션)은 워크스페이스 close — 사이드바 ✕는 requestClose(.tab_index)를 부르고, 기본 키엔 ⌘W가
             // 아니라 Term cascade(close_term)가 묶인다. config로 직접 close_tab을 묶은 경우를 위해 유지한다. 실행 중
             // 명령이 있으면 requestClose가 확인 모달을 띄운다(없으면 즉시 닫음).
@@ -13181,6 +13230,11 @@ pub const AppSession = struct {
             var prev_pinned: bool = false;
             for (order, 0..) |tab_idx, i| {
                 const tab = self.tabs.items[tab_idx];
+                if (tab.agent_view != null) {
+                    depth[i] = 0;
+                    matches[i] = false;
+                    continue;
+                }
                 // 핀 리전 경계(그룹 고정 C2, docs/sidebar-groups-pinning.md §12 GP1): per-position pinned가 이전 위치와 다르면
                 // 새 핀 리전이 시작한다 → depth 스택 리셋. pin ⊃ group ⊃ nest 계층상 그룹 subtree는 한 리전 통째라
                 // 리전 경계를 그룹이 넘을 수 없다("고정 그룹 + 비고정 최상위 카드" 인접에서 비고정 카드가 고정 subtree에
@@ -13228,6 +13282,7 @@ pub const AppSession = struct {
         var pending_marker: ?PendingMarkerCard = null;
         for (order, 0..) |tab_idx, i| {
             const tab = self.tabs.items[tab_idx];
+            if (tab.agent_view != null) continue;
             // GL §13.6.1: 보류된 마커 자기 카드가 있고 **이 위치가 그 그룹의 로컬 pin 직접 leaf 멤버가 아니면** 마커 카드를
             // 먼저 flush한다(로컬 pin run이 끝났다는 신호 — 비pin 멤버·자식 subgroup 마커·subtree 끝·핀 리전 경계 모두 해당).
             // 로컬 pin이 0개면 마커 직후 첫 위치에서 바로 flush돼 마커 카드가 여전히 헤더 직후 = **byte-identical**. flush는
@@ -106901,4 +106956,207 @@ test "W9e①: 흉내 표식 ◫ 는 탭 제목에서 마커로 갈리고(◉⊘�
     try std.testing.expectEqual(terminal.Color{ .rgb = tab_ops.emulation_mark_color }, cells[1].style.foreground);
     try std.testing.expectEqual(terminal.Color{ .rgb = tab_ops.mock_mark_color }, cells[0].style.foreground);
     try std.testing.expectEqual(terminal.Color.default, cells[2].style.foreground);
+}
+
+test "agent hub native automation close bypasses only its running job confirmation" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const retained = session.tabs.items[0];
+    _ = try tab_ops.newTab(session);
+    const target_index = session.app_window.active_tab;
+    const target = session.tabs.items[target_index].activePane().activeTerm();
+    try std.testing.expect(term_ops.termHasRunningJob(target, session.io));
+    session.requestClose(.{ .tab_index = target_index });
+    try std.testing.expect(session.pending_confirm == .close);
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+    _ = try session.handleKeyEvent(.{ .key = .escape, .modifiers = .{} });
+    try std.testing.expect(!session.anyOverlayOpen());
+    try session.requestAutomationClose(.{ .tab_index = target_index });
+    try std.testing.expect(!session.anyOverlayOpen());
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+    try std.testing.expect(session.tabs.items[0] == retained);
+}
+
+test "agent hub native automation close does not accept an unrelated pending confirmation" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    _ = try tab_ops.newTab(session);
+    session.requestClose(.{ .tab_index = 0 });
+    try std.testing.expect(session.pending_confirm == .close);
+    try std.testing.expectError(error.OverlayBusy, session.requestAutomationClose(.{ .tab_index = 1 }));
+    try std.testing.expect(session.pending_confirm == .close);
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+}
+
+fn dedicatedAgentTestTab(session: *AppSession) !*Tab {
+    const cfg = session.new_tab_config;
+    return tab_ops.createAgentTab(session, .{ .command = "/bin/sh" }, .{ .cols = 80, .rows = 24 }, cfg.queue_capacity, "Agent", "sh", .{ .hub = "11111111-2222-4333-8444-555555555555".*, .role = .controller });
+}
+
+test "agent hub native dedicated view hides without ending its terminal or changing workspaces" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const workspace = try tab_ops.newTab(session);
+    const view = try dedicatedAgentTestTab(session);
+    const agent_term = view.activePane().activeTerm();
+    const surface_id = agent_term.surface.id;
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == view);
+    try std.testing.expectEqual(@as(u32, 0), pane_ops.paneBarHeightPx(session));
+    session.requestClose(.term_or_pane);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == workspace);
+    try std.testing.expectEqual(@as(usize, 3), session.tabs.items.len);
+    try std.testing.expect(agent_term == view.activePane().activeTerm());
+    try std.testing.expectEqual(surface_id, agent_term.surface.id);
+    try std.testing.expect(!session.anyOverlayOpen());
+    try std.testing.expect(agent_term.surface.process_state != .exited);
+    for (session.sidebar_rows.items) |row| if (row == .card) try std.testing.expect(session.tabs.items[row.card.tab] != view);
+}
+
+test "agent hub native workspace shortcuts and search exclude dedicated views" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const first = session.tabs.items[0];
+    const second = try tab_ops.newTab(session);
+    const view = try dedicatedAgentTestTab(session);
+    const presentation = @import("app_session/agent_view.zig");
+    try std.testing.expect(!tab_ops.tabMatchesSearch(session, view, ""));
+    try std.testing.expect(presentation.ordinaryIndex(session, 2) == null);
+    presentation.cycle(session, false);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == first);
+    presentation.cycle(session, false);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == second);
+    presentation.cycle(session, true);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == first);
+}
+
+test "agent hub native hiding survives removal of the previous workspace without closing the agent" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const first = session.tabs.items[0];
+    _ = try tab_ops.newTab(session);
+    const view = try dedicatedAgentTestTab(session);
+    tab_ops.closeTab(session, 1);
+    try std.testing.expect(session.agent_hub_return_workspace == null);
+    try std.testing.expect(session.activateSurfaceById(view.activePane().activeTerm().surface.id));
+    try std.testing.expect(try @import("app_session/agent_view.zig").hide(session));
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == first);
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+}
+
+test "agent hub native hiding the last dedicated view prepares an ordinary workspace and retains execution" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const view = try dedicatedAgentTestTab(session);
+    const agent_term = view.activePane().activeTerm();
+    tab_ops.closeTab(session, 0);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+    try std.testing.expect(try @import("app_session/agent_view.zig").hide(session));
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab].agent_view == null);
+    try std.testing.expect(agent_term == view.activePane().activeTerm());
+    try std.testing.expect(agent_term.surface.process_state != .exited);
+}
+
+test "agent hub native dedicated suffix keeps selection and parallel surface arrays aligned" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const first = session.tabs.items[0];
+    const view = try dedicatedAgentTestTab(session);
+    const second = try tab_ops.newTab(session);
+    try std.testing.expect(session.tabs.items[0] == first);
+    try std.testing.expect(session.tabs.items[1] == second);
+    try std.testing.expect(session.tabs.items[2] == view);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == second);
+    for (session.tabs.items, session.surface_ptrs.items) |tab, surface| try std.testing.expect(tab.activePane().activeTerm().surface == surface);
+    try std.testing.expect(!@import("app_session/agent_view.zig").enforceSuffix(session));
+}
+
+test "agent hub native display labels never mint a role or termination target" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const broker = @import("control_agent_hub.zig");
+    var instance: broker.Instance = .{ .owner = session, .loaded = true, .id = "11111111-2222-4333-8444-555555555555".* };
+    defer instance.hub.deinit(a);
+    defer instance.managed.deinit(a);
+    const term = session.tabs.items[0].activePane().activeTerm();
+    session.tabs.items[0].agent_view = .{ .hub = instance.id, .role = .controller };
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const ops = @import("control_automation.zig");
+    const submit = try ops.json(arena.allocator(), .{ .key = "forged-display", .title = "Display only", .prompt = "must not enqueue" });
+    try std.testing.expectError(error.NotCurrentAgent, instance.executeUnchecked(arena.allocator(), &.{}, term.surface.id, .{ .id = .{ .number = 1 }, .method = "hub.submit", .params = submit }));
+    const stop = try ops.json(arena.allocator(), .{ .role = "controller" });
+    _ = try instance.executeUnchecked(arena.allocator(), &.{}, term.surface.id, .{ .id = .{ .number = 2 }, .method = "hub.stop", .params = stop });
+    try std.testing.expect(instance.hub.slot(.controller).binding == null);
+    try std.testing.expectEqual(@as(usize, 0), instance.hub.tasks.items.len);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+    try std.testing.expect(term == session.tabs.items[0].activePane().activeTerm());
+}
+
+test "agent hub native task text keeps its viewport through measured text admission" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const component = chrome.components.agent_hub;
+    var frame = component.Frame.init(a);
+    defer frame.deinit();
+    const line = chrome.components.text_area.VisualLine{ .start = 0, .end = 4, .logical = 0, .piece = 0 };
+    var lines: [12]chrome.components.text_area.VisualLine = undefined;
+    for (&lines) |*entry| entry.* = line;
+    try frame.rebuild(.{
+        .width = 240,
+        .height = 300,
+        .top = 60,
+        .nav_height = 24,
+        .row_height = 24,
+        .view = .agents,
+        .embedded = true,
+        .epoch = 1,
+        .labels = .{ .agents = "Agents", .workspaces = "Workspaces", .start = "Start", .open = "Open", .stop = "Stop", .panes = "Panes" },
+        .agents = .{ .{ .title = "Chat", .detail = "" }, .{ .title = "Runner", .detail = "" } },
+        .task_summary = "",
+        .task_view = true,
+        .selected_task = 7,
+        .tasks = &.{.{ .id = 7, .title = "Task", .state = "Queued" }},
+        .detail = .{ .text = "body", .lines = &lines },
+    });
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const tk = session.buildChromeTokens();
+    const draw_list = try frame.view(arena.allocator(), .{}, &tk);
+    var request = try chrome_system_text.prepareRequest(a, 1, draw_list.ops, &tk, 8, .{});
+    defer request.deinit(a);
+    var seen: usize = 0;
+    for (request.runs) |run| if (std.mem.eql(u8, run.text, "body")) {
+        const clip = run.above_clip orelse return error.LostTaskViewport;
+        try std.testing.expect(clip.y + @as(i32, @intCast(clip.h)) <= 276);
+        seen += 1;
+    };
+    try std.testing.expect(seen != 0);
 }

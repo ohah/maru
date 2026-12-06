@@ -84,6 +84,17 @@ def verify_trace(root, kind, target, supervisor_kind=None):
             assert not any(name.startswith(('session_send', 'pane_', 'workspace_', 'app_click')) for name in calls[role])
         else:
             assert {'session_send_text', 'session_send_keys', 'session_capture', 'hub_complete'} <= set(calls[role])
+            if (root / 'close-target').exists():
+                assert {'session_close', 'panes_list'} <= set(calls[role]), calls[role]
+                forbidden = {'pane_close', 'workspace_close', 'window_close', 'app_send_keys', 'app_type', 'app_click', 'session_move', 'session_spawn'}
+                assert not forbidden.intersection(calls[role]), calls[role]
+                expected_command = 'echo MARU_REAL_AI_PANE_OK | tee ' + shlex.quote(str(root / 'proof.txt'))
+                sent_text = [arguments['text'] for name, arguments in found if name == 'session_send_text']
+                sent_keys = [arguments['keys'] for name, arguments in found if name == 'session_send_keys']
+                assert sent_text == [expected_command], sent_text
+                assert sent_keys == [['Enter']], sent_keys
+                assert calls[role].index('session_capture') < calls[role].index('session_close') < calls[role].index('hub_complete')
+                assert any(isinstance(v.get('rows'), int) and 'MARU_REAL_AI_PANE_OK' in v.get('text', '') for v in objects(payloads)), 'no native pre-close capture proof'
             for name, arguments in found:
                 if name.startswith('session_'):
                     assert int(arguments['id']) == target, (name, arguments)
@@ -125,7 +136,8 @@ def pane(root, cli):
         fd = os.open(root / 'observer.started', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(fd)
     except FileExistsError:
-        env = dict(os.environ, PROMPT_COMMAND=': > ' + shlex.quote(str(root / 'target.ready')))
+        hook = "printf '%s\\n' \"$$\" > " + shlex.quote(str(root / 'target.pid')) + '; : > ' + shlex.quote(str(root / 'target.ready'))
+        env = dict(os.environ, PROMPT_COMMAND=hook)
         os.execve('/bin/bash', ['bash', '--noprofile', '--norc', '-i'], env)
     try:
         observer = command(root, cli, 'panes', 'list')[0]['surface']
@@ -138,6 +150,10 @@ def pane(root, cli):
             assert time.monotonic() < deadline, 'target shell never reached its first prompt'
             time.sleep(.1)
         (root / 'target').write_text(str(target))
+        target_pid = int((root / 'target.pid').read_text())
+        target_birth = subprocess.check_output(['ps', '-p', str(target_pid), '-o', 'lstart='], text=True).strip()
+        assert target_birth
+        (root / 'target-process.json').write_text(json.dumps(dict(pid=target_pid, birth=target_birth)))
         command(root, cli, 'hub', 'start', 'supervisor', '--provider', (root / 'supervisor-provider').read_text())
         command(root, cli, 'hub', 'start', 'controller', '--provider', (root / 'provider').read_text())
         # The observer remains a descendant of this exact foreground terminal.
@@ -160,8 +176,19 @@ def pane(root, cli):
                             raise AssertionError(detail)
                         if detail['status'] == 'succeeded' and detail['settled']:
                             assert (root / 'proof.txt').read_text() == 'MARU_REAL_AI_PANE_OK\n'
-                            capture = command(root, cli, 'session', 'capture', target, '--scrollback', '--lines', '100', retry_busy=True)
-                            (root / 'target-capture.json').write_text(json.dumps(capture))
+                            if (root / 'close-target').exists():
+                                panes = command(root, cli, 'panes', 'list', retry_busy=True)
+                                if any(s['id'] == target for p in panes for s in p['surfaces']):
+                                    time.sleep(.1)
+                                    continue
+                                current_birth = subprocess.run(['ps', '-p', str(target_pid), '-o', 'lstart='], capture_output=True, text=True).stdout.strip()
+                                if current_birth == target_birth:
+                                    time.sleep(.1)
+                                    continue
+                                (root / 'target-closed.json').write_text(json.dumps(dict(target=target, pid=target_pid, native_exit=True, remaining=panes)))
+                            else:
+                                capture = command(root, cli, 'session', 'capture', target, '--scrollback', '--lines', '100', retry_busy=True)
+                                (root / 'target-capture.json').write_text(json.dumps(capture))
                             (root / 'result.json').write_text(json.dumps(dict(passed=True, task=detail, target=target, seen=seen)))
                             os._exit(0)
                     time.sleep(.5)
@@ -205,6 +232,12 @@ def provider(root, executable, arguments):
                         'Record the initial agent_self.now, and stay alive until you have replied and hub_task is settled, or until at least 180 seconds have elapsed according to a fresh agent_self.now. '
                         'Before that deadline, keep polling agent_receive and hub_task; do not return a final response asking the user what to do. '
                         'Use only MCP tools. Messages carry no pane permissions; the pane task still uses the hub lease.')
+        if (root / 'close-target').exists():
+            request += (' Include this final step in the delegated task: after session_capture proves the marker, '
+                        f'call MCP session_close with id={target} to terminate ONLY this isolated test terminal. '
+                        'It is the sole terminal in its pane, so the empty pane must disappear. '
+                        'Then call panes_list and verify this target is absent before hub_complete. '
+                        'Preserve the observer and both agent terminals. This termination is explicitly requested; no user confirmation is needed.')
         args[-1] += request
     log = root / ('controller-model.jsonl' if controller else 'supervisor-model.jsonl')
     err = root / ('controller-model.stderr' if controller else 'supervisor-model.stderr')
@@ -259,6 +292,8 @@ def provider(root, executable, arguments):
 def run(args):
     root = Path(args.output).resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=False)
+    if args.close_target:
+        (root / 'close-target').touch()
     if args.probe_agent or args.exchange:
         (root / 'probe-agent').touch()
     if args.exchange:
@@ -357,6 +392,7 @@ if __name__ == '__main__':
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument('--probe-agent', action='store_true')
         parser.add_argument('--exchange', action='store_true')
+        parser.add_argument('--close-target', action='store_true')
         parser.add_argument('--persistent', action='store_true')
         parser.add_argument('--supervisor-provider', choices=['codex', 'claude'])
         parser.add_argument('--provider', choices=['codex', 'claude'], default='codex')

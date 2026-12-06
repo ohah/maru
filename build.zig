@@ -2070,8 +2070,8 @@ pub fn build(b: *std.Build) void {
     macos_app_host_abi_tests.root_module.addIncludePath(b.path("src/platform/macos"));
     const agent_hub_native_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{ "agent hub native", "RB2-8 재부팅 부활 요청:", "LW1 마지막 창 정책:", "SG4/SG5-1:", "그룹핀 리뷰 #1:" } });
     const run_agent_hub_native_tests = b.addRunArtifact(agent_hub_native_tests);
-    run_agent_hub_native_tests.addArg("--maru-expect-tests=40");
-    run_agent_hub_native_tests.addArg("--maru-expect-passed=40");
+    run_agent_hub_native_tests.addArg("--maru-expect-tests=41");
+    run_agent_hub_native_tests.addArg("--maru-expect-passed=41");
     run_agent_hub_native_tests.setCwd(b.path("."));
     b.step("test-agent-hub-native", "Verify native agent delegation and task fencing without launching user providers").dependOn(&run_agent_hub_native_tests.step);
     const hub_viewport_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{ ".test.SB1", "agent hub native terminal viewport" } });
@@ -8058,8 +8058,8 @@ pub fn build(b: *std.Build) void {
         const judges = addProjectTest(b, .{ .root_module = b.createModule(.{ .root_source_file = b.path("tests/pty_stdio.zig"), .target = target, .optimize = pty_optimize, .link_libc = true, .imports = &.{ .{ .name = "maru", .module = maru_mod }, .{ .name = "pty_stdio_probe", .module = options.createModule() } } }) });
         const run_judges = b.addRunArtifact(judges);
         run_judges.setCwd(b.path("."));
-        run_judges.addArg("--maru-expect-tests=49");
-        run_judges.addArg("--maru-expect-passed=49");
+        run_judges.addArg("--maru-expect-tests=53");
+        run_judges.addArg("--maru-expect-passed=53");
         pty_stdio_step.dependOn(&run_judges.step);
         if (pty_optimize == optimize) macos_only_test_step.dependOn(&run_judges.step);
     };
@@ -12579,6 +12579,27 @@ pub fn build(b: *std.Build) void {
             reconnect_read_fence_step.dependOn(&run_read_fence_tests.step);
             test_step.dependOn(&run_read_fence_tests.step);
             macos_only_test_step.dependOn(&run_read_fence_tests.step);
+        }
+    }
+    const capture_rejection_step = b.step("test-session-host-capture-rejection", "Verify capture request errors preserve sibling connections");
+    if (target.result.os.tag == .macos) {
+        for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |capture_optimize| {
+            const capture_tests = addProjectTest(b, .{
+                .root_module = b.createModule(.{
+                    .root_source_file = b.path("src/platform/macos/session_host/remote_runtime.zig"),
+                    .target = target,
+                    .optimize = capture_optimize,
+                    .link_libc = true,
+                    .imports = &.{.{ .name = "maru", .module = maru_mod }},
+                }),
+                .filters = &.{"capture response rejection:"},
+            });
+            const run_capture = b.addRunArtifact(capture_tests);
+            run_capture.addArg("--maru-expect-tests=2");
+            run_capture.addArg("--maru-expect-passed=2");
+            capture_rejection_step.dependOn(&run_capture.step);
+            test_step.dependOn(&run_capture.step);
+            macos_only_test_step.dependOn(&run_capture.step);
         }
     }
     const ended_retirement_tests = addProjectTest(b, .{ .root_module = session_host_connection_slot_mod, .filters = &.{"ended runtime drains written batch"} });

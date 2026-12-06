@@ -64,9 +64,9 @@ fork 직전 monotonic 시계로 잡은 5초 기한을 poll/EINTR/부분 읽기�
 
 ## 제품 검증
 
-`test-pty-stdio`는 Debug·ReleaseFast 각각 **49개 조건**(실제 PTY46·입력 검증1·codec2)이다.
+`test-pty-stdio`는 Debug·ReleaseFast 각각 **53개 검사**(실제 PTY50·입력 검증1·codec2)이다.
 기존20개 stdio/tty/환경/입력/종료 검사를 유지하고 다음28개를 추가했다.
-2026-12-06에는 보고/ACK 수명과 300ms 부모 지연 1조건을 더했다.
+2026-12-06에는 보고/ACK 수명과 300ms 부모 지연 1조건을 더했고, 후속 초단명 출력 검증4개에 구분된 실행 조건34개를 추가했다.
 이 검사의 수집 수명과 별도 초단명 leader 한계는 [PTY 보고 경계](../pty-operating-model.md#표준-입출력-프로브의-보고수명-경계)를 따른다.
 
 - pthread_atfork fixture로 실제 setsid/TIOCSCTTY/각 dup2 실패를 유발해 원래 errno와 stage를 받는다.

@@ -21,6 +21,29 @@ static int finish_observed_output(void) {
 
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "report";
+    if (!strcmp(mode, "burst")) {
+        size_t total = strtoul(getenv("PTY_BURST_SIZE"), NULL, 10), offset = 0;
+        char bytes[4096];
+        while (offset < total) {
+            size_t count = total - offset;
+            if (count > sizeof bytes) count = sizeof bytes;
+            /* Publish readiness after a small completed write, before the next
+               large write can block behind an intentionally unread master. */
+            if (offset == 0 && count > 64) count = 64;
+            for (size_t i = 0; i < count; i++) bytes[i] = 'a' + (offset + i) % 26;
+            ssize_t n = write((offset / sizeof bytes) % 2 ? 2 : 1, bytes, count);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return 7;
+            offset += (size_t)n;
+            if (offset == (size_t)n && getenv("PTY_BURST_READY")) {
+                FILE *ready = fopen(getenv("PTY_BURST_READY"), "w");
+                if (!ready) return 8;
+                fprintf(ready, "%zu\n", offset);
+                if (fclose(ready)) return 9;
+            }
+        }
+        return getenv("PTY_BURST_EXIT") ? atoi(getenv("PTY_BURST_EXIT")) : 0;
+    }
     if (!strcmp(mode, "exit")) return 42;
     if (!strcmp(mode, "exit126")) return 126;
     if (!strcmp(mode, "exit127")) return 127;

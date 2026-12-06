@@ -47,6 +47,9 @@ const Stdio = struct {
     }
 };
 const Case = struct {
+    acknowledge_report: bool = true,
+    burst_bytes: ?usize = null,
+    read_events: bool = false,
     closed: u3 = 0,
     cloexec: u3 = 0,
     mode: []const u8 = "report",
@@ -68,11 +71,11 @@ fn exerciseInner(case: Case, exe: []const u8) !c.pid_t {
     };
     const allowed = try std.fmt.allocPrint(t.allocator, "PTY_ALLOWED_FDS={s}", .{allowed_buf[0..used]});
     defer t.allocator.free(allowed);
-    const env = try t.allocator.alloc([]const u8, case.env.len + 2);
+    const env = try t.allocator.alloc([]const u8, case.env.len + 1 + @intFromBool(case.acknowledge_report));
     defer t.allocator.free(env);
     @memcpy(env[0..case.env.len], case.env);
     env[case.env.len] = allowed;
-    env[case.env.len + 1] = "PTY_STDIO_REPORT_ACK=1";
+    if (case.acknowledge_report) env[case.env.len + 1] = "PTY_STDIO_REPORT_ACK=1";
     var session = try Pty.spawn(t.allocator, .{ .command = exe, .args = &.{ case.mode, "argument with spaces" }, .cwd = case.cwd, .env = env, .size = .{ .cols = 91, .rows = 27 }, .cell_width_px = 9, .cell_height_px = 17 });
     defer session.deinit();
     if (std.mem.eql(u8, case.mode, "read")) try session.writeInput("maru\n");
@@ -82,6 +85,20 @@ fn exerciseInner(case: Case, exe: []const u8) !c.pid_t {
     var done = false;
     var acknowledged = false;
     for (0..5000) |_| {
+        if (case.read_events) {
+            switch (try session.readEvent(t.allocator)) {
+                .output => |bytes| {
+                    defer t.allocator.free(bytes);
+                    try output.appendSlice(t.allocator, bytes);
+                },
+                .exited => |status| {
+                    try t.expectEqual(@import("maru").pty.ExitStatus{ .exited = case.code }, status);
+                    done = true;
+                    break;
+                },
+            }
+            continue;
+        }
         switch (try session.readChunk(&buf)) {
             .data => |n| {
                 try output.appendSlice(t.allocator, buf[0..n]);
@@ -104,6 +121,10 @@ fn exerciseInner(case: Case, exe: []const u8) !c.pid_t {
         _ = c.poll(@ptrCast(&delay), 0, 2);
     }
     if (!done) return error.CollectionDeadline;
+    if (case.burst_bytes) |expected| {
+        try t.expectEqual(expected, output.items.len);
+        for (output.items, 0..) |byte, i| try t.expectEqual(@as(u8, @intCast('a' + i % 26)), byte);
+    }
     if (std.mem.eql(u8, case.mode, "report")) {
         for ([_][]const u8{ "tty:111 sid:1 group:1 foreground:1", "size:91x27 px:819x459", "COUT", "CERR", "arg:argument with spaces", "unexpected_fds:0" }) |expected|
             if (std.mem.indexOf(u8, output.items, expected) == null) {
@@ -204,7 +225,15 @@ test "PTS18 real nonzero status remains observable with closed stdout" {
 }
 extern "c" fn nanosleep(*const c.timespec, *c.timespec) c_int;
 const PausedReportParent = struct {
+    var installed = false;
     var active = std.atomic.Value(bool).init(false);
+    fn enable() !void {
+        if (!installed) {
+            try t.expectEqual(@as(c_int, 0), pthread_atfork(null, parent, null));
+            installed = true;
+        }
+        active.store(true, .release);
+    }
     fn parent() callconv(.c) void {
         if (!active.load(.acquire)) return;
         var remaining: c.timespec = .{ .sec = 0, .nsec = 300 * std.time.ns_per_ms };
@@ -218,10 +247,71 @@ const PausedReportParent = struct {
 };
 
 test "PTS21 descriptor report waits for a descheduled parent before exiting" {
-    try t.expectEqual(@as(c_int, 0), pthread_atfork(null, PausedReportParent.parent, null));
-    PausedReportParent.active.store(true, .release);
+    try PausedReportParent.enable();
     defer PausedReportParent.active.store(false, .release);
     try exercise(.{ .closed = 5 });
+}
+
+test "PTS22 immediate target output survives a delayed last slave close without report ACK" {
+    try PausedReportParent.enable();
+    defer PausedReportParent.active.store(false, .release);
+    // These targets exit themselves. A shell, reader ACK or target sleep must
+    // not repair the controlling-terminal lifetime on the product's behalf.
+    for (0..8) |mask| try exercise(.{ .closed = @intCast(mask), .acknowledge_report = false });
+    for (1..8) |mask| try exercise(.{ .cloexec = @intCast(mask), .acknowledge_report = false });
+}
+
+test "PTS23 fast stdout stderr bursts preserve exact bytes through chunk boundaries and backpressure" {
+    try PausedReportParent.enable();
+    defer PausedReportParent.active.store(false, .release);
+    for ([_]usize{ 0, 1, 4095, 4096, 4097, 65536, 1048576 }) |size| {
+        const setting = try std.fmt.allocPrint(t.allocator, "PTY_BURST_SIZE={d}", .{size});
+        defer t.allocator.free(setting);
+        for ([_]bool{ false, true }) |read_events| try exercise(.{
+            .mode = "burst",
+            .env = &.{ "TERM=xterm-256color", setting },
+            .burst_bytes = size,
+            .acknowledge_report = false,
+            .read_events = read_events,
+        });
+    }
+    for ([_]u8{ 42, 126, 127 }) |code| {
+        const status = try std.fmt.allocPrint(t.allocator, "PTY_BURST_EXIT={d}", .{code});
+        defer t.allocator.free(status);
+        try exercise(.{ .mode = "burst", .env = &.{ "TERM=xterm-256color", "PTY_BURST_SIZE=4097", status }, .burst_bytes = 4097, .code = code, .acknowledge_report = false, .read_events = true });
+    }
+}
+
+test "PTS24 close drains pending fast output within the existing bound and reaps the target" {
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    var root_buf: [4096]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(t.io, &root_buf)];
+    const ready_path = try std.fmt.allocPrintSentinel(t.allocator, "{s}/ready", .{root}, 0);
+    defer t.allocator.free(ready_path);
+    const ready_env = try std.fmt.allocPrint(t.allocator, "PTY_BURST_READY={s}", .{ready_path});
+    defer t.allocator.free(ready_env);
+    const before = countFds();
+    var path: [4096]u8 = undefined;
+    var session = try Pty.spawn(t.allocator, .{ .command = try probe(&path), .args = &.{"burst"}, .env = &.{ "TERM=xterm-256color", "PTY_BURST_SIZE=1048576", ready_env }, .size = .{ .cols = 80, .rows = 24 } });
+    var disposed = false;
+    defer if (!disposed) session.deinit();
+    const pid = session.child_pid;
+    const waiting = std.Io.Clock.awake.now(t.io);
+    while (c.access(ready_path, 0) != 0) {
+        if (waiting.durationTo(std.Io.Clock.awake.now(t.io)).nanoseconds >= 2 * std.time.ns_per_s) return error.TargetDidNotWrite;
+        var ignored: c.pollfd = .{ .fd = -1, .events = 0, .revents = 0 };
+        _ = c.poll(@ptrCast(&ignored), 0, 1);
+    }
+    const started = std.Io.Clock.awake.now(t.io);
+    session.close();
+    session.deinit();
+    disposed = true;
+    try t.expect(started.durationTo(std.Io.Clock.awake.now(t.io)).nanoseconds < 4 * std.time.ns_per_s);
+    var status: c_int = 0;
+    try t.expectEqual(@as(c.pid_t, -1), c.waitpid(pid, &status, c.W.NOHANG));
+    try t.expectEqual(std.posix.E.CHILD, std.posix.errno(@as(c_int, -1)));
+    try t.expectEqual(before, countFds());
 }
 
 const ForkProbe = struct {
@@ -286,7 +376,7 @@ test "PTS20 partial low-fd promotion failure revokes every PTY endpoint" {
 
 const Status = @import("maru").pty.child_setup_status;
 const SetupFault = struct {
-    const Kind = enum { none, session, terminal, stdin, stdout, stderr, magic, version, stage, reserved, zero_errno, negative_errno, short, duplicate, fragment, early_zero, hang };
+    const Kind = enum { none, session, terminal, tty_reference, stdin, stdout, stderr, magic, version, stage, reserved, zero_errno, negative_errno, short, duplicate, fragment, early_zero, hang };
     var installed = false;
     var kind: Kind = .none;
     var before: [512]bool = @splat(false);
@@ -335,10 +425,11 @@ const SetupFault = struct {
                 _ = c.close(slave);
                 return;
             },
-            .stdin, .stdout, .stderr => {
+            .stdin, .stdout, .stderr, .tty_reference => {
                 const limit: c.rlimit = .{ .cur = switch (kind) {
                     .stdin => 0,
                     .stdout => 1,
+                    .tty_reference => 3,
                     else => 2,
                 }, .max = 1024 };
                 if (c.setrlimit(.NOFILE, &limit) != 0) c._exit(119);
@@ -419,6 +510,9 @@ test "PSE01 actual setsid errno and child reap reach parent" {
 }
 test "PSE02 actual controlling terminal failure retains EBADF" {
     try assertSetupFailure(.terminal, error.ChildTerminalFailed, .terminal, .BADF);
+}
+test "PSE29 tty reference open failure reports terminal stage and preserves cleanup" {
+    try assertSetupFailure(.tty_reference, error.ChildTerminalFailed, .terminal, .MFILE);
 }
 test "PSE03 stdin mapping failure retains stage and errno" {
     try assertSetupFailure(.stdin, error.ChildStdioFailed, .stdin, .BADF);

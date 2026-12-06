@@ -7146,21 +7146,34 @@ pub const RemoteRuntime = struct {
         first_row: usize = 0,
         truncated: bool = false,
         chunk: ?[]u8 = null,
+        rejection: ?protocol.ErrorCode = null,
     };
 
-    fn captureRpc(self: *RemoteRuntime, request: generation_contract.CaptureRequest, output: *CaptureReply) client_mod.ClientError!void {
+    fn captureRpc(self: *RemoteRuntime, request: generation_contract.CaptureRequest, output: *CaptureReply) !void {
         var buffer: [256]u8 = undefined;
         const params = std.fmt.bufPrint(&buffer, "{{\"stream_id\":{d},\"action\":{d},\"max_rows\":{d},\"max_bytes\":{d},\"id\":{d},\"offset\":{d}}}", .{
             self.currentGeneration().attachment.streamId(), request.action, request.max_rows, request.max_bytes, request.id, request.offset,
         }) catch return error.ProtocolError;
         try self.callDecoded(generation_contract.RuntimeRequest.capture(request), "runtime.capture", params, output, applyCaptureResponse);
+        // A stream can end between capture chunks. Settle a valid RPC response before returning
+        // its request failure, so one ended terminal cannot poison sibling subscriptions.
+        if (output.rejection) |code| return switch (code) {
+            .unauthorized => error.Unauthorized,
+            .invalid_request, .runtime_not_found => error.CaptureUnavailable,
+            .resource_exhausted => error.ResourceExhausted,
+            else => error.CaptureRejected,
+        };
     }
 
     fn applyCaptureResponse(self: *RemoteRuntime, raw: *anyopaque, bytes: []const u8) client_mod.ClientError!void {
         const output: *CaptureReply = @ptrCast(@alignCast(raw));
         const object = decodeStrictObject(self.allocator, bytes) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.ProtocolError;
         defer object.deinit();
-        if (object.string("error")) |_| return error.ProtocolError;
+        if (object.string("error")) |code| {
+            if (object.fields.len != 1) return error.ProtocolError;
+            output.rejection = protocol.ErrorCode.fromWireName(code) orelse return error.ProtocolError;
+            return;
+        }
         if (output.action == 0) {
             if (object.fields.len != 5) return error.ProtocolError;
             output.id = object.number("id") orelse return error.ProtocolError;
@@ -22902,4 +22915,34 @@ test "CR0b read pump 구간 송신 EPIPE는 pump capture로 canonical suffix를 
     const shutdown = try owner.shutdown();
     owner_settled = true;
     try testing.expectEqual(@import("incident_runtime.zig").ShutdownResult.joined, shutdown);
+}
+
+// Capture errors are valid request outcomes, unlike unknown or malformed wire schemas.
+test "capture response rejection: known errors settle without protocol failure" {
+    var runtime: RemoteRuntime = undefined;
+    runtime.allocator = std.testing.allocator;
+    for ([_]u8{ 0, 1, 2 }) |action| {
+        inline for (@import("type_info_fields").enumFields(protocol.ErrorCode)) |field| {
+            var reply: RemoteRuntime.CaptureReply = .{ .action = action };
+            try runtime.applyCaptureResponse(&reply, "{\"error\":\"" ++ field.name ++ "\"}");
+            try std.testing.expectEqual(protocol.ErrorCode.fromWireName(field.name), reply.rejection);
+            try std.testing.expect(reply.chunk == null);
+        }
+    }
+}
+
+test "capture response rejection: malformed or unknown errors remain protocol failures" {
+    var runtime: RemoteRuntime = undefined;
+    runtime.allocator = std.testing.allocator;
+    for ([_][]const u8{
+        "{\"error\":\"future_error\"}",
+        "{\"error\":\"invalid_request\",\"extra\":1}",
+        "{\"error\":1}",
+        "{\"error\":\"invalid_request\",\"error\":\"internal\"}",
+        "{\"error\":\"invalid_request\"}extra",
+        "{}",
+    }) |body| {
+        var reply: RemoteRuntime.CaptureReply = .{ .action = 0 };
+        try std.testing.expectError(error.ProtocolError, runtime.applyCaptureResponse(&reply, body));
+    }
 }

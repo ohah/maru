@@ -41,3 +41,6 @@ peer close를 보류한 채 원래 EOF 기대를 적용하면 두 모드에서 C
 
 후속 [fork 초기화 실패 전달](pty-fork-setup-status.md)은 기존20조건을 유지하고28개 실패/상태 조건을 더해
 `test-pty-stdio`를 두 모드 각각48개로 확장한다. 제품은 fork/exec를 유지한다.
+
+2026-12-06 현재 gate는 Debug·ReleaseFast 각각49개다. 측정을 바꾸지 않고 보고/ACK로
+프로브 종료 수명을 고정했으며 부모 지연 1조건을 더했다. [PTY 보고 경계](../pty-operating-model.md#표준-입출력-프로브의-보고수명-경계)의 별도 미해결 범위와 구별한다.

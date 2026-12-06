@@ -68,10 +68,11 @@ fn exerciseInner(case: Case, exe: []const u8) !c.pid_t {
     };
     const allowed = try std.fmt.allocPrint(t.allocator, "PTY_ALLOWED_FDS={s}", .{allowed_buf[0..used]});
     defer t.allocator.free(allowed);
-    const env = try t.allocator.alloc([]const u8, case.env.len + 1);
+    const env = try t.allocator.alloc([]const u8, case.env.len + 2);
     defer t.allocator.free(env);
     @memcpy(env[0..case.env.len], case.env);
     env[case.env.len] = allowed;
+    env[case.env.len + 1] = "PTY_STDIO_REPORT_ACK=1";
     var session = try Pty.spawn(t.allocator, .{ .command = exe, .args = &.{ case.mode, "argument with spaces" }, .cwd = case.cwd, .env = env, .size = .{ .cols = 91, .rows = 27 }, .cell_width_px = 9, .cell_height_px = 17 });
     defer session.deinit();
     if (std.mem.eql(u8, case.mode, "read")) try session.writeInput("maru\n");
@@ -79,10 +80,18 @@ fn exerciseInner(case: Case, exe: []const u8) !c.pid_t {
     defer output.deinit(t.allocator);
     var buf: [4096]u8 = undefined;
     var done = false;
+    var acknowledged = false;
     for (0..5000) |_| {
         switch (try session.readChunk(&buf)) {
             .data => |n| {
                 try output.appendSlice(t.allocator, buf[0..n]);
+                // Keep the descriptor oracle alive until its complete report is
+                // observed. Parent scheduling must not turn a correct FD layout
+                // into a fast-session-exit/output-collection race.
+                if (!acknowledged and std.mem.indexOf(u8, output.items, "PTY_STDIO_REPORT_READY") != null) {
+                    try session.writeInput("!\n");
+                    acknowledged = true;
+                }
             },
             .again => {},
             .eof => if (try session.reapIfExited()) |status| {
@@ -98,7 +107,12 @@ fn exerciseInner(case: Case, exe: []const u8) !c.pid_t {
     if (std.mem.eql(u8, case.mode, "report")) {
         for ([_][]const u8{ "tty:111 sid:1 group:1 foreground:1", "size:91x27 px:819x459", "COUT", "CERR", "arg:argument with spaces", "unexpected_fds:0" }) |expected|
             if (std.mem.indexOf(u8, output.items, expected) == null) {
-                std.debug.print("missing {s}: {s}\n", .{ expected, output.items });
+                // stderr itself may be closed or temporarily occupied by a wake
+                // pipe. Report through its saved descriptor without changing the
+                // descriptor layout under test or losing the failing bytes.
+                var diagnostic: [8192]u8 = undefined;
+                const message = try std.fmt.bufPrint(&diagnostic, "missing {s}: {s}\n", .{ expected, output.items });
+                _ = c.write(if (stdio.saved[2] >= 0) stdio.saved[2] else 2, message.ptr, message.len);
                 return error.MissingProbeOutput;
             };
     } else if (std.mem.eql(u8, case.mode, "read")) try t.expect(std.mem.indexOf(u8, output.items, "read:maru") != null);
@@ -188,6 +202,28 @@ test "PTS17 missing cwd without HOME preserves inherited cwd" {
 test "PTS18 real nonzero status remains observable with closed stdout" {
     try exercise(.{ .closed = 2, .mode = "exit", .code = 42 });
 }
+extern "c" fn nanosleep(*const c.timespec, *c.timespec) c_int;
+const PausedReportParent = struct {
+    var active = std.atomic.Value(bool).init(false);
+    fn parent() callconv(.c) void {
+        if (!active.load(.acquire)) return;
+        var remaining: c.timespec = .{ .sec = 0, .nsec = 300 * std.time.ns_per_ms };
+        while (true) {
+            var next: c.timespec = undefined;
+            if (nanosleep(&remaining, &next) == 0) return;
+            if (std.posix.errno(@as(c_int, -1)) != .INTR) return;
+            remaining = next;
+        }
+    }
+};
+
+test "PTS21 descriptor report waits for a descheduled parent before exiting" {
+    try t.expectEqual(@as(c_int, 0), pthread_atfork(null, PausedReportParent.parent, null));
+    PausedReportParent.active.store(true, .release);
+    defer PausedReportParent.active.store(false, .release);
+    try exercise(.{ .closed = 5 });
+}
+
 const ForkProbe = struct {
     var installed = false;
     var active = false;

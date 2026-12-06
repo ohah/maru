@@ -248,3 +248,24 @@ SurfaceRuntime reader thread와 pump 단계에서 추가된 테스트:
 - 대량 stdout에서 reader가 오래 backpressure를 걸 때 RSS 상한, drain latency, UI responsiveness가 유지되는지.
 - reader thread 종료와 process exit가 trace에 같은 domain event로 남는다.
 - macOS app host의 실제 tab/window close event가 `FrameLoop.closeActiveLivePty`를 통해 registry에서 active surface live PTY를 찾고 `LivePtySession.closeAndDetach`로 내려가는지.
+
+
+## 표준 입출력 프로브의 보고/수명 경계
+
+`zig build test-pty-stdio`의 C 프로브는 shell이 복구하기 전 tty·session/group·winsize·FD 상속을
+측정한다. 출력이 있는 report/read 모드는 측정을 마친 뒤 `PTY_STDIO_REPORT_READY`를 flush하고,
+부모가 이를 수집해 `!`를 보낼 때까지 종료하지 않는다. 측정값은 종전과 같이 모두 검사하고,
+그 뒤 정상 종료·reap·FD 개수 복원도 확인한다. 출력 없는 126/127 등 종료 상태 검사는 즉시 종료를 유지한다.
+`PTS21`은 fork 뒤 부모를 300ms 재우고 EINTR의 남은 시간도 기다려, 검사 성공이 부모가 먼저
+스케줄되는 우연에 의존하지 않음을 확인한다. stderr를 닫은 경우 실패 내용은 저장한 stderr FD로 남긴다.
+
+이 barrier는 FD oracle의 수명 계약이다. 일반 초단명 session leader의 모든 시작 출력을 보존한다는
+제품 보증을 추가한 것은 아니다. 별도 제어 실험에서 부모 수집 전에 leader가 종료되면, 자식의 tty/
+session/group/winsize/누수 관측값과 flush가 정상이더라도 부모 출력이 비는 현상을 macOS 26.5.1
+arm64에서 Debug/Fast 각각 재현했다. CI의 macOS 15.8.2 arm64 원본 실패는 stderr가 닫혀 누락된
+필드/바이트를 남기지 못했으므로, 원본 실패의 세부 유형까지 그 실험과 같다고 단정하지 않는다.
+
+- [ ] raw `PtySession.spawn` 뒤 첫 read 전에 종료하는 leader의 출력 보존 계약과 제품 수집 경계를 별도로 확정한다.
+
+재현 소스·자식 측정 JSON·실패 binary/probe와 CI 로그는 에이전트 전용 화면 검증 증거의 PTY
+capsule로 보존한다. 일반 shell 명령, FD oracle, 초단명 leader 실험을 같은 증거로 합산하지 않는다.

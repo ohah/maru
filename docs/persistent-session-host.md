@@ -17365,3 +17365,12 @@ payload prefix를 받은 뒤 수신을 멈춘 상태에서 종료하면 `ended_p
 공유 연결을 닫는다. 다른 runtime은 동일 PID로 유지되고 새 controller 연결에서 입력과
 화면 텍스트가 복구된다. 이는 현재 fail-close 동작의 재현이며 연결 유지 정책 변경이 아니다.
 CLI/socket 재attach와 GUI 자동 재접속은 구분한다. 과거 이름 없는 오류 값을 소급 확정하지 않는다.
+
+### 공유 screen inbox와 임시 allocator scope
+
+snapshot/RPC가 다른 runtime의 screen batch를 먼저 읽어 보관할 때는, 그 호출의 임시 allocator를
+shared inbox에 남기지 않는다. `Client.bufferPendingScreenBatch`가 canonical event와 같은 stable
+Client domain으로 payload 소유권을 넘긴 후 publication한다. ended purge의 inventory/commit은
+그 domain을 검사하며 임시 scope 자체의 소유권/종료 fence는 유지한다. C1 집중 gate는 scope 전후
+sibling 보존, 위조 allocator 거절과 OOM 회수를 검증한다. 실제 복원·병렬 실패와 재현 기록은
+[에이전트 전용 화면 계획](plans/agent-dedicated-view.md)의 공유 inbox 절을 따른다.

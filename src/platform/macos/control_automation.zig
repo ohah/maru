@@ -62,7 +62,7 @@ pub fn execute(a: std.mem.Allocator, refs: []const Ref, spec: *const registry.Sp
             const session = ref.app_session orelse continue;
             for (session.tabs.items, 0..) |tab, ti| {
                 if (is(method, "workspaces.list")) {
-                    try entries.append(try json(a, .{ .window = ref.window_id, .index = ti, .name = tab.custom_name, .active = session.app_window.active_tab == ti }));
+                    try entries.append(try json(a, .{ .window = ref.window_id, .index = ti, .name = tab.custom_name, .active = session.app_window.active_tab == ti, .category = if (tab.agent_view != null) "agent" else "workspace" }));
                     continue;
                 }
                 for (tab.panes.items, 0..) |pane, pi| {
@@ -122,8 +122,8 @@ pub fn execute(a: std.mem.Allocator, refs: []const Ref, spec: *const registry.Sp
             return .{ .value = try json(a, .{ .status = "applied" }) };
         }
         if (is(method, "workspace.close")) {
-            session.requestClose(.{ .tab_index = index });
-            return .{ .value = try json(a, .{ .status = if (session.anyOverlayOpen()) "confirmation_required" else "dispatched" }) };
+            try session.requestAutomationClose(.{ .tab_index = index });
+            return .{ .value = try json(a, .{ .status = "closing" }) };
         }
     }
 
@@ -178,12 +178,19 @@ pub fn execute(a: std.mem.Allocator, refs: []const Ref, spec: *const registry.Sp
             return .{ .value = try json(a, .{ .status = "queued", .id = target, .bytes = bytes.items.len }) };
         }
         if (session.anyOverlayOpen()) return error.OverlayBusy;
+        if (is(method, "session.close") or is(method, "pane.close")) {
+            const previous = pane_ops.activePane(session).activeTerm().surface.id;
+            if (!session.activateSurfaceById(target)) return error.TargetClosed;
+            // Close policy still resolves the selected native scope, but closing a
+            // background target must not leave the user's unrelated workspace selected.
+            defer if (!session.ended_seen and previous != target) {
+                _ = session.activateSurfaceById(previous);
+            };
+            try session.requestAutomationClose(if (is(method, "pane.close")) .pane_or_tab else .term_or_pane);
+            return .{ .value = try json(a, .{ .status = if (term_ops.findTermWhere(session, target, matchesSurface) == null) "closed" else "closing", .id = target }) };
+        }
         if (!session.activateSurfaceById(target)) return error.TargetClosed;
         if (is(method, "session.focus") or is(method, "pane.focus")) return .host;
-        if (is(method, "session.close") or is(method, "pane.close")) {
-            session.requestClose(if (is(method, "pane.close")) .pane_or_tab else .active_term);
-            return .{ .value = try json(a, .{ .status = if (session.anyOverlayOpen()) "confirmation_required" else "dispatched" }) };
-        }
         if (is(method, "pane.split")) {
             try pane_ops.splitActivePane(session, if (is(p.get("direction").?.string, "horizontal")) .horizontal else .vertical);
             return .{ .value = try json(a, .{ .status = "applied", .id = pane_ops.activePane(session).activeTerm().surface.id }) };
@@ -210,7 +217,8 @@ pub fn execute(a: std.mem.Allocator, refs: []const Ref, spec: *const registry.Sp
             if (is(kind, "terminal")) try pane_ops.newTermInActivePane(session) else if (is(kind, "browser"))
                 try pane_ops.newWebTermInActivePane(session, .browser)
             else {
-                session.dispatchAppAction(.new_editor_tab);
+                if (session.tabsBlocked()) return error.OperationFailed;
+                _ = try @import("app_session/editor/mod.zig").openUntitledInActivePane(session);
                 if (pane_ops.activePane(session).activeTerm() == term) return error.OperationFailed;
             }
             return .{ .value = try json(a, .{ .status = "applied", .id = pane_ops.activePane(session).activeTerm().surface.id }) };

@@ -6,7 +6,7 @@
 `--persistent`를 빼면 앱 소유 PTY다. `tools/test-automation-native-app.py`는 raw read-output의 이전
 출력·offset·epoch·MCP 동등성도 검사한다. Unix socket 길이 때문에 짧은 `/tmp` 실행 경로를 쓴다.
 
-`mise exec -- zig build test-agent-hub test-agent-hub-native -j2`는 검색창 아래 에이전트 영역의
+`mise exec -- zig build test-agent-hub test-agent-hub-native test-agent-view-state -j2`는 검색창 아래 에이전트 영역의
 역할·작업 수명·provider argv·published geometry와 native 위임·입력 경계를 검증한다.
 `python3 tools/test-agent-hub-native-app.py --app <검증 앱> --cli <같은 빌드의 maru>
 --output <새 증거 디렉터리> --provider codex`는 격리 HOME·실제 AppKit/PTY·CLI/MCP에 가짜
@@ -697,7 +697,7 @@ zig build test > /tmp/t.log 2>&1;  mise run test-verdict /tmp/t.log
 - 영속 세션 호스트 F3e 집중 gate: `zig build test-session-host-f3e` (pure 전수표 1개와 제품 5개를 exact-count한다. response↔revoke/HUP·control `none|queued|partial|fully_sent|response_wait|missing|invalid`·deadline 경계를 먼저 닫고, injected revoke 1/64/65·parser resident 65·readable+writable write 0·EINTR/EAGAIN·input/control offset 0/partial·input retired/control response-wait, 실제 Darwin socketpair의 response/FIN·partial frame·drip 순열, allocation fail-index와 bounded stress의 common TX/parser/ledger/completed/FD final-zero를 검증한다. 실제 socketpair가 skip되는 플랫폼이나 0-test filter는 완료 증거가 아니며, 이 gate만으로 stable owner binding 2b3을 주장하지 않는다.)
 - 영속 세션 호스트 P5c3c-2b3 집중 gate: `zig build test-session-host-2b3`과 `zig build -Doptimize=ReleaseFast test-session-host-2b3` (최종 주소 owner 이동 거부, `Prepared` 일회성 consume과 stable adapter bind, adoption allocation callback의 source prebind TOCTOU typed reject, attachment-held charged lease의 storage teardown 차단, connection-fatal latch 뒤 attachment-first release→storage teardown, 실제 `external_attach.prepare`→one pump/control/teardown, parser partial·request ID·capability byte-exact 보존, owner init 전체 allocation fail-index의 source-or-owner exact cleanup, 실제 socket revoke와 control absolute timeout fail-close, attachment queue append·screen apply OOM의 stable charged release를 9개로 exact-count하고 executable sentinel로 0-test 통과를 막는다.)
 - 영속 세션 호스트 2c3c C1 집중 gate: `zig build test-session-host-2c3c-c1` (raw extern `RuntimeControl`과 nested core-command tag의 0...255 raw-first decode, exact `ControlError`/facade signature, canonical capability·stream injection, 모든 core-command 최대 payload의 bounded encoder 적합성, dedicated scroll/core wire kind, lifecycle·role·thread·fork·stale·revoke authority와 allocator callback reentry permit, C1 product-callsite 0을 Debug·ReleaseFast runtime 7+boundary 1 exact-count로 검증한다. queue 배선 완료 증거는 C2/C3 gate가 소유한다.)
-- 영속 세션 호스트 2c3d C1 집중 gate: `zig build test-session-host-2c3d-c1` (accepted/unknown admission·allocator seal, byte-canonical opaque `EventOwner`, binding별 monotonic generation과 same-address ABA, `.event` short permit, ordinary/idle/`ended_pending` take 및 제품 callsite 0을 Debug·ReleaseFast runtime 11+boundary 1 exact-count로 검증한다. release·quarantine은 C2, 제품 drain·actual socket은 C3 gate가 소유한다.)
+- 영속 세션 호스트 2c3d C1 집중 gate: `zig build test-session-host-2c3d-c1` (accepted/unknown admission·allocator seal, byte-canonical opaque `EventOwner`, binding별 monotonic generation과 same-address ABA, `.event` short permit, ordinary/idle/`ended_pending` take 및 제품 callsite 0을 Debug·ReleaseFast runtime 22+boundary 1 exact-count로 검증한다. 임시 allocator scope 전후의 sibling batch/ended 정합과 publication OOM도 검사한다. release·quarantine은 C2, 제품 drain·actual socket은 C3 gate가 소유한다.)
 - 영속 세션 호스트 2c3d C2 집중 gate: `zig build test-session-host-2c3d-c2` (public `releaseEvent`, cleanup pin, post-poison exact free, callback all-mutex release/reentry closure, 4,096-slot·1 GiB trusted quarantine와 corrupt handoff를 C2-exclusive runtime+boundary exact-count로 검증한다. 제품 `GenerationAttachment` drain·actual socket·source-zero는 C3 gate가 소유한다.)
 - 영속 세션 호스트 2c3d C3-1 집중 gate: `zig build test-session-host-2c3d-c3-1` (`GenerationAttachment` inline owner·비권위 generation mirror·construction reserve와 teardown `Busy -> explicit release -> success`, zero/nonzero mirror drift의 canonical cleanup 우선, copy/foreign-thread mutation 0, release callback 재진입 Busy, stream-operation identity 소진의 trusted no-free 수렴, reserve 실패 rollback, same-address ABA current no-free handoff 및 owner-range/2 MiB aggregate budget을 Debug·ReleaseFast runtime 7+boundary 1 exact-count로 검증한다. 제품 purge-first drain은 C3-2, actual socket/source-zero는 C3-3이 소유한다.)
 - 영속 세션 호스트 2c3d C3-2 집중 gate: `zig build test-session-host-2c3d-c3-2` (C3-1 전체를 상속하고 무인자 generation ended purge facade, release-pending→purge-first 제품 drain, `.ended_pending` exact budget 재시도, ended 우선 short-circuit, ordinary resized 결과와 injected failed outcome의 settlement 전 보존, deterministic release-result Busy seam의 다음-tick exact-owner 재시도, sibling/legacy 보존 및 generation→legacy fallback 0을 Debug·ReleaseFast attachment runtime 8+actual generation `RemoteRuntime` product drain 1+boundary 1 exact-count로 검증한다. 이 fault seam은 실제 다중 consumer E2E가 아니며 actual socket event의 revoked→fence→release와 generation raw Client event source-zero는 C3-3이 소유한다.)
@@ -2478,8 +2478,9 @@ CI의 `macOS-only gates`는 세 worker의 manifest와 실행 receipt를 검증�
 
 
 `mise exec -- zig build test-pty-stdio -j2`는 macOS 실제 PTY를 Debug·ReleaseFast 각각
-48개로 검사한다. 기존20개와 [fork 초기화 실패 전달](plans/pty-fork-setup-status.md)의
-28개 stage/errno·프레임·timeout/회수·동시 spawn 조건이다.
+49개로 검사한다. 기존20개와 [fork 초기화 실패 전달](plans/pty-fork-setup-status.md)의
+28개 stage/errno·프레임·timeout/회수·동시 spawn 및 부모 지연/report ACK 1조건이다.
+프로브의 측정과 종료 수명은 [PTY 보고 경계](pty-operating-model.md#표준-입출력-프로브의-보고수명-경계)를 따른다.
 `MARU_INTERACTIVE_SHELL=/bin/sh mise exec -- zig build test-pty -j2` 및 `-Doptimize=ReleaseFast`는
 사용자 dotfile에 의존하지 않는 통합 대조군이다. 기본 opt-in 실행은 SHELL/MARU_INTERACTIVE_SHELL을
 따라 사용자의 대화형 셸을 실행하므로 그 결과는 이 대조군과 구별한다.
@@ -2546,3 +2547,13 @@ host root의 실제 AppKit 앱과 foreground PTY에서 CLI·MCP를 실행한다.
 실행한다. `tools/test-agent-hub-parallel-app.py --restart --screenshot --resize-stress`는
 별도 `--app`, `--cli`, `--output`을 받아 실제 AppKit/PTY와 결정적 provider를 사용한다.
 모델 API 응답 검증과 구별하며, 실행 중인 사용자 앱과 독립된 runtime/HOME을 만든다.
+
+`tools/test-agent-view-app.py --app <앱 실행 파일> --cli <동일 빌드 maru> --output <새 경로> --screenshot`는
+격리 AppKit/PTY에서 대화/작업 현황/실행 기록과 숨기기·Cmd+W·동일 프로세스·저장 복원을 검사한다.
+`tools/test-automation-close-app.py`의 같은 인자는 CLI/MCP 종료가 running-job 확인창 없이 정확한
+프로세스를 끝내고 일반 GUI 종료 확인은 유지하는지 검사한다. 두 도구 모두 fixture provider로 실제 AI와 구별한다.
+
+`tools/test-automation-close-app.py --last-app`는 같은 앱/CLI/output 인자로 유일한 Term이 자기
+종료를 요청했을 때 외부 프로세스에서 PID 소멸을 검사한다. 요청자 응답에 의존하지 않는다.
+`tools/test-agent-hub-real-ai.py --exchange --persistent --close-target`는 실제 모델의 MCP
+session_close, pane 제거, 원래 PID 종료와 완료 lease까지 검사하는 opt-in 확장이다.

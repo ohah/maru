@@ -470,6 +470,7 @@ pub fn rebootRevivalSpawn(
 /// paneTermRect가 이 높이만큼 내려 터미널 영역을 잘라 바와 터미널 첫 줄이 안 겹친다.
 /// chrome_minimal(quick terminal minimal)이면 0 — 바를 안 예약해 paneTermRect/paneBarRect가 탭 바를 통째로 끈다.
 pub fn paneBarHeightPx(self: *const AppSession) u32 {
+    if (@import("agent_view.zig").active(self) != null) return 0;
     if (self.chrome_minimal) return 0;
     return self.chromeBarHeightPx();
 }

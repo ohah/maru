@@ -1619,15 +1619,37 @@ test "CR3a-2c3d C1 active allocator scope preserves ended validation and event d
     const stable_allocator = stable_counting.allocator();
     var temporary_counting: FreeCountingAllocator = .{ .parent = std.testing.allocator };
     const temporary_allocator = temporary_counting.allocator();
-    var client = makeConnectedTestClient(stable_allocator, -1);
+    var fds: [2]c.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), c.socketpair(posix.AF.UNIX, posix.SOCK.STREAM, 0, &fds));
+    defer _ = c.close(fds[1]);
+    var client = makeConnectedTestClient(stable_allocator, fds[0]);
     defer client.deinit();
     client.connection_profile = .gui;
     var ledger: generation_batch_registry.AccountingLedger = .{};
     try ledger.initInPlace();
     try client.bindGenerationAccountingLedger(&ledger);
 
+    // A sibling screen batch can already be buffered when a snapshot/RPC installs
+    // its temporary allocator. Ending another stream must preserve that owner.
+    try client.bufferPendingScreenBatch(.{
+        .stream_id = 30,
+        .is_snapshot = false,
+        .bytes = try stable_allocator.dupe(u8, "sibling"),
+        .allocator = stable_allocator,
+    });
+
     var scope: Client.GenerationAllocatorScope = .{};
     try client.beginGenerationAllocatorScope(temporary_allocator, .attachment_batch, &scope);
+    const temporary_frees_before = temporary_counting.free_calls;
+    try client.bufferPendingScreenBatch(.{
+        .stream_id = 31,
+        .is_snapshot = false,
+        .bytes = try temporary_allocator.dupe(u8, "scoped-sibling"),
+        .allocator = temporary_allocator,
+    });
+    try std.testing.expectEqual(temporary_frees_before + 1, temporary_counting.free_calls);
+    for (client.screen_inbox.pending_batches.items) |batch|
+        try std.testing.expect(std.meta.eql(batch.allocator, stable_allocator));
     const payload = try temporary_allocator.dupe(u8, "{\"event\":\"runtime.ended\"}");
     try client.bufferCanonicalEvent(.{
         .header = .{
@@ -1645,6 +1667,9 @@ test "CR3a-2c3d C1 active allocator scope preserves ended validation and event d
     };
     var scratch: EndedPurgeScratch = .{};
     var prepared: PreparedEndedPurgeInventory = .{};
+    client.screen_inbox.pending_batches.items[0].allocator = temporary_allocator;
+    try std.testing.expectError(error.InvalidSource, client.prepareEndedPurgeInventory(29, hint, &scratch, &prepared));
+    client.screen_inbox.pending_batches.items[0].allocator = stable_allocator;
     try client.prepareEndedPurgeInventory(29, hint, &scratch, &prepared);
     try std.testing.expect(prepared.abort());
 
@@ -1654,6 +1679,54 @@ test "CR3a-2c3d C1 active allocator scope preserves ended validation and event d
     try std.testing.expectEqual(@as(usize, 0), client.pending_event_bytes);
     try std.testing.expectEqual(stable_frees_before_drop + 1, stable_counting.free_calls);
     try client.restoreGenerationAllocatorScope(&scope);
+    try std.testing.expectEqual(@as(usize, 2), client.screen_inbox.pending_batches.items.len);
+    try std.testing.expectEqualStrings("sibling", client.screen_inbox.pending_batches.items[0].bytes);
+    try std.testing.expectEqualStrings("scoped-sibling", client.screen_inbox.pending_batches.items[1].bytes);
+    const ended = "{\"event\":\"runtime.ended\"}";
+    try client.bufferCanonicalEvent(.{
+        .header = .{ .major = protocol.version_major, .kind = .event, .stream_id = 29, .payload_len = ended.len },
+        .payload = try stable_allocator.dupe(u8, ended),
+    });
+    var after_scope_scratch: EndedPurgeScratch = .{};
+    var after_scope_inventory: PreparedEndedPurgeInventory = .{};
+    try client.prepareEndedPurgeInventory(29, (try client.peekEndedEventForStream(29)).candidate, &after_scope_scratch, &after_scope_inventory);
+    var fence: ClientOperationFence = undefined;
+    fence.initInPlace(@intFromPtr(&client), @intCast(c.getpid()), 5, 101, 103, 107);
+    try std.testing.expect(client.bindOperationFence(&fence, 107));
+    try client.tryAcquireEndedPurgeExclusive();
+    var commit: PreparedEndedPurgeCommit = .{};
+    try client.prepareEndedPurgeCommit(29, 109, &after_scope_scratch, &after_scope_inventory, &commit);
+    try std.testing.expectEqual(@as(usize, 2), (try commit.batch_plan.rawPlannedScalars()).survivor_count);
+    try std.testing.expect(!client.unusable);
+    try std.testing.expect(client.releaseEndedPurgeExclusiveClean());
+}
+
+test "CR3a-2c3d C1 scoped sibling batch publication consumes input on every allocation failure" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn run(stable_allocator: std.mem.Allocator) !void {
+            var temporary_counting: FreeCountingAllocator = .{ .parent = std.testing.allocator };
+            const temporary_allocator = temporary_counting.allocator();
+            var client = makeConnectedTestClient(stable_allocator, -1);
+            defer client.deinit();
+            client.connection_profile = .gui;
+            var ledger: generation_batch_registry.AccountingLedger = .{};
+            try ledger.initInPlace();
+            try client.bindGenerationAccountingLedger(&ledger);
+            var scope: Client.GenerationAllocatorScope = .{};
+            try client.beginGenerationAllocatorScope(temporary_allocator, .attachment_batch, &scope);
+            defer client.restoreGenerationAllocatorScope(&scope) catch unreachable;
+            const bytes = try temporary_allocator.dupe(u8, "sibling");
+            defer std.testing.expectEqual(@as(usize, 1), temporary_counting.free_calls) catch unreachable;
+            client.bufferPendingScreenBatch(.{ .stream_id = 31, .is_snapshot = false, .bytes = bytes, .allocator = temporary_allocator }) catch |err| {
+                try std.testing.expectEqual(@as(usize, 0), client.screen_inbox.pending_batches.items.len);
+                try std.testing.expectEqual(@as(usize, 0), client.screen_inbox.pending_batch_bytes);
+                try std.testing.expectEqual(client_poison.ConnectionReason.local_resource_exhausted, client.firstPoisonReason().?);
+                return err;
+            };
+            try std.testing.expectEqualStrings("sibling", client.screen_inbox.pending_batches.items[0].bytes);
+            try std.testing.expect(std.meta.eql(stable_allocator, client.screen_inbox.pending_batches.items[0].allocator));
+        }
+    }.run, .{});
 }
 
 test "CR3a-2c3d C1 allocator scope drift rejects coherently forged event authority" {
@@ -8020,8 +8093,8 @@ pub const Client = struct {
         std.log.err("canonical event allocator scope invalid: axis={s}", .{@tagName(axis)});
     }
 
-    /// Event ownership outlives a blocking generation allocator scope. While the parser uses the
-    /// installed allocator, event publication remains anchored to the pre-scope Client domain.
+    /// Canonical inbox ownership outlives a blocking generation allocator scope. While the parser
+    /// uses the installed allocator, events and buffered screen batches retain the pre-scope domain.
     fn canonicalEventAllocator(self: *const Client) error{InvalidState}!std.mem.Allocator {
         if (self.active_generation_allocator_scope) |scope| {
             if (scope.firstInvalidAxis(self)) |axis| {
@@ -12178,8 +12251,26 @@ pub const Client = struct {
             try self.invalidateBufferedScreenStream(stream_id);
             return;
         }
-        self.screen_inbox.pending_batches.append(self.allocator, batch) catch {
+        // A sibling batch outlives the snapshot/RPC that happened to read it. Anchor
+        // its payload to the same stable domain as canonical events, before publication.
+        const canonical_allocator = self.canonicalEventAllocator() catch {
             batch.deinit();
+            self.poison(.local_invariant_violation);
+            return error.ProtocolError;
+        };
+        var canonical_batch = batch;
+        if (!allocatorEql(batch.allocator, canonical_allocator)) {
+            const bytes = canonical_allocator.dupe(u8, batch.bytes) catch {
+                batch.deinit();
+                self.poison(.local_resource_exhausted);
+                return error.OutOfMemory;
+            };
+            batch.deinit();
+            canonical_batch.bytes = bytes;
+            canonical_batch.allocator = canonical_allocator;
+        }
+        self.screen_inbox.pending_batches.append(canonical_allocator, canonical_batch) catch {
+            canonical_batch.deinit();
             self.poison(.local_resource_exhausted);
             return error.OutOfMemory;
         };
@@ -13019,7 +13110,7 @@ pub const Client = struct {
         var demux_owned_extent_bytes: usize = 0;
 
         for (self.screen_inbox.pending_batches.items, 0..) |batch, index| {
-            if (!std.meta.eql(batch.allocator, self.allocator) or
+            if (!std.meta.eql(batch.allocator, event_allocator) or
                 batch.stream_id == 0 or batch.bytes.len > protocol.max_viewport_snapshot)
                 return error.InvalidSource;
             const descriptor = externalBatchDescriptor(batch);
@@ -13490,7 +13581,7 @@ pub const Client = struct {
         var target_stream_bytes: usize = 0;
         var target_event_bytes: usize = 0;
         for (self.screen_inbox.pending_batches.items, 0..) |batch, index| {
-            if (!std.meta.eql(batch.allocator, self.allocator)) return error.Corrupt;
+            if (!std.meta.eql(batch.allocator, event_allocator)) return error.Corrupt;
             writeEndedPurgeBatchSeal(&batch_writer, scratch.batches[index], batch.bytes);
             batch_bytes = std.math.add(usize, batch_bytes, batch.bytes.len) catch
                 return error.ArithmeticOverflow;

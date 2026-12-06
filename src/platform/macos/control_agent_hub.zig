@@ -292,8 +292,36 @@ pub const Instance = struct {
             self.recovering = false;
             self.dirty();
         }
+        self.markDedicatedViews();
         try self.checkpoint();
     }
+    fn markDedicatedViews(self: *Instance) void {
+        for (self.last_surfaces, 0..) |maybe_surface, index| {
+            const id = maybe_surface orelse continue;
+            const window = windowForSurface(id) orelse continue;
+            const location = term_ops.findTermWhere(window, id, matches) orelse continue;
+            const role: model.Role = if (index == 0) .controller else .supervisor;
+            const tab = window.tabs.items[location.tab_index];
+            // Never hide an ordinary workspace that also contains user terminals.
+            const homogeneous = outer: for (tab.panes.items) |pane| {
+                for (pane.terms.items) |term| {
+                    if (term.agent_hub_role != role) break :outer false;
+                    const actual = runtimeFor(window, term);
+                    var owned = false;
+                    if (self.actor(term.surface.id)) |entry| owned = entry.role == role;
+                    if (!owned and actual.present) for (self.runtimes) |saved| {
+                        if (saved.present and std.mem.eql(u8, &saved.host, &actual.host) and std.mem.eql(u8, &saved.id, &actual.id)) {
+                            owned = true;
+                            break;
+                        }
+                    };
+                    if (!owned) break :outer false;
+                }
+            } else true;
+            if (homogeneous) @import("app_session/agent_view.zig").mark(window, id, .{ .hub = self.id, .role = role });
+        }
+    }
+
     pub fn version(self: *Instance) u64 {
         return self.revision;
     }
@@ -335,8 +363,18 @@ pub const Instance = struct {
         try self.checkpoint();
     }
 
+    fn displaySurface(self: *Instance, role: model.Role) ?u64 {
+        if (self.surface(role)) |id| return id;
+        const owner = self.owner orelse return null;
+        var result: ?u64 = null;
+        for (owner.tabs.items) |tab| if (tab.agent_view) |view| {
+            if (view.role == role and std.mem.eql(u8, &view.hub, &self.id)) result = tab.activePane().activeTerm().surface.id;
+        };
+        return result;
+    }
+
     pub fn canOpen(self: *Instance, session: *AppSession, role: model.Role) bool {
-        return self.ownsWindow(session) and windowForSurface(self.surface(role) orelse return false) != null;
+        return self.ownsWindow(session) and windowForSurface(self.displaySurface(role) orelse return false) != null;
     }
 
     fn supervisorPhase(self: *const Instance) model.Phase {
@@ -447,10 +485,11 @@ pub const Instance = struct {
             return self.snapshot(arena);
         }
         const read = std.mem.eql(u8, request.method, "hub.controls") or std.mem.eql(u8, request.method, "hub.list") or std.mem.eql(u8, request.method, "hub.status") or std.mem.eql(u8, request.method, "hub.task") or std.mem.eql(u8, request.method, "hub.history");
-        if (!read and self.storage_fault != null) return error.StateStorageFailed;
-        if (!read and self.recovering and !std.mem.eql(u8, request.method, "hub.cancel") and !std.mem.eql(u8, request.method, "hub.stop")) return error.RecoveryPending;
+        const presentation_only = std.mem.eql(u8, request.method, "hub.show") or std.mem.eql(u8, request.method, "hub.hide");
+        if (!read and !presentation_only and self.storage_fault != null) return error.StateStorageFailed;
+        if (!read and !presentation_only and self.recovering and !std.mem.eql(u8, request.method, "hub.cancel") and !std.mem.eql(u8, request.method, "hub.stop")) return error.RecoveryPending;
         const result = try self.executeUnchecked(arena, refs, source, request);
-        if (!read) try self.checkpoint();
+        if (!read and !presentation_only) try self.checkpoint();
         return result;
     }
 
@@ -458,6 +497,22 @@ pub const Instance = struct {
         const method = request.method;
         const p = request.params.?.object;
         const who = self.actor(source);
+        if (std.mem.eql(u8, method, "hub.show") or std.mem.eql(u8, method, "hub.hide")) {
+            if (who != null) return error.OperatorRequired;
+            const owner = self.owner orelse return error.TargetClosed;
+            if (owner.anyOverlayOpen()) return error.OverlayBusy;
+            if (std.mem.eql(u8, method, "hub.show")) {
+                const role = std.meta.stringToEnum(model.Role, p.get("role").?.string) orelse return error.InvalidRole;
+                if (!self.focus(role)) return error.AgentViewUnavailable;
+                try selectHub(owner, &self.id);
+                return ops.json(arena, .{ .shown = true, .hub_id = self.id[0..], .role = @tagName(role) });
+            }
+            var hidden = false;
+            if (@import("app_session/agent_view.zig").active(owner)) |view| {
+                if (std.mem.eql(u8, &view.hub, &self.id)) hidden = try @import("app_session/agent_view.zig").hide(owner);
+            }
+            return ops.json(arena, .{ .hidden = hidden, .hub_id = self.id[0..] });
+        }
         if (std.mem.eql(u8, method, "hub.controls")) {
             const owner = self.owner orelse return error.TargetClosed;
             if (find(owner) != self) return error.HubNotSelected;
@@ -572,7 +627,7 @@ pub const Instance = struct {
             const provider = if (p.get("provider")) |v| std.meta.stringToEnum(model.Provider, v.string).? else self.selectedProvider(role);
             try self.start(session, role, provider);
         } else if (std.mem.eql(u8, method, "hub.stop")) {
-            self.stop(role);
+            try self.stopAutomated(role);
         } else return error.UnknownMethod;
         return self.snapshot(arena);
     }
@@ -658,7 +713,7 @@ pub const Instance = struct {
         try env.append(temp, try std.fmt.allocPrint(temp, "MARU_HUB_INCARNATION={d}", .{ticket.incarnation}));
         req.env_overrides = env.items;
         const previous_surface: ?u64 = if (session.tabs.items.len > 0) @import("app_session/pane.zig").activePane(session).activeTerm().surface.id else null;
-        const tab = try tab_ops.createTab(session, req, size, cfg.queue_capacity, maru.i18n.t(if (ticket.role == .controller) .hub_controller else .hub_supervisor), launch.argv[0]);
+        const tab = try tab_ops.createAgentTab(session, req, size, cfg.queue_capacity, maru.i18n.t(if (ticket.role == .controller) .hub_controller else .hub_supervisor), launch.argv[0], .{ .hub = self.id, .role = ticket.role });
         const id = tab.activePane().activeTerm().surface.id;
         tab.activePane().activeTerm().agent_hub_role = ticket.role;
         const bound = try self.hub.bind(ticket, id);
@@ -764,6 +819,51 @@ pub const Instance = struct {
         self.openGate(ticket) catch {};
     }
 
+    fn stopAutomated(self: *Instance, role: model.Role) !void {
+        if (self.owner == null) return;
+        if (self.recovering) return error.RecoveryPending;
+        var bindings: [model.max_workers]model.Binding = undefined;
+        var count: usize = 0;
+        const first: usize = if (role == .controller) 0 else 1;
+        const end: usize = if (role == .controller) 1 else model.max_workers + 1;
+        for (first..end) |index| {
+            const bound = self.slotAt(index).binding orelse continue;
+            const entry = self.actor(bound.surface) orelse continue;
+            if (entry.role != role or entry.incarnation != bound.incarnation) continue;
+            if (windowForSurface(bound.surface)) |window| {
+                if (window.anyOverlayOpen()) return error.OverlayBusy;
+                if (!window.tryCommitComposition()) return error.FocusRejected;
+            }
+            bindings[count] = bound;
+            count += 1;
+        }
+        if (role == .supervisor) {
+            self.armed = false;
+            self.stopping_workers = false;
+            self.stop_waiting = null;
+            self.stop_confirm_pending = false;
+        }
+        self.dirty();
+        try self.checkpoint();
+        // Every close resolves the original surface again after prior removals.
+        // Native exit observation, rather than this request, still settles leases.
+        for (bindings[0..count]) |bound| {
+            const window = windowForSurface(bound.surface) orelse continue;
+            const location = term_ops.findTermWhere(window, bound.surface, matches) orelse continue;
+            var pane_index: usize = 0;
+            for (window.tabs.items[location.tab_index].panes.items, 0..) |pane, index| if (pane == location.pane) {
+                pane_index = index;
+                break;
+            };
+            const previous = @import("app_session/pane.zig").activePane(window).activeTerm().surface.id;
+            if (!window.activateSurfaceById(bound.surface)) return error.FocusRejected;
+            defer if (!window.ended_seen and previous != bound.surface) {
+                _ = window.activateSurfaceById(previous);
+            };
+            try window.requestAutomationClose(.{ .agent_term = .{ .tab = location.tab_index, .pane = pane_index, .term = location.term_index } });
+        }
+    }
+
     pub fn stop(self: *Instance, role: model.Role) void {
         if (self.owner == null) return;
         if (role == .supervisor) {
@@ -837,7 +937,8 @@ pub const Instance = struct {
     }
 
     pub fn focus(self: *Instance, role: model.Role) bool {
-        const id = self.surface(role) orelse return false;
+        self.markDedicatedViews();
+        const id = self.displaySurface(role) orelse return false;
         const session = windowForSurface(id) orelse return false;
         return session.activateSurfaceById(id);
     }
@@ -1245,6 +1346,7 @@ fn invalidateSelection(session: *AppSession) void {
     session.agent_hub_task_selected = null;
     session.agent_hub_history_before = null;
     session.agent_hub_model_role = null;
+    session.agent_hub_records = false;
     session.agent_hub_scroll = 0;
     if (session.agent_hub_frame) |*frame| frame.invalidate();
     session.metal_dirty = true;
@@ -1315,6 +1417,11 @@ pub fn selectHub(session: *AppSession, id: []const u8) !void {
         break;
     };
     const chosen = target orelse return error.HubNotFound;
+    if (@import("app_session/agent_view.zig").active(session)) |view| {
+        if (!std.mem.eql(u8, &view.hub, &chosen.id)) {
+            if (!try @import("app_session/agent_view.zig").hide(session)) return error.FocusRejected;
+        }
+    }
     for (instances.items) |instance| if (instance.owner == session) {
         instance.selected = instance == chosen;
     };

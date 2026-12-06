@@ -212,6 +212,12 @@ def pane(root, executable, kind):
                         and (visible is None or item["visible"] == visible)]
             snapshot = controls()
             found = matching(snapshot)
+            if not found and role == "supervisor":
+                settings = [item for item in snapshot["controls"] if item["intent"] == "advanced" and item["visible"] is True and item["enabled"]]
+                if settings:
+                    click_control("advanced", visible=True)
+                    snapshot = controls()
+                    found = matching(snapshot)
             if not found and snapshot["scroll"]["offset"]:
                 anchor = snapshot["scroll"]
                 cli(root, executable, "app", "scroll", window, "--x", anchor["x"], "--y", anchor["y"], "--dx=0", "--dy=10000")
@@ -259,6 +265,8 @@ def pane(root, executable, kind):
         wait_for(controller_finished, 60)
         assert not list(root.glob("provider-error-*")), "provider failed"
         if mode == "ui":
+            if any(item["intent"] == "advanced" and item["visible"] is True for item in controls()["controls"]):
+                click_control("advanced", visible=True)
             locked = controls()
             for role in ["controller", "supervisor"]:
                 assert not any(item["intent"] == "select_provider" and item["role"] == role for item in locked["controls"]), locked
@@ -304,6 +312,10 @@ def pane(root, executable, kind):
             assert len(cli(root, executable, "hub", "status")["tasks"]) == 4
             assert cli(root, executable, "hub", "task", 5)["retry_of"] == 4
             assert cli(root, executable, "hub", "history")["tasks"][0]["id"] == 5
+        if screen == "agents":
+            current = controls()
+            if any(item["intent"] == "advanced" and item["visible"] is False for item in current["controls"]):
+                click_control("advanced", visible=False)
         # Agent controls and workspace rows share the sidebar; no navigation switch.
         assert cli(root, executable, "hub", "status")["view"] == "workspaces"
         (root / "result.json").write_text(json.dumps(dict(passed=True, window=window, launches=launches)))

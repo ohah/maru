@@ -17,10 +17,11 @@ pub fn navHeight(session: *const AppSession) u32 {
     if (session.titlebar_strip_px == 0 or session.chrome_minimal) return 0;
     const row = rowHeight(session);
     const available = session.backing_height_px -| session.titlebar_strip_px -| session.chromeBarHeightPx() -| @import("status_bar.zig").statusBarHeightPx(session);
-    return @min(session.chromeBarHeightPx() +| row *| 10, available / 2);
+    const rows: u32 = if (session.agent_hub_advanced or session.agent_hub_task_view or session.agent_hub_model_role != null) 10 else if (@import("agent_view.zig").active(session) != null) 9 else 8;
+    return @min(session.chromeBarHeightPx() +| row *| rows, available / 2);
 }
 fn epoch(session: *const AppSession) u64 {
-    const values = [_]u64{ session.sidebar_width_px, session.backing_height_px, session.scale_milli, session.titlebar_strip_px, session.cell_width_px, session.cell_height_px, navHeight(session), @backingInt(i18n.lang()), @backingInt(session.agent_hub_view), broker.version(session), session.agent_hub_scroll, @intFromBool(session.agent_hub_task_view), session.agent_hub_task_selected orelse 0, session.agent_hub_history_before orelse 0, if (session.agent_hub_model_role) |r| @as(u64, @backingInt(r)) + 1 else 0 };
+    const values = [_]u64{ session.sidebar_width_px, session.backing_height_px, session.scale_milli, session.titlebar_strip_px, session.cell_width_px, session.cell_height_px, navHeight(session), @backingInt(i18n.lang()), @backingInt(session.agent_hub_view), broker.version(session), session.agent_hub_scroll, @intFromBool(session.agent_hub_task_view), session.agent_hub_task_selected orelse 0, session.agent_hub_history_before orelse 0, @intFromBool(session.agent_hub_advanced), @intFromBool(session.agent_hub_records), if (@import("agent_view.zig").active(session) != null) pane_ops.activePane(@constCast(session)).activeTerm().surface.id else 0, if (session.agent_hub_model_role) |r| @as(u64, @backingInt(r)) + 1 else 0 };
     return std.hash.Wyhash.hash(0, std.mem.asBytes(&values));
 }
 pub fn agents(session: *const AppSession) bool {
@@ -51,6 +52,22 @@ pub fn pointer(session: *AppSession, kind: i32, button: i32, x: f64, y: f64) boo
         if (session.sidebar_search_active) return true; // A rejected IME commit keeps its owner.
     }
     switch (action) {
+        .hide => _ = @import("agent_view.zig").hide(session) catch false,
+        .advanced => |visible| {
+            session.agent_hub_advanced = visible;
+            session.agent_hub_records = false;
+            session.agent_hub_task_view = false;
+            session.agent_hub_model_role = null;
+            session.agent_hub_scroll = 0;
+        },
+        .records => |visible| {
+            session.agent_hub_records = visible;
+            session.agent_hub_advanced = false;
+            session.agent_hub_task_view = true;
+            session.agent_hub_task_selected = null;
+            session.agent_hub_model_role = null;
+            session.agent_hub_scroll = 0;
+        },
         .select_hub => |id| broker.selectHub(session, &id) catch {},
         .new_hub => _ = broker.createHub(session) catch {
             session.showNoticeKey(.hub_storage_error);
@@ -61,7 +78,10 @@ pub fn pointer(session: *AppSession, kind: i32, button: i32, x: f64, y: f64) boo
         .agents => session.agent_hub_view = .agents,
         .workspaces => session.agent_hub_view = .workspaces,
         .tasks => |visible| {
+            session.agent_hub_advanced = false;
+            session.agent_hub_records = false;
             session.agent_hub_task_view = visible;
+            if (!visible and broker.canOpen(session, .controller)) _ = broker.focus(session, .controller);
             session.agent_hub_task_selected = null;
             session.agent_hub_history_before = null;
             session.agent_hub_model_role = null;
@@ -125,9 +145,16 @@ pub fn collect(session: *AppSession, collected: *std.ArrayList(AppSession.Collec
     publish: {
         if (frame.epoch == epoch(session)) break :publish;
         var panes: std.ArrayList(c.Pane) = .empty;
-        if (agents(session)) for (session.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
-            const label = if (term.agent_hub_role) |role| i18n.t(if (role == .controller) .hub_controller else .hub_supervisor) else if (term.auto_title.items.len != 0) term.auto_title.items else tab.custom_name orelse i18n.t(.hub_pane);
-            panes.append(a, .{ .surface = term.surface.id, .caption = label }) catch return;
+        const selected_hub = broker.identity(session) catch "";
+        const visible_view = @import("agent_view.zig").active(session);
+        if (session.agent_hub_records) for (session.tabs.items) |tab| {
+            const view = tab.agent_view orelse continue;
+            if (!std.mem.eql(u8, &view.hub, selected_hub)) continue;
+            for (tab.panes.items) |pane| for (pane.terms.items) |term| {
+                const title = root.termLabel(term);
+                const caption = std.fmt.allocPrint(a, "{s} · {s}", .{ i18n.t(if (view.role == .controller) .hub_conversation else .hub_records), title }) catch return;
+                panes.append(a, .{ .surface = term.surface.id, .caption = caption }) catch return;
+            };
         };
         var roles: [2]c.Agent = undefined;
         for ([_]maru.session.agent_hub.Role{ .controller, .supervisor }, 0..) |role, index| {
@@ -136,12 +163,14 @@ pub fn collect(session: *AppSession, collected: *std.ArrayList(AppSession.Collec
             const workers_running = role == .supervisor and broker.state(session).startedCount() != 0;
             const detail = i18n.t(if (workers_running) .hub_running else if (broker.recovering(session) or (armed and slot.phase != .live)) .hub_waiting else switch (slot.phase) {
                 .stopped => .hub_stopped,
-                .starting, .live => .hub_running,
+                .starting => .hub_running,
+                .live => if (role == .controller) .hub_connected else .hub_running,
                 .failed => .hub_failed,
             });
             roles[index] = .{
                 .model_label = if (slot.selectedModel().len == 0) i18n.t(.hub_model_default_short) else slot.selectedModel(),
                 .state = detail,
+                .visible = if (visible_view) |view| view.role == role and std.mem.eql(u8, &view.hub, selected_hub) else false,
                 .busy = workers_running or slot.phase == .live or slot.phase == .starting,
                 .provider = broker.selectedProvider(session, role),
                 .title = i18n.t(if (role == .controller) .hub_controller else .hub_supervisor),
@@ -151,12 +180,10 @@ pub fn collect(session: *AppSession, collected: *std.ArrayList(AppSession.Collec
                 .can_stop = broker.ownsWindow(session) and (armed or workers_running or slot.binding != null),
             };
         }
-        var queued: usize = 0;
-        for (broker.state(session).tasks.items) |task| if (task.status == .queued) {
-            queued += 1;
-        };
-        const active = broker.state(session).activeCount();
-        const summary = if (broker.storageError(session) != null) i18n.t(.hub_storage_error) else if (active != 0 or queued != 0) std.fmt.allocPrint(a, "{s} {d} · {s} {d}", .{ i18n.t(.hub_running), active, i18n.t(.hub_waiting), queued }) catch return else std.fmt.allocPrint(a, "{s}: {d}", .{ i18n.t(.hub_tasks), broker.state(session).tasks.items.len }) catch return;
+        var counts: maru.session.agent_hub.presentation.Counts = .{};
+        const hub = broker.state(session);
+        for (hub.tasks.items) |task| counts.observe(task.status, hub.isActive(task.id));
+        const summary = if (broker.storageError(session) != null) i18n.t(.hub_storage_error) else std.fmt.allocPrint(a, "{s} {d} · {s} {d}", .{ i18n.t(.hub_running), counts.running, i18n.t(.hub_waiting), counts.queued }) catch return;
         var tasks: broker.UiTasks = .{};
         var detail_view: ?c.TaskDetail = null;
         if (session.agent_hub_task_view) {
@@ -177,6 +204,9 @@ pub fn collect(session: *AppSession, collected: *std.ArrayList(AppSession.Collec
         }
         const height = sidebar.sidebarHeaderHeightPx(session);
         frame.rebuild(.{
+            .view_visible = visible_view != null,
+            .advanced_view = session.agent_hub_advanced,
+            .records_view = session.agent_hub_records,
             .scale_milli = session.scale_milli,
             .hubs = broker.hubsForView(session, a) catch return,
             .concurrency = broker.state(session).concurrency,
@@ -198,7 +228,7 @@ pub fn collect(session: *AppSession, collected: *std.ArrayList(AppSession.Collec
             .storage_error = broker.storageError(session) != null,
             .notice = if (tasks.unreadable) i18n.t(.hub_task_unavailable) else if (broker.storageError(session) != null) i18n.t(.hub_storage_error) else "",
             .epoch = epoch(session),
-            .labels = .{ .new_hub = i18n.t(.hub_new), .concurrency = i18n.t(.hub_concurrency), .priority = i18n.t(.hub_priority), .earlier = i18n.t(.hub_earlier), .later = i18n.t(.hub_later), .tasks = i18n.t(.hub_tasks), .cancel = i18n.t(.hub_cancel), .retry = i18n.t(.hub_retry), .archive = i18n.t(.hub_archive), .more = i18n.t(.hub_history_more), .save = i18n.t(.hub_save_retry), .model = i18n.t(.hub_model), .default_model = i18n.t(.hub_model_default), .back = i18n.t(.hub_back), .agents = i18n.t(.hub_agents), .workspaces = i18n.t(.hub_workspaces), .start = i18n.t(.hub_start), .open = i18n.t(.hub_open), .stop = i18n.t(.hub_stop), .panes = i18n.t(.hub_panes) },
+            .labels = .{ .advanced = i18n.t(.hub_advanced), .conversation = i18n.t(.hub_conversation), .hide = i18n.t(.hub_hide), .records = i18n.t(.hub_records), .empty_records = i18n.t(.hub_empty_records), .enable_execution = i18n.t(.hub_enable_execution), .disable_execution = i18n.t(.hub_disable_execution), .new_hub = i18n.t(.hub_new), .concurrency = i18n.t(.hub_concurrency), .priority = i18n.t(.hub_priority), .earlier = i18n.t(.hub_earlier), .later = i18n.t(.hub_later), .tasks = i18n.t(.hub_tasks), .cancel = i18n.t(.hub_cancel), .retry = i18n.t(.hub_retry), .archive = i18n.t(.hub_archive), .more = i18n.t(.hub_history_more), .save = i18n.t(.hub_save_retry), .model = i18n.t(.hub_model), .default_model = i18n.t(.hub_model_default), .back = i18n.t(.hub_back), .agents = i18n.t(.hub_agents), .workspaces = i18n.t(.hub_workspaces), .start = i18n.t(.hub_start), .open = i18n.t(.hub_open), .stop = i18n.t(.hub_stop), .panes = i18n.t(.hub_panes) },
             .agents = roles,
             .task_summary = summary,
             .panes = panes.items,
@@ -264,6 +294,7 @@ pub fn controls(session: *AppSession, allocator: std.mem.Allocator) !std.json.Va
         var model_value: ?[]const u8 = null;
         var task: ?u64 = null;
         var visible: ?bool = null;
+        var surface: ?u64 = null;
         switch (action.intent) {
             .start, .stop, .open => |value| role = @tagName(value),
             .models => |value| if (value) |named| {
@@ -277,11 +308,12 @@ pub fn controls(session: *AppSession, allocator: std.mem.Allocator) !std.json.Va
                 role = @tagName(value.role);
                 provider = @tagName(value.provider);
             },
+            .focus_surface => |value| surface = value,
             .task => |value| task = value,
             .cancel_task, .retry_task, .archive_task => |value| task = value,
             .priority => |value| task = value.id,
             .reorder => |value| task = value.id,
-            .tasks => |value| visible = value,
+            .tasks, .advanced, .records => |value| visible = value,
             else => {},
         }
         try items.append(try ops.json(allocator, .{
@@ -294,6 +326,7 @@ pub fn controls(session: *AppSession, allocator: std.mem.Allocator) !std.json.Va
             .model = model_value,
             .task = task,
             .visible = visible,
+            .surface = surface,
             .x = (@as(f64, rect.x) + @as(f64, rect.width) / 2) * scale,
             .y = (@as(f64, rect.y) + @as(f64, rect.height) / 2) * scale,
             .width = @as(f64, rect.width) * scale,

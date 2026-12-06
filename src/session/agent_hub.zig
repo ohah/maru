@@ -1,4 +1,5 @@
 //! Stable facade; implementation lives in the agent_hub namespace.
+pub const presentation = @import("agent_hub/presentation.zig");
 const implementation = @import("agent_hub/model.zig");
 pub const Provider = implementation.Provider;
 pub const Role = implementation.Role;
@@ -22,5 +23,6 @@ pub const Task = implementation.Task;
 pub const Hub = implementation.Hub;
 
 comptime {
+    _ = presentation;
     _ = implementation;
 }

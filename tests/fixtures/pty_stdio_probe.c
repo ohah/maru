@@ -5,6 +5,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+static int finish_observed_output(void) {
+    if (getenv("PTY_STDIO_REPORT_ACK")) {
+        /* Measure before waiting: this handshake protects the FD oracle's report,
+           not the separate contract for output from an immediately exiting leader. */
+        fflush(stdout); fflush(stderr);
+        puts("PTY_STDIO_REPORT_READY"); fflush(stdout);
+        char ack; ssize_t n;
+        do { n = read(0, &ack, 1); } while (n < 0 && errno == EINTR);
+        if (n != 1 || ack != '!') return 5;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "report";
     if (!strcmp(mode, "exit")) return 42;
@@ -13,7 +27,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "read")) {
         char data[128]; ssize_t n = read(0, data, sizeof data - 1);
         if (n <= 0) return 3;
-        data[n] = 0; printf("read:%s", data); return 0;
+        data[n] = 0; printf("read:%s", data); return finish_observed_output();
     }
     struct winsize size = {0}; char cwd[4096];
     if (ioctl(0, TIOCGWINSZ, &size) || !getcwd(cwd, sizeof cwd)) return 4;
@@ -32,5 +46,5 @@ int main(int argc, char **argv) {
     }
     printf("unexpected_fds:%d\n", extra);
     puts("COUT"); fputs("CERR\n", stderr);
-    return 0;
+    return finish_observed_output();
 }

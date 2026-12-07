@@ -1150,6 +1150,10 @@ pub fn commitSidebarDragPreview(self: *AppSession) void {
 /// 꺼졌거나(폭 0) cell 폭 미상이면 비운다. 탭 추가/전환/메트릭/호버 변경 때 호출한다. 실패(OOM)는
 /// 세션을 죽이지 않고 빈 사이드바로 degrade한다(호출부가 catch).
 pub fn rebuildSidebar(self: *AppSession) !void {
+    // Agent navigation changes its reserved height without a window resize.
+    // Publish the same boundary used by agent paint before laying out or hitting
+    // workspace rows; a cached resize-only height lets those two regions overlap.
+    self.sidebar_header_height_px = sidebarHeaderHeightPx(self);
     // **자기 레이어(0)만 비운다.** 옛 코드는 `gpu_quads`를 통째로 비웠는데, 이 함수는 hover·드래그·탭 전환 등
     // 수십 개 이벤트 핸들러에서 **tick 사이에** 불린다. 그 직후 tick이 full 투영이 아니면(sync hold + chrome
     // 애니메이션 없음 → idle 분기) per-frame 레이어(탭 밴드 2·스크롤바 3·배지 4)가 재충전되지 않아 **그 프레임에

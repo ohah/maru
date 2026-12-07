@@ -2563,3 +2563,11 @@ session_close, pane 제거, 원래 PID 종료와 완료 lease까지 검사하는
 앱의 초단명 C target 관측: `python3 tools/test-pty-fast-output-app.py --app <앱 실행 파일> --cli <maru> --output <새 경로> --samples 20 --screenshot`. C subprocess가 ACK/sleep 없이 실제 종료한 뒤 살아 있는 terminal owner의 AppKit host/core/CLI viewport에서 stdout/stderr를 확인한다. 별도 leader-exit target의 history 거절 또는 자동 제거 뒤 sibling의 host history 조회를 확인하고 fixture surface만 정리한다. PTY leader의 즉시 종료 출력 보증은 PTS22/PTS23으로 분리한다.
 
 - 종료된 stream의 capture 거절이 공유 연결을 poison하지 않는지: `mise exec -- zig build test-session-host-capture-rejection` (Debug/Fast 각2개). 실제 앱의 viewport 출력 보존과 history 거절 뒤 sibling 동작은 `tools/test-pty-fast-output-app.py`로 구분해 검사한다.
+
+
+에이전트 작업 목록 경계·실행 정책 회귀: `mise exec -- zig build test-agent-hub test-agent-hub-native`
+(각49개/42개). `tools/test-agent-task-list-app.py --app <실행파일> --cli <maru> --output <새 경로>
+--provider claude|codex`는 긴 한글 제목14개, 기본 위험 모드의 실제 argv, controller 변경 거절과
+위임, 목록 스크롤·대화 전환·세 가지 창 크기를 실제 AppKit에서 확인한다. `--standard-mode`는 선택한
+provider의 위험 모드만 꺼서 독립 설정을 확인한다. 이미지의 겹침 여부는 native 경계 회귀와 PNG 리뷰를
+함께 판정하며 합성 provider 성공을 실제 모델 응답 검증으로 세지 않는다.

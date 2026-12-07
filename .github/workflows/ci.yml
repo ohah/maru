@@ -907,6 +907,20 @@ jobs:
             --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
             --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
             --output "$PWD/zig-out/agent-hub-fast-pty-output" --samples 20 --screenshot
+      - name: Agent task list and provider permission defaults
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          for provider in claude codex; do
+            python3 tools/test-agent-task-list-app.py \
+              --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
+              --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
+              --provider "$provider" --output "$PWD/zig-out/agent-task-list-$provider-dangerous"
+            python3 tools/test-agent-task-list-app.py \
+              --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
+              --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
+              --provider "$provider" --standard-mode --output "$PWD/zig-out/agent-task-list-$provider-standard"
+          done
       - name: Upload agent hub wiring evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -922,6 +936,10 @@ jobs:
             zig-out/agent-hub-*/config
             zig-out/agent-hub-*/runtime-path.txt
             zig-out/agent-hub-mixed-stability/providers/**
+            zig-out/agent-task-list-*/*.json
+            zig-out/agent-task-list-*/*.png
+            zig-out/agent-task-list-*/*.ppm
+            zig-out/agent-task-list-*/*.log
           if-no-files-found: warn
           retention-days: 14
       - name: 헤더 hover 판 시각 골든

@@ -107193,3 +107193,23 @@ test "agent hub native task text keeps its viewport through measured text admiss
     };
     try std.testing.expect(seen != 0);
 }
+
+test "agent hub native view transitions publish one workspace boundary" {
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const sidebar = @import("app_session/sidebar.zig");
+    _ = try session.resize(960, 1200, 1000);
+    const initial = session.sidebar_header_height_px;
+    session.agent_hub_task_view = true;
+    try sidebar.rebuildSidebar(session);
+    try std.testing.expect(session.sidebar_header_height_px > initial);
+    try std.testing.expectEqual(sidebar.sidebarHeaderHeightPx(session), session.sidebar_header_height_px);
+    session.agent_hub_task_view = false;
+    try sidebar.rebuildSidebar(session);
+    try std.testing.expectEqual(initial, session.sidebar_header_height_px);
+    session.agent_hub_advanced = true;
+    try sidebar.rebuildSidebar(session);
+    try std.testing.expectEqual(sidebar.sidebarHeaderHeightPx(session), session.sidebar_header_height_px);
+}

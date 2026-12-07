@@ -1831,3 +1831,5 @@ restore 설정 alias, 과거 hook/mapping cleanup과 전용 환경변수 차단�
 - [MCP 세션 메타데이터와 취소·응답성](plans/mcp-session-tools.md) — 기존 CLI 인가 재사용과 직렬 worker의 취소 계약.
 
 - [에이전트 전용 화면과 비대화형 닫기](plans/agent-dedicated-view.md) — 표시/실행 분리·메인 UI 간소화·CLI/MCP 확인창 제거
+
+- [에이전트 작업 현황 경계·위험 모드 기본값](plans/agent-task-layout-policy.md)

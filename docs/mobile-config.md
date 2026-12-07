@@ -182,6 +182,7 @@
 | 키 | 왜 |
 |---|---|
 | `shell.command`·`shell.args`·`shell.windows-shell`·`shell-integration.ssh`·`session.keep-alive-after-quit`·`workspace.*` | **로컬 PTY 가 없다**([플랫폼 §1](mobile-platform.md)). 세션은 원격에서 받는다. `shell.windows-shell`은 그 위에 Windows 전용이기까지 하다 |
+| `agent.claude-dangerous-mode`·`agent.codex-dangerous-mode` | 데스크톱의 로컬 CLI 에이전트 실행 인자를 정한다. 모바일에는 로컬 CLI 에이전트 실행 기능이 없으며, 원격 세션의 실행 정책도 이 키로 변경하지 않는다 |
 | `quick-terminal.*`·`window.*`·`split.*`·`sidebar.*`·`status-bar.show`·`chrome.tab-style` | 데스크톱 창·크롬 개념이다. 폰에는 창이 하나고 배치가 다르다([UX §3](mobile-ux.md)) |
 | `file-panel.show-explorer-on-open` | 파일 탐색기 도크를 자동 표시하는 설정이다. 모바일 UX는 데스크톱 도크(파일 탐색기 포함)를 이식 대상에서 제외한다([UX §2.4](mobile-ux.md)) |
 | `input.option-as-meta`·`input.right-click`·`input.mouse-hide-while-typing`·`input.url-click-modifier` | 마우스와 맥 키보드 축이다 |

@@ -17,6 +17,7 @@ const scopes = @import("control_agent_hub_scope.zig");
 
 const Managed = struct { surface: u64, role: model.Role, incarnation: u64 };
 const controller_prompt = "You are Maru's controller agent. Talk to the user, plan tasks, and summarize results. " ++
+    "All execution work, including coding, file edits, shell commands and browser tasks, MUST be delegated to task agents. Never perform that work directly. " ++
     "Use the maru_hub MCP server. Inspect hub_status and live panes first. Delegate ALL pane/app/browser mutations " ++
     "through hub_submit with a unique key, concise title, and a complete prompt including target surface IDs. " ++
     "Declare targets as live surface IDs for pane-only work; distinct panes may run concurrently. " ++
@@ -685,6 +686,7 @@ pub const Instance = struct {
             .maru_executable = executable,
             .prompt = prompt,
             .model = launch_slot.selectedModel(),
+            .dangerous_mode = if (launch_slot.provider == .claude) session.loaded_config.config.agent.claude_dangerous_mode else session.loaded_config.config.agent.codex_dangerous_mode,
             .mcp_env = mcp_env.items,
         });
         defer launch.deinit();

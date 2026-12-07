@@ -19,7 +19,7 @@ workspace v1의 선택적 `agent-view-hub`/`agent-view-role`과 `agent-return-ta
 ## 실행
 
 컨트롤 시작은 선택한 provider의 대화형 CLI를 열고 총괄을 작업 대기 상태로 둔다. 사용자는 그 터미널에서
-컨트롤과 대화한다. 컨트롤은 조회·계획·요약을 담당하고 Pane 변경은 작업 큐로 전달한다.
+컨트롤과 대화한다. 컨트롤은 사용자 응대·조회·계획·요약을 담당하고 실제 작업은 모두 작업 큐로 위임한다. 코드 작성·파일 수정·셸 명령·브라우저 조작도 작업 에이전트가 수행한다.
 총괄은 작업마다 비대화형 `codex exec` 또는 `claude --print`를 실행한다. 작업별 prompt에는
 작업 ID와 요청 전체가 포함된다. 실행 자체와 provider 준비 완료는 별개이며 UI는 CLI 실행 상태를 표시한다.
 
@@ -47,8 +47,15 @@ Codex의 `-c mcp_servers.maru_hub.*`와 Claude의 `--mcp-config`는 해당 실�
 MCP 자식의 환경 필터링을 고려해 작업 ID·incarnation과 발견 경로는 각 서버의 `env`로
 명시하고 Codex의 `env_vars`로 pane selector를 전달한다. Codex의
 [공식 STDIO 계약](https://developers.openai.com/codex/mcp/)을 따른다.
-GUI에서 실행 파일을 찾는 경로는 기존 재개와 같은 설정된 로그인 셸이다. provider의 자체
-승인 정책은 그대로이며 Maru의 자동 허용과 별개다.
+관리되는 Claude·Codex의 위험 모드 기본값은 각각 `agent.claude-dangerous-mode`와
+`agent.codex-dangerous-mode`로 설정한다. 둘 다 기본 true이며 다음 실행부터 적용된다.
+Claude는 `--dangerously-skip-permissions`, Codex는 `--dangerously-bypass-approvals-and-sandbox`를
+해당 호출에만 전달한다. false면 이 플래그를 생략하고 provider의 기존 승인·샌드박스 설정을 따른다.
+대화 역할도 이 선택을 사용한다. 사용자 선택에 따라 위임은 controller 지침과 Maru API의
+`DelegationRequired` 검증으로 적용하며, provider의 직접 셸·파일 도구를 OS 수준에서 봉쇄하는
+계약은 아니다. worker에게만 위험 모드를 강제하거나 대화를 몰래 읽기 전용으로 바꾸지 않는다.
+
+GUI에서 실행 파일을 찾는 경로는 기존 재개와 같은 설정된 로그인 셸이다. 위험 모드 설정과 Maru의 자동 허용은 별개이며, Maru의 출처·incarnation·lease 검증은 항상 유지한다.
 
 ## 작업과 권한
 
@@ -160,3 +167,7 @@ surface 숫자를 현재 창의 포커스 대상으로 사용하지 않는다.
 `control_agent_hub_scope.refresh`는 그 출처가 과거 이미지이면 이후 모든 재검사에도
 host/runtime anchor를 사용한다. 원래 숫자 ID가 현재의 다른 pane에 재사용돼도 새 권한을
 만들지 않는다. 반복 복원·취소·retry의 실제 검증은 [초단명 출력/안정성 계획](plans/pty-short-exit-output.md)을 따른다.
+
+에이전트 화면의 보기 전환은 resize 없이 예약 높이를 바꿀 수 있다. sidebar 재게시 시 높이를
+현재 보기에서 다시 계산한 뒤 워크스페이스 layout·scroll·hit-test를 만든다. 에이전트 paint와
+워크스페이스가 서로 다른 시점의 경계를 사용하지 않는다.

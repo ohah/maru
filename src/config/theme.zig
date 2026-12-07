@@ -959,6 +959,18 @@ pub const KeyHintConfig = struct {
     };
 };
 
+/// Invocation policy defaults for managed external providers. Running processes keep
+/// the argv they started with; changes apply to the next managed launch.
+pub const AgentConfig = struct {
+    claude_dangerous_mode: bool = true,
+    codex_dangerous_mode: bool = true,
+
+    pub const schema = .{
+        .claude_dangerous_mode = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_agent_claude_dangerous_mode },
+        .codex_dangerous_mode = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_agent_codex_dangerous_mode },
+    };
+};
+
 /// 영속 터미널 세션(정상 GUI Quit 후 유지) 설정. 단일 host(`maru-sessiond`)가 PTY/자식/화면을 소유한다
 /// (§10, docs/persistent-session-host.md). loader가 `session.*` 키로 파싱한다(스키마-주도).
 pub const SessionConfig = struct {
@@ -1400,6 +1412,8 @@ pub const Config = struct {
     keyhint: KeyHintConfig = .{},
     /// 영속 터미널 세션(GUI 종료 후 host에서 유지) 설정. loader가 `session.*` 키로 파싱(스키마-주도).
     session: SessionConfig = .{},
+    /// Managed provider invocation defaults, exposed through schema-driven settings.
+    agent: AgentConfig = .{},
     /// SGR 5(blink) 글자를 실제로 깜빡일지(true)·정적으로 둘지(false). **기본 false** — 깜빡이는 콘텐츠는 접근성
     /// (WCAG 발작 위험) 우려라 다수 터미널이 기본으로 끈다. loader가 `text.blink` 키로 파싱.
     blink_text: bool = false,

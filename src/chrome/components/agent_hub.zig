@@ -715,3 +715,39 @@ test "agent hub UI hide is separate from explicit termination and execution reco
     };
     try std.testing.expect(terminate);
 }
+
+test "agent hub task list never paints or hits the workspace heading" {
+    const a = std.testing.allocator;
+    var frame = Frame.init(a);
+    defer frame.deinit();
+    var tasks: [14]TaskItem = undefined;
+    for (&tasks, 0..) |*task, i| task.* = .{ .id = i + 1, .title = "로그인 캐시 무효화 WS Claude 위험모드 긴 작업 제목", .state = "완료" };
+    var p = sample();
+    p.embedded = true;
+    p.task_view = true;
+    p.tasks = &tasks;
+    p.width = 680;
+    p.height = 520;
+    p.top = 0;
+    p.nav_height = 64;
+    p.row_height = 40;
+    for ([_]u32{ 0, 19, 100, 1000 }) |offset| {
+        p.scroll_offset = offset;
+        try frame.rebuild(p);
+        var heading_y: f32 = p.height;
+        for (frame.texts) |label| if (std.mem.eql(u8, label.value, p.labels.workspaces)) {
+            for (frame.tree.entries) |entry| if (entry.id == label.id) {
+                heading_y = entry.rect.y;
+            };
+        };
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        const gray: @import("../../color.zig").Rgb = .{ .r = 50, .g = 50, .b = 50 };
+        const tk = tokens.Tokens.rich(.{ .foreground = gray, .sidebar_background = gray, .sidebar_foreground = gray, .sidebar_active = gray, .search_match = gray, .search_match_current = gray, .selection = gray, .cursor = gray, .terminal_background = gray, .accent = gray, .diff_added = gray, .diff_removed = gray });
+        const draws = try frame.view(arena.allocator(), .{}, &tk);
+        for (draws.ops) |op| if (op == .text and !std.mem.eql(u8, op.text.runs[0].text, p.labels.workspaces)) {
+            const clip = op.text.clip orelse return error.MissingTaskClip;
+            try std.testing.expect(@as(f32, @floatFromInt(clip.y)) + @as(f32, @floatFromInt(clip.h)) <= heading_y);
+        };
+    }
+}

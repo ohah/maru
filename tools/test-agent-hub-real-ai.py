@@ -43,6 +43,8 @@ def verify_trace(root, kind, target, supervisor_kind=None):
         payloads = []
         if role_kind == 'codex':
             assert any(e.get('type') == 'turn.completed' and e.get('usage', {}).get('output_tokens', 0) > 0 for e in events)
+            if role == 'controller':
+                assert not any(e.get('type') == 'item.completed' and e.get('item', {}).get('type') in ('command_execution', 'file_change') for e in events), 'controller used native execution instead of hub delegation'
             for event in events:
                 item = event.get('item', {})
                 if event.get('type') == 'item.completed' and item.get('type') == 'mcp_tool_call':
@@ -61,6 +63,8 @@ def verify_trace(root, kind, target, supervisor_kind=None):
             for event in events:
                 for item in event.get('message', {}).get('content', []):
                     if item.get('type') == 'tool_use':
+                        if role == 'controller':
+                            assert item['name'].startswith('mcp__maru_hub__') or item['name'] in ('ToolSearch', 'TodoWrite', 'AskUserQuestion'), 'controller used a native execution or foreign tool instead of hub delegation'
                         assert item['id'] in succeeded, item
                         found.append((item['name'].split('__')[-1], item['input']))
         calls[role] = [name for name, _ in found]
@@ -242,15 +246,18 @@ def provider(root, executable, arguments):
     log = root / ('controller-model.jsonl' if controller else 'supervisor-model.jsonl')
     err = root / ('controller-model.stderr' if controller else 'supervisor-model.stderr')
     kind = (root / ('provider' if controller else 'supervisor-provider')).read_text()
-    # Only read-only shell access; the requested mutation is fenced by Maru's MCP lease.
-    argv = [executable, '--ask-for-approval', 'never', 'exec', '--sandbox', 'read-only',
-            '--skip-git-repo-check', '--ephemeral', '--json', *args]
+    # Preserve the product's permission mode. Combining a forced read-only sandbox
+    # with the product's bypass flag would reject the invocation before any MCP call.
+    argv = [executable]
+    if '--dangerously-bypass-approvals-and-sandbox' not in args:
+        argv += ['--ask-for-approval', 'never']
+    argv += ['exec', '--skip-git-repo-check', '--ephemeral', '--json', *args]
     if kind == 'claude':
         if args and args[0] == '--print':
             args.pop(0)
         argv = [executable, '--print', '--model', 'haiku', '--output-format', 'stream-json', '--verbose',
                 '--strict-mcp-config', '--setting-sources', '', '--settings', '{"disableAllHooks":true}',
-                '--no-session-persistence', '--tools', '', '--allowedTools', 'mcp__maru_hub__*', *args]
+                '--no-session-persistence', '--allowedTools', 'mcp__maru_hub__*', *args]
     provider_env = dict(os.environ)
     if kind == 'claude':
         provider_env['HOME'] = (root / 'auth-home').read_text()

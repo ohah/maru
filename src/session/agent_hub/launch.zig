@@ -10,6 +10,7 @@ pub const Options = struct {
     prompt: []const u8,
     model: []const u8 = "",
     mcp_env: []const Environment = &.{},
+    dangerous_mode: bool = true,
 };
 pub const Environment = struct { key: []const u8, value: []const u8 };
 
@@ -49,8 +50,8 @@ pub const Launch = struct {
                 try args.appendSlice(a, &.{
                     "-c", try std.fmt.allocPrint(a, "mcp_servers.maru_hub.command={s}", .{command}),
                     "-c", "mcp_servers.maru_hub.args=[\"mcp\"]",
-                    // The user opted into automatic hub control. Scope that approval to
-                    // our server; Maru still verifies caller identity and the task lease.
+                    // Keep automatic hub-tool approval independent of provider permission mode.
+                    // Maru still verifies caller identity and the task lease.
                     "-c", "mcp_servers.maru_hub.default_tools_approval_mode=\"approve\"",
                 });
                 // Codex stdio uses an environment allowlist. Forward the source selector and
@@ -77,10 +78,14 @@ pub const Launch = struct {
                 } }, .{});
                 try args.appendSlice(a, &.{ "--mcp-config", config });
                 // A globally installed server with the same name must not replace the
-                // invocation-local buddy CLI. Approval is scoped to this hub server.
+                // invocation-local buddy CLI. This per-server allowlist is independent of
+                // the user-selected provider-wide permission mode.
                 try args.appendSlice(a, &.{ "--strict-mcp-config", "--allowedTools", "mcp__maru_hub__*" });
             },
         }
+        // This is an invocation-local user preference, separate from Maru task
+        // delegation. It never rewrites the provider's global configuration.
+        if (options.dangerous_mode) try args.append(a, if (options.provider == .codex) "--dangerously-bypass-approvals-and-sandbox" else "--dangerously-skip-permissions");
         if (options.model.len != 0) try args.appendSlice(a, &.{ "--model", try a.dupe(u8, options.model) });
         // End option parsing: a user request beginning with '-' remains prompt data.
         try args.appendSlice(a, &.{ "--", try a.dupe(u8, options.prompt) });
@@ -137,7 +142,7 @@ test "agent hub launch explicitly supplies filtered MCP context and rejects inva
                 task = task or std.mem.eql(u8, arg, "mcp_servers.maru_hub.env.MARU_HUB_TASK=\"9\"");
                 selector = selector or std.mem.eql(u8, arg, "mcp_servers.maru_hub.env_vars=[\"MARU_PANE_ID\",\"MARU_HOOK_INSTANCE\",\"MARU_HOOK_PANE\"]");
                 scoped_approval = scoped_approval or std.mem.eql(u8, arg, "mcp_servers.maru_hub.default_tools_approval_mode=\"approve\"");
-                try std.testing.expect(!std.mem.eql(u8, arg, "--dangerously-bypass-approvals-and-sandbox"));
+                // The provider-wide mode is selected independently from this MCP context.
             }
             try std.testing.expect(task and selector and scoped_approval);
         } else {
@@ -159,4 +164,26 @@ test "agent hub launch rejects invalid executable and prompt before allocation" 
     const a = std.testing.failing_allocator;
     try std.testing.expectError(error.InvalidExecutable, Launch.init(a, .{ .provider = .codex, .role = .controller, .maru_executable = "maru", .prompt = "hello" }));
     try std.testing.expectError(error.InvalidPrompt, Launch.init(a, .{ .provider = .claude, .role = .supervisor, .maru_executable = "/tmp/maru", .prompt = "a\x00b" }));
+}
+
+test "agent hub launch dangerous mode is configurable for both providers and roles" {
+    const a = std.testing.allocator;
+    for ([_]hub.Provider{ .claude, .codex }) |provider| {
+        for ([_]hub.Role{ .controller, .supervisor }) |role| {
+            for ([_]bool{ true, false }) |enabled| {
+                var launch = try Launch.init(a, .{ .provider = provider, .role = role, .dangerous_mode = enabled, .maru_executable = "/tmp/maru", .prompt = "Delegate the task" });
+                defer launch.deinit();
+                var flags: usize = 0;
+                for (launch.argv) |arg| if (std.mem.eql(u8, arg, "--dangerously-bypass-approvals-and-sandbox") or std.mem.eql(u8, arg, "--dangerously-skip-permissions")) {
+                    flags += 1;
+                };
+                for (launch.argv) |arg| if (std.mem.startsWith(u8, arg, "--dangerously-")) {
+                    try std.testing.expectEqualStrings(if (provider == .claude) "--dangerously-skip-permissions" else "--dangerously-bypass-approvals-and-sandbox", arg);
+                };
+                try std.testing.expectEqual(@as(usize, @intFromBool(enabled)), flags);
+                try std.testing.expectEqualStrings("--", launch.argv[launch.argv.len - 2]);
+                try std.testing.expectEqualStrings("Delegate the task", launch.argv[launch.argv.len - 1]);
+            }
+        }
+    }
 }

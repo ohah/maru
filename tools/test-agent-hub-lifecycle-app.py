@@ -190,7 +190,7 @@ def run(args, exercise=None, driver_file=None):
     shell.write_text('#!/bin/sh\nexport HOME=' + shlex.quote(str(runtime / 'home')) + '\nif [ "$#" = 0 ]; then exec ' + shlex.join(base + ['--pane', str(root), args.cli]) + '; fi\nexec /bin/bash "$@"\n')
     shell.chmod(0o700)
     (runtime / 'home/.bash_profile').write_text('export PATH=' + shlex.quote(str(runtime / 'bin') + ':/usr/bin:/bin:/usr/sbin:/sbin') + '\n')
-    (root / 'config').write_text(f'shell.command = {shell}\nshell.args =\nsession.keep-alive-after-quit = true\n')
+    (root / 'config').write_text(f'shell.command = {shell}\nshell.args =\nsession.keep-alive-after-quit = true\n' + getattr(args, 'extra_config', ''))
     env = dict(os.environ, HOME=str(runtime / 'home'), CFFIXED_USER_HOME=str(runtime / 'home'),
                XDG_CACHE_HOME=str(runtime / 'cache'), XDG_CONFIG_HOME=str(runtime / 'home/.config'),
                MARU_CONFIG=str(root / 'config'), MARU_SESSION_HOST_ROOT=str(runtime / 'host'))

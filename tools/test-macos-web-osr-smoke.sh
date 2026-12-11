@@ -206,7 +206,9 @@ class H(http.server.BaseHTTPRequestHandler):
         if self.path == "/solid":
             body = b"<!doctype html><title>solid</title><style>html,body{margin:0;height:100%;background:#20a060}</style><body>"
         elif self.path == "/anim":
-            body = b"<!doctype html><title>anim</title><style>html,body{margin:0;height:100%}</style><body><script>let n=0;function f(){n++;document.body.style.background='rgb('+(n&255)+',80,160)';requestAnimationFrame(f)}f()</script>"
+            # W3c: rAF 마다 배경을 바꾸고, 지금까지 돈 rAF 수를 0.25 초마다 알린다(페이지 쪽 빈도 — 앱이 그린 수와 견준다). `p` 는 불러올
+            # 때마다 새 값이라 다시 불러온 페이지(수가 0 부터 다시 센다)의 알림이 섞이지 않는다.
+            body = b"<!doctype html><title>anim</title><style>html,body{margin:0;height:100%}</style><body><script>let n=0;function f(){n++;document.body.style.background='rgb('+(n&255)+',80,160)';requestAnimationFrame(f)}f();var p=Math.random().toString(36).slice(2);setInterval(function(){new Image().src='/ev?e=raf&p='+p+'&n='+n+'&t='+Date.now()},250)</script>"
         elif self.path.startswith("/ev"):
             body = b""
         elif self.path == "/input":
@@ -458,13 +460,62 @@ print(f'page rect {x1-x0+1}x{y1-y0+1} of {w}x{h} · non-page pixels inside {hole
 sys.exit(0 if holes == 0 and area > w * h // 3 else 1)
 PY
 
-run_app /anim 9000 "$root/anim.summary"
+# 애니메이션: 옛 판정(앱 수명 9 초 전체의 누계 ≥ 300)은 준비(sidecar·첫 장) 시간까지 함께 세어, 기계가 바쁘면 준비가 길어진 만큼
+# 빨개졌다(2026-11 낮 부하에서 네 번 중 둘 — 264·207; 인위 부하로 재현한 275·216 실행에서도 페이지가 돈 뒤의 구간은 59 fps 였다).
+# 그래서 **페이지가 돌기 시작한 뒤의 구간만**, **구간마다의 진행**과 **페이지가 낸 프레임에 견준 비율**로 잰다 — 대본이 1 초마다
+# 시각(`mark` — 페이지의 Date.now() 와 같은 시계)과 그린 수(`frames`)를 남기고, 페이지는 제 rAF 수를 0.25 초마다 알린다
+# (`/ev?e=raf`). 판정은 아래 파이썬이 한다.
+{ echo "sleep 2000"; for i in $(seq 0 13); do echo "mark w3c-$i"; echo "frames w3c-$i"; echo "sleep 1000"; done; } > "$root/anim.txt"
+run_app /anim 19000 "$root/anim.summary" MARU_WEB_OSR_TEST_INPUT="$root/anim.txt" MARU_WEB_OSR_TEST_REPORT="$root/anim.report"
 run_app /solid 9000 "$root/static.summary"
-anim=$(sed -n 's/^metal_frames_drawn=//p' "$root/anim.summary")
 still=$(sed -n 's/^metal_frames_drawn=//p' "$root/static.summary")
-echo "frames drawn in 9 s: animated page $anim · static page $still"
-# 9 초 중 앞 ~2 초는 sidecar·첫 장 준비다 — 남은 7 초를 CEF 약 60fps 로 따라가면 300 을 넘는다.
-[ "${anim:-0}" -ge 300 ] || fail "the animated page redrew only ${anim:-0} times in 9 s"
+touch "$root/anim.report"
+python3 - "$root/anim.report" "$root/requests.log" <<'PY' || fail "the animated page did not keep redrawing near the page's frame rate (W3c)"
+import re, sys
+# 페이지가 첫 rAF 수를 알린 뒤에 시작하는 구간만 잰다 — 준비(sidecar·첫 장)가 느린 기계에서 앞 구간이 비는 것은 잘못이 아니다.
+# 문턱은 실측(2026-12-11, 부하 평균 35~50)에서 골랐다 — 정상: 페이지 60 fps·앱 30~60 fps·비율 0.56~1.0, 멈춘 페이지·정적
+# 페이지·그릴 것이 없는 페이지: 페이지 0 또는 앱 ≈1.8 fps(멈춘 화면의 기본 다시 그리기)·비율 ≤0.03.
+MIN_INTERVALS = 6      # 잰 구간이 이보다 적으면 판정하지 않고 실패한다(대본이 안 돌았거나 앱이 일찍 끝났다).
+MIN_PAGE_FPS = 5       # 구간마다 페이지가 이만큼은 돌았다 — 멈춘 페이지(rAF 가 서면 0)를 잡는다.
+MIN_DRAW_FPS = 10      # 구간마다 앱이 이만큼은 그렸다 — 페이지는 도는데 그리기가 선 것을 잡는다(멈추면 ≈1.8).
+MIN_RATIO = 0.25       # 창 전체에서 앱이 그린 수 ÷ 페이지 rAF 수 — 페이지를 따라 그리는가. 바쁜 기계에서 0.56 까지 봤다.
+marks, drawn = {}, {}
+for line in open(sys.argv[1]):
+    m = re.match(r'mark (w3c-\d+) (\d+)$', line.strip())
+    if m: marks[m.group(1)] = int(m.group(2))
+    m = re.match(r'frames (w3c-\d+) drawn=(\d+) ', line.strip())
+    if m: drawn[m.group(1)] = int(m.group(2))
+samples = sorted((marks[k], drawn[k]) for k in marks if k in drawn)
+reports = [m.groups() for m in (re.match(r'/ev\?e=raf&p=(\w+)&n=(\d+)&t=(\d+)$', l.strip()) for l in open(sys.argv[2])) if m]
+# 표본 창 안에 알림이 가장 많은 페이지 하나만 쓴다(다시 불러온 페이지가 있으면 그 경계의 구간은 아래에서 빠진다).
+window = (samples[0][0], samples[-1][0]) if samples else (0, 0)
+ids = [p for p, _, _ in reports]
+best = max(set(ids), key=lambda p: sum(1 for q, _, t in reports if q == p and window[0] <= int(t) <= window[1]), default=None)
+pings = sorted((int(t), int(n)) for p, n, t in reports if p == best)
+def page_at(t):  # rAF 수를 알림 사이에서 직선으로 잇는다 — 알림 밖이면 None
+    for (t0, n0), (t1, n1) in zip(pings, pings[1:]):
+        if t0 <= t <= t1: return n0 + (n1 - n0) * (t - t0) / max(t1 - t0, 1)
+    return None
+rows, bad = [], []
+for (a, da), (b, db) in zip(samples, samples[1:]):
+    pa, pb = page_at(a), page_at(b)
+    if pa is None or pb is None: continue
+    sec = (b - a) / 1000
+    page_fps, draw_fps = (pb - pa) / sec, (db - da) / sec
+    rows.append((sec, pb - pa, db - da))
+    note = '' if page_fps >= MIN_PAGE_FPS and draw_fps >= MIN_DRAW_FPS else '  <- stalled'
+    if note: bad.append(len(rows))
+    print(f'  interval {len(rows)}: {sec:.2f} s · page {page_fps:.1f} fps · drawn {draw_fps:.1f} fps{note}')
+page_total, draw_total = sum(r[1] for r in rows), sum(r[2] for r in rows)
+ratio = draw_total / page_total if page_total else 0
+print(f'animated page: {len(rows)} intervals ({len(samples)} samples, {len(pings)} page reports) · page {page_total:.0f} rAF · drawn {draw_total} · ratio {ratio:.2f}')
+ok = len(rows) >= MIN_INTERVALS and not bad and ratio >= MIN_RATIO
+if len(rows) < MIN_INTERVALS: print(f'only {len(rows)} measured intervals (need {MIN_INTERVALS})')
+if bad: print(f'intervals without progress: {bad}')
+if ratio < MIN_RATIO: print(f'drawn/page ratio {ratio:.2f} < {MIN_RATIO}')
+sys.exit(0 if ok else 1)
+PY
+echo "frames drawn in 9 s: static page $still"
 [ "${still:-0}" -le 60 ] || fail "the static page kept redrawing (${still} times in 9 s)"
 # ── W4b: 포인터 ─────────────────────────────────────────────────────────────────────────────────────────────
 # 셸에서 띄운 앱은 활성이 되지 못해 밖에서 합성한 클릭이 창 활성화에 먹힌다(실측). 밖에서 앱을 활성으로 만들면 사용자

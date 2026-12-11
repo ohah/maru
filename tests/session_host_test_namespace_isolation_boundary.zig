@@ -313,7 +313,10 @@ test "product smoke children drop env that overrides the isolated HOME" {
     for ([_][]const u8{
         "tools/palette-ime/run.py",                 "tools/session-dock-ime/run.py",
         "tools/inspector-app/run.py",               "tools/shared-restore-app/run.py",
-        "tools/test-workspace-read-failure-app.py",
+        "tools/test-workspace-read-failure-app.py", "tools/inspector-picker-app/run.py",
+        "tools/inspector-tree-app/run.py",          "tools/remote-restart-app/run.py",
+        "tools/test-agent-hub-lifecycle-app.py",    "tools/test-agent-hub-persistence-app.py",
+        "tools/test-agent-hub-native-app.py",       "tools/test-automation-native-app.py",
     }) |path| {
         const script = try readSource(allocator, path);
         defer allocator.free(script);

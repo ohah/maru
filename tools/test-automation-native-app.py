@@ -296,14 +296,23 @@ def pane(root, cli):
         while "AUTOMATION_RAW_한글" not in command("session", "capture", new_id)["text"]:
             assert time.monotonic() < deadline, "terminal output did not contain the exact sent text"
             time.sleep(.05)
-        running_guard = command("session", "close", new_id)
-        assert running_guard["status"] == "confirmation_required", running_guard
-        assert any(surface["id"] == new_id for pane in command("panes", "list") for surface in pane["surfaces"])
-        command("app", "send-keys", window, "Escape")
-        pane_guard = command("pane", "close", new_id)
-        assert pane_guard["status"] == "confirmation_required", pane_guard
-        command("app", "send-keys", window, "Escape")
-        command("session", "send-keys", new_id, "C-c")
+        # CLI/MCP close ends the exact running target without the GUI running-job modal
+        # (tools/test-automation-close-app.py owns the process-exit proof).
+        def surface_ids():
+            return {surface["id"] for pane in command("panes", "list") for surface in pane["surfaces"]}
+        def closes(kind, target):
+            response = command(kind, "close", target)
+            assert response["status"] in ("closed", "closing") and response.get("id") == target, response
+            deadline = time.monotonic() + 10
+            while target in surface_ids():
+                assert time.monotonic() < deadline, (kind, target, response)
+                time.sleep(.05)
+            assert not any(p["overlay_open"] for p in command("app", "state")), (kind, target)
+        closes("session", new_id)
+        assert caller in surface_ids()
+        pane_target = command("pane", "split", caller, "horizontal")["id"]
+        closes("pane", pane_target)
+        assert caller in surface_ids()
         command("session", "focus", caller)
         command("window", "resize", window, "900", "650")
         command("window", "move", window, "80", "100")
@@ -328,11 +337,17 @@ def pane(root, cli):
         assert len(workspaces) == 2, workspaces
         command("workspace", "rename", window, "1", "자동화 검증")
         assert command("workspaces", "list")[1]["name"] == "자동화 검증"
+        command("workspace", "new", window)
+        assert len(command("workspaces", "list")) == 3
         command("workspace", "focus", window, "0")
-        workspace_guard = command("workspace", "close", window, "1")
-        assert workspace_guard["status"] == "confirmation_required", workspace_guard
-        assert len(command("workspaces", "list")) == 2
-        command("app", "send-keys", window, "Escape")
+        workspace_close = command("workspace", "close", window, "2")
+        assert workspace_close["status"] == "closing", workspace_close
+        deadline = time.monotonic() + 10
+        while len(command("workspaces", "list")) != 2:
+            assert time.monotonic() < deadline, command("workspaces", "list")
+            time.sleep(.05)
+        assert command("workspaces", "list")[1]["name"] == "자동화 검증"
+        assert not any(p["overlay_open"] for p in command("app", "state"))
         actions = command("app", "actions")
         assert actions
         command("app", "state")
@@ -381,11 +396,11 @@ def pane(root, cli):
         saved = document.read_bytes()
         editor = next(surface["id"] for pane in command("panes", "list") for surface in pane["surfaces"] if surface["kind"] == "editor" and surface["active"])
         command("app", "type", window, "--text=dirty")
-        guarded = command("session", "close", editor)
-        assert guarded["status"] == "confirmation_required", guarded
+        guarded = command("session", "close", editor, ok=False)
+        assert "UnsavedChanges" in json.dumps(guarded), guarded
         assert any(surface["id"] == editor for pane in command("panes", "list") for surface in pane["surfaces"])
         assert document.read_bytes() == saved
-        command("app", "send-keys", window, "Escape")
+        assert not any(p["overlay_open"] for p in command("app", "state"))
         command("app", "send-keys", window, "D-z")
         command("app", "send-keys", window, "D-s")
         # The app routes overlay text through the active NSTextInputContext client, including

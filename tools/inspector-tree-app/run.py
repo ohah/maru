@@ -22,6 +22,77 @@ def identity(node):
     return node['source'], node['id'], generation
 
 
+def dock_root(tree, source):
+    return next((i for i, v in enumerate(tree) if v['depth'] == 0 and v['key']['source'] == source), None)
+
+
+def branch_of(tree, key):
+    return next((v for v in tree if identity(v['node']) == key), {'expanded': None})
+
+
+def shape(tree):
+    return [[v['key']['source'], v['depth']] for v in tree]
+
+
+def scroll_plan(tree, source, visible):
+    """Visible row of each target, given the panel shows `visible` rows and the product clamps the
+    scroll to `min(offset, rows - visible)` (inspector panel `prepare`). Roots before the dock root
+    are collapsed one by one, pressing Down once after each, so the dock root ends up as tree row
+    `lead`; a short (top/bottom) panel then shows it near the top, a tall one where it is. A root
+    without children (e.g. a dock header publishing no controls) has nothing to fold: `None`."""
+    starts = [i for i, v in enumerate(tree) if v['depth'] == 0]
+    sizes = [b - a for a, b in zip(starts, starts[1:] + [len(tree)])]
+    at = dock_root(tree, source)
+    lead = starts.index(at)
+    def rows(collapsed):  # rows left once the first `collapsed` roots fold to one row each
+        return len(tree) - sum(size - 1 for size in sizes[:collapsed])
+    def position(offset, count):
+        return offset - min(offset, max(0, count - visible))
+    return dict(lead=lead, visible=visible, shape=shape(tree), collapse=[position(i, rows(i)) if sizes[i] > 1 else None for i in range(lead)],
+                ready=position(lead, rows(lead)), again=position(lead, rows(lead) - (sizes[lead] - 1)))
+
+
+def preceding_roots(app, env, root, dest, placement, source):
+    """Probe launch of the same fixture: the Elements roots published before the dock source and
+    how many tree rows this placement's panel shows (hover reports each visible row id)."""
+    script, report = dest / 'probe-input.txt', dest / 'probe-report.txt'
+    hovers = [f'inspect-hover {100 + 3 * k} probe-row-{k}' for k in range(64)]
+    script.write_text('\n'.join(['sleep 1500', f'inspect-click {40 + placement}', 'inspect-click 24', 'sleep 700', *hovers, 'inspect-report probe', 'sleep 60000']) + '\n')
+    probe = dict(env, MARU_SESSION_HOST_ROOT=str(root / 'host-probe'), MARU_WEB_OSR_TEST_INPUT=str(script), MARU_WEB_OSR_TEST_REPORT=str(report))
+    if 'MARU_SCREENSHOT' in probe:
+        probe['MARU_SCREENSHOT'] = str(dest / 'probe-auto.ppm')
+    (root / 'host-probe').mkdir()
+    with (dest / 'probe-app.log').open('w') as log:
+        process = subprocess.Popen([str(app)], env=probe, stdout=log, stderr=log, start_new_session=True)
+        try:
+            # Status bar items and file rows keep arriving for a few seconds after launch; plan on a
+            # tree whose shape has held for 1.5 s, and the round waits for that same shape.
+            deadline = time.monotonic() + 30
+            last, since = None, time.monotonic()
+            while time.monotonic() < deadline and process.poll() is None:
+                if report.exists() and 'label=probe ' in report.read_text():
+                    result = subprocess.run([str(app.parent / 'maru'), 'session', 'inspect', '1', '--json'], env=probe, capture_output=True, text=True, timeout=3)
+                    tree = json.loads(result.stdout)['elements']['tree'] if result.returncode == 0 else None
+                    if tree is not None and shape(tree) != last:
+                        last, since = shape(tree), time.monotonic()
+                    if tree is not None and time.monotonic() - since >= 1.5:
+                        (dest / 'probe-tree.json').write_text(json.dumps(tree, indent=2))
+                        if dock_root(tree, source) is None:
+                            raise RuntimeError(f'probe found no {source} root in {[v["key"] for v in tree]}')
+                        visible = report.read_text().count('inspector-cursor label=probe-row-')
+                        if not visible:
+                            raise RuntimeError('probe saw no visible Elements row')
+                        plan = scroll_plan(tree, source, visible)
+                        (dest / 'probe-plan.json').write_text(json.dumps(plan, indent=2))
+                        return plan
+                time.sleep(.12)
+            raise RuntimeError('probe launch never reported a settled Elements tree')
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGTERM)
+                process.wait(timeout=6)
+
+
 def run(app, output, number):
     dest = output / f'round-{number:02d}'
     dest.mkdir()
@@ -46,22 +117,6 @@ def run(app, output, number):
     (root / 'config').write_text(f'session.keep-alive-after-quit=false\nworkspace.restore=false\nworkspace.root={work}\nshell.command=/bin/sh\nshell.args={root}/demo.sh\nui.language={"en" if number % 2 else "ko"}\n')
     placement = (number - 1) % 5
     paused = 11 <= number <= 15
-    phases = ['ready', 'selected', 'collapsed', 'searched', 'cleared', 'expanded', 'picked']
-    point = dest / 'point.json'
-    lines = ['sleep 1500', f'inspect-click {40 + placement}', 'inspect-click 24', 'sleep 700', f'inspect-main-capture {dest}/baseline.ppm', 'inspect-report ready', f'waitfile {dest}/ready-ok',
-             'inspect-click 48', 'sleep 150', 'inspect-hover 100 row', 'inspect-click 100', 'sleep 400', f'inspect-main-capture {dest}/selected.ppm', 'inspect-report selected', f'waitfile {dest}/selected-ok']
-    if paused:
-        lines += ['inspect-click 13']
-    lines += ['inspect-click 20000', 'sleep 400', f'inspect-main-capture {dest}/collapsed.ppm', 'inspect-report collapsed', f'waitfile {dest}/collapsed-ok',
-              'inspect-click 6', f'inspect-text {source}', 'sleep 600', f'inspect-main-capture {dest}/searched.ppm', 'inspect-report searched', f'waitfile {dest}/searched-ok',
-              'inspect-key 53 U+001B', 'sleep 500', 'inspect-report cleared', f'waitfile {dest}/cleared-ok',
-              'inspect-click 20000', 'sleep 400', 'inspect-report expanded', f'waitfile {dest}/expanded-ok',
-              'inspect-click 48', 'sleep 350', f'waitfile {point}', f'inspect-owner-pointer {point} hover', f'inspect-owner-pointer {point} click', 'sleep 500',
-              f'inspect-main-capture {dest}/picked.ppm']
-    if placement == 4:
-        lines += [f'inspect-capture {dest}/detached.ppm', 'sleep 300']
-    lines += ['inspect-report picked', f'waitfile {dest}/picked-ok', 'inspect-finish']
-    (dest / 'input.txt').write_text('\n'.join(lines) + '\n')
     report = dest / 'report.txt'
     env = {k: v for k, v in os.environ.items() if not k.startswith('MARU_') and k not in HOME_OVERRIDING_ENV}
     env.update(HOME=str(root / 'home'), CFFIXED_USER_HOME=str(root / 'home'), MARU_CONFIG=str(root / 'config'),
@@ -71,6 +126,46 @@ def run(app, output, number):
                MARU_WEB_OSR_TEST_INPUT=str(dest / 'input.txt'), MARU_WEB_OSR_TEST_REPORT=str(report))
     if number in (2, 7, 12, 17):
         env.update(MARU_SCREENSHOT=str(dest / 'auto.ppm'), MARU_SCREENSHOT_DELAY_MS='60000', MARU_SCREENSHOT_TIMEOUT_MS='70000', MARU_SCREENSHOT_RENDER_SCALE_MILLI='2000')
+    # The Elements tree lists every published source in owner order (sidebar header, sidebar,
+    # pane tabs, dock header, ... before the dock tree), and a top/bottom panel shows only a few
+    # rows. Row ids address visible rows, so learn how many roots precede this dock source from
+    # one probe launch of the same fixture, collapse each of them from the first visible row and
+    # scroll one row past it (Down in the focused filter). The dock root is then tree row `lead`;
+    # `scroll_plan` gives its visible row for this panel height. Pick and clearing the search
+    # reset the scroll, so the script scrolls again after each.
+    plan = preceding_roots(app, env, root, dest, placement, source)
+    lead = plan['lead']
+    row, toggle = 100 + 3 * plan['ready'], 20000 + plan['ready']
+    down = ['inspect-key 125 U+F701', 'sleep 150']
+    phases = ['ready', 'selected', 'collapsed', 'searched', 'cleared', 'expanded', 'picked']
+    point = dest / 'point.json'
+    lines = ['sleep 1500', f'inspect-click {40 + placement}', 'inspect-click 24', 'sleep 700', f'waitfile {dest}/settled']
+    for position in plan['collapse']:
+        if position is not None:
+            lines += [f'inspect-click {20000 + position}', 'sleep 300']
+        lines += ['inspect-click 6', 'sleep 150'] + down
+    if lead:
+        lines += ['inspect-key 53 U+001B', 'sleep 300']  # empty filter: Escape only blurs it
+    lines += [f'inspect-main-capture {dest}/baseline.ppm', 'inspect-report ready', f'waitfile {dest}/ready-ok',
+              'inspect-click 48', 'sleep 150']
+    if lead:  # Pick resets the scroll; focus the filter (Escape would cancel Pick) and scroll again
+        lines += ['inspect-click 6', 'sleep 150'] + down * lead
+    lines += [f'inspect-hover {row} row', f'inspect-click {row}', 'sleep 400', f'inspect-main-capture {dest}/selected.ppm', 'inspect-report selected', f'waitfile {dest}/selected-ok']
+    if lead:  # after the selection is judged (Pick already completed), leave the scrolled filter
+        lines += ['inspect-key 53 U+001B', 'sleep 300']
+    if paused:
+        lines += ['inspect-click 13']
+    lines += [f'inspect-click {toggle}', 'sleep 400', f'inspect-main-capture {dest}/collapsed.ppm', 'inspect-report collapsed', f'waitfile {dest}/collapsed-ok',
+              'inspect-click 6', f'inspect-text {source}', 'sleep 600', f'inspect-main-capture {dest}/searched.ppm', 'inspect-report searched', f'waitfile {dest}/searched-ok',
+              'inspect-key 53 U+001B', 'sleep 500', 'inspect-report cleared', f'waitfile {dest}/cleared-ok']
+    lines += down * lead  # clearing the search resets the scroll; the filter keeps focus
+    lines += [f'inspect-click {20000 + plan["again"]}', 'sleep 400', 'inspect-report expanded', f'waitfile {dest}/expanded-ok',
+              'inspect-click 48', 'sleep 350', f'waitfile {point}', f'inspect-owner-pointer {point} hover', f'inspect-owner-pointer {point} click', 'sleep 500',
+              f'inspect-main-capture {dest}/picked.ppm']
+    if placement == 4:
+        lines += [f'inspect-capture {dest}/detached.ppm', 'sleep 300']
+    lines += ['inspect-report picked', f'waitfile {dest}/picked-ok', 'inspect-finish']
+    (dest / 'input.txt').write_text('\n'.join(lines) + '\n')
     observations = []
     errors = []
     done = set()
@@ -89,15 +184,18 @@ def run(app, output, number):
                     data = json.loads(result.stdout)
                     observations.append(data)
                     e = data['elements']
+                    if not (dest / 'settled').exists() and shape(e['tree']) == plan['shape']:
+                        (dest / 'settled').touch()
                     for phase in phases:
                         if phase in done or f'label={phase} ' not in text:
                             continue
                         tree = e['tree']
                         if phase == 'ready':
-                            if not tree or tree[0]['key']['source'] != source or not tree[0]['children']:
-                                raise RuntimeError(f'expected real {source} root, got {[(v["key"], v["children"]) for v in tree]}')
+                            at = dock_root(tree, source)
+                            if at != lead or not tree[at]['children'] or any(v['expanded'] and v['children'] for v in tree[:lead]):
+                                raise RuntimeError(f'expected real {source} root at row {lead} after collapsing preceding roots, got {[(v["key"], v["children"], v["expanded"]) for v in tree]}')
                             initial = tree
-                            outline_node = tree[0]['node']
+                            outline_node = tree[at]['node']
                             if data['field_info']['elements.query']['availability'] != 'available':
                                 errors.append('empty query mislabeled as missing data')
                             # Verify the exported hierarchy against original published parents.
@@ -110,7 +208,7 @@ def run(app, output, number):
                                 if parent and tuple(branch['parent'][k] for k in ('source','id','generation')) != tuple(parent['key'][k] for k in ('source','id','generation')):
                                     errors.append('CLI hierarchy parent identity disagrees with published tree')
                                 seen[(node['source'], node['id'], node['generation'])] = branch
-                            selected_key = identity(tree[0]['node'])
+                            selected_key = identity(tree[at]['node'])
                         elif phase == 'selected':
                             if e['picking']:
                                 errors.append('tree selection retained Pick mode')
@@ -119,7 +217,7 @@ def run(app, output, number):
                             if 'label=row actual=hand' not in text:
                                 errors.append('tree row cursor was not hand')
                         elif phase == 'collapsed':
-                            if len(tree) >= len(initial) or tree[0]['expanded']:
+                            if len(tree) >= len(initial) or branch_of(tree, selected_key)['expanded']:
                                 errors.append('collapse retained descendants')
                             if identity(e['selected']) != selected_key:
                                 errors.append('collapse changed selection')
@@ -127,10 +225,10 @@ def run(app, output, number):
                             if e['query'] != source or not tree or not all(v['expanded'] for v in tree) or len(tree) <= 1:
                                 errors.append('search did not reveal collapsed source ancestry')
                         elif phase == 'cleared':
-                            if e['query'] or not tree or tree[0]['expanded']:
+                            if e['query'] or not tree or branch_of(tree, selected_key)['expanded']:
                                 errors.append('clearing search lost collapse state')
                         elif phase == 'expanded':
-                            if not tree or not tree[0]['expanded'] or len(tree) < len(initial):
+                            if not tree or not branch_of(tree, selected_key)['expanded'] or len(tree) < len(initial):
                                 errors.append('expand failed to restore tree')
                             candidates = [v for v in e['nodes'] if v['source'] == source and v['visible_rect']['width'] >= 4 and v['visible_rect']['height'] >= 4]
                             node = next((v for v in reversed(candidates) if v['action_id'] is not None), candidates[-1])
@@ -148,6 +246,8 @@ def run(app, output, number):
                 if 'inspector finished' in text:
                     break
                 time.sleep(.12)
+            if not (dest / 'settled').exists():
+                errors.append('Elements tree never settled into the probe shape; see probe-plan.json')
             if done != set(phases):
                 errors.append(f'missing phases {set(phases) - done}')
         except Exception as exc:

@@ -2082,6 +2082,9 @@ python3 tools/test-inspector-picker-adversarial.py
 ```
 
 실제 파일·SCM·세션 도크, 다섯 Inspector 배치, 한·영·2×·Paused 상태를 포함한다.
+Elements 트리는 사이드바 머리·사이드바·탭 줄·도크 머리를 도크 트리보다 먼저 싣고 위·아래 배치 패널은 두어 줄만 보이므로,
+회차마다 같은 fixture 를 한 번 먼저 띄워(`probe-*`) 앞선 뿌리와 보이는 줄 수를 재고 트리 모양이 가라앉기를 기다린 뒤,
+본 실행에서 그 뿌리를 접고 Down 으로 스크롤해 도크 뿌리를 다룬다(`probe-plan.json`).
 결과에는 회차별 가설·CLI 표본·native event report·Metal PNG와 바이너리 SHA256이 있다.
 NSEvent/Metal 검증이며 물리 HID·WindowServer 화면·실제 OS IME 증거와 구분한다.
 조회 계약은 [UI 요소 계획](plans/ui-inspector.md)을 따른다.

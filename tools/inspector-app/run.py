@@ -107,7 +107,11 @@ def scenario(n, out):
                 lines.append(f'inspect-key {code} {scalar} {mods}')
         lines.append('inspect-report filtered');expected.append(('filtered',2,0))
     elif n == 14:
-        place(4,'detached');lines.extend(['inspect-click 6','inspect-text '+('한'*43),'inspect-report hangul','inspect-key 53 U+001B','inspect-text '+('😀'*33),'inspect-report emoji','inspect-key 51 U+007F','inspect-report backspace'])
+        place(4,'detached')
+        # Native commits are atomic (search_ime.cleanNative, 2026-10-26): one over the 128-byte query bound is
+        # rejected whole, leaving the query as it was; the largest whole commit that fits is accepted.
+        lines.extend(['inspect-click 6','inspect-text '+('한'*43),'inspect-report over-hangul','inspect-text '+('한'*42),'inspect-report hangul','inspect-key 53 U+001B',
+                      'inspect-text '+('😀'*33),'inspect-report over-emoji','inspect-text '+('😀'*32),'inspect-report emoji','inspect-key 51 U+007F','inspect-report backspace'])
         expected.extend([('hangul',5,1),('emoji',5,1),('backspace',5,1)])
         place(3,'redocked')
     elif n == 15:
@@ -317,8 +321,8 @@ def run_round(app, output, n):
         if states.get('done',{}).get('keys')!=states.get('start',{}).get('keys'):errors.append('inspector navigation keys leaked to PTY')
     if n in (14,15) and states.get('done',{}).get('keys')!=states.get('start',{}).get('keys'):errors.append('native text/composition input leaked to PTY')
     if n==14:
-        for tag,wanted in [('hangul',126),('emoji',128),('backspace',124)]:
-            if states.get(tag,{}).get('flags',0)>>16!=wanted:errors.append(f'{tag}: UTF8 query bound/backspace is not {wanted} bytes')
+        for tag,wanted in [('over-hangul',0),('hangul',126),('over-emoji',0),('emoji',128),('backspace',124)]:
+            if tag not in states or states[tag]['flags']>>16!=wanted:errors.append(f'{tag}: UTF8 query bound/backspace is not {wanted} bytes')
     if n==15:
         for i in range(1,6):
             if states.get(f'p{i}',{}).get('flags',0)>>16!=3*i:errors.append(f'p{i}: composition was lost or committed twice on move')

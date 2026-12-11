@@ -17,6 +17,11 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / 'tools/shared-restore-app'))
 from gui_launch import GUIApp
 
+# HOME 보다 먼저 읽혀 격리 HOME 을 앞지르는 환경변수 — 물려받으면 시험 앱이 사용자의 진짜 훅(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`)·
+# 캐시·설정(`XDG_*`·`MARU_CONFIG`)에 쓴다. 앱을 띄우는 대본들의 `unset` 줄·build.zig `home_overriding_env` 와 같은 목록이다.
+HOME_OVERRIDING_ENV = ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME',
+                       'XDG_DATA_HOME', 'XDG_STATE_HOME', 'MARU_CONFIG', 'MARU_PANE_ID')
+
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -48,7 +53,7 @@ def run(app, output, mode):
     # rather than the terminal's default Option-as-Meta shortcut route.
     with config.open('a') as stream:
         stream.write('\ninput.option-as-meta = false\n')
-    env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
+    env = dict({k: v for k, v in os.environ.items() if k not in HOME_OVERRIDING_ENV}, HOME=str(home), CFFIXED_USER_HOME=str(home),
         XDG_CONFIG_HOME=str(home / '.config'), XDG_DATA_HOME=str(home / '.local/share'),
         XDG_STATE_HOME=str(home / '.local/state'), XDG_CACHE_HOME=str(home / '.cache'),
         MARU_SESSION_HOST_ROOT=str(host), MARU_CONFIG=str(config), MARU_IME_DEBUG='1',

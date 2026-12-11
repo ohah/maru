@@ -49,7 +49,33 @@ fn isolateMacosProductTest(b: *std.Build, run: *std.Build.Step.Run, home: []cons
     );
 }
 
+/// HOME 보다 먼저 읽혀 격리 HOME 을 앞지르는 환경변수. 시험 앱이 이것을 물려받으면 빌드를 부른 셸의 값을 따라
+/// **사용자의 진짜 자리**에 쓴다 — 에이전트 훅 설치(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`), 컨트롤 소켓·terminfo 캐시
+/// (`XDG_CACHE_HOME`), 설정(`MARU_CONFIG` — 앱이 사이드바 폭을 거기에 고쳐 쓴다), 다른 XDG 자리, 바깥 pane 신원
+/// (`MARU_PANE_ID`). 실측(2026-12-11): 미끼 폴더를 가리키게 두고 `zig build macos-divider-smoke` 를 돌리자 미끼에
+/// `claude/settings.json`·`codex/hooks.json`·`codex/config.toml`·`xdg-cache/maru/terminfo`·설정 파일이 생겼고,
+/// 설정이 미끼로 가서 스모크의 padding 0 fixture 가 안 먹어 단계도 실패했다. 앱을 띄우는 대본들
+/// (`tools/test-macos-web-osr-smoke.sh` 등)의 `unset` 줄과 같은 목록이다.
+const home_overriding_env = [_][]const u8{
+    "CLAUDE_CONFIG_DIR", "CODEX_HOME",     "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",     "XDG_STATE_HOME", "MARU_CONFIG",    "MARU_PANE_ID",
+};
+
+/// 단계 환경에서 `home_overriding_env` 를 지운다 — **빌드 프로세스에서 물려받은 값 그대로일 때만.** 단계가 이미 제
+/// 값(격리 자리의 `MARU_CONFIG` 등)을 줬다면 그 값은 부모 것과 다르므로 남긴다. 그래서 호출 순서에 기대지 않는다:
+/// 단계가 이 함수 앞에서 주든 뒤에서 주든 제 값이 산다. 부모에 없는 이름은 지울 것도 없다.
+fn dropInheritedHomeOverrides(run: *std.Build.Step.Run) void {
+    const inherited = &run.step.owner.graph.environ_map;
+    const env = run.getEnvMap();
+    for (home_overriding_env) |key| {
+        const value = env.get(key) orelse continue;
+        const parent = inherited.get(key) orelse continue;
+        if (std.mem.eql(u8, value, parent)) _ = env.swapRemove(key);
+    }
+}
+
 fn isolateMacosProductTestAtRoot(run: *std.Build.Step.Run, home: []const u8, session_host_root: []const u8) void {
+    dropInheritedHomeOverrides(run);
     run.setEnvironmentVariable("HOME", home);
     run.setEnvironmentVariable("CFFIXED_USER_HOME", home);
     // **pid 를 `std.posix` 로 물으면 Windows 에서 빌드가 통째로 안 된다.** `std.c.getpid` 를 참조하는
@@ -4152,6 +4178,8 @@ pub fn build(b: *std.Build) void {
             rootPath(b, "zig-out/maru-macos-app/session-host-c4-home"),
         );
         run_session_host_c4_quit_cancel.setEnvironmentVariable("MARU_WEB_APP_ROOT", rootPath(b, "web/dist"));
+        // 두 root 를 셸 안에서 따로 주느라 `isolateMacosProductTestAtRoot` 를 못 타는 단계다 — 지우기만 같은 것을 쓴다.
+        dropInheritedHomeOverrides(run_session_host_c4_quit_cancel);
         run_session_host_c4_quit_cancel.step.dependOn(&macos_app_bundle.step);
         run_session_host_c4_quit_cancel.step.dependOn(&file_panel_web_build.step);
         run_session_host_c4_quit_cancel.step.dependOn(&session_host_c4_quit_cancel_fixture.step);
@@ -11336,7 +11364,7 @@ pub fn build(b: *std.Build) void {
     const run_session_host_test_namespace_isolation_boundary_tests = b.addRunArtifact(
         session_host_test_namespace_isolation_boundary_tests,
     );
-    run_session_host_test_namespace_isolation_boundary_tests.addArg("--maru-expect-tests=5");
+    run_session_host_test_namespace_isolation_boundary_tests.addArg("--maru-expect-tests=6");
     run_session_host_test_namespace_isolation_boundary_tests.setCwd(b.path("."));
     boundary_step.dependOn(&run_session_host_test_namespace_isolation_boundary_tests.step);
     // 공용 러너의 HOME·XDG 판정(순수 함수). **기본 러너로 돈다** — 공용 러너가 이 파일을 import 하므로, 그 러너로 이

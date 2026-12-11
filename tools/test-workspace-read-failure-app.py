@@ -4,6 +4,10 @@ Every scenario uses its own disposable home and session-host namespace.
 """
 from pathlib import Path
 import subprocess, os, tempfile, signal, sys, json
+# HOME 보다 먼저 읽혀 격리 HOME 을 앞지르는 환경변수 — 물려받으면 시험 앱이 사용자의 진짜 훅(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`)·
+# 캐시·설정(`XDG_*`·`MARU_CONFIG`)에 쓴다. 앱을 띄우는 대본들의 `unset` 줄·build.zig `home_overriding_env` 와 같은 목록이다.
+HOME_OVERRIDING_ENV = ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME',
+                       'XDG_DATA_HOME', 'XDG_STATE_HOME', 'MARU_CONFIG', 'MARU_PANE_ID')
 root=Path(__file__).resolve().parents[1]
 fixture=(root/'tests/fixtures/session-host/ended-runtime-workspace.v1').read_bytes()
 results=[]
@@ -41,7 +45,7 @@ for case,payload in cases:
  config=work/'config';config.write_text('session.keep-alive-after-quit = false\n')
  env=dict(os.environ)
  for key in list(env):
-  if key.startswith('MARU_'):env.pop(key)
+  if key.startswith('MARU_') or key in HOME_OVERRIDING_ENV:env.pop(key)
  env.update(HOME=str(work),CFFIXED_USER_HOME=str(work),MARU_CONFIG=str(config),MARU_SESSION_HOST_ROOT=str(work/'host'),MARU_WEB_APP_ROOT=str(root/'web/dist'),MARU_SESSION_HOST_C4_QUIT_CANCEL_SMOKE='maru-test-only-v1')
  log=work/'app.log'
  with log.open('wb') as f:

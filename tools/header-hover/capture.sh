@@ -21,6 +21,9 @@ fi
 for var in $(env | sed -n 's/^\(MARU_[A-Za-z0-9_]*\)=.*/\1/p'); do
     unset "$var"
 done
+# 시험 앱이 격리 HOME 밖에 쓰지 않게 — 이 변수들은 HOME 보다 먼저 읽힌다(에이전트 훅 설치 자리 `CLAUDE_CONFIG_DIR`·`CODEX_HOME`, 컨트롤
+# 소켓·캐시 `XDG_CACHE_HOME`, 설정 `MARU_CONFIG`). 위 고리가 MARU_* 는 지웠고 나머지를 여기서 지운다.
+unset CLAUDE_CONFIG_DIR CODEX_HOME XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME MARU_CONFIG MARU_PANE_ID
 session_root=$(mktemp -d "/tmp/maru-header-hover.XXXXXX")
 trap 'rm -rf "$session_root"' EXIT
 trap 'rm -rf "$session_root"; exit 130' HUP INT TERM

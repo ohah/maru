@@ -18,6 +18,11 @@ import sys
 import tempfile
 import time
 
+# HOME 보다 먼저 읽혀 격리 HOME 을 앞지르는 환경변수 — 물려받으면 시험 앱이 사용자의 진짜 훅(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`)·
+# 캐시·설정(`XDG_*`·`MARU_CONFIG`)에 쓴다. 앱을 띄우는 대본들의 `unset` 줄·build.zig `home_overriding_env` 와 같은 목록이다.
+HOME_OVERRIDING_ENV = ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME',
+                       'XDG_DATA_HOME', 'XDG_STATE_HOME', 'MARU_CONFIG', 'MARU_PANE_ID')
+
 
 def require(condition, message=None):
     """Keep validation active under Python optimization as well."""
@@ -124,7 +129,7 @@ def prepare(repo, snapshot):
 def run(app, root, phase, document, *, first=False, ime=False, callbacks=False, wait_lsp=False, split_entry="keyboard", ime_close=False, ime_candidate=False):
     output = root / phase
     output.mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith("MARU_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MARU_") and k not in HOME_OVERRIDING_ENV}
     env.update(HOME=str(root / "home"), CFFIXED_USER_HOME=str(root / "home"),
         XDG_CONFIG_HOME=str(root / "home/.config"), XDG_CACHE_HOME=str(root / "cache"),
         XDG_STATE_HOME=str(root / "state"), MARU_CONFIG=str(root / "config"),

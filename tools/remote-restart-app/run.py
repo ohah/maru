@@ -3,6 +3,10 @@
 import hashlib, json, os, re, shlex, signal, subprocess, sys, time, uuid
 from collections import Counter
 from pathlib import Path
+# HOME 보다 먼저 읽혀 격리 HOME 을 앞지르는 환경변수 — 물려받으면 시험 앱이 사용자의 진짜 훅(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`)·
+# 캐시·설정(`XDG_*`·`MARU_CONFIG`)에 쓴다. 앱을 띄우는 대본들의 `unset` 줄·build.zig `home_overriding_env` 와 같은 목록이다.
+HOME_OVERRIDING_ENV = ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME',
+                       'XDG_DATA_HOME', 'XDG_STATE_HOME', 'MARU_CONFIG', 'MARU_PANE_ID')
 
 def settle_cleanup_actions(actions):
     """A failed diagnostic or one failed owner must not skip the remaining owners."""
@@ -120,7 +124,7 @@ def probe(app, cli, root, remote, sshconfig, alias, env, emit_hooks, artifacts, 
     config.write_text(f'shell.command = {pane}\nshell.args =\nsidebar.agent-hooks = true\nssh.reconnect = false\nsession.keep-alive-after-quit = true\n')
     if runtime_ended:
         with config.open('a') as stream: stream.write('window.quit-after-last-window-closed = true\n')
-    childenv = {k: v for k, v in env.items() if not k.startswith('MARU_')}
+    childenv = {k: v for k, v in env.items() if not k.startswith('MARU_') and k not in HOME_OVERRIDING_ENV}
     childenv.update(HOME=str(home), CFFIXED_USER_HOME=str(home), XDG_CACHE_HOME=str(home / '.cache'),
                     MARU_CONFIG=str(config), MARU_SESSION_HOST_ROOT=str(host_root),
                     MARU_REMOTE_RESTART_NOTICE_ID=marker, MARU_REMOTE_RESTART_CAPTURE="1")

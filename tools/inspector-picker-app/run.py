@@ -3,6 +3,10 @@
 Uses isolated HOME. Native callback evidence, not physical HID/WindowServer proof.
 """
 import argparse, hashlib, json, os, pathlib, re, signal, subprocess, tempfile, time
+# HOME 보다 먼저 읽혀 격리 HOME 을 앞지르는 환경변수 — 물려받으면 시험 앱이 사용자의 진짜 훅(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`)·
+# 캐시·설정(`XDG_*`·`MARU_CONFIG`)에 쓴다. 앱을 띄우는 대본들의 `unset` 줄·build.zig `home_overriding_env` 와 같은 목록이다.
+HOME_OVERRIDING_ENV = ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME',
+                       'XDG_DATA_HOME', 'XDG_STATE_HOME', 'MARU_CONFIG', 'MARU_PANE_ID')
 
 
 def contains(r, x, y):
@@ -86,7 +90,7 @@ def run(app, output, n, sidebar=False, pane_tabs=False, dock_header=False, file_
         index=lines.index('inspect-report control')
         lines[index:index]=[f'inspect-main-capture {dest}/confirm.ppm','inspect-report close-confirm',f'waitfile {dest}/confirm-ok','key 36 U+000D','sleep 500']
     script=dest/'input.txt';script.write_text('\n'.join(lines)+'\n');report=dest/'report.txt'
-    env={k:v for k,v in os.environ.items() if not k.startswith('MARU_')}
+    env={k:v for k,v in os.environ.items() if not k.startswith('MARU_') and k not in HOME_OVERRIDING_ENV}
     env.update(HOME=str(root/'home'),CFFIXED_USER_HOME=str(root/'home'),MARU_CONFIG=str(config),XDG_CONFIG_HOME=str(root/'home/.config'),XDG_CACHE_HOME=str(root/'cache'),XDG_STATE_HOME=str(root/'state'),MARU_SESSION_HOST_ROOT=str(root/'host'),MARU_EDITOR_BACKUP_ROOT=str(root/'backups'),MARU_NO_WORKSPACE_RESTORE='1',MARU_OPEN_INSPECTOR='1',MARU_INSPECTOR_WITH_DOCK='1',MARU_INSPECTOR_APP_TEST='1',MARU_WEB_OSR_TEST_INPUT=str(script),MARU_WEB_OSR_TEST_REPORT=str(report))
     if 6<=n<=10 or (sidebar and n in (5,13)):env.update(MARU_SCREENSHOT=str(dest/'auto.ppm'),MARU_SCREENSHOT_DELAY_MS='60000',MARU_SCREENSHOT_TIMEOUT_MS='70000',MARU_SCREENSHOT_RENDER_SCALE_MILLI='2000')
     if sidebar:

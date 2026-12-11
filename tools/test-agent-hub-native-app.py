@@ -16,6 +16,10 @@ import subprocess
 import sys
 import tempfile
 import time
+# HOME 보다 먼저 읽혀 격리 HOME 을 앞지르는 환경변수 — 물려받으면 시험 앱이 사용자의 진짜 훅(`CLAUDE_CONFIG_DIR`·`CODEX_HOME`)·
+# 캐시·설정(`XDG_*`·`MARU_CONFIG`)에 쓴다. 앱을 띄우는 대본들의 `unset` 줄·build.zig `home_overriding_env` 와 같은 목록이다.
+HOME_OVERRIDING_ENV = ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME',
+                       'XDG_DATA_HOME', 'XDG_STATE_HOME', 'MARU_CONFIG', 'MARU_PANE_ID')
 
 
 
@@ -356,7 +360,8 @@ def run(args):
     shell.chmod(0o700)
     (root / "home/.bash_profile").write_text("export PATH=" + shlex.quote(str(root / "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin") + "\n")
     (root / "config").write_text(f"shell.command = {shell}\nshell.args =\nsession.keep-alive-after-quit = false\nui.language = {args.language}\n")
-    env = dict(os.environ, HOME=str(root / "home"), CFFIXED_USER_HOME=str(root / "home"), XDG_CACHE_HOME=str(runtime / "cache"),
+    env = {k: v for k, v in os.environ.items() if k not in HOME_OVERRIDING_ENV}
+    env.update(HOME=str(root / "home"), CFFIXED_USER_HOME=str(root / "home"), XDG_CACHE_HOME=str(runtime / "cache"),
                XDG_CONFIG_HOME=str(root / "home/.config"), XDG_STATE_HOME=str(root / "state"), MARU_CONFIG=str(root / "config"),
                MARU_SESSION_HOST_ROOT=str(root / "host"), MARU_NO_WORKSPACE_RESTORE="1", CODEX_HOME=str(root / "codex"), CLAUDE_CONFIG_DIR=str(root / "claude"))
     env.update(MARU_SCREENSHOT=str(root / "agents.ppm"), MARU_SCREENSHOT_DELAY_MS="25000" if args.launch == "ui" else "15000")

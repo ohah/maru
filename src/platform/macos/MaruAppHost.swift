@@ -218,7 +218,7 @@ final class MaruMetalTerminalView: NSView, @preconcurrency NSTextInputClient {
         }
         return result
     }
-    // Test input (`inspect-text`): AppKit hands committed text for a chrome-owned field to that
+    // Test input (`inspect-text`, `inspect-ime`): AppKit hands committed and marked text for a chrome-owned field to that
     // field's input-context client, never to this view directly. Route the same way so the
     // owner-generation guard sees the forwarding it expects; without a chrome owner it is `self`.
     func testTextInputClient() -> NSTextInputClient {
@@ -9989,7 +9989,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
                 let tool = activeSurface.flatMap { inspectorWindows[$0.token] }
                 prepareInspectorTestInput(tool)
                 if let terminal = tool?.container.terminalView ?? Self.firstTerminalView(in: view) {
-                    terminal.setMarkedText(line[1], selectedRange: NSRange(location: (line[1] as NSString).length, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+                    terminal.testTextInputClient().setMarkedText(line[1], selectedRange: NSRange(location: (line[1] as NSString).length, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
                 }
             case "inspect-focus-owner":
                 inspectorTestInputWindow = nil

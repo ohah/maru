@@ -7529,9 +7529,25 @@ fn resolveSelfOrigin(refs: []const ControlSessionRef, pending: *control_server_m
         if (noteworthy) control_log.info("control: no pane for this caller (session {d} matches no maru pane whose root pid is known, and no tmux server with a client in the foreground of a maru pane — not a maru pane, or a session host pane before its first observation)", .{origin.sid});
         break :blk null;
     };
-    const a = control_self_origin.anchors(found, pending.selector);
+    // XC2(docs/plans/external-control-token.md): pane 을 못 찾은 연결이 `auth.external` 로 받은 세대가 지금도 유효하면 외부 호출자다 —
+    // 「부른 pane」 자리에 예약 번호가 든다. 요청마다·흐름의 조각마다 여기를 다시 지나므로 설정을 끄거나 토큰이 바뀌면 곧 권한을 잃는다.
+    // pane 안 프로세스가 토큰도 냈으면 pane 이 이긴다(더 좁고 정확하다).
+    const caller: ?u64 = found orelse if (externalCallerValid(pending)) maru.session.control_external_token.caller_id else null;
+    const a = control_self_origin.anchors(caller, pending.selector);
     pending.selector = a.selector;
     pending.browser_pane = a.browser_pane;
+}
+
+/// XC2: 이 요청의 연결이 받은 외부 권한이 지금 세대와 같은가(설정이 켜져 있고 토큰이 그대로).
+fn externalCallerValid(pending: *const control_server_mod.PendingRequest) bool {
+    const ext = pending.external orelse return false;
+    const current = @import("control_external.zig").generation() orelse return false;
+    return current == ext.generation;
+}
+
+/// XC2: 이 요청이 외부 호출자로 인가됐는가(`resolveSelfOrigin` 뒤).
+fn isExternalCaller(pending: *const control_server_mod.PendingRequest) bool {
+    return pending.browser_pane == maru.session.control_external_token.caller_id;
 }
 
 /// 세션 번호를 뿌리 pid 로 가진 살아 있는 터미널 pane(1g).
@@ -7632,9 +7648,9 @@ fn tryHubRequest(arena: std.mem.Allocator, bytes: []const u8) !control_plane.Req
 
 fn automationError(server: *control_server_mod.ControlServer, pending: *control_server_mod.PendingRequest, id: control_plane.Id, err: anyerror) void {
     const code: control_plane.ErrorCode = switch (err) {
-        error.NotCurrentAgent, error.OperatorRequired, error.TaskContextRequired, error.StaleLease, error.DelegationRequired, error.CancellationPending => .unauthorized,
+        error.NotCurrentAgent, error.OperatorRequired, error.TaskContextRequired, error.StaleLease, error.DelegationRequired, error.CancellationPending, error.ExternalCallerIsNotAPaneAgent => .unauthorized,
         error.TaskActive, error.TaskFinished, error.SupervisorBusy, error.AlreadyRunning, error.AlreadyStarting, error.QueueFull, error.HubInAnotherWindow => .resource_busy,
-        error.TaskNotFound, error.InvalidText, error.RequestConflict, error.InvalidRole => .invalid_params,
+        error.TaskNotFound, error.InvalidText, error.RequestConflict, error.InvalidRole, error.ExternalCallerMustNameWindow => .invalid_params,
         error.TargetClosed => .process_exited,
         error.OverlayBusy, error.InputRejected, error.ResourceBusy, error.TooManyOutputSubscribers, error.TooManyInFlight => .resource_busy,
         error.InvalidPath, error.UnknownAction, error.InvalidKey, error.NotTerminal, error.NoParentSplit, error.UnknownSetting, error.InvalidSettingValue, error.ConfigPathUnavailable => .invalid_params,
@@ -7676,6 +7692,19 @@ fn handleAutomationRequest(server: *control_server_mod.ControlServer, refs: []co
                 automation_lifecycle_events.start(server, pending, snapshot, if (params.get("duration_ms")) |v| @intCast(automation_ops.integer(v)) else 1000, if (params.get("max_events")) |v| @intCast(automation_ops.integer(v)) else 128) catch |err|
                     automationError(server, pending, req.id, err);
                 return true;
+            }
+            // XC2: 외부 호출자는 pane 의 에이전트가 아니다. `agent.*`(에이전트끼리의 메시지 — 부른 pane·pid 가 신원)는 거절한다. `hub.*` 는
+            // 부른 pane 으로 창을 찾으므로 `window` 를 명시해야 한다(대상 명시) — 그 뒤는 hub 가 에이전트가 아닌 사람의 조작으로 다룬다
+            // (`actor` 없음 — 컨트롤러·감독자 전용 op 은 hub 의 `binding` 이 그대로 막는다).
+            if (isExternalCaller(pending)) {
+                if (std.mem.startsWith(u8, req.spec.wire, "agent.")) {
+                    automationError(server, pending, req.id, error.ExternalCallerIsNotAPaneAgent);
+                    return true;
+                }
+                if (std.mem.startsWith(u8, req.spec.wire, "hub.") and req.params.object.get("window") == null) {
+                    automationError(server, pending, req.id, error.ExternalCallerMustNameWindow);
+                    return true;
+                }
             }
             const result: automation_ops.Result = if (std.mem.startsWith(u8, req.spec.wire, "hub.")) blk: {
                 const parsed = tryHubRequest(arena, pending.request_bytes) catch |err| {
@@ -10514,6 +10543,7 @@ fn uploadCallerStillHere(async_id: u64) bool {
     if (!control_server_active) return true;
     const pending = control_server_storage.inFlightPending(async_id) orelse return true; // 이미 끝났다 — 철회 검사가 맡는다
     if (pending.browser_pane == null) return true;
+    if (isExternalCaller(pending)) return externalCallerValid(pending); // XC2: 외부 호출자는 세대로 다시 본다
     const origin = pending.peer_origin orelse return false;
     return control_self_origin.stillForeground(control_self_origin_macos.provider(), origin);
 }
@@ -11769,6 +11799,8 @@ pub export fn maru_macos_control_server_stop() void {
     control_server_active = false;
     active_browser_executions.stop();
     control_server_storage.stop();
+    // XC1: 서버가 없으면 외부 제어 토큰은 쓸모가 없다 — 종료하며 지운다(docs/plans/external-control-token.md).
+    @import("control_external.zig").shutdown();
     // 5e-2b: 큐에 남은 browser op의 arg·안정 슬롯 해제. stop이 in-flight pending은 cancel하지만 큐 arg는 별도. arg는
     // dispatchAuthenticated가 cross_gpa로 dupe했고 cross_gpa==`allocator`(start가 그렇게 넘김)라 여기서 allocator로 free
     // (stop 후 control_server_storage.cross_gpa는 undefined라 접근 금지 — self.*=undefined).
@@ -12838,6 +12870,7 @@ test {
     _ = web_cdp_ops.web_cdp_storage; // W9a③ localStorage·쿠키·clearStorage
     _ = web_cdp_ops.web_cdp_upload; // W9c③ upload
     _ = web_upload_stage; // W9c③ 파일 열기·사본
+    _ = @import("control_external.zig"); // XC1 외부 제어 토큰 파일
     // 전역 핫키 descriptor 매핑(a2의 Swift가 ABI로 소비)도 테스트 빌드에 포함한다.
     std.testing.refAllDecls(@import("global_hotkey.zig"));
     // 커맨드 카탈로그(메뉴바·팝업 공유) round-trip·chord 포맷 테스트도 테스트 빌드에 포함한다.
@@ -13134,6 +13167,61 @@ const FakeBrowserResultProvider = struct {
         return self.release_status;
     }
 };
+
+test "XC2: 외부 권한은 지금 세대일 때만 예약 호출자 번호 — 끄거나 토큰이 바뀌면 곧 pane 없음" {
+    const ext_mod = @import("control_external.zig");
+    ext_mod.resetForTest();
+    defer ext_mod.resetForTest();
+    const caller_id = maru.session.control_external_token.caller_id;
+    ext_mod.apply(true);
+    var pending: control_server_mod.PendingRequest = .{ .request_bytes = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sessions.list\"}", .selector = null, .io = std.testing.io, .external = .{ .generation = ext_mod.generation().? } };
+    resolveSelfOrigin(&.{}, &pending);
+    try std.testing.expectEqual(@as(?u64, caller_id), pending.browser_pane);
+    try std.testing.expect(isExternalCaller(&pending));
+    ext_mod.apply(false); // 설정을 껐다 — 같은 연결의 다음 요청
+    resolveSelfOrigin(&.{}, &pending);
+    try std.testing.expectEqual(@as(?u64, null), pending.browser_pane);
+    ext_mod.apply(true); // 다시 켰다 — 새 토큰·새 세대, 옛 연결은 다시 내야 한다
+    resolveSelfOrigin(&.{}, &pending);
+    try std.testing.expectEqual(@as(?u64, null), pending.browser_pane);
+    // 토큰이 없는 연결(대조군)은 지금처럼 pane 없음.
+    var plain: control_server_mod.PendingRequest = .{ .request_bytes = pending.request_bytes, .selector = null, .io = std.testing.io };
+    resolveSelfOrigin(&.{}, &plain);
+    try std.testing.expectEqual(@as(?u64, null), plain.browser_pane);
+}
+
+test "XC2: 외부 호출자의 hub.* 는 window 를 명시해야 하고(없으면 이유를 단 invalid_params, 있으면 hub 로 간다), sessions.list 는 전체 목록" {
+    const globals = LifecycleTestGlobalsGuard.install();
+    defer globals.restore();
+    installTransferTestServer();
+    defer uninstallTransferTestServer();
+    const ext_mod = @import("control_external.zig");
+    ext_mod.resetForTest();
+    defer ext_mod.resetForTest();
+    ext_mod.apply(true);
+    const ext: control_server_mod.External = .{ .generation = ext_mod.generation().? };
+    for ([_][]const u8{
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hub.status\",\"params\":{}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"hub.list\",\"params\":{}}",
+    }) |request| {
+        var pending: control_server_mod.PendingRequest = .{ .request_bytes = request, .selector = null, .io = std.testing.io, .external = ext };
+        handleControlRequest(&control_server_storage, &.{}, &pending);
+        const response = pending.response orelse return error.ExpectedResponse;
+        try std.testing.expect(std.mem.indexOf(u8, response, "ExternalCallerMustNameWindow") != null);
+        try expectPendingErrorCode(&pending, .invalid_params);
+    }
+    // window 를 대면 외부 문을 지나 hub 로 간다 — 이 시험엔 창이 없어 hub 가 「대상이 닫혔다」로 답한다(외부 거절이 아니다).
+    var named: control_server_mod.PendingRequest = .{ .request_bytes = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"hub.status\",\"params\":{\"window\":7}}", .selector = null, .io = std.testing.io, .external = ext };
+    handleControlRequest(&control_server_storage, &.{}, &named);
+    const named_response = named.response orelse return error.ExpectedResponse;
+    try std.testing.expect(std.mem.indexOf(u8, named_response, "ExternalCaller") == null);
+    try expectPendingErrorCode(&named, .process_exited);
+    var list: control_server_mod.PendingRequest = .{ .request_bytes = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"sessions.list\"}", .selector = null, .io = std.testing.io, .external = ext };
+    handleControlRequest(&control_server_storage, &.{}, &list);
+    const response = list.response orelse return error.ExpectedResponse;
+    defer allocator.free(response);
+    try std.testing.expect(std.mem.indexOf(u8, response, "\"result\"") != null);
+}
 
 test "agent hub native late untracked browser operations reject orphaned task context" {
     const globals = LifecycleTestGlobalsGuard.install();

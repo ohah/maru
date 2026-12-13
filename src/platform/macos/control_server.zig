@@ -46,6 +46,8 @@ const co = maru.session.control_outbound; // 5f-0b-2b: per-connection outbound �
 const control_browser = maru.session.control_browser;
 const self_origin = maru.session.control_self_origin;
 const self_origin_macos = @import("control_self_origin_macos.zig");
+const external_token = maru.session.control_external_token;
+const control_external = @import("control_external.zig");
 const cev = maru.session.control_events; // 5f-0b-3: browser 이벤트 채널 코어(EventBroker 구독 레지스트리·매칭·직렬화, §9.5.2)
 
 // auth 프레임 cap_nonce의 wire 길이(1a)와 capability nonce 길이(1e)가 어긋나면 fd payload↔auth 프레임이 안 맞는다.
@@ -58,6 +60,17 @@ comptime {
 /// 메인이 연결 스레드에 응답을 돌려주는 rendezvous 단위. 연결 스레드의 serve 스택에 살며(대기 동안 유효),
 /// marshal 큐는 `*PendingRequest`만 담는다. `request_bytes`는 연결 스레드가 `cross_gpa`로 소유(serve 끝에 해제),
 /// 메인 drain은 **빌려 읽기만** 한다. `response`는 메인 drain이 `cross_gpa`로 채우고 연결 스레드가 해제한다.
+/// 외부 연결의 인증 기록(XC2) — 세대와 기록용 신고 이름·peer pid.
+pub const External = struct {
+    generation: u64,
+    client: external_token.Client = .{},
+    peer_pid: i32 = 0,
+};
+
+fn verifyExternalToken(_: void, token: []const u8) ?u64 {
+    return control_external.verify(token);
+}
+
 pub const PendingRequest = struct {
     /// 프로세스 수명 동안 재사용하지 않는 연결 ID. async registry는 연결 스택 주소 대신 이 값으로
     /// 결과가 원래 요청 연결에 남아 있는지 교차 확인한다.
@@ -73,6 +86,9 @@ pub const PendingRequest = struct {
     peer_origin: ?self_origin.Origin = null,
     /// **1g**: 출처를 못 찾은 이유(진단 — 메인이 browser 요청·셀렉터를 댄 요청에서 로그에 싣는다).
     peer_reject: ?self_origin.Reject = null,
+    /// **XC2**: 이 연결이 `auth.external` 로 낸 토큰을 받아들인 세대(docs/plans/external-control-token.md). 메인이 요청마다 지금 세대와 견줘
+    /// 같을 때만 외부 호출자(`control_external_token.caller_id`)로 인가한다 — 설정을 끄거나 토큰이 바뀌면 열린 연결도 곧 권한을 잃는다.
+    external: ?External = null,
     /// **1g**: 메인이 `peer_origin` 의 세션으로 찾은 pane(surface id) — browser 확인 grant(§9.2 Model B)의 pane.
     /// 확인 모달을 승인한 뒤의 재처리도 이 값을 쓴다. 메인 소유(처리 시작에 채운다).
     browser_pane: ?u64 = null,
@@ -1100,10 +1116,27 @@ pub const ControlServer = struct {
             n_caps = 1;
         }
 
+        // XC2: `auth.external` 로 받아들인 외부 권한(세대). 연결 수명 동안 이 스택에 있다 — 요청마다 PendingRequest 에 복사한다.
+        var external: ?External = null;
+
         // 요청 루프(지속 세션): 각 iteration이 요청 한 개를 처리한다. readFrame null(EOF/타임아웃/에러/oversize)이면 종료.
         while (true) {
             // Framer 슬라이스는 다음 read에 무효화되므로 marshal 전에 dupe(대기 동안 유효 보장). defer로 iteration 끝에 해제.
             const req_line = self.readFrame(conn, &framer, outbound) orelse return;
+
+            // XC2: `auth.external` — 연결 스레드가 답한다(메인에 가지 않는다). 받아들이면 그 세대를 연결에 남긴다. 실패도 기록한다(누가 두드렸나).
+            if (external_token.respond(self.cross_gpa, req_line, {}, verifyExternalToken) catch return) |out| {
+                const peer_pid = self_origin_macos.peerPid(conn.fd) orelse 0;
+                if (out.accepted) |acc| {
+                    external = .{ .generation = acc.generation, .client = acc.client, .peer_pid = peer_pid };
+                }
+                control_external.logAuth(connection_id, peer_pid, if (out.accepted) |acc| acc.client.slice() else "", out.accepted != null);
+                if (out.response) |resp| outbound.push(self.cross_gpa, .{ .bytes = resp, .coalesce_key = null, .purge_key = .none }) catch {
+                    self.cross_gpa.free(resp);
+                    return;
+                };
+                continue;
+            }
 
             // 5f-4a-2: auth.grant 프레임이면 요청 아니라 **cap 누적** — 세션 집합에 추가하고 marshal 안 하고 다음 프레임으로.
             if (cp.parseAuthGrant(self.cross_gpa, req_line)) |grant_nonce| {
@@ -1121,7 +1154,7 @@ pub const ControlServer = struct {
             const req_copy = self.cross_gpa.dupe(u8, req_line) catch return;
             defer self.cross_gpa.free(req_copy); // done/cancelled/에러 모두 이 iteration 끝(대기 후)에 해제
 
-            var pending: PendingRequest = .{ .connection_id = connection_id, .connection_fd = conn.fd, .request_bytes = req_copy, .selector = auth.selector, .peer_origin = peer.origin, .peer_reject = peer.reject, .cap_nonces = session_caps[0..n_caps], .outbound = outbound, .io = self.io };
+            var pending: PendingRequest = .{ .connection_id = connection_id, .connection_fd = conn.fd, .request_bytes = req_copy, .selector = auth.selector, .peer_origin = peer.origin, .peer_reject = peer.reject, .external = external, .cap_nonces = session_caps[0..n_caps], .outbound = outbound, .io = self.io };
             self.queue.push(&pending) catch return; // QueueClosed(종료) → abandon(req_copy는 defer가 해제)
             const address = self.main_wakeup.load(.acquire);
             if (address != 0) {
@@ -1132,13 +1165,19 @@ pub const ControlServer = struct {
             switch (pending.waitResolved()) {
                 .cancelled => return, // 서버 종료 — 응답 없이 abandon
                 .pending => return, // 도달 불가(waitResolved는 pending에서 안 나감)
-                .enqueued => continue, // 메인이 terminal을 같은 FIFO에 직접 넣음 — 중복 push 금지
+                .enqueued => {
+                    // XC2 기록: 흐름(출력·캡처·이벤트)은 메인이 terminal 을 직접 넣는다 — 결과 대신 「흐름」으로 적는다.
+                    if (external) |ext| control_external.logRequest(connection_id, ext.client.slice(), ext.peer_pid, req_copy, null);
+                    continue; // 메인이 terminal을 같은 FIFO에 직접 넣음 — 중복 push 금지
+                },
                 .done => {
                     // **null 응답 = "종료" 계약(§5-async)**: reap timeout(hung browser op)·메인 collect OOM·browser
                     // setup 실패가 `resolve(null)`로 온다 → 응답 없이 **연결을 닫는다**(옛 one-shot과 동형). 지속 루프에서
                     // return 없이 다음 readFrame으로 falling through하면 client가 응답도 EOF도 못 받아 stream이 desync되고
                     // (파이프라인한 후속 요청 응답을 timeout된 op에 오귀속), ~5s SO_RCVTIMEO까지 stranded된다(18차 [0]).
                     const resp = pending.response orelse return;
+                    // XC2 기록: 외부 연결의 요청마다 method·대상·결과 한 줄(params 본문은 적지 않는다 — 보낸 입력·스크립트가 남지 않게).
+                    if (external) |ext| control_external.logRequest(connection_id, ext.client.slice(), ext.peer_pid, req_copy, resp);
                     // 응답 바이트 소유권을 outbound 프레임으로 이전(writer가 write 후 free). `\n` 프레이밍은 writer가 붙인다.
                     // tag 0 = 응답(§8.5 purge 보호 — revoke는 이벤트만 지운다). 응답은 coalesce/유실 불가 → coalesce_key=null.
                     outbound.push(self.cross_gpa, .{ .bytes = resp, .coalesce_key = null, .purge_key = .none }) catch {
@@ -2396,6 +2435,112 @@ test "server 왕복(5f-4a-2): auth.grant로 metadata cap 누적 → sessions.lis
     try testing.expect(ct.err == null);
     // metadata:all cap(auth.grant로 누적)이 sessions.list를 인가 → rt_snapshot 전체(10,20) 2개. 누적 없었으면 self=1개.
     try testing.expectEqual(@as(usize, 2), ct.list_len);
+}
+
+test "XC2 server 왕복: auth.external — 틀린 토큰은 -32002 로 답하고 연결은 그대로, 맞는 토큰은 external:true 이고 뒤 요청이 그 세대를 싣는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const gpa = std.heap.c_allocator;
+    control_external.resetForTest();
+    defer control_external.resetForTest();
+    control_external.apply(true); // 시험은 파일을 쓰지 않는다(test_dir 없음) — 상태만
+    const good = control_external.tokenHexForTest().?;
+    var bad = good;
+    bad[0] = if (bad[0] == '0') '1' else '0';
+    var bb: [256]u8 = undefined;
+    const base = srvTmpBase(&bb, "external");
+    defer srvRmBase(base);
+    var server: ControlServer = undefined;
+    try server.start(std.testing.io, gpa, testing.allocator, base, "k1", "0.1.0-test", &test_caps, 8);
+    defer server.stop();
+
+    const Client = struct {
+        base: []const u8,
+        good: [external_token.hex_len]u8,
+        bad: [external_token.hex_len]u8,
+        codes: [3]i64 = .{ 0, 0, 0 }, // id 1·2·3 의 결과(0 = 성공)
+        got: [3]bool = .{ false, false, false },
+        external_ok: bool = false,
+        err: ?anyerror = null,
+        done: std.atomic.Value(bool) = .init(false),
+        fn run(self: *@This()) void {
+            defer self.done.store(true, .release);
+            var db: [512]u8 = undefined;
+            const dir = cs.controlDirPath(&db, self.base) catch return;
+            var sb: [512]u8 = undefined;
+            const sp = cs.socketPathIn(&sb, dir, "k1") catch return;
+            const fd = c.socket(posix.AF.UNIX, posix.SOCK.STREAM, 0);
+            if (fd < 0) return;
+            defer _ = c.close(fd);
+            var addr = posix.sockaddr.un{ .family = posix.AF.UNIX, .path = undefined };
+            @memset(&addr.path, 0);
+            @memcpy(addr.path[0..sp.len], sp);
+            if (c.connect(fd, @ptrCast(&addr), @sizeOf(posix.sockaddr.un)) != 0) return;
+            cs.setReadTimeoutMs(fd, 5000);
+            const auth = cp.serializeAuthSelf(gpa, null, null) catch return; // 중계처럼 셀렉터 없이
+            defer gpa.free(auth);
+            var f1: [256]u8 = undefined;
+            var f2: [256]u8 = undefined;
+            const wrong = std.fmt.bufPrint(&f1, "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"auth.external\",\"params\":{{\"token\":\"{s}\",\"client\":\"svc\"}}}}", .{&self.bad}) catch return;
+            const right = std.fmt.bufPrint(&f2, "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"auth.external\",\"params\":{{\"token\":\"{s}\",\"client\":\"svc\"}}}}", .{&self.good}) catch return;
+            for ([_][]const u8{ auth, wrong, right, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"sessions.list\"}" }) |frame| {
+                cs.writeAll(fd, frame) catch return;
+                cs.writeAll(fd, "\n") catch return;
+            }
+            var framer: cp.Framer = .{};
+            defer framer.deinit(gpa);
+            while (!(self.got[0] and self.got[1] and self.got[2])) {
+                while (framer.next() catch null) |line| {
+                    var pm = cp.parseMessage(gpa, line) catch continue;
+                    defer pm.deinit();
+                    switch (pm.message) {
+                        .response => |r| {
+                            const i: usize = switch (r.id) {
+                                .number => |n| @intCast(n - 1),
+                                else => continue,
+                            };
+                            if (i > 2) continue;
+                            self.got[i] = true;
+                            if (r.err) |e| self.codes[i] = e.code;
+                            if (r.result) |v| {
+                                if (i == 1 and v == .object) if (v.object.get("external")) |e| {
+                                    self.external_ok = e == .bool and e.bool;
+                                };
+                            }
+                        },
+                        else => {},
+                    }
+                }
+                if (self.got[0] and self.got[1] and self.got[2]) return;
+                var rb: [1024]u8 = undefined;
+                const n = c.read(fd, &rb, rb.len);
+                if (n <= 0) {
+                    self.err = error.NoResponse;
+                    return;
+                }
+                framer.push(gpa, rb[0..@intCast(n)]) catch return;
+            }
+        }
+    };
+    var ct = Client{ .base = base, .good = good, .bad = bad };
+    const th = try std.Thread.spawn(.{}, Client.run, .{&ct});
+    var seen_external: ?External = null;
+    var guard: usize = 0;
+    while (!ct.done.load(.acquire) and guard < 5000) : (guard += 1) {
+        while (server.tryPopRequest()) |pending| {
+            seen_external = pending.external;
+            server.resolveRequest(pending, try server.cross_gpa.dupe(u8, "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":[]}"));
+        }
+        if (!ct.done.load(.acquire)) std.Io.sleep(std.testing.io, std.Io.Duration.fromMilliseconds(1), .awake) catch {};
+    }
+    th.join();
+    try testing.expect(ct.err == null);
+    try testing.expectEqual(@as(i64, @backingInt(cp.ErrorCode.unauthorized)), ct.codes[0]); // 틀린 토큰
+    try testing.expect(ct.external_ok); // 맞는 토큰
+    try testing.expectEqual(@as(i64, 0), ct.codes[2]); // 뒤 요청은 메인에 닿았다
+    const ext = seen_external orelse return error.TestUnexpectedResult; // 세대가 실렸다
+    try testing.expectEqual(control_external.generation().?, ext.generation);
+    try testing.expectEqualStrings("svc", ext.client.slice());
+    try testing.expect(ext.peer_pid == c.getpid()); // 같은 프로세스의 클라이언트 스레드
 }
 
 // 5f-0b-3b 라이브 e2e: browser cap으로 auth한 client가 browser.subscribe → 서버가 SubscriberRegistry에 등록하고

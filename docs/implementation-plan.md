@@ -54,6 +54,7 @@ macOS 로컬 shell 1개 surface
 - [세션 컨트롤 플레인 Phase·검증·코드 위치](plans/control-plane.md)
 - [로컬 Slack 봇과 기존 에이전트 pane 연동](plans/slack-pane-integration.md)
 - [CLI·MCP의 터미널·pane·앱 전체 제어](plans/cli-mcp-app-control.md)
+- [창 밖 프로그램의 Maru 제어(외부 제어 토큰)](plans/external-control-token.md) — 설정으로 켜는 토큰 파일과 `auth.external`, pane 없는 호출자의 op별 규칙·기록
 - [네이티브 편집기 구현 계획](plans/native-editor.md) — [여러 뷰 축 실측·선례 원장](plans/native-editor-multi-view.md)(같은 파일 두 곳 보기·병합 편집기·Split in Group) · [B2 op 저장소 후보 실험](plans/editor-op-b2-evaluation.md)
 - [편집기 커서 활동과 깜빡임](plans/editor-caret-activity.md) — 이동·선택·멀티커서·IME·포커스 활동의 표시 주기와 제품 화면 검증.
 - [공유 문서와 독립 편집기 뷰 설계 제안](plans/editor-shared-document.md) — 소유·수명·편집 게시·IME·저장 경계와 구현 단계

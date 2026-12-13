@@ -6166,8 +6166,10 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         // shutdownAppSession이 세션을 해제할 때 accept 스레드가 (marshal 큐 밖에서) 세션을 만지지 않게 한다. tick은
         // 이미 멈춰(위) 더 이상 drain되지 않는다. idempotent(미시작이면 무동작).
         terminationTiming.record(.controlServer, elapsedNs: measureElapsedNs {
+            // 시작에 실패했어도 부른다 — 외부 제어 토큰 파일은 서버와 무관하게 설정이 만들므로 종료 때 지워야 한다
+            // (docs/plans/external-control-token.md). 서버 쪽 정리는 미시작이면 무동작.
+            maru_macos_control_server_stop()
             if controlServerStarted {
-                maru_macos_control_server_stop()
                 BrowserResultTransferRegistry.shared.releaseAll() // ABI stop callback 실패까지 포함한 마지막 Data 소유권 backstop.
                 controlServerStarted = false
             }

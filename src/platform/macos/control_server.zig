@@ -1130,7 +1130,7 @@ pub const ControlServer = struct {
                 if (out.accepted) |acc| {
                     external = .{ .generation = acc.generation, .client = acc.client, .peer_pid = peer_pid };
                 }
-                control_external.logAuth(connection_id, peer_pid, if (out.accepted) |acc| acc.client.slice() else "", out.accepted != null);
+                control_external.logAuth(connection_id, peer_pid, out.client.slice(), out.accepted != null);
                 if (out.response) |resp| outbound.push(self.cross_gpa, .{ .bytes = resp, .coalesce_key = null, .purge_key = .none }) catch {
                     self.cross_gpa.free(resp);
                     return;

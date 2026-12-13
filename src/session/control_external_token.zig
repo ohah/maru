@@ -97,6 +97,8 @@ pub const Outcome = struct {
     /// 연결에 보낼 응답(gpa 소유). 알림(id 없음)이면 null.
     response: ?[]u8,
     accepted: ?Accepted,
+    /// 신고 이름 — 기록용. 꼴이 맞으면 토큰이 틀려도 싣는다(누가 두드렸나). 꼴이 틀리면 비어 있다.
+    client: Client = .{},
 };
 
 /// 한 프레임이 `auth.external` 이면 처리한다(아니면 null — 보통 요청이다). `verify` 는 hex 토큰이 맞으면 세대를 돌려준다.
@@ -135,14 +137,18 @@ pub fn respond(gpa: std.mem.Allocator, bytes: []const u8, ctx: anytype, comptime
         @memcpy(client.bytes[0..name.len], name);
         client.len = @intCast(name.len);
     }
-    const generation = verify(ctx, token) orelse return try reject(gpa, id, .unauthorized);
+    const generation = verify(ctx, token) orelse {
+        var refused = try reject(gpa, id, .unauthorized);
+        refused.client = client;
+        return refused;
+    };
     const accepted: Accepted = .{ .generation = generation, .client = client };
-    const request_id = id orelse return .{ .response = null, .accepted = accepted };
+    const request_id = id orelse return .{ .response = null, .accepted = accepted, .client = client };
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     var result: std.json.ObjectMap = .empty;
     try result.put(arena.allocator(), "external", .{ .bool = true });
-    return .{ .response = try cp.serializeMessage(gpa, .{ .response = .{ .id = request_id, .result = .{ .object = result } } }), .accepted = accepted };
+    return .{ .response = try cp.serializeMessage(gpa, .{ .response = .{ .id = request_id, .result = .{ .object = result } } }), .accepted = accepted, .client = client };
 }
 
 fn reject(gpa: std.mem.Allocator, id: ?cp.Id, code: cp.ErrorCode) std.mem.Allocator.Error!Outcome {
@@ -374,6 +380,7 @@ test "control_external_token: auth.external 은 맞는 토큰에 external:true �
     try testing.expect(std.mem.indexOf(u8, out.response.?, "\"id\":7") != null);
     try testing.expectEqual(@as(u64, 1), out.accepted.?.generation);
     try testing.expectEqualStrings("svc", out.accepted.?.client.slice());
+    try testing.expectEqualStrings("svc", out.client.slice());
 
     var wrong = fileBytes(tok(5));
     var bad_buf: [256]u8 = undefined;
@@ -382,12 +389,14 @@ test "control_external_token: auth.external 은 맞는 토큰에 external:true �
     defer testing.allocator.free(denied.response.?);
     try testing.expect(denied.accepted == null);
     try testing.expect(std.mem.indexOf(u8, denied.response.?, "-32002") != null);
+    try testing.expectEqualStrings("", denied.client.slice()); // 신고하지 않았다
 
     // 꺼진 설정 — 같은 응답(설정 상태를 가르지 않는다).
     _ = s.apply(false, tok(0));
     const off = (try fakeRespond(&s, &calls, good)).?;
     defer testing.allocator.free(off.response.?);
     try testing.expect(off.accepted == null);
+    try testing.expectEqualStrings("svc", off.client.slice()); // 거절돼도 신고 이름은 기록용으로 남는다
     try testing.expectEqualStrings(denied.response.?[0..std.mem.indexOf(u8, denied.response.?, "\"id\"").?], off.response.?[0..std.mem.indexOf(u8, off.response.?, "\"id\"").?]);
     wrong = undefined;
 }
@@ -410,6 +419,7 @@ test "control_external_token: 꼴이 틀린 auth.external 은 토큰을 보기 �
         defer testing.allocator.free(out.response.?);
         try testing.expect(out.accepted == null);
         try testing.expect(std.mem.indexOf(u8, out.response.?, "-32602") != null);
+        try testing.expectEqualStrings("", out.client.slice());
     }
     try testing.expectEqual(@as(usize, 0), calls);
     try testing.expect((try fakeRespond(&s, &calls, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sessions.list\"}")) == null);

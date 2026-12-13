@@ -6618,6 +6618,9 @@ pub const AppSession = struct {
     /// W10b: 이 세션이 다운로드 목록(앱 전역)에 마지막으로 알린 「매번 묻기」 — 이 세션의 값이 바뀔 때만 다시 알린다(관계없는 재적용·
     /// 외관 전환이 다른 창의 옛 값으로 되돌렸다 — 5 회차).
     download_ask_applied: ?bool = null,
+    /// 이 창이 마지막으로 앱 전역에 적용한 `control.external-access`(XC1). `download_ask_applied` 와 같은 규율 — 이 창의 값이 바뀌었거나
+    /// 이 창에서 직접 바꿨을 때만 적용해, 낡은 다른 창이 외관 재적용 같은 관계없는 일로 전역을 되돌리지 않게 한다.
+    external_control_applied: ?bool = null,
     /// W6m②: 이 창이 띄우는 제안 목록(키 대상 탭의 것) — 강조와 Swift 가 띄운 세대(Swift 가 네이티브 창으로 띄운다).
     osr_datalist: web_ops.OsrDatalist = .{},
     /// W4c: 트랜잭션 밖에서 조합이 비워졌다(unmarkText — Apple 의미는 「확정」). 곧 확정 글이 오면 그 글이 조합을 대신하고,
@@ -8483,6 +8486,9 @@ pub const AppSession = struct {
             web_osr.downloads.setAsk(self.loaded_config.config.browser.download_ask); // W10b(새 창의 설정)
             web_osr.setNetworkFull(self.loaded_config.config.browser.agent_network_full); // W9d①(새 창의 설정)
             self.download_ask_applied = self.loaded_config.config.browser.download_ask;
+            // XC1: 외부 제어 토큰도 새 창의 설정으로(앱 전역 하나 — 같은 값이면 아무것도 하지 않는다, 처음이면 지난 실행의 파일을 정리한다).
+            @import("control_external.zig").apply(self.loaded_config.config.control.external_access);
+            self.external_control_applied = self.loaded_config.config.control.external_access;
         }
         if (builtin.is_test and live_app_sessions == 0) {
             // 이전 test의 process-global 값만 리셋한다. 같은 test에서 이미 열린 Window가 있으면 아래 production

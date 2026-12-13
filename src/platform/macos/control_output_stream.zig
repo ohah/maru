@@ -29,7 +29,9 @@ const Job = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
     source: Source,
-    origin: self_origin.Origin,
+    /// pane 출처(1g) — 외부 호출자(XC2)면 null 이고 `external_generation` 이 대신 철회를 본다.
+    origin: ?self_origin.Origin,
+    external_generation: ?u64 = null,
     request_id: cp.Id,
     async_id: u64,
     subscription_id: u64,
@@ -59,7 +61,10 @@ const Job = struct {
 
     fn authorized(self: *Job) bool {
         if (comptime builtin.os.tag != .macos) return false;
-        return self_origin.stillForeground(@import("control_self_origin_macos.zig").provider(), self.origin);
+        // XC2: 외부 호출자는 받은 세대가 지금도 같아야 한다(설정을 끄거나 토큰이 바뀌면 흐름이 끊긴다).
+        if (self.external_generation) |generation| return (@import("control_external.zig").generation() orelse return false) == generation;
+        const origin = self.origin orelse return false;
+        return self_origin.stillForeground(@import("control_self_origin_macos.zig").provider(), origin);
     }
 
     fn cancel(self: *Job, status: Status) void {
@@ -358,7 +363,10 @@ pub fn active() bool {
 /// Consumes source on success AND failure. All fields that cross threads are owned or scalar.
 pub fn start(server: *server_mod.ControlServer, pending: *server_mod.PendingRequest, id: cp.Id, source: Source, target: u64, duration: u32, max_bytes: usize, history: ?History) !void {
     errdefer source.release();
-    const proof = pending.peer_origin orelse return error.Unauthorized;
+    // pane 출처, 아니면 외부 호출자(XC2 — `resolveSelfOrigin` 이 이미 세대를 확인해 예약 번호를 넣었다). 둘 다 아니면 거절.
+    // 다른 터미널(pane 밖)에서 토큰을 낸 프로세스도 peer 출처는 있다 — 권한의 근거가 토큰이므로 예약 번호면 언제나 세대로 본다.
+    const external_generation: ?u64 = if (pending.browser_pane == maru.session.control_external_token.caller_id) (if (pending.external) |ext| ext.generation else return error.Unauthorized) else null;
+    const proof: ?self_origin.Origin = if (external_generation == null) (pending.peer_origin orelse return error.Unauthorized) else null;
     if (jobs.items.len >= 8 or next_id > maru.session.control_automation.max_safe_id) return error.ResourceBusy;
     if (running.fetchAdd(1, .acq_rel) >= 8) {
         _ = running.fetchSub(1, .acq_rel);
@@ -374,7 +382,7 @@ pub fn start(server: *server_mod.ControlServer, pending: *server_mod.PendingRequ
     // Generic reaping must not free a PendingRequest while its I/O worker borrows the channel.
     // This owner has a separate hard deadline and clears that borrow before completion/abort.
     const async_id = try server.deferRequest(pending, std.math.maxInt(i128));
-    job.* = .{ .allocator = a, .io = server.io, .source = source, .origin = proof, .request_id = request_id, .async_id = async_id, .subscription_id = next_id, .target = target, .caller = pending.browser_pane.?, .duration_ms = duration, .max_bytes = max_bytes, .outbound = pending.outbound, .caller_fd = pending.connection_fd, .hard_deadline = std.Io.Clock.awake.now(server.io).nanoseconds + (@as(i128, duration) + 20000) * std.time.ns_per_ms, .wake = server.main_wakeup.load(.acquire), .history = history };
+    job.* = .{ .allocator = a, .io = server.io, .source = source, .origin = proof, .external_generation = external_generation, .request_id = request_id, .async_id = async_id, .subscription_id = next_id, .target = target, .caller = pending.browser_pane.?, .duration_ms = duration, .max_bytes = max_bytes, .outbound = pending.outbound, .caller_fd = pending.connection_fd, .hard_deadline = std.Io.Clock.awake.now(server.io).nanoseconds + (@as(i128, duration) + 20000) * std.time.ns_per_ms, .wake = server.main_wakeup.load(.acquire), .history = history };
     next_id += 1;
     const thread = std.Thread.spawn(.{}, Job.run, .{job}) catch {
         source.release();

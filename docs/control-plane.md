@@ -411,6 +411,8 @@ tailnet 소속은 「이 기기는 내 것」이지 「`yoonhb` 로 셸을 열�
 **인스턴스 발견은 `maru sessions` 와 같은 코드**를 쓴다(`cli/control_client.zig`) — 규칙을 두 벌로
 두면 그 차이가 "CLI 는 붙는데 폰만 못 붙는다" 로 나타난다.
 
+**pane 밖의 같은 기계 프로그램**(launchd 서비스 등)은 설정 `control.external-access` 를 켰을 때 이 중계를 거쳐 `auth.self` 뒤에 `auth.external {token, client?}` 를 보내 창 안과 같은 권한을 받는다 — 계약은 [보안 §8.11](control-plane-security.md), 설계는 [외부 제어 토큰 계획](plans/external-control-token.md).
+
 **중계는 `auth.self` 를 셀렉터 없이 보낸다.** 그 셀렉터는 `MARU_PANE_ID`(maru 가 띄운 셸에 주입된
 값)에서 오는데, 폰이 연 `exec` 채널에는 그 환경이 **없다**. 그래서 원격은 "자기 surface" 를
 주장하지 않는다 — `sessions.list` 처럼 앵커가 필요 없는 것은 되고, **`surface_id` 에 앵커되는

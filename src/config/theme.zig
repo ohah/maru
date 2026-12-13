@@ -971,6 +971,17 @@ pub const AgentConfig = struct {
     };
 };
 
+/// 창 밖 프로그램의 제어(외부 제어 토큰 — docs/plans/external-control-token.md). 켜면 앱이 실행마다 새 토큰을
+/// `~/Library/Application Support/maru/control-token`(0600)에 쓰고, 그 토큰을 `auth.external` 로 낸 연결은 pane 안에서 보낸 요청과
+/// 같은 권한을 받는다. 끄면 파일을 지운다. 앱 전체 설정이다(마지막으로 읽거나 바꾼 창이 이긴다 — `browser.download-ask` 와 같다).
+pub const ControlConfig = struct {
+    external_access: bool = false,
+
+    pub const schema = .{
+        .external_access = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_control_external_access },
+    };
+};
+
 /// 영속 터미널 세션(정상 GUI Quit 후 유지) 설정. 단일 host(`maru-sessiond`)가 PTY/자식/화면을 소유한다
 /// (§10, docs/persistent-session-host.md). loader가 `session.*` 키로 파싱한다(스키마-주도).
 pub const SessionConfig = struct {
@@ -1414,6 +1425,8 @@ pub const Config = struct {
     session: SessionConfig = .{},
     /// Managed provider invocation defaults, exposed through schema-driven settings.
     agent: AgentConfig = .{},
+    /// 창 밖 프로그램의 제어. loader가 `control.*` 키로 파싱(스키마-주도).
+    control: ControlConfig = .{},
     /// SGR 5(blink) 글자를 실제로 깜빡일지(true)·정적으로 둘지(false). **기본 false** — 깜빡이는 콘텐츠는 접근성
     /// (WCAG 발작 위험) 우려라 다수 터미널이 기본으로 끈다. loader가 `text.blink` 키로 파싱.
     blink_text: bool = false,

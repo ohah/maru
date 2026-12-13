@@ -1,6 +1,6 @@
 # 창 밖 프로그램의 Maru 제어(외부 제어 토큰)
 
-상태: 계획(2026-12-13). 구현 전이다. 계약 문서(보안·프로토콜·설정)는 구현 PR이 현재형으로 고친다.
+상태: XC1·XC2 구현(2026-12-13, 한 PR). 계약은 [보안 §8.11](../control-plane-security.md)·[설정](../configuration.md) `control.external-access`·[컨트롤 플레인 §4a 중계](../control-plane.md)가 현재형으로 소유하고, 이 문서는 결정·설계 근거·검증을 남긴다.
 
 ## 요청과 결정
 
@@ -73,15 +73,18 @@ Reload Config와 설정 화면 토글이 같은 전파 경로로 아래 토큰 �
 
 ### 인가
 
-외부 권한이 유효한 요청은 「출처가 확인된 호출자」로 취급하되, **부른 pane은 없다**(`browser_pane`은 null). op 무리별 규칙:
+외부 권한이 유효한 요청은 「출처가 확인된 호출자」로 취급하되, **부른 pane은 없다** — 그 자리(`PendingRequest.browser_pane`)에 예약 번호
+`control_external_token.caller_id`(2^53−1, surface 번호와 겹치지 않고 JSON 안전 정수)를 넣는다. 세대 확인은 `resolveSelfOrigin` 이 하므로 요청마다·흐름의
+조각마다 하던 기존 재확인이 그대로 외부 권한의 철회 확인이 된다(출력 흐름과 업로드 직전 확인은 peer 출처 대신 세대를 본다). op 무리별 규칙:
 
 | op 무리 | 외부 호출자 |
 | --- | --- |
 | metadata(`sessions.*` 등)·`lsp.trust.*` | 지금의 셀렉터 없는 연결과 같다(전체). |
 | 자동화 op(대상 명시 — 탭·창·pane 만들기, 입력, 크기 등) | 허용. `prepare`의 게이트가 외부 권한도 받는다. 대상은 이미 요청에 명시된다. |
 | 대상 탭이 있는 `browser.*`(`params.id`) | 허용. grant의 pane은 **그 탭이 속한 pane**이다(대상 명시). |
-| 대상 탭이 없는 `browser.open`·다운로드 | 요청에 `pane`(surface id)을 명시해야 한다. 없거나 살아 있지 않으면 -32602와 「외부 호출자는 `pane`을 명시해야 한다」. |
-| `hub.*`·`agent.*` 중 호출자 역할을 증명하는 op | 거절(-32002, 이유 「pane의 에이전트가 아니다」). 외부 프로그램은 컨트롤러·감독자·에이전트가 아니다. 대상만 필요한 조회 op은 구현 때 op별로 확정해 표로 남긴다. |
+| 대상 탭이 없는 `browser.open`·`browser.downloads`·`browser.download` | 요청에 `pane`(살아 있는 터미널 surface id)을 명시해야 한다. 없거나 탭·없는 id 면 -32602(「External caller must name a live terminal pane in params.pane」). |
+| `hub.*` | 요청에 `window` 를 명시해야 한다(없으면 -32602 `ExternalCallerMustNameWindow`) — hub 는 부른 pane 으로 창을 찾기 때문이다. 명시하면 hub 가 **에이전트가 아닌 사람의 조작**으로 다룬다(`actor` 없음 — `cancelFromUser` 등). 컨트롤러·감독자 전용 op(`hub.submit`·`hub.complete`)은 hub 의 `binding` 이 그대로 막는다. `window` 칸이 없는 op 은 외부에서 닿지 않는다. |
+| `agent.*` | 거절(-32002 `ExternalCallerIsNotAPaneAgent`) — 에이전트끼리의 메시지라 부른 pane·pid 가 신원이다. |
 | 출력·캡처·이벤트 흐름 | 허용. 조각마다 외부 권한(generation)을 다시 확인해 꺼지면 끊는다. |
 
 창 안 호출자의 동작은 바뀌지 않는다. `pane` 매개변수는 외부 연결에서만 받고, 창 안 호출자가 대면 무시하지 않고 -32602로 거절한다(창 안의 대상은
@@ -106,6 +109,9 @@ Reload Config와 설정 화면 토글이 같은 전파 경로로 아래 토큰 �
 | --- | --- | --- |
 | XC1 | 설정 키·토큰 파일 수명·세대 | 0600·원자적 쓰기·링크 거부, 시작마다 새 값, 끄면 삭제, 종료 삭제, 세대 증가 |
 | XC2 | `auth.external`·인가·기록·계약 문서(보안·프로토콜·설정) | 맞는 토큰=전권, 틀림·없음·꺼짐=-32002 균일, 끈 뒤 열린 연결 철회, pane 없는 op 오류, 기록에 params 없음, 실제 앱에서 pane 밖 프로세스(`launchctl`/`setsid` 분리)로 탭 열기·입력 |
+
+**한 PR 로 냈다**(작성자 결정): XC1 만 머지하면 켜도 쓸 길이 없는 설정이 main 에 남고, 설정 문서(현재형 계약)에 「아직 쓸 수 없다」를 적어야 한다.
+문서 검사기도 설정 행이 가리키는 §8.11 이 같은 커밋에 있기를 요구한다.
 
 ## 검증 계획
 

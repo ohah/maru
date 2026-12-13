@@ -52,6 +52,7 @@ const capmod = @import("control_capability.zig");
 const cs = @import("control_surface.zig");
 const cev = @import("control_events.zig"); // 5f-0b-3b: browser.subscribe params의 events 필터(EventKind/EventFilter)
 const cpg = @import("control_pane_grant.zig");
+const external_token = @import("control_external_token.zig"); // XC2: 외부 호출자의 예약 번호
 const new_tab = @import("web_sidecar/new_tab.zig");
 const ws_wire = @import("web_sidecar/wire.zig");
 const ws_net_policy = @import("web_sidecar/net_policy.zig"); // W9d①: browser.network 의 종류 이름
@@ -3887,20 +3888,24 @@ pub fn browserOpFromRequest(
     // ── W9b③: browser.open 은 대상 탭이 없다 — 부른 pane(1g)이 대상이다. pane 을 못 찾았으면(cap 만 든 연결 포함) 균일
     //    unauthorized, 확인 모달 없음(사용자 결정 — pane 신원만). params 는 pane 이 확인된 뒤에만 푼다(§8.3 oracle 불변식). ──
     if (eq(method.rest, "open")) {
-        const pane = pane_selector orelse return .{ .err = try errorResponse(gpa, req.id, .unauthorized) };
-        const p = parseOpenParams(req.params) catch return .{ .err = try errorResponse(gpa, req.id, .invalid_params) };
+        const caller = pane_selector orelse return .{ .err = try errorResponse(gpa, req.id, .unauthorized) };
+        var target = (try tablessTarget(gpa, caller, req.params, snapshot)) orelse return .{ .err = try externalPaneMissing(gpa, req.id) };
+        defer target.deinit(gpa);
+        const p = parseOpenParams(target.params) catch return .{ .err = try errorResponse(gpa, req.id, .invalid_params) };
         // 사용자 결정 2026-11-16(「AI 가 모든 접근」): pane 이 확인되면 묻지 않고 연다 — 같은 날의 pane 동의(#4731)를 걷었다.
-        return .{ .op = .{ .surface_id = pane, .method = .open, .arg = try serializeOpenArg(gpa, p) } };
+        return .{ .op = .{ .surface_id = target.pane, .method = .open, .arg = try serializeOpenArg(gpa, p) } };
     }
     // ── 다운로드(사용자 결정 2026-11-17): 대상 탭이 없다 — open 과 같이 부른 pane(1g)이 있어야 한다(목록은 사용자의 파일 이름·주소다). ──
     if (eq(method.rest, "downloads") or eq(method.rest, "download")) {
-        const pane = pane_selector orelse return .{ .err = try errorResponse(gpa, req.id, .unauthorized) };
+        const caller = pane_selector orelse return .{ .err = try errorResponse(gpa, req.id, .unauthorized) };
+        var target = (try tablessTarget(gpa, caller, req.params, snapshot)) orelse return .{ .err = try externalPaneMissing(gpa, req.id) };
+        defer target.deinit(gpa);
         if (eq(method.rest, "downloads")) {
-            parseDownloadsParams(req.params) catch return .{ .err = try errorResponse(gpa, req.id, .invalid_params) };
-            return .{ .op = .{ .surface_id = pane, .method = .downloads, .arg = try gpa.dupe(u8, "") } };
+            parseDownloadsParams(target.params) catch return .{ .err = try errorResponse(gpa, req.id, .invalid_params) };
+            return .{ .op = .{ .surface_id = target.pane, .method = .downloads, .arg = try gpa.dupe(u8, "") } };
         }
-        const p = parseDownloadParams(req.params) catch return .{ .err = try errorResponse(gpa, req.id, .invalid_params) };
-        return .{ .op = .{ .surface_id = pane, .method = .download, .arg = try serializeDownloadArg(gpa, p) } };
+        const p = parseDownloadParams(target.params) catch return .{ .err = try errorResponse(gpa, req.id, .invalid_params) };
+        return .{ .op = .{ .surface_id = target.pane, .method = .download, .arg = try serializeDownloadArg(gpa, p) } };
     }
 
     // ── 3. id 파싱(target web surface_id). authz(4)가 target을 알아야 하므로 먼저. 형식 오류는 surface 존재
@@ -4297,6 +4302,42 @@ fn needsBrowserPermission(gpa: std.mem.Allocator, id: cp.Id) std.mem.Allocator.E
 }
 
 /// 코드의 default message로 에러 응답 한 줄을 만든다(1a `serializeError` 재사용). 편의 wrapper(1d와 동일).
+/// 대상 탭이 없는 op(`browser.open`·다운로드)의 pane. pane 안 호출자는 부른 pane 이다(params 그대로 — `pane` 키는 각 파서가 모르는 키로
+/// 거절한다). 외부 호출자(XC2 — `control_external_token.caller_id`)는 부른 pane 이 없어 요청의 `pane`(살아 있는 터미널 surface)을 쓰고,
+/// 그 키를 뺀 params 를 파서에 넘긴다(docs/plans/external-control-token.md 「인가」). 없거나 살아 있는 터미널이 아니면 null.
+const TablessTarget = struct {
+    pane: u64,
+    params: ?std.json.Value,
+    rest: ?std.json.ObjectMap = null,
+
+    fn deinit(self: *TablessTarget, gpa: std.mem.Allocator) void {
+        if (self.rest) |*m| m.deinit(gpa);
+    }
+};
+
+fn tablessTarget(gpa: std.mem.Allocator, caller: u64, params: ?std.json.Value, snapshot: cs.CollectorSnapshot) std.mem.Allocator.Error!?TablessTarget {
+    if (caller != external_token.caller_id) return .{ .pane = caller, .params = params };
+    const obj = if (params) |p| switch (p) {
+        .object => |o| o,
+        else => return null,
+    } else return null;
+    const pane: u64 = switch (obj.get("pane") orelse return null) {
+        .integer => |v| if (v > 0) @intCast(v) else return null,
+        else => return null,
+    };
+    const surface = snapshot.find(pane) orelse return null;
+    if (surface.kind() != .terminal) return null;
+    var rest: std.json.ObjectMap = .empty;
+    errdefer rest.deinit(gpa);
+    var it = obj.iterator();
+    while (it.next()) |e| if (!eq(e.key_ptr.*, "pane")) try rest.put(gpa, e.key_ptr.*, e.value_ptr.*);
+    return .{ .pane = pane, .params = if (rest.count() == 0) null else .{ .object = rest }, .rest = rest };
+}
+
+fn externalPaneMissing(gpa: std.mem.Allocator, id: cp.Id) std.mem.Allocator.Error![]u8 {
+    return cp.serializeError(gpa, id, .invalid_params, "External caller must name a live terminal pane in params.pane", null);
+}
+
 fn errorResponse(gpa: std.mem.Allocator, id: cp.Id, code: cp.ErrorCode) std.mem.Allocator.Error![]u8 {
     return cp.serializeError(gpa, id, code, code.defaultMessage(), null);
 }
@@ -6369,6 +6410,60 @@ test "전권: browser.open 은 pane 이 확인되면 묻지 않고 op — grant 
         .err => |e| {
             defer testing.allocator.free(e);
             try testing.expectEqual(@as(i64, @backingInt(cp.ErrorCode.unauthorized)), try errCode(e));
+        },
+        .op => |op| {
+            testing.allocator.free(op.arg);
+            return error.TestUnexpectedResult;
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "XC2: 외부 호출자의 browser.open·downloads 는 요청의 pane(살아 있는 터미널)이 대상 — 없거나 탭·없는 id 면 invalid_params, pane 안 호출자가 pane 을 대면 invalid_params" {
+    var grants: cpg.PaneGrantStore = .{};
+    const ext = external_token.caller_id;
+    const open_req = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"browser.open\",\"params\":{\"pane\":10,\"url\":\"https://example.com/\"}}";
+    switch (try dispatchBrowser(testing.allocator, open_req, fx_engine, &.{}, ext, &grants, 0)) {
+        .op => |op| {
+            defer testing.allocator.free(op.arg);
+            try testing.expectEqual(BrowserMethod.open, op.method);
+            try testing.expectEqual(@as(u64, 10), op.surface_id);
+            try testing.expect(std.mem.indexOf(u8, op.arg, "pane") == null); // 대상 키는 인자에 실리지 않는다
+            try testing.expect(std.mem.indexOf(u8, op.arg, "example.com") != null);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+    switch (try dispatchBrowser(testing.allocator, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"browser.downloads\",\"params\":{\"pane\":10}}", fx_engine, &.{}, ext, &grants, 0)) {
+        .op => |op| {
+            defer testing.allocator.free(op.arg);
+            try testing.expectEqual(BrowserMethod.downloads, op.method);
+            try testing.expectEqual(@as(u64, 10), op.surface_id);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+    for ([_][]const u8{
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"browser.open\",\"params\":{\"url\":\"https://example.com/\"}}", // pane 없음
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"browser.open\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"browser.open\",\"params\":{\"pane\":11}}", // 웹 탭은 pane 이 아니다
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"browser.open\",\"params\":{\"pane\":999}}", // 없는 surface
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"browser.open\",\"params\":{\"pane\":\"10\"}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"browser.downloads\"}",
+    }) |bytes| switch (try dispatchBrowser(testing.allocator, bytes, fx_engine, &.{}, ext, &grants, 0)) {
+        .err => |e| {
+            defer testing.allocator.free(e);
+            try testing.expectEqual(@as(i64, @backingInt(cp.ErrorCode.invalid_params)), try errCode(e));
+        },
+        .op => |op| {
+            testing.allocator.free(op.arg);
+            return error.TestUnexpectedResult;
+        },
+        else => return error.TestUnexpectedResult,
+    };
+    // pane 안 호출자는 부른 pane 이 대상이다 — `pane` 키는 모르는 키로 거절(두 기준이 섞이지 않게).
+    switch (try dispatchBrowser(testing.allocator, open_req, fx_engine, &.{}, 10, &grants, 0)) {
+        .err => |e| {
+            defer testing.allocator.free(e);
+            try testing.expectEqual(@as(i64, @backingInt(cp.ErrorCode.invalid_params)), try errCode(e));
         },
         .op => |op| {
             testing.allocator.free(op.arg);

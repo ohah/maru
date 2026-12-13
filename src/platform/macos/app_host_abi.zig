@@ -11775,6 +11775,9 @@ pub export fn maru_macos_control_revoke_browser_grant(pane: u64, target: u64, sc
 }
 
 pub export fn maru_macos_control_server_stop() void {
+    // XC1: 서버가 없으면 외부 제어 토큰은 쓸모가 없다 — 종료하며 지운다(docs/plans/external-control-token.md).
+    // 서버가 시작에 실패한 실행에서도 설정은 토큰을 만들었으므로 아래 이른 반환보다 먼저 둔다.
+    @import("control_external.zig").shutdown();
     if (!control_server_active) return;
     automation_lifecycle_events.stop(&control_server_storage);
     automation_output_stream.stop(&control_server_storage);
@@ -11799,8 +11802,6 @@ pub export fn maru_macos_control_server_stop() void {
     control_server_active = false;
     active_browser_executions.stop();
     control_server_storage.stop();
-    // XC1: 서버가 없으면 외부 제어 토큰은 쓸모가 없다 — 종료하며 지운다(docs/plans/external-control-token.md).
-    @import("control_external.zig").shutdown();
     // 5e-2b: 큐에 남은 browser op의 arg·안정 슬롯 해제. stop이 in-flight pending은 cancel하지만 큐 arg는 별도. arg는
     // dispatchAuthenticated가 cross_gpa로 dupe했고 cross_gpa==`allocator`(start가 그렇게 넘김)라 여기서 allocator로 free
     // (stop 후 control_server_storage.cross_gpa는 undefined라 접근 금지 — self.*=undefined).

@@ -461,11 +461,13 @@ AppKit 소유 작업은 main queue에서 실행 직전 출처를 다시 확인�
 - **인가**: 받아들인 연결은 그 토큰의 **세대**를 든다. `resolveSelfOrigin` 이 요청마다·흐름(출력·캡처·이벤트)의 조각마다 세대를 지금 값과 견주어
   같을 때만 「부른 pane」 자리에 예약 번호(`control_external_token.caller_id` = 2^53−1)를 넣는다 — 설정을 끄거나 앱이 토큰을 바꾸면 열린 연결도 곧
   권한을 잃는다. pane 출처가 있으면 pane 이 이긴다. 그 뒤는 §8.9·§8.10 과 같다(대상을 명시하는 자동화 op·metadata 전체·`lsp.trust.*`·대상 탭이 있는
-  `browser.*` 의 전권 grant). 다른 점 둘:
+  `browser.*` 의 전권 grant). 다른 점 셋:
   - 대상 탭이 없는 `browser.open`·`browser.downloads`·`browser.download` 는 요청의 `pane`(살아 있는 터미널 surface)이 대상이다. 없거나 탭·없는 id 면
     -32602. pane 안 호출자가 `pane` 을 대면 모르는 키로 -32602(두 기준이 섞이지 않게).
   - `hub.*` 는 요청에 `window` 를 명시해야 한다(없으면 -32602 `ExternalCallerMustNameWindow`). 그 뒤 hub 는 외부 호출자를 에이전트가 아닌 사람의
     조작으로 다룬다 — 컨트롤러·감독자 전용 op 은 그대로 막힌다. `agent.*`(에이전트끼리의 메시지)는 -32002(`ExternalCallerIsNotAPaneAgent`).
+  - `browser.emulate` 의 `cpu`·`network` 는 그 조건을 건 프로세스(pane 출처의 foreground 작업)가 살아 있는 동안만 이어지는데, 외부 호출자는 pane
+    출처가 없어 주인이 없으므로 -32602 `no_agent_process` 로 거절된다(그 둘을 싣지 않은 기기 흉내는 받는다).
 - **기록**: `~/Library/Logs/maru/control-external.log`(0600, 1 MiB 를 넘으면 `.1` 로 하나 돌린다)에 `auth.external` 의 결과와 외부 권한 연결의 요청마다
   한 줄 — 시각, 연결, peer pid·이름, 부모 pid·이름(중계를 거치면 peer 는 `maru` 이고 실제 프로그램은 부모다), 신고 이름, method, 대상 id(`id`·`window`·
   `pane`·`workspace`·`targets`), 결과(성공·오류 코드·흐름). **params 본문은 적지 않는다** — 보낸 입력과 스크립트가 남지 않게.

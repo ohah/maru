@@ -169,10 +169,12 @@ def scenario(n, out):
         lines.extend(['inspect-click 6','inspect-key 2 U+0064 24','sleep 350','inspect-report customWindowClosed']);expected.append(('customWindowClosed',0,0))
     elif n == 28:
         place(4,'detached')
-        lines.extend(['inspect-click 6','inspect-text '+('a'*256),'inspect-report saturated','inspect-text 한','inspect-report unchanged'])
+        # Native commits are atomic (search_ime.cleanNative, 2026-10-26): an over-bound commit is rejected whole, so
+        # saturate with exactly the 128-byte bound, then check a multibyte commit that no longer fits is rejected.
+        lines.extend(['inspect-click 6','inspect-text '+('a'*256),'inspect-report over','inspect-text '+('a'*128),'inspect-report saturated','inspect-text 한','inspect-report unchanged'])
         lines.extend(['inspect-key 51 U+007F']*4)
         lines.extend(['inspect-text 한','inspect-report mixed','inspect-text 😀','inspect-report overflow','inspect-key 51 U+007F','inspect-report removed'])
-        expected.extend([(tag,5,1) for tag in ['saturated','unchanged','mixed','overflow','removed']]);place(1,'redocked')
+        expected.extend([(tag,5,1) for tag in ['over','saturated','unchanged','mixed','overflow','removed']]);place(1,'redocked')
     elif n == 29:
         lines.extend(['inspect-drag -110 0','inspect-report widthSaved']);expected.append(('widthSaved',2,0))
         place(2,'bottom');lines.extend(['inspect-drag 0 60','inspect-report heightSaved']);expected.append(('heightSaved',3,0))
@@ -366,7 +368,7 @@ def run_round(app, output, n):
         if (root/'home/.cache/maru/inspector').read_text()!='occupied':errors.append('save failure overwrote the colliding path')
         if states.get('alive',{}).get('flags',0)>>16!=8:errors.append('save error prevented later input')
     if n==28:
-        for tag,wanted in [('saturated',128),('unchanged',128),('mixed',127),('overflow',127),('removed',124)]:
+        for tag,wanted in [('over',0),('saturated',128),('unchanged',128),('mixed',127),('overflow',127),('removed',124)]:
             if states.get(tag,{}).get('flags',0)>>16!=wanted:errors.append(f'{tag}: saturated mixed UTF8 filter expected {wanted} bytes')
     if n in (26,27,28) and states.get('done',{}).get('keys')!=states['start']['keys']:errors.append('filter binding/text key reached terminal routing')
     if n==29:

@@ -10,7 +10,7 @@ Maru에서 작업하는 모든 에이전트와 개발자는 이 규칙을 따른
 - Maru 터미널 코어의 "clean-room"은 공개 명세 기반 독립 재구현을 뜻한다. 구현은 ECMA-48, vt100.net DEC ANSI state machine, xterm ctlseqs 같은 공개 명세에서 유도하며, 레퍼런스의 코드 표현(자료구조 레이아웃, 함수/이터레이터 구조)을 그대로 옮기지 않는다. 이 원칙은 VT/parser뿐 아니라 renderer, storage, platform interop에도 적용한다. 레퍼런스별 허용 상호작용은 [오라클 비교 테스트 전략](oracle-testing.md#레퍼런스-라이선스와-허용-상호작용)을 따른다.
 - **터미널 동작은 단일 표준이 없는 경우가 많다.** OSC 7(cwd)·OSC 133(semantic prompt)·OSC 52(clipboard) 등 상당수는 ECMA-48이 아니라 VTE·iTerm2·xterm·kitty가 각자 만든 사실상 표준이고 서로 미묘하게 다르다. 이런 동작을 추가·변경할 때는 (1) 무엇을 베이스로 했는지(공식 명세면 조항, 사실상 표준이면 누가 정의했고 어느 터미널이 채택했는지)와 (2) 레퍼런스 간 동작이 갈릴 때 어느 쪽을 왜 택했는지를 코드 주석·해당 docs 문서·PR 본문에 모두 남긴다. 근거 없이 동작을 고르지 않는다(예: `input.page-keys` 기본 `scroll`은 Terminal.app/iTerm2 관례를 택하고 xterm `passthrough`는 opt-in으로 둔 결정을 문서·PR에 기록). 베이스로 삼는 명세/오라클을 어디서 받는지는 [레퍼런스와 공개 명세](references.md)를 단일 출처로 둔다.
 - 터미널 코어 API는 Maru 내부 facade 뒤에 둔다.
-- `main`에 직접 푸시하지 않는다. 항상 브랜치와 PR을 사용한다. 예외: 사용자가 지시한 문서 전용 변경은 문서 게이트(`check-doc-links`·`check-doc-line-refs`·`fmt-check`)를 돌린 뒤 `main`에 직접 푸시할 수 있다.
+- 변경은 PR 없이 `main`에 직접 푸시한다(2026-12-22 사용자 결정). 푸시 전에 그 변경에 맞는 게이트(`fmt-check`·`tools/ci/per-commit-boundaries.sh`·`zig build check-boundaries`·관련 시험, 문서면 `check-doc-links`·`check-doc-line-refs`)를 돌리고, `origin/main`이 작업의 base 그대로인지 확인한다. 커밋 메시지에 의도와 검증(실행한 명령과 결과)을 적고, 푸시 뒤 main CI 결과를 확인한다.
 - 커밋 메시지는 conventional-commit prefix(`feat`/`fix`/`docs`/`test`/`refactor`/`build`/`ci`/`chore`)를 쓴다.
 - 브랜치 이름은 `type/kebab-설명` 형식을 쓴다(예: `refactor/surface-rename`).
 

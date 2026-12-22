@@ -703,7 +703,7 @@ nav 에서 *"`.contains(.command)` 은 `⌘⇧R` 까지 삼킨다(리뷰 [8])"* 
 
 | 순번 | 누가 | 이 앱의 실물 |
 |---|---|---|
-| ① | **뷰의 `performKeyEquivalent`** | 웹 패널이 `⌘←`·`⌘→`·`⌘R` 을 여기서 가로채 `true` 로 소비한다 — **메뉴가 못 본다** |
+| ① | **뷰의 `performKeyEquivalent`** | 웹 패널이 `⌘←`·`⌘→`·`⌘R` 을 여기서 가로채 `true` 로 소비한다 — **메뉴가 못 본다**. Chromium 탭의 `⌘←`·`⌘→` 는 페이지에 먼저 묻는다 — 글을 쓰는 칸이면 줄 처음·끝, 아무도 안 쓰면 뒤로·앞으로(Chrome 과 같다) |
 | ①ʹ | 그 위의 `RegisterEventHotKey` 전역 핫키 | 앱 밖에서 먹는다. **사용자가 등록한 것만**이라 이 규칙의 밖이다 |
 | ② | 메뉴바 keyEquivalent | `Split Right`(`⌘D`) 가 여기서 먹는다 |
 | ③ | `keyDown` → `handleKeyEvent` → `resolveEditor` | **여기까지 안 온다** |

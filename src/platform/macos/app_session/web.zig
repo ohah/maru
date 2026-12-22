@@ -37,7 +37,6 @@ const addr_nav_url_cap = app_session_mod.addr_nav_url_cap;
 const config_mod = app_session_mod.config_mod;
 const dock_ops = @import("dock.zig");
 const web_osr = @import("../web_osr.zig");
-const web_cdp_keys = @import("../web_cdp_keys.zig");
 const layout_math = app_session_mod.layout_math;
 const nav_button_count = app_session_mod.nav_button_count;
 const CloseScope = app_session_mod.CloseScope;
@@ -549,6 +548,7 @@ pub fn tickWebOsr(self: *AppSession) void {
                     new_tab_openers[new_tab_count] = sid;
                     new_tab_count += 1;
                 }
+                if (web_osr.takeHistoryKey(sid)) |forward| setBrowserNavAction(self, sid, if (forward) .forward else .back);
                 if (web_osr.takeNavUpdate(sid)) |nav| setWebNavStateWithError(self, sid, nav.can_go_back, nav.can_go_forward, nav.url, nav.net_error, nav.blocked_rule);
                 if (web_osr.takeGpuNotice(sid)) self.showNoticeKey(.web_osr_gpu_unavailable);
                 // W9d③: 에이전트 규칙이 이 탭의 요청을 막는다(사용자가 몬 탭의 이동이 막혔다·규칙이 있는 탭을 처음 몰았다 — 세대마다 한 번).
@@ -1453,15 +1453,21 @@ fn sendKey(self: *AppSession, sid: u64, kind: ws_message.KeyKind, key: OsrKey, c
 }
 
 /// Swift 키 한 번. phase 0 = 지금 raw_down(⌘·⌃ chord·기능키 — 입력기를 거치지 않는다), 1 = 입력기 트랜잭션 키로 쥐어 둠
-/// (`osrImeEnd` 가 판정한다), 2 = 뗌, 3 = 열린 팝업 위젯의 키(누름 + 글자 — W6a②). 다른 값은 거절한다. 키 대상이 Chromium 탭이면 true(Swift 는 터미널 경로를 안 탄다).
+/// (`osrImeEnd` 가 판정한다), 2 = 뗌, 3 = 열린 팝업 위젯의 키(누름 + 글자 — W6a②), 4 = ⌘←·⌘→ — 페이지에 먼저 묻는다(칸 안이면 줄 처음·끝, 아무도
+/// 안 쓰면 `tickWebOsr` 이 뒤로·앞으로 — Chrome 과 같다). 물을 수 없으면 false — Swift 가 곧바로 이동한다. 다른 값은 거절한다. 키 대상이 Chromium
+/// 탭이면 true(Swift 는 터미널 경로를 안 탄다).
 pub fn osrKey(self: *AppSession, phase: i32, key: OsrKey) bool {
-    if (phase < 0 or phase > 3) return false;
+    if (phase < 0 or phase > 4) return false;
     syncOsrKeyTarget(self);
     const sid = osrKeyTarget(self) orelse return false;
     switch (phase) {
-        0 => if (!sendKeyWithCommand(self, sid, key)) sendKey(self, sid, .raw_down, key, key.character),
+        0 => sendKey(self, sid, .raw_down, key, key.character),
         1 => self.osr_armed_key = key,
         2 => sendKey(self, sid, .up, key, key.character),
+        4 => {
+            if (!web_osr.pageTakesKeys(sid)) return false;
+            sendKey(self, sid, .raw_down, key, key.character);
+        },
         else => {
             // 3: 열린 팝업 위젯의 키(W6a②) — 입력기 없이 누름과 글자(목록의 글자 찾기). 기능키(사설 영역)·제어 문자·짝 없는
             // 대리 문자와 ⌘·⌃ 조합은 글자를 보내지 않는다(Chrome 은 ⌘ 조합에 keypress 를 보내지 않는다 — ⌘B 가 「banana」로
@@ -1470,32 +1476,6 @@ pub fn osrKey(self: *AppSession, phase: i32, key: OsrKey) bool {
             if (popupKeyHasChar(key)) sendKey(self, sid, .char, key, key.character);
         },
     }
-    return true;
-}
-
-/// macOS 편집 명령을 가진 ⌃ 조합(⌃A·⌃E·⌃K·⌃Y …)이면 그 누름을 명령과 함께 DevTools 로 보내고 true(`web_osr.sendUserKeyWithCommand`).
-/// 아니면, 자리가 없거나 대화상자가 떠 있으면 false — CEF 키로 보낸다(페이지는 keydown 만 받는다). 뗌은 늘 CEF 키다(짝은 같이 센다).
-fn sendKeyWithCommand(self: *AppSession, sid: u64, key: OsrKey) bool {
-    const params = (web_cdp_keys.userChordParams(self.allocator, .{
-        .native_key_code = key.key_code,
-        .character = key.character,
-        .unmodified = key.unmodified,
-        .shift = key.modifiers.shift,
-        .control = key.modifiers.control,
-        .alt = key.modifiers.alt,
-        .command = key.modifiers.command,
-        .is_repeat = key.modifiers.is_repeat,
-    }) catch return false) orelse return false;
-    defer self.allocator.free(params);
-    if (!web_osr.sendUserKeyWithCommand(self.allocator, .{ .key = .{
-        .browser = sid,
-        .kind = .raw_down,
-        .modifiers = key.modifiers,
-        .native_key_code = key.key_code,
-        .character = key.character,
-        .unmodified_character = key.unmodified,
-    } }, params)) return false;
-    self.osr_down_sent |= @as(u128, 1) << @intCast(key.key_code & 0x7F);
     return true;
 }
 

@@ -24,6 +24,8 @@
 //!   input-special-keys W4c 가 기대는 Chromium 규칙 — Backspace·←·Tab 은 raw_down 만으로 동작하고(지우기·캐럿·초점 이동),
 //!                      Enter 는 char '\r' 이 있어야 textarea 에 줄바꿈이 들어간다(raw_down 만이면 안 들어간다). CEF 를 올려
 //!                      이 규칙이 바뀌면 여기서 드러난다
+//!   input-edit-keys    macOS 편집 키 — ⌘←·⌃E·⌘⌫ 가 textarea 에서 줄 처음·끝·지우기로 동작하고, 커서가 이미 처음인 ⌘← 도 칸이 쓴다
+//!   input-history-key  칸 밖의 안 쓴 ⌘←·⌘→ 만 `history_key` 로 한 번씩 온다(⌘⇧←·⌘↑·에이전트 press 모양은 아니다)
 //!   input-routed       같은 페이지를 연 둘째 브라우저(입력칸에 포커스까지 둠)는 준비 뒤 제목을 **하나도** 내지 않는다 —
 //!                      판정 내내 둘째의 모든 제목을 세고 끝에 한 번 더 비운다
 
@@ -256,6 +258,7 @@ pub fn run(report: Report, host_path: [:0]const u8, profile_arg: [:0]const u8, p
     }
     report(alive and ghost_failures == 0, "input-ghost", std.fmt.bufPrint(&detail_buf, "없는 브라우저 입력의 실패 알림 {d} · host 계속 답함 {}", .{ ghost_failures, alive }) catch "");
     try specialKeys(report, &host, port, &detail_buf);
+    try editKeys(report, &host, port, &detail_buf);
 
     // 제목은 브라우저마다 조절(50ms)돼 늦게 올 수 있다 — 끝에 한 번 더 비운다.
     drain(&host, 1000);
@@ -300,6 +303,83 @@ fn specialKeys(report: Report, host: *Host, port: u16, detail_buf: []u8) !void {
     const tabbed = waitFor(host, .{ .title = .{ .browser = j_id, .text = "focus=k val= caret=0" } });
     try host.send(.{ .destroy_browser = j_id });
     report(t_focus.focused and j_focus.focused and typed and deleted and moved and newline and tabbed, "input-special-keys", std.fmt.bufPrint(detail_buf, "입력 준비(ibeam 이 온 250 ms 창) t {d}·j {d} · 첫 클릭 초점 t {}·j {} · 타이핑 {} · Backspace raw {} · ← raw {} · Enter 두 번(raw 만·raw+char) 뒤 줄바꿈 하나 {} · Tab raw 초점 이동 {}", .{ t_focus.moves, j_focus.moves, t_focus.focused, j_focus.focused, typed, deleted, moved, newline, tabbed }) catch "");
+}
+
+/// macOS 편집 키(`protocol.edit_keys`) — sidecar 가 명령을 실어 넣는 길이 이 CEF 에서 그대로인가. ⌘← 는 칸 안이면(커서가 이미 처음이어도)
+/// 칸이 쓰고 `history_key` 가 오지 않으며, 칸 밖이면 온다. 에이전트의 press 와 같은 모양(키코드 없음)은 칸 밖에서도 오지 않는다 — 사용자 탭을
+/// 뒤로 보내지 않는다.
+fn editKeys(report: Report, host: *Host, port: u16, detail_buf: []u8) !void {
+    var u: [256]u8 = undefined;
+    const b: protocol.message.BrowserId = 5;
+    try host.send(.{ .create_browser = .{ .browser = b, .size = size, .hidden = false, .url = browsers_check.url(&u, port, "/keys?t") } });
+    if (!waitFor(host, .{ .title = .{ .browser = b, .text = "keys-ready" } })) return error.KeysPageNotReady;
+    try host.send(.{ .set_focus = .{ .browser = b, .value = true } });
+    const focus = try focusWhenReady(host, b, .{ .x = 150, .y = 50 }, "focus=t val= caret=0");
+    try typeOn(host, b, 0, 'a');
+    try typeOn(host, b, 11, 'b');
+    const typed = waitFor(host, .{ .title = .{ .browser = b, .text = "focus=t val=ab caret=2" } });
+    var seen: Unused = .{};
+    try chordOn(host, b, 123, 0xF702, .{ .command = true });
+    const line_start = seen.untilTitle(host, b, "focus=t val=ab caret=0");
+    try chordOn(host, b, 123, 0xF702, .{ .command = true });
+    seen.pump(host, b, 700);
+    const in_field = seen.back + seen.forward;
+    try chordOn(host, b, mac_e, 0x05, .{ .control = true });
+    const line_end = seen.untilTitle(host, b, "focus=t val=ab caret=2");
+    try chordOn(host, b, 51, 0x7f, .{ .command = true });
+    const erased = seen.untilTitle(host, b, "focus=t val= caret=0");
+    report(focus.focused and typed and line_start and line_end and erased and in_field == 0, "input-edit-keys", std.fmt.bufPrint(detail_buf, "초점 {} · 타이핑 {} · ⌘← 줄 처음 {} · 처음에서 또 ⌘← 에 안 쓴 키 {d} · ⌃E 끝 {} · ⌘⌫ 비움 {}", .{ focus.focused, typed, line_start, in_field, line_end, erased }) catch "");
+
+    // 칸 밖(빈 자리)을 눌러 초점을 뺀다.
+    try host.send(.{ .mouse = .{ .browser = b, .kind = .down, .point = .{ .x = 500, .y = 350 }, .click_count = 1 } });
+    try host.send(.{ .mouse = .{ .browser = b, .kind = .up, .point = .{ .x = 500, .y = 350 }, .click_count = 1 } });
+    seen.pump(host, b, 300);
+    seen = .{};
+    const agent = "{\"type\":\"rawKeyDown\",\"key\":\"ArrowLeft\",\"code\":\"ArrowLeft\",\"windowsVirtualKeyCode\":37,\"modifiers\":4,\"commands\":[\"moveToBeginningOfLine\"]}";
+    try host.send(.{ .devtools_call = .{ .browser = b, .call = 1, .method = "Input.dispatchKeyEvent", .params_size = agent.len } });
+    try host.send(.{ .devtools_call_data = .{ .browser = b, .call = 1, .bytes = agent } });
+    seen.pump(host, b, 700);
+    const from_agent = seen.back + seen.forward;
+    try chordOn(host, b, 123, 0xF702, .{ .command = true });
+    try chordOn(host, b, 124, 0xF703, .{ .command = true });
+    try chordOn(host, b, 123, 0xF702, .{ .command = true, .shift = true });
+    try chordOn(host, b, 126, 0xF700, .{ .command = true });
+    seen.pump(host, b, 1000);
+    try host.send(.{ .destroy_browser = b });
+    report(from_agent == 0 and seen.back == 1 and seen.forward == 1, "input-history-key", std.fmt.bufPrint(detail_buf, "칸 밖: 에이전트 모양 {d} · ⌘←·⌘→·⌘⇧←·⌘↑ 뒤 뒤로 {d}·앞으로 {d}(각 1)", .{ from_agent, seen.back, seen.forward }) catch "");
+}
+
+/// 안 쓴 ⌘←·⌘→ 를 세며 읽는다.
+const Unused = struct {
+    back: u32 = 0,
+    forward: u32 = 0,
+
+    fn note(self: *Unused, m: Message, browser: protocol.message.BrowserId) void {
+        count(m);
+        if (m != .history_key or m.history_key.browser != browser) return;
+        if (m.history_key.value) self.forward += 1 else self.back += 1;
+    }
+    fn pump(self: *Unused, host: *Host, browser: protocol.message.BrowserId, ms: u32) void {
+        const deadline = os.nowMs() + ms;
+        while (os.nowMs() < deadline) self.note((host.next(20) catch null) orelse continue, browser);
+    }
+    fn untilTitle(self: *Unused, host: *Host, browser: protocol.message.BrowserId, text: []const u8) bool {
+        const deadline = os.nowMs() + wait_ms;
+        while (os.nowMs() < deadline) {
+            const m = (host.next(50) catch null) orelse continue;
+            self.note(m, browser);
+            if (m == .title_changed and m.title_changed.browser == browser and std.mem.eql(u8, m.title_changed.text, text)) return true;
+        }
+        return false;
+    }
+};
+
+fn chordOn(host: *Host, browser: protocol.message.BrowserId, native: u8, ch: u16, modifiers: Modifiers) !void {
+    const k: Key = .{ .browser = browser, .kind = .raw_down, .modifiers = modifiers, .native_key_code = native, .character = ch, .unmodified_character = ch };
+    try host.send(.{ .key = k });
+    var up = k;
+    up.kind = .up;
+    try host.send(.{ .key = up });
 }
 
 /// 칸 위 포인터에 ibeam 이 끝내 오지 않았다 — 클릭을 보내지 않았으니 「첫 클릭」이 아니라 「준비 안 됨」으로 알리고, 키 판정마다

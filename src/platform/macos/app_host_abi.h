@@ -2372,7 +2372,7 @@ int32_t maru_macos_app_session_osr_open_url_tab(MaruAppHostSession *session, con
 /* v215(W6h②): 띄운 메뉴 항목의 체크 표시(연속 재생·모든 제어 기능 표시) — 켜져 있으면 1. */
 int32_t maru_macos_app_session_osr_context_menu_item_checked(MaruAppHostSession *session, uint32_t menu, uint32_t index);
 /* v202(W4c): 키 한 번. phase 0 = 지금 키 누름(⌘·⌃ chord·기능키), 1 = 입력기 트랜잭션 키로 쥐어 둠(ime_end 가 판정),
-   2 = 뗌, 3(v207 — W6a②) = 열린 팝업 위젯의 키(누름 + 글자, 입력기 없이). key_code 는 NSEvent.keyCode, character·unmodified 는 characters·charactersIgnoringModifiers 의 첫 UTF-16,
+   2 = 뗌, 3(v207 — W6a②) = 열린 팝업 위젯의 키(누름 + 글자, 입력기 없이), 4 = ⌘←·⌘→ 를 페이지에 먼저 묻는다(물을 수 없으면 0 — 곧바로 이동한다). key_code 는 NSEvent.keyCode, character·unmodified 는 characters·charactersIgnoringModifiers 의 첫 UTF-16,
    mods 는 shift=4·alt=8·ctrl=16·cmd=32·caps=64·숫자패드=128·반복=256. 키 대상이 Chromium 탭이면 1. */
 int32_t maru_macos_app_session_osr_key(MaruAppHostSession *session, int32_t phase, uint32_t key_code, uint32_t character,
                                        uint32_t unmodified, int32_t mods);

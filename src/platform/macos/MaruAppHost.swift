@@ -10493,6 +10493,9 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             let nav: UInt32? = event.keyCode == 123 ? 0 : (event.keyCode == 124 ? 1 : (event.keyCode == 15 ? 2 : nil))
             if let nav {
                 guard commitComposition() else { return true }
+                // ⌘←·⌘→ 는 페이지에 먼저 묻는다 — 글을 쓰는 칸 안이면 줄 처음·끝이고, 아무도 안 쓰면 Zig 가 뒤로·앞으로 보낸다(Chrome 과
+                // 같다 — 곧바로 이동하면 칸에 쓰던 글을 잃었다). 물을 수 없는 탭(죽은 렌더러 등)과 ⌘R 은 곧바로.
+                if nav != 2, osrKey(event, phase: 4) { return true }
                 dispatchBrowserNav(sid, nav) // ← 뒤로 · → 앞으로 · R 새로고침
                 return true
             }

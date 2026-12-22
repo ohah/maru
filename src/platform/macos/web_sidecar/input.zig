@@ -72,6 +72,7 @@ pub fn handle(msg: Message) bool {
             };
             // 키 누름도 활성화다 — Esc 는 아니다(Chrome 과 같다). W6e 새 탭 한 장.
             if (protocol.new_tab.grantsActivation(value.kind, value.windows_key_code, value.native_key_code)) new_tab.grant(value.browser);
+            if (sendEditKey(host, value)) return true;
             event.modifiers = flags(value.modifiers);
             event.windows_key_code = value.windows_key_code;
             event.native_key_code = value.native_key_code;
@@ -132,6 +133,39 @@ pub fn handle(msg: Message) bool {
         else => return false,
     }
     return true;
+}
+
+/// macOS 편집 키(⌃A·⌘←·⌘⌫ …)면 그 누름을 편집 명령과 함께 DevTools 로 넣고 true(`protocol.edit_keys`). 열린 `<select>` 목록의 키는 목록의
+/// 것이라 그대로 둔다. 넣지 못했으면 false — CEF 키로 넣는다(페이지는 keydown 만 받는다). 같은 스레드의 같은 길이라 앞뒤 키와 차례가 바뀌지 않는다.
+fn sendEditKey(host: [*c]c.cef_browser_host_t, value: message.Key) bool {
+    var buf: [protocol.edit_keys.max_message_bytes]u8 = undefined;
+    const json = protocol.edit_keys.dispatchMessage(&buf, edit_key_id, value) orelse return false;
+    if (liveEntry(value.browser)) |entry| if (entry.popup_open) return false;
+    return host.*.send_dev_tools_message.?(host, json.ptr, json.len) != 0;
+}
+
+/// 편집 키의 DevTools 메시지 번호 — 답은 아무도 기다리지 않는다. 다른 사용처의 번호 대역(가장 낮은 것이 `devtools_frames.id_base` = 1 << 24) 밖이라
+/// 그들의 답으로 읽히지 않는다.
+const edit_key_id: i32 = 1 << 23;
+
+var keyboard: c.cef_keyboard_handler_t = undefined;
+
+/// 안 쓴 키를 받는 처리기(client 가 처음 한 번 채운다).
+pub fn keyboardHandler() *c.cef_keyboard_handler_t {
+    keyboard = object.zeroed(c.cef_keyboard_handler_t);
+    object.staticRefCounted(&keyboard.base);
+    keyboard.on_key_event = &onKeyEvent;
+    return &keyboard;
+}
+
+/// 렌더러와 페이지가 쓰지 않은 키 — ⌘←·⌘→ 만 maru 에 알린다(`history_key`). 늘 0: CEF 의 나머지 처리는 그대로 둔다(창 없는 브라우저라 없다).
+fn onKeyEvent(_: [*c]c.cef_keyboard_handler_t, browser: [*c]c.cef_browser_t, event: [*c]const c.cef_key_event_t, _: c.cef_event_handle_t) callconv(.c) c_int {
+    defer object.releaseArg(browser);
+    if (browser == null or event == null or event.*.type != c.KEYEVENT_RAWKEYDOWN) return 0;
+    const direction = protocol.edit_keys.historyKey(input_map.modifiersOf(event.*.modifiers), event.*.native_key_code, event.*.focus_on_editable_field != 0) orelse return 0;
+    const entry = browsers.state.registry.byCefId(browser.*.get_identifier.?(browser)) orelse return 0;
+    browsers.state.writer.send(.{ .history_key = .{ .browser = entry.id, .value = direction == .forward } }) catch {};
+    return 0;
 }
 
 fn mouse(host: [*c]c.cef_browser_host_t, value: message.Mouse) void {

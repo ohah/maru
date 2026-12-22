@@ -42,6 +42,16 @@ pub fn flags(modifiers: message.Modifiers) u32 {
     return out;
 }
 
+/// 돌아온 키 이벤트의 `EVENTFLAG_*` → 수식키 넷(다른 비트는 보지 않는다).
+pub fn modifiersOf(bits: u32) message.Modifiers {
+    return .{
+        .shift = bits & event_flag.shift_down != 0,
+        .control = bits & event_flag.control_down != 0,
+        .alt = bits & event_flag.alt_down != 0,
+        .command = bits & event_flag.command_down != 0,
+    };
+}
+
 /// 조합이 아무리 길어도 이만큼만 본다(후보창 위치에는 앞 글자들이면 된다).
 pub const max_bounds = 256;
 
@@ -90,5 +100,15 @@ test "modifier flags map one to one and every defined modifier sets a distinct b
         try std.testing.expect(@popCount(bit) == 1);
         try std.testing.expect(seen & bit == 0);
         seen |= bit;
+    }
+}
+
+test "returned key events read back the four modifiers" {
+    for (0..16) |bits| {
+        const m: message.Modifiers = .{ .shift = bits & 1 != 0, .control = bits & 2 != 0, .alt = bits & 4 != 0, .command = bits & 8 != 0 };
+        var sent = m;
+        sent.caps_lock = true;
+        sent.is_repeat = true;
+        try std.testing.expectEqual(m, modifiersOf(flags(sent)));
     }
 }

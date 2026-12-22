@@ -277,6 +277,9 @@ pub const Tag = enum(u8) {
     /// 사이트 권한 목록(2026-11-18) — Chromium 이 출처마다 기억한 허용·차단(`profile.content_settings.exceptions` — 사람의 답과 에이전트의 답이
     /// 같은 자리에 같은 모양으로 있다). `site_permissions` 의 답.
     site_permissions_list = 87,
+    /// 사람이 누른 ⌘←(거짓)·⌘→(참)를 페이지도 글을 쓰는 칸도 쓰지 않았다(CEF `on_key_event`) — maru 가 그 탭을 뒤로·앞으로 보낸다. 칸 안이면
+    /// 줄 처음·끝으로 가고 이 알림은 오지 않는다(`edit_keys.zig`).
+    history_key = 88,
 
     /// `devtools_call` 결과의 한 조각(W9-0b) — `devtools_result` 앞에 온다. 결과는 CDP 가 준 JSON(`result` 또는 `error` 객체)이다.
     devtools_result_data = 64,
@@ -2204,6 +2207,7 @@ pub const Message = union(Tag) {
     trace_frames: TraceFrames,
     find_result: FindResult,
     site_permissions_list: SitePermissionsList,
+    history_key: BrowserFlag,
 
     devtools_result_data: DevtoolsData,
     devtools_result: DevtoolsResult,

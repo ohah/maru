@@ -94,6 +94,10 @@ pub fn encode(message: Message, out: []u8) Error!usize {
         },
         .find => |value| try fields.writeFind(&cursor, value), // P0-2: 페이지 찾기
         .find_result => |value| try fields.writeFindResult(&cursor, value),
+        .history_key => |value| {
+            try writeBrowser(&cursor, value.browser);
+            try cursor.writeByte(@intFromBool(value.value));
+        },
         .site_permissions => |value| try fields.writeSitePermissions(&cursor, value), // 2026-11-18: 사이트 권한 창
         .site_permissions_list => |*value| try fields.writeSitePermissionsList(&cursor, value),
         .error_page => |value| try net_fields.writeErrorPage(&cursor, value), // W9d③: 오류 번호·막은 규칙
@@ -492,6 +496,7 @@ pub fn decodeExact(frame: []const u8) Error!Message {
         .find => .{ .find = try fields.readFind(&cursor) }, // P0-2
         .find_stop => .{ .find_stop = .{ .browser = try readBrowser(&cursor), .keep_selection = try readBool(&cursor) } },
         .find_result => .{ .find_result = try fields.readFindResult(&cursor) },
+        .history_key => .{ .history_key = .{ .browser = try readBrowser(&cursor), .value = try readBool(&cursor) } },
         .site_permissions => .{ .site_permissions = try fields.readSitePermissions(&cursor) },
         .site_permissions_list => .{ .site_permissions_list = try fields.readSitePermissionsList(&cursor) },
         .browser_created => .{ .browser_created = try readBrowser(&cursor) },
@@ -965,7 +970,7 @@ test "hello byte golden is big endian and round trips" {
     var encoded: [64]u8 = undefined;
     const len = try encode(.{ .hello = .{ .instance = 0x0102030405060708, .nonce = 0x1112131415161718 } }, &encoded);
     try std.testing.expectEqualSlices(u8, &.{
-        0,  0,  0,  23, 'M', 'W', 'E', 'B', 0,  30, 0, // v30, tag hello
+        0,  0,  0,  23, 'M', 'W', 'E', 'B', 0,  31, 0, // v31, tag hello
         1,  2,  3,  4,  5,   6,   7,   8,   17, 18, 19,
         20, 21, 22, 23, 24,
     }, encoded[0..len]);
@@ -1051,7 +1056,7 @@ test "decoder rejects malformed header, trailing bytes and truncation" {
     std.mem.writeInt(u16, bad[8..10], version + 1, .big);
     try std.testing.expectError(error.UnsupportedVersion, decodeExact(bad[0..len]));
     bad = encoded;
-    bad[10] = 88; // 정의되지 않은 tag(sidecar → maru 는 사이트 권한의 `site_permissions_list` 87 까지)
+    bad[10] = 89; // 정의되지 않은 tag(sidecar → maru 는 안 쓴 ⌘←·⌘→ 의 `history_key` 88 까지)
     try std.testing.expectError(error.UnknownTag, decodeExact(bad[0..len]));
     bad[10] = 145; // 둘째 구간(maru → sidecar)도 사이트 권한의 `site_permissions` 144 뒤는 비었다
     try std.testing.expectError(error.UnknownTag, decodeExact(bad[0..len]));
@@ -1321,11 +1326,11 @@ test "P0-2 find: 셋이 왕복하고 방향이 맞다 — 한글·상한 정확�
 
     var buf: [64]u8 = undefined;
     var len = try encode(.{ .find = .{ .browser = 1, .request = 2, .forward = true, .text = "ab" } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 26, 'M', 'W', 'E', 'B', 0, 30, 142, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 1, 0, 0, 0, 2, 'a', 'b' }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 26, 'M', 'W', 'E', 'B', 0, 31, 142, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 1, 0, 0, 0, 2, 'a', 'b' }, buf[0..len]);
     len = try encode(.{ .find_stop = .{ .browser = 1, .keep_selection = true } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 16, 'M', 'W', 'E', 'B', 0, 30, 143, 0, 0, 0, 0, 0, 0, 0, 1, 1 }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 16, 'M', 'W', 'E', 'B', 0, 31, 143, 0, 0, 0, 0, 0, 0, 0, 1, 1 }, buf[0..len]);
     len = try encode(.{ .find_result = .{ .browser = 1, .request = 2, .count = 3, .active = 1, .final = true } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 28, 'M', 'W', 'E', 'B', 0, 30, 86, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 1, 1 }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 28, 'M', 'W', 'E', 'B', 0, 31, 86, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 1, 1 }, buf[0..len]);
 }
 
 test "사이트 권한: 둘이 왕복하고 방향이 맞다 — 지우기 있는·없는 묻기, 행 0·상한, 바이트 배치 골든(버전 30)" {
@@ -1351,11 +1356,11 @@ test "사이트 권한: 둘이 왕복하고 방향이 맞다 — 지우기 있�
 
     var buf: [128]u8 = undefined;
     var len = try encode(.{ .site_permissions = .{ .request = 2, .reset_kind = 1, .reset_origin = "a://b" } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 21, 'M', 'W', 'E', 'B', 0, 30, 144, 0, 0, 0, 2, 1, 0, 0, 0, 5, 'a', ':', '/', '/', 'b' }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 21, 'M', 'W', 'E', 'B', 0, 31, 144, 0, 0, 0, 2, 1, 0, 0, 0, 5, 'a', ':', '/', '/', 'b' }, buf[0..len]);
     var one: message_mod.SitePermissionsList = .{ .request = 2, .total = 1, .unlisted = 3, .count = 1 };
     one.entries[0] = .{ .kind = .camera, .setting = .block, .origin = "a://b" };
     len = try encode(.{ .site_permissions_list = one }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 31, 'M', 'W', 'E', 'B', 0, 30, 87, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 3, 1, 3, 2, 0, 0, 0, 5, 'a', ':', '/', '/', 'b' }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 31, 'M', 'W', 'E', 'B', 0, 31, 87, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 3, 1, 3, 2, 0, 0, 0, 5, 'a', ':', '/', '/', 'b' }, buf[0..len]);
 }
 
 test "사이트 권한: 닫힌 칸은 양쪽에서 거절하고, 한 바이트씩 망가뜨려도 풀린 값은 규칙을 지킨다" {
@@ -1460,6 +1465,16 @@ test "P0-2 find: 닫힌 칸은 양쪽에서 거절한다 — 번호 0, 빈 글·
     bad = buf;
     bad[len - 1] = 2; // final 2
     try std.testing.expectError(error.InvalidBool, decodeExact(bad[0..len]));
+}
+
+test "an unused Cmd+Left/Right notice round trips, flows to maru, and refuses a non-bool direction (wire 31)" {
+    try std.testing.expect((try roundTrip(.{ .history_key = .{ .browser = 7, .value = true } })).history_key.value);
+    try std.testing.expectEqual(message_mod.Direction.to_maru, Tag.history_key.direction());
+    var buf: [64]u8 = undefined;
+    const len = try encode(.{ .history_key = .{ .browser = 1, .value = false } }, &buf);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 16, 'M', 'W', 'E', 'B', 0, 31, 88, 0, 0, 0, 0, 0, 0, 0, 1, 0 }, buf[0..len]);
+    buf[len - 1] = 2;
+    try std.testing.expectError(error.InvalidBool, decodeExact(buf[0..len]));
 }
 
 test "P0-2 find: frame 을 한 바이트씩 망가뜨려도 풀기는 무너지지 않고 풀린 값은 닫힌 칸을 지킨다" {
@@ -1796,9 +1811,9 @@ test "wire 30: DevTools 호출의 frame — 빈 글(root)·16 진 글자 왕복,
     try std.testing.expectError(error.InvalidDevtools, decodeExact(bad[0..len]));
     // 바이트 배치 골든 — params_size 뒤에 frame 길이(u8)와 글자(root 면 길이 0 뿐).
     const l1 = try encode(.{ .devtools_call = .{ .browser = 7, .call = 3, .method = "A.b", .params_size = 2, .frame = "AB" } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 30, 'M', 'W', 'E', 'B', 0, 30, 131, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 3, 3, 'A', '.', 'b', 0, 0, 0, 2, 2, 'A', 'B' }, buf[0..l1]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 30, 'M', 'W', 'E', 'B', 0, 31, 131, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 3, 3, 'A', '.', 'b', 0, 0, 0, 2, 2, 'A', 'B' }, buf[0..l1]);
     const l0 = try encode(.{ .devtools_call = .{ .browser = 7, .call = 3, .method = "A.b", .params_size = 2 } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 28, 'M', 'W', 'E', 'B', 0, 30, 131, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 3, 3, 'A', '.', 'b', 0, 0, 0, 2, 0 }, buf[0..l0]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 28, 'M', 'W', 'E', 'B', 0, 31, 131, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 3, 3, 'A', '.', 'b', 0, 0, 0, 2, 0 }, buf[0..l0]);
 }
 
 test "W9-0b DevTools 호출: 왕복과 닫힌 필드" {
@@ -1845,6 +1860,7 @@ test "every single-byte corruption of input frames decodes to valid fields or er
         .{ .page_started = 3 },
         .{ .page_close_kept = 3 },
         .{ .main_frame_navigating = 3 },
+        .{ .history_key = .{ .browser = 3, .value = true } },
         .{ .console_message = .{ .browser = 3, .level = .warn, .docs_back = 2, .dropped_errors = 2, .dropped_other = 1, .dropped_old = 5, .dropped_old_back = 2, .text = "a\tb\n한" } },
         .{ .console_message = .{ .browser = 3, .dropped_other = 4, .has_entry = false } },
         .{ .console_message = .{ .browser = 3, .dropped_old = 6, .dropped_old_back = 1, .has_entry = false } },
@@ -2650,10 +2666,10 @@ test "W9d②: 본문 기록 넷이 왕복하고 방향이 맞다 — net_begin �
 test "W9d②: 본문 frame 의 바이트 배치 골든(버전 30 — devtools_call 의 frame 이 올렸다, 본문 frame 의 배치는 22 와 같다) — net_record·net_body_end·net_body_data·net_record_state" {
     var buf: [128]u8 = undefined;
     var len = try encode(.{ .net_record = .{ .browser = 0x0102, .on = true, .session = 0x0a0b0c0d } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 20, 'M', 'W', 'E', 'B', 0, 30, 135, 0, 0, 0, 0, 0, 0, 1, 2, 1, 0x0a, 0x0b, 0x0c, 0x0d }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 20, 'M', 'W', 'E', 'B', 0, 31, 135, 0, 0, 0, 0, 0, 0, 1, 2, 1, 0x0a, 0x0b, 0x0c, 0x0d }, buf[0..len]);
     len = try encode(.{ .net_body_end = .{ .browser = 1, .session = 2, .request = 3, .state = .captured, .flags = .{ .redecoded = true, .credentialed = true }, .size = 0x0100, .decoded = 0x0200 } }, &buf);
     try std.testing.expectEqualSlices(u8, &.{
-        0, 0, 0, 41, 'M', 'W', 'E', 'B', 0, 30, 75, // 머리
+        0, 0, 0, 41, 'M', 'W', 'E', 'B', 0, 31, 75, // 머리
         0, 0, 0, 0, 0, 0, 0, 1, // browser
         0, 0, 0, 2, // session
         0, 0, 0, 0, 0, 0, 0, 3, // request
@@ -2662,9 +2678,9 @@ test "W9d②: 본문 frame 의 바이트 배치 골든(버전 30 — devtools_ca
         0, 0, 0, 0, 0, 0, 2, 0, // decoded
     }, buf[0..len]);
     len = try encode(.{ .net_body_data = .{ .browser = 1, .session = 2, .request = 3, .offset = 4, .bytes = "hi" } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 35, 'M', 'W', 'E', 'B', 0, 30, 74, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 4, 0, 2, 'h', 'i' }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 35, 'M', 'W', 'E', 'B', 0, 31, 74, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 4, 0, 2, 'h', 'i' }, buf[0..len]);
     len = try encode(.{ .net_record_state = .{ .browser = 1, .session = 2, .status = .failed } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 20, 'M', 'W', 'E', 'B', 0, 30, 76, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 3 }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 20, 'M', 'W', 'E', 'B', 0, 31, 76, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 3 }, buf[0..len]);
 }
 
 test "W9d②: 본문의 닫힌 칸은 양쪽에서 거절한다 — 세션·요청 0, 빈·큰 조각, 본문 상한 넘는 끝, 잡지 않은 본문의 크기·글 표시, 켬과 세션 어긋남" {
@@ -2819,7 +2835,7 @@ test "W9d③: 막기 frame 의 바이트 배치 골든(버전 30 — devtools_ca
     v.rules[0] = .{ .id = 5, .types = 0x10, .site = "a.t", .pattern = "https://a.t/x" };
     var len = try encode(.{ .net_block = v }, &buf);
     try std.testing.expectEqualSlices(u8, &.{
-        0, 0, 0, 51, 'M', 'W', 'E', 'B', 0, 30, 136, // 머리
+        0, 0, 0, 51, 'M', 'W', 'E', 'B', 0, 31, 136, // 머리
         0, 0, 0, 0, 0, 0, 0, 1, // browser
         0, 0, 1, 2, // generation
         3, 'a', '.', 't', // 엄격 사이트
@@ -2830,12 +2846,12 @@ test "W9d③: 막기 frame 의 바이트 배치 골든(버전 30 — devtools_ca
         0, 13, 'h', 't', 't', 'p', 's', ':', '/', '/', 'a', '.', 't', '/', 'x', // 패턴
     }, buf[0..len]);
     len = try encode(.{ .net_block_state = .{ .browser = 1, .generation = 2, .ok = true, .strict = .failed } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 21, 'M', 'W', 'E', 'B', 0, 30, 77, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 1, 2 }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 21, 'M', 'W', 'E', 'B', 0, 31, 77, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 1, 2 }, buf[0..len]);
     var hits: message_mod.NetBlockHits = .{ .browser = 1, .generation = 9, .unrecorded = 2, .skipped_unknown_page = 3, .strict_redirect_missed = 4, .strict_redirect_bypassed = 5, .sw_shared_with_unruled_tab = true, .count = 1 };
     hits.entries[0] = .{ .rule_id = 5, .hits = 6, .sw_hits = 7, .sw_not_applied = 8 };
     len = try encode(.{ .net_block_hits = hits }, &buf);
     try std.testing.expectEqualSlices(u8, &.{
-        0, 0, 0, 53, 'M', 'W', 'E', 'B', 0, 30, 78, // 머리
+        0, 0, 0, 53, 'M', 'W', 'E', 'B', 0, 31, 78, // 머리
         0, 0, 0, 0, 0, 0, 0, 1, // browser
         0, 0, 0, 9, // 세대
         0, 0, 0, 2, 0, 0, 0, 3, // 기록 없이 막음·페이지 모름
@@ -2845,7 +2861,7 @@ test "W9d③: 막기 frame 의 바이트 배치 골든(버전 30 — devtools_ca
     }, buf[0..len]);
     len = try encode(.{ .net_end = .{ .browser = 1, .request = 2, .outcome = .failed, .error_code = -20, .received = 0, .time_ms = 3, .flags = .{ .blocked = true }, .rule_id = 5 } }, &buf);
     try std.testing.expectEqualSlices(u8, &.{
-        0, 0, 0, 49, 'M', 'W', 'E', 'B', 0, 30, 72, // 머리
+        0, 0, 0, 49, 'M', 'W', 'E', 'B', 0, 31, 72, // 머리
         0, 0, 0, 0, 0, 0, 0, 1, // browser
         0, 0, 0, 0, 0, 0, 0, 2, // request
         2, // failed
@@ -2856,14 +2872,14 @@ test "W9d③: 막기 frame 의 바이트 배치 골든(버전 30 — devtools_ca
         0, 0, 0, 5, // 규칙
     }, buf[0..len]);
     len = try encode(.{ .error_page = .{ .browser = 1, .error_code = -20, .blocked_rule = 5 } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 27, 'M', 'W', 'E', 'B', 0, 30, 68, 0, 0, 0, 0, 0, 0, 0, 1, 0xff, 0xff, 0xff, 0xec, 0, 0, 0, 5, 0, 0, 0, 0 }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 27, 'M', 'W', 'E', 'B', 0, 31, 68, 0, 0, 0, 0, 0, 0, 0, 1, 0xff, 0xff, 0xff, 0xec, 0, 0, 0, 5, 0, 0, 0, 0 }, buf[0..len]);
     // wire 29: 실패한 주소.
     len = try encode(.{ .error_page = .{ .browser = 1, .error_code = -105, .url = "http://x/" } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 36, 'M', 'W', 'E', 'B', 0, 30, 68, 0, 0, 0, 0, 0, 0, 0, 1, 0xff, 0xff, 0xff, 0x97, 0, 0, 0, 0, 0, 0, 0, 9, 'h', 't', 't', 'p', ':', '/', '/', 'x', '/' }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 36, 'M', 'W', 'E', 'B', 0, 31, 68, 0, 0, 0, 0, 0, 0, 0, 1, 0xff, 0xff, 0xff, 0x97, 0, 0, 0, 0, 0, 0, 0, 9, 'h', 't', 't', 'p', ':', '/', '/', 'x', '/' }, buf[0..len]);
     len = try encode(.{ .navigate = .{ .browser = 1, .url = "a:", .user = true } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 22, 'M', 'W', 'E', 'B', 0, 30, 6, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 'a', ':', 1 }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 22, 'M', 'W', 'E', 'B', 0, 31, 6, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 'a', ':', 1 }, buf[0..len]);
     len = try encode(.{ .nav_action = .{ .browser = 1, .action = .reload, .user = true } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 17, 'M', 'W', 'E', 'B', 0, 30, 9, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1 }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 17, 'M', 'W', 'E', 'B', 0, 31, 9, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1 }, buf[0..len]);
 }
 
 test "wire 29: error_page 의 실패 주소 — 왕복(빈 글·마지막 홉·상한 정확히), 제어 문자·잘못된 UTF-8·상한 넘침은 양쪽에서 거절한다" {
@@ -3077,7 +3093,7 @@ test "W9d④: 가짜 frame 의 바이트 배치 골든(버전 30 — devtools_ca
     var buf: [256]u8 = undefined;
     var len = try encode(.{ .net_mock_rule = .{ .browser = 1, .generation = 0x0102, .index = 0, .id = 5, .types = 0, .methods = 1, .flags = .{ .exec_site_bound = true }, .site = "a.t", .exec_site = "a.t", .pattern = "https://a.t/x", .status = 302, .body_id = 0, .body_len = 0, .content_type = "text/html", .location = "/y" } }, &buf);
     try std.testing.expectEqualSlices(u8, &.{
-        0, 0, 0, 81, 'M', 'W', 'E', 'B', 0, 30, 137, // 머리
+        0, 0, 0, 81, 'M', 'W', 'E', 'B', 0, 31, 137, // 머리
         0, 0, 0, 0, 0, 0, 0, 1, // browser
         0, 0, 1, 2, // generation
         0, // index
@@ -3095,25 +3111,25 @@ test "W9d④: 가짜 frame 의 바이트 배치 골든(버전 30 — devtools_ca
         0, 0, 0, // 머리 없음
     }, buf[0..len]);
     len = try encode(.{ .net_mock_body = .{ .browser = 1, .body_id = 2, .offset = 3, .total = 9, .bytes = "ab" } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 31, 'M', 'W', 'E', 'B', 0, 30, 138, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 9, 0, 2, 'a', 'b' }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 31, 'M', 'W', 'E', 'B', 0, 31, 138, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 9, 0, 2, 'a', 'b' }, buf[0..len]);
     len = try encode(.{ .net_mock_commit = .{ .browser = 1, .generation = 2, .count = 3, .strict_site = "a.t" } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 24, 'M', 'W', 'E', 'B', 0, 30, 139, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 3, 3, 'a', '.', 't' }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 24, 'M', 'W', 'E', 'B', 0, 31, 139, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 3, 3, 'a', '.', 't' }, buf[0..len]);
     len = try encode(.{ .net_mock_state = .{ .browser = 1, .generation = 2, .ok = true, .strict = .on } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 21, 'M', 'W', 'E', 'B', 0, 30, 79, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 1, 1 }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 21, 'M', 'W', 'E', 'B', 0, 31, 79, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 1, 1 }, buf[0..len]);
     len = try encode(.{ .net_mock_ack = .{ .browser = 1, .body_id = 2, .received = 0x010000 } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 23, 'M', 'W', 'E', 'B', 0, 30, 80, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 1, 0, 0 }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 23, 'M', 'W', 'E', 'B', 0, 31, 80, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 1, 0, 0 }, buf[0..len]);
     var hits: message_mod.NetMockHits = .{ .browser = 1, .unrecorded = 2, .busy = 3, .skipped_unknown_page = 4, .page_controlled = true, .count = 1 };
     hits.entries[0] = .{ .rule_id = 5, .hits = 6, .sw_not_mocked = 7, .frame_not_mocked = 8 };
     len = try encode(.{ .net_mock_hits = hits }, &buf);
     try std.testing.expectEqualSlices(u8, &.{
-        0, 0, 0, 45, 'M', 'W', 'E', 'B', 0, 30, 81, // 머리
+        0, 0, 0, 45, 'M', 'W', 'E', 'B', 0, 31, 81, // 머리
         0, 0, 0, 0, 0, 0, 0, 1, // browser
         0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 1, 1, // 기록 없이·줄 수 없음·페이지 모름·서비스 워커·항목 수
         0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0, 7, 0, 0, 0, 8, // 규칙 5 의 수(맞음·서비스 워커·허락 밖 프레임 — v1 SEVERE-1)
     }, buf[0..len]);
     len = try encode(.{ .net_end = .{ .browser = 1, .request = 2, .outcome = .success, .received = 0, .time_ms = 3, .flags = .{ .mocked = true, .mock_redirected = true }, .rule_id = 5, .mock_body_id = 0x0607 } }, &buf);
     try std.testing.expectEqualSlices(u8, &.{
-        0, 0, 0, 53, 'M', 'W', 'E', 'B', 0, 30, 72, // 머리
+        0, 0, 0, 53, 'M', 'W', 'E', 'B', 0, 31, 72, // 머리
         0, 0, 0, 0, 0, 0, 0, 1, // browser
         0, 0, 0, 0, 0, 0, 0, 2, // request
         0, // success
@@ -3359,7 +3375,7 @@ test "W9e①: 흉내 frame 의 바이트 배치 골든(버전 30 — 배치는 W
     var buf: [256]u8 = undefined;
     var len = try encode(.{ .emulation = .{ .browser = 1, .generation = 0x0102, .flags = .{ .viewport = true, .timezone = true }, .width = 390, .height = 844, .dsf = 2, .timezone = "UTC" } }, &buf);
     try std.testing.expectEqualSlices(u8, &.{
-        0, 0, 0, 94, 'M', 'W', 'E', 'B', 0, 30, 140, // 머리
+        0, 0, 0, 94, 'M', 'W', 'E', 'B', 0, 31, 140, // 머리
         0, 0, 0, 0, 0, 0, 0, 1, // browser
         0, 0, 1, 2, // generation
         0x00, 0x82, // 표시(viewport·timezone)
@@ -3382,7 +3398,7 @@ test "W9e①: 흉내 frame 의 바이트 배치 골든(버전 30 — 배치는 W
     }, buf[0..len]);
     len = try encode(.{ .emulation_state = .{ .browser = 1, .generation = 2, .on_site = true, .alive = true, .fit_scale = 0.5, .active_mask = 0x0009, .failed_mask = 0x0002, .reason = .cdp_error } }, &buf);
     try std.testing.expectEqualSlices(u8, &.{
-        0, 0, 0, 36, 'M', 'W', 'E', 'B', 0, 30, 82, // 머리
+        0, 0, 0, 36, 'M', 'W', 'E', 'B', 0, 31, 82, // 머리
         0, 0, 0, 0, 0, 0, 0, 1, // browser
         0, 0, 0, 2, // generation
         1, 1, 0, // 사이트 안·살아 있음·기다림 없음
@@ -3636,10 +3652,10 @@ test "W9e②: 흉내의 CPU·네트워크·오프라인과 상태의 풀림이 �
 test "W9e②: trace frame 의 바이트 배치 골든(버전 30 — 배치는 26 과 같다) — trace·trace_state·trace_data·trace_frames" {
     var buf: [256]u8 = undefined;
     var len = try encode(.{ .trace = .{ .browser = 1, .generation = 2, .action = .start, .duration_ms = 5000, .screenshots = true } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 26, 'M', 'W', 'E', 'B', 0, 30, 141, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 1, 0, 0, 0x13, 0x88, 1, 0 }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 26, 'M', 'W', 'E', 'B', 0, 31, 141, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 1, 0, 0, 0x13, 0x88, 1, 0 }, buf[0..len]);
     len = try encode(.{ .trace_state = .{ .browser = 1, .generation = 2, .state = .done, .reason = .duration, .focus_emulated = true, .covered_ms = 5000, .gz_bytes = 0x010203, .frames = 3 } }, &buf);
     try std.testing.expectEqualSlices(u8, &.{
-        0, 0, 0, 34, 'M', 'W', 'E', 'B', 0, 30, 83, // 머리
+        0, 0, 0, 34, 'M', 'W', 'E', 'B', 0, 31, 83, // 머리
         0, 0, 0, 0, 0, 0, 0, 1, // browser
         0, 0, 0, 2, // generation
         4, 2, 1, // done·duration·focus 흉내(잃은 자료 없음)
@@ -3658,11 +3674,11 @@ test "W9e②: trace frame 의 바이트 배치 골든(버전 30 — 배치는 26
     buf[prefix_len + common_len + 14] = 0x10 | 8;
     try std.testing.expectError(error.InvalidTrace, decodeExact(buf[0..len]));
     len = try encode(.{ .trace_data = .{ .browser = 1, .generation = 2, .offset = 7, .bytes = "ab" } }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 27, 'M', 'W', 'E', 'B', 0, 30, 84, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 7, 0, 2, 'a', 'b' }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 27, 'M', 'W', 'E', 'B', 0, 31, 84, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 7, 0, 2, 'a', 'b' }, buf[0..len]);
     var fr: message_mod.TraceFrames = .{ .browser = 1, .generation = 2, .count = 1 };
     fr.ids[0] = "A1";
     len = try encode(.{ .trace_frames = fr }, &buf);
-    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 23, 'M', 'W', 'E', 'B', 0, 30, 85, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 1, 2, 'A', '1' }, buf[0..len]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 23, 'M', 'W', 'E', 'B', 0, 31, 85, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 1, 2, 'A', '1' }, buf[0..len]);
 }
 
 test "W9e②: CPU·네트워크·풀림·trace 의 닫힌 칸은 양쪽에서 거절한다" {

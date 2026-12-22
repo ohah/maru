@@ -45,6 +45,7 @@ var context_menu: c.cef_context_menu_handler_t = undefined;
 var permission: c.cef_permission_handler_t = undefined;
 var frame_handler: c.cef_frame_handler_t = undefined;
 var find_handler: c.cef_find_handler_t = undefined; // P0-2: 페이지 찾기의 답
+var keyboard: *c.cef_keyboard_handler_t = undefined; // 안 쓴 키(⌘←·⌘→)
 var title_task: c.cef_task_t = undefined;
 var title_flush_posted = false;
 var ready = false;
@@ -94,6 +95,8 @@ pub fn get() *c.cef_client_t {
         client_obj.get_download_handler = &getDownload;
         client_obj.get_frame_handler = &getFrameHandler;
         client_obj.get_find_handler = &getFindHandler; // P0-2
+        keyboard = input.keyboardHandler();
+        client_obj.get_keyboard_handler = &getKeyboard;
         // W5c: helper 의 알림 대리 스크립트가 보내는 프로세스 메시지.
         client_obj.on_process_message_received = &notifications.onProcessMessageReceived;
         life_span.on_before_popup = &onBeforePopup;
@@ -179,6 +182,10 @@ fn doClose(_: [*c]c.cef_life_span_handler_t, browser: [*c]c.cef_browser_t) callc
 fn getLifeSpan(_: [*c]c.cef_client_t) callconv(.c) [*c]c.cef_life_span_handler_t {
     return &life_span;
 }
+fn getKeyboard(_: [*c]c.cef_client_t) callconv(.c) [*c]c.cef_keyboard_handler_t {
+    return keyboard;
+}
+
 fn getRender(_: [*c]c.cef_client_t) callconv(.c) [*c]c.cef_render_handler_t {
     return &render;
 }

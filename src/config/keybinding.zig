@@ -446,6 +446,7 @@ pub const default_app_bindings = [_]AppBinding{
     // User-selected Chrome DevTools chord; the shared resolver also owns menu hints and unbinds.
     .{ .chord = .{ .modifiers = .{ .command = true, .option = true }, .key = .{ .char = 'I' } }, .action = .toggle_inspector },
     .{ .chord = .{ .modifiers = .{ .command = true, .shift = true }, .key = .{ .char = 'J' } }, .action = .show_downloads }, // Cmd+Shift+J: 다운로드 목록(W10a)
+    .{ .chord = .{ .modifiers = .{ .command = true, .option = true }, .key = .{ .char = 'U' } }, .action = .view_page_source }, // Opt+Cmd+U: 페이지 소스 보기(Chrome 과 같다)
     // Cmd+F: 스크롤백 Find 토글(macOS 보편 Find 단축키 — Terminal.app/iTerm2/브라우저 관례). 'f'→'F' fold,
     // 모디파이어 정확 비교(셸 Ctrl+F[커서 전진]와 안 겹친다). Find 열림 동안엔 handleKeyEvent가 키를 검색 입력으로
     // 가로채 이 경로 안 탄다(Enter=다음 매치, Shift+Enter=이전, Esc=닫기).

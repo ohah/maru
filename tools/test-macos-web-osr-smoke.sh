@@ -227,6 +227,9 @@ class H(http.server.BaseHTTPRequestHandler):
             body = DLF_INNER
         elif self.path.startswith("/cm-app"):
             body = MENU
+        elif self.path == "/vs-app":
+            # 페이지 소스 보기: 스크립트가 돌면 알린다 — 소스 보기 탭은 같은 주소를 다시 받지만 스크립트를 돌리지 않는다.
+            body = b"<!doctype html><title>vs</title><style>html,body{margin:0;height:100%;background:#20a060}</style><body><script>new Image().src='/ev?e=vsload&t='+Date.now()</script>"
         elif self.path == "/dlw-app":
             body = DLW
         elif self.path == "/dlw-auto":
@@ -989,7 +992,7 @@ def check(cond, what):
     print(('PASS ' if cond else 'FAIL ') + what)
     ok = ok and cond
 check(len(shown) == 7, f'seven menus were shown (blank, link, input, selection, held, blank with two windows, moving cell) — {len(shown)}')
-check(len(shown) > 0 and shown[0] == '뒤로(off)|앞으로(off)|새로고침', f'the blank-page menu is back(off) · forward(off) · reload in Chrome words ({shown[0] if shown else None})')
+check(len(shown) > 0 and shown[0] == '뒤로(off)|앞으로(off)|새로고침|—|페이지 소스 보기', f'the blank-page menu is back(off) · forward(off) · reload — view page source in Chrome words ({shown[0] if shown else None})')
 marks = {l.split()[2]: int(l.split()[3]) for l in report if l.startswith('osr-test mark ')}
 def t_of(line):
     m = re.search(r'[?&]t=(\d+)', line)
@@ -1008,9 +1011,66 @@ held_ups = [l for l in requests if l.startswith('/ev?e=up&b=2') and marks.get('h
 check(len(held_ups) == 1, f'the release the held menu ate reached the page once, before the real release (sent by maru) — {len(held_ups)}')
 # 다시 불러오기만 센다(새 창이 같은 시험 페이지를 처음 불러오는 것은 navigate — 시각으로 가르면 그것이 늦게 오면 흔들렸다).
 two = [l for l in requests if l.startswith('/ev?e=load&nt=reload') and marks.get('secondwindow', 0) < t_of(l) < marks.get('twowindows', 0)]
-check('osr-test menu items=뒤로(off)|앞으로(off)|새로고침' in report and len(two) == 1,
+check('osr-test menu items=뒤로(off)|앞으로(off)|새로고침|—|페이지 소스 보기' in report and len(two) == 1,
       f'with a second window open, the menu stays open for its own window and its pick runs (another window tick must not close it) — reloads {len(two)}')
 check(report.count('osr-test menu closed-by-page') == 1 and report[-1] == 'osr-test menu none', f'only the menu open while the page navigates is closed, and nothing stays open ({report[-2:]})')
+sys.exit(0 if ok else 1)
+PY
+
+# ── 페이지 소스 보기 — ⌥⌘U 동작·우클릭 메뉴 「페이지 소스 보기」 ─────────────────────────────────────────────────────
+# 동작은 활성 Chromium 탭의 문서 주소에 `view-source:` 를 붙여 오른쪽 앞 탭으로 연다. 소스 보기 탭에서 다시 부르면 열지 않는다(겹친 머리).
+# 원래 탭으로 돌아가 빈 곳을 우클릭하면 페이지 메뉴 끝에 「페이지 소스 보기」가 있고, 고르면 같은 일을 한다. 소스 보기 탭은 같은 주소를
+# 다시 받지만(시험 서버가 본다) 페이지 스크립트를 돌리지 않는다(`e=vsload` 는 원래 탭의 한 번뿐).
+printf 'ui.language = ko\n' > "$root/vs.conf"
+cat > "$root/vs.txt" <<'SCRIPT'
+sleep 7000
+action view_page_source
+sleep 2500
+mark actioned
+action view_page_source
+sleep 1500
+mark nested
+action previous_term
+sleep 900
+view down 0.5 0.5 0 0 1
+view up 0.5 0.5 0 0 1
+sleep 900
+menupick 페이지 소스 보기
+sleep 2500
+mark picked
+SCRIPT
+: > "$root/requests.log"
+# 시험 주소 훅은 첫 탭만(`MARU_WEB_OSR_TEST_URL_FIRST_ONLY`) — 훅이 새 탭마다 시험 주소로 보내면 소스 탭의 첫 이동과 경주해 평범한 페이지가 이겼다.
+run_app /vs-app 26000 "$root/vs.summary" MARU_WEB_OSR_TEST_INPUT="$root/vs.txt" MARU_WEB_OSR_TEST_CONTEXT_MENU=1 MARU_CONFIG="$root/vs.conf" MARU_WEB_OSR_TEST_URL_FIRST_ONLY=1
+grep -a '^osr-test menu\|^osr-test newtab\|^osr-test mark' "$root/app-vs-app.log" > "$root/vs.report" || true
+cat "$root/vs.report"
+python3 - "$root/vs.report" "$root/requests.log" <<'PY' || fail "view page source did not open the source tab as expected"
+import sys
+report = [l.strip() for l in open(sys.argv[1])]
+requests = [l.strip() for l in open(sys.argv[2])]
+ok = True
+def check(cond, what):
+    global ok
+    print(('PASS ' if cond else 'FAIL ') + what)
+    ok = ok and cond
+def between(a, b):
+    lines, on = [], a is None
+    for l in report:
+        if l.startswith('osr-test mark '):
+            name = l.split()[2]
+            if name == a: on = True; continue
+            if name == b: break
+        elif on: lines.append(l)
+    return lines
+tabs = lambda lines: [l for l in lines if l.startswith('osr-test newtab at=')]
+first, nested, picked = tabs(between(None, 'actioned')), tabs(between('actioned', 'nested')), tabs(between('nested', 'picked'))
+check(len(first) == 1 and 'placement=foreground' in first[0], f'the view_page_source action opened one foreground tab ({first})')
+check(len(nested) == 0, f'the action on the source tab opened nothing — no view-source of view-source ({nested})')
+shown = [l[len('osr-test menu shown items='):] for l in report if l.startswith('osr-test menu shown items=')]
+check(shown == ['뒤로(off)|앞으로(off)|새로고침|—|페이지 소스 보기'], f'the page menu ends with view page source after a separator ({shown})')
+check(len(picked) == 1 and 'placement=foreground' in picked[0], f'picking view page source opened one foreground tab ({picked})')
+check(requests.count('/vs-app') == 3, f'the page was fetched once for itself and once for each source tab ({requests.count("/vs-app")})')
+check(sum(1 for r in requests if r.startswith('/ev?e=vsload')) == 1, 'the source tabs ran no page script (one load ping, from the page itself)')
 sys.exit(0 if ok else 1)
 PY
 

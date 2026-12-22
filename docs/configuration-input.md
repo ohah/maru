@@ -102,7 +102,8 @@ keybind = F4 = esc:[2J
   읽기 전용이라 그 대상에서는 줄이 뜨지 않는다)·`find_next`·
   `find_previous`·`toggle_command_palette`·`toggle_settings`(세팅 화면 ⌘,)·`toggle_inspector`(Terminal Inspector ⌥⌘I —
   사용자 지정·unbind는 공통 키바인딩 규칙을 따른다)·`show_downloads`(Chromium 탭의 다운로드 목록 창 ⇧⌘J —
-  다른 액션처럼 키바인딩으로 바꾸거나 끌 수 있다)·`reset_settings`
+  다른 액션처럼 키바인딩으로 바꾸거나 끌 수 있다)·`view_page_source`(Chromium 탭의 페이지 소스 보기 ⌥⌘U — 문서 주소에
+  `view-source:` 를 붙여 오른쪽 앞 탭으로 연다. 활성 탭이 Chromium 탭이 아니거나 문서가 http·https 가 아니면 아무 일도 하지 않는다)·`reset_settings`
   (설정을 기본값으로 되돌리는 통합 리셋 — 커맨드 팝업 "Reset All Settings to Defaults". 단
   `session.keep-alive-after-quit`은 위 소유권 예외대로 현재 값을 보존·materialize하고, 나머지 config 파일의
   schema·특수 키·주석은 내장 기본 상태로 돌린다).

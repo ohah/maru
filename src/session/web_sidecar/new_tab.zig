@@ -72,6 +72,48 @@ fn originBuf(scheme: []const u8, host: []const u8) ?[]const u8 {
     return origin_scratch[0 .. scheme.len + 3 + host.len];
 }
 
+/// 「페이지 소스 보기」 주소의 머리 — Chrome 과 같은 `view-source:` 스킴. Chromium 탭에서만 연다(WebKit 은 이 스킴을 모른다).
+pub const view_source_prefix = "view-source:";
+
+/// `view-source:` 뒤가 새 탭 규칙(http·https)을 지나는 주소인가. Chromium 탭이 http·https 밖에서 여는 유일한 스킴이고, 안쪽도
+/// 그 규칙을 지나야 한다 — `view-source:file:///…`·`view-source:javascript:…`·겹친 `view-source:view-source:…` 는 거절한다.
+pub fn viewSourceAllowed(url: []const u8) bool {
+    if (url.len > wire.max_url_bytes or url.len < view_source_prefix.len) return false;
+    if (!std.ascii.eqlIgnoreCase(url[0..view_source_prefix.len], view_source_prefix)) return false;
+    return urlAllowed(url[view_source_prefix.len..]);
+}
+
+/// 페이지 주소로 「페이지 소스 보기」 주소를 `out` 에 만든다. 페이지 주소가 새 탭 규칙(http·https)을 지나지 않으면(빈 탭·`about:`·이미
+/// 소스 보기인 탭) 또는 머리를 붙여 wire 주소 상한·`out` 을 넘으면 null.
+pub fn viewSourceUrl(page_url: []const u8, out: []u8) ?[]const u8 {
+    if (!urlAllowed(page_url)) return null;
+    const len = view_source_prefix.len + page_url.len;
+    if (len > wire.max_url_bytes or len > out.len) return null;
+    @memcpy(out[0..view_source_prefix.len], view_source_prefix);
+    @memcpy(out[view_source_prefix.len..len], page_url);
+    return out[0..len];
+}
+
+test "view source opens only http and https pages, once, within the wire bound" {
+    var buf: [wire.max_url_bytes]u8 = undefined;
+    try std.testing.expectEqualStrings("view-source:https://a.example/x?q=1", viewSourceUrl("https://a.example/x?q=1", &buf).?);
+    try std.testing.expectEqualStrings("view-source:http://127.0.0.1:8000/", viewSourceUrl("http://127.0.0.1:8000/", &buf).?);
+    for ([_][]const u8{ "", "about:blank", "view-source:https://a.example/", "file:///etc/passwd", "javascript:alert(1)", "data:text/html,x", "https://" }) |page|
+        try std.testing.expect(viewSourceUrl(page, &buf) == null);
+    // 머리를 붙이면 상한을 넘는 주소는 만들지 않는다(잘라 다른 주소가 되지 않게).
+    var long: [wire.max_url_bytes]u8 = undefined;
+    @memcpy(long[0..8], "https://");
+    @memset(long[8..], 'a');
+    try std.testing.expect(urlAllowed(&long) and viewSourceUrl(&long, &buf) == null);
+    var small: [20]u8 = undefined;
+    try std.testing.expect(viewSourceUrl("https://a.example/long-path", &small) == null);
+
+    try std.testing.expect(viewSourceAllowed("view-source:https://a.example/"));
+    try std.testing.expect(viewSourceAllowed("VIEW-SOURCE:http://a.example/"));
+    for ([_][]const u8{ "view-source:", "view-source:file:///etc/passwd", "view-source:javascript:alert(1)", "view-source:view-source:https://a.example/", "https://a.example/", "view-source:https://a.example/\x0a" }) |url|
+        try std.testing.expect(!viewSourceAllowed(url));
+}
+
 test "the origin of a frame url is scheme and authority, only for http and https" {
     try std.testing.expectEqualStrings("https://a.example", originOf("https://a.example/v?x#t=10").?);
     try std.testing.expectEqualStrings("http://127.0.0.1:8080", originOf("http://127.0.0.1:8080").?);

@@ -2142,6 +2142,23 @@ pub fn osrContextMenuSearch(self: *AppSession, menu: u32) bool {
     return web_osr.queueSearchTab(self.allocator, m.surface, url);
 }
 
+/// 띄운 메뉴에서 「페이지 소스 보기」를 골랐다 — 그 탭의 문서 소스를 그 탭 오른쪽 앞 탭으로 연다(`web_osr.queueViewSourceTab`). Swift 는 이것을
+/// 부른 뒤 평소처럼 취소로 답한다. 그 메뉴가 아니거나 열 수 없으면(문서가 http·https 가 아니다) false.
+pub fn osrContextMenuViewSource(self: *AppSession, menu: u32) bool {
+    const m = osrContextMenuShown(self, menu) orelse return false;
+    return web_osr.queueViewSourceTab(self.allocator, m.surface);
+}
+
+/// `view_page_source` 동작(⌥⌘U·메뉴 「보기 > 페이지 소스 보기」·커맨드 팝업) — 활성 탭이 Chromium 탭이면 그 문서 소스를 앞 탭으로 연다.
+/// WebKit 탭·터미널이면 아무 일도 하지 않는다(WKWebView 는 `view-source:` 를 모른다). 열었으면 true.
+pub fn osrViewActiveSource(self: *AppSession) bool {
+    const term = pane_ops.activePane(self).activeTerm();
+    if (!isOsrTerm(term)) return false;
+    const opened = web_osr.queueViewSourceTab(self.allocator, term.surfaceId());
+    if (opened) self.metal_dirty = true;
+    return opened;
+}
+
 /// 띄운 메뉴의 「검색」 문구에 넣을 엔진 이름(설정 틀의 호스트).
 pub fn osrSearchEngineName(self: *AppSession) []const u8 {
     return maru.session.web_search.engineName(self.loaded_config.config.browser.search_url);
@@ -3198,7 +3215,10 @@ pub fn commitAddrEdit(self: *AppSession) void {
     if (self.addr_edit) |sid| {
         // query(편집)에서 읽어 addr_navigate_url_buf(별도 세션 필드)로 쓴다 — aliasing 없음. resolved는 그 버퍼 슬라이스라
         // 아래 clear/null 후에도 유효(url 바이트는 세션 필드에 남음).
-        if (maru.session.app_scheme.resolveNavUrl(self.addr_field.text.items, &self.addr_navigate_url_buf)) |resolved| {
+        // Chromium 탭은 「페이지 소스 보기」 머리(`view-source:`)도 연다 — WebKit 탭은 그 스킴을 모른다(`resolveNavUrlChromium`).
+        const chromium = if (term_ops.termBySurfaceId(self, sid)) |term| isOsrTerm(term) else false;
+        const resolve = if (chromium) &maru.session.app_scheme.resolveNavUrlChromium else &maru.session.app_scheme.resolveNavUrl;
+        if (resolve(self.addr_field.text.items, &self.addr_navigate_url_buf)) |resolved| {
             self.addr_navigate_url_len = resolved.len;
             self.addr_navigate_pending = sid;
             self.addr_edit = null;

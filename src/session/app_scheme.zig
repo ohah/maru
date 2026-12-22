@@ -205,6 +205,36 @@ pub fn resolveNavUrl(input: []const u8, out: []u8) ?[]const u8 {
     return out[0 .. prefix.len + trimmed.len];
 }
 
+/// Chromium 탭의 주소창 — `resolveNavUrl` 에 「페이지 소스 보기」 머리 `view-source:` 하나를 더 허용한다(Chrome 처럼 주소창에 쳐서 연다).
+/// 머리 뒤는 `resolveNavUrl` 규칙 그대로 풀고(http·https 만, bare 도메인은 `https://`) 머리를 다시 붙인다 — 안쪽이 허용 스킴이 아니면
+/// (`view-source:file:///…`) null, 겹친 머리(`view-source:view-source:…`)도 null(안쪽이 `https://view-source:…` 로 풀리지 않게).
+/// 그 밖의 입력은 `resolveNavUrl` 과 같다. WebKit 탭은 이 스킴을 모르므로 이 함수를 쓰지 않는다.
+pub fn resolveNavUrlChromium(input: []const u8, out: []u8) ?[]const u8 {
+    const prefix = "view-source:";
+    const trimmed = std.mem.trim(u8, input, " \t");
+    if (trimmed.len < prefix.len or !std.ascii.eqlIgnoreCase(trimmed[0..prefix.len], prefix)) return resolveNavUrl(input, out);
+    const inner = trimmed[prefix.len..];
+    if (inner.len >= prefix.len and std.ascii.eqlIgnoreCase(inner[0..prefix.len], prefix)) return null;
+    if (out.len < prefix.len) return null;
+    const resolved = resolveNavUrl(inner, out[prefix.len..]) orelse return null;
+    @memcpy(out[0..prefix.len], prefix);
+    return out[0 .. prefix.len + resolved.len];
+}
+
+test "resolveNavUrlChromium: view-source: opens only around an allowed address, once" {
+    var out: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("view-source:https://example.com/a", resolveNavUrlChromium("view-source:https://example.com/a", &out).?);
+    try std.testing.expectEqualStrings("view-source:https://example.com", resolveNavUrlChromium("  View-Source:example.com ", &out).?);
+    try std.testing.expectEqualStrings("view-source:http://localhost:3000/", resolveNavUrlChromium("view-source:http://localhost:3000/", &out).?);
+    for ([_][]const u8{ "view-source:", "view-source:file:///etc/passwd", "view-source:view-source:https://example.com/", "view-source:   ", "view-source:maru-app://x" }) |input|
+        try std.testing.expect(resolveNavUrlChromium(input, &out) == null);
+    // 머리가 없으면 `resolveNavUrl` 과 같다 — WebKit 의 규칙과 갈리는 것은 이 머리 하나다.
+    try std.testing.expectEqualStrings("https://example.com", resolveNavUrlChromium("example.com", &out).?);
+    try std.testing.expect(resolveNavUrlChromium("file:///etc/passwd", &out) == null);
+    // `resolveNavUrl` 은 그대로 이 스킴을 열지 않는다(WebKit 주소창).
+    try std.testing.expectEqualStrings("https://view-source:https://example.com/", resolveNavUrl("view-source:https://example.com/", &out) orelse "null");
+}
+
 /// `s`가 `prefix`(스킴)로 시작하는가 — 스킴은 대소문자 무시(RFC 3986 §3.1)라 `HTTP://`·`Https://`도 허용한다.
 fn hasSchemePrefix(s: []const u8, prefix: []const u8) bool {
     return s.len >= prefix.len and std.ascii.eqlIgnoreCase(s[0..prefix.len], prefix);

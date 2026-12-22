@@ -12061,6 +12061,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         case 2: view.showDefinition(for: NSAttributedString(string: shown.selection), at: shown.point)
         // 검색(W6h①) — 답하기 **전에**(답이 메뉴를 비운다) maru 가 검색 탭을 넣는다. sidecar 에는 취소로 답한다.
         case 8: _ = maru_macos_app_session_osr_context_menu_search(session, shown.token)
+        // 페이지 소스 보기 — 검색처럼 답하기 **전에** maru 가 소스 탭을 넣고, sidecar 에는 취소로 답한다.
+        case 9: _ = maru_macos_app_session_osr_context_menu_view_source(session, shown.token)
         case 4:
             let speech = osrSpeech ?? NSSpeechSynthesizer()
             osrSpeech = speech
@@ -13991,6 +13993,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         view.addItem(.separator())
         view.addItem(catalogMenuItem("toggle_inspector", catalog))
         view.addItem(catalogMenuItem("show_downloads", catalog)) // W10a: Chromium 탭 다운로드 목록(⇧⌘J)
+        view.addItem(catalogMenuItem("view_page_source", catalog)) // Chromium 탭의 페이지 소스 보기(⌥⌘U)
         view.addItem(.separator())
         view.addItem(nativeMenuItem("Toggle Full Screen", #selector(menuToggleFullScreen(_:)), key: "f", mods: [.control, .command], target: self))
         attachSubmenu(mainMenu, "View", view)

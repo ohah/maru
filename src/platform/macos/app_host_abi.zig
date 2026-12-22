@@ -207,7 +207,7 @@ test "BI1: 못 읽어도 줄은 만든다 — 부재가 같은 혼동을 만들�
 }
 
 test "ABI v192 early app log redirect and pre-session exports match the C header" {
-    try std.testing.expectEqual(@as(u32, 265), abi_version);
+    try std.testing.expectEqual(@as(u32, 266), abi_version);
     const Location = session_mod.web_ops.LocationStatus;
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_POSITION), @backingInt(Location.position));
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_UNAVAILABLE), @backingInt(Location.unavailable));
@@ -5669,6 +5669,13 @@ pub export fn maru_macos_app_session_osr_context_menu_selection(session: ?*AppSe
 pub export fn maru_macos_app_session_osr_context_menu_search(session: ?*AppSession, menu: u32) i32 {
     const app = session orelse return 0;
     return @intFromBool(session_mod.web_ops.osrContextMenuSearch(app, menu));
+}
+
+/// v266: 띄운 메뉴에서 「페이지 소스 보기」(종류 9)를 골랐다 — 그 탭의 문서 소스를 새 탭(앞)으로 연다. Swift 는 이것을 부른 **뒤** 평소처럼
+/// 취소(0)로 답한다. 그 메뉴가 아니거나 열 수 없으면(문서가 http·https 가 아니다) 0.
+pub export fn maru_macos_app_session_osr_context_menu_view_source(session: ?*AppSession, menu: u32) i32 {
+    const app = session orelse return 0;
+    return @intFromBool(session_mod.web_ops.osrContextMenuViewSource(app, menu));
 }
 
 /// v214(W6h①): 가져가지 않은 「새 창에서 링크 열기」 요청 수 — Swift 는 0 이 아닐 때만 버퍼를 만들어 `take_new_window` 를 부른다.

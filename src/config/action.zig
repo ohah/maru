@@ -145,6 +145,9 @@ pub const Action = union(enum) {
     // Chromium 탭의 다운로드 목록 창(W10a)을 연다(이미 열려 있으면 앞으로). 창은 Swift 가 띄운다(앱 전역 창 하나) — dispatchAppAction 은
     // 요청만 세운다. 기본 키바인딩 ⇧⌘J(⌥⌘L 은 `toggle_find_in_selection` 이 쓴다), 메뉴 「보기 > 다운로드」·커맨드 팝업.
     show_downloads,
+    // Chromium 탭의 「페이지 소스 보기」 — 문서 주소에 `view-source:` 를 붙여 오른쪽 앞 탭으로 연다(Chrome ⌥⌘U). 활성 탭이 Chromium 탭이
+    // 아니면 아무 일도 하지 않는다(WKWebView 는 그 스킴을 모른다). 기본 키바인딩 ⌥⌘U, 메뉴 「보기 > 페이지 소스 보기」·커맨드 팝업.
+    view_page_source,
     // 스크롤백 Find(⌘F)를 토글한다. 앱 UI 상태(chrome find 컴포넌트)라 dispatchAppAction이 열고/닫는다.
     // 모달이 열린 동안 키는 검색 입력으로 라우팅된다(handleKeyEvent). **카탈로그에 넣어 커맨드 팝업에 노출한다**
     // (선택 시 acceptPalette가 팝업을 닫고 Find를 연다) — 자기 토글이라 재귀인 toggle_command_palette와 달리 Find는
@@ -367,6 +370,7 @@ pub fn parseAction(value: []const u8) ?Action {
     if (std.mem.eql(u8, value, "toggle_inspector")) return .toggle_inspector;
     if (std.mem.eql(u8, value, "toggle_settings")) return .toggle_settings;
     if (std.mem.eql(u8, value, "show_downloads")) return .show_downloads;
+    if (std.mem.eql(u8, value, "view_page_source")) return .view_page_source;
     if (std.mem.eql(u8, value, "install_cli")) return .install_cli;
     if (std.mem.eql(u8, value, "toggle_find")) return .toggle_find;
     if (std.mem.eql(u8, value, "toggle_find_replace")) return .toggle_find_replace;

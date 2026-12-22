@@ -189,6 +189,8 @@ pub const entries = [_]Entry{
     .{ .action = .reset_settings, .key = "reset_settings", .title = "Reset All Settings to Defaults", .search_ko = "모든 설정 기본값으로 초기화" },
     // Chromium 탭 다운로드 목록 창(W10a — ⇧⌘J).
     .{ .action = .show_downloads, .key = "show_downloads", .title = "Downloads", .search_ko = "다운로드 목록" },
+    // Chromium 탭의 페이지 소스 보기(⌥⌘U).
+    .{ .action = .view_page_source, .key = "view_page_source", .title = "View Page Source", .search_ko = "페이지 소스 보기" },
 };
 
 /// 전역(OS) 단축키 카탈로그 한 항목(정적). in-app `Entry`와 평행하되 action이 GlobalAction이다. action_key는

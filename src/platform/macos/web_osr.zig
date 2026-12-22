@@ -2410,7 +2410,9 @@ pub fn ensure(gpa: std.mem.Allocator, layout: plan.Layout, scale_milli: u32, now
         reconcileBody(gpa, layout.surface_id, surfaces.getPtr(layout.surface_id).?); // W9d②
         // 판정자 전용(`MARU_WEB_OSR_TEST_URL`): 새 탭을 이 주소로 연다 — 스모크가 sidecar 까지의 경로(띄우기·handshake·
         // 생성·이동)를 시험 서버가 받은 요청으로 확인한다. 제품 사용자가 켤 이유는 없다.
-        if (std.c.getenv("MARU_WEB_OSR_TEST_URL")) |test_url| navigate(gpa, layout.surface_id, std.mem.span(test_url));
+        // `MARU_WEB_OSR_TEST_URL_FIRST_ONLY` 면 첫 탭만 — 뒤에 열린 탭의 첫 이동(새 탭 줄의 주소)과 경주하지 않게(소스 보기 단계).
+        if (std.c.getenv("MARU_WEB_OSR_TEST_URL")) |test_url| if (std.c.getenv("MARU_WEB_OSR_TEST_URL_FIRST_ONLY") == null or surfaces.count() == 1)
+            navigate(gpa, layout.surface_id, std.mem.span(test_url));
     }
     if (commands.items.len == 0) return;
     if (latched != null) return; // 멈췄다 — 새로 띄우지 않는다
@@ -3115,7 +3117,14 @@ pub const failed_url_cap: usize = 4096;
 
 /// 보이는 주소 — 오류 페이지면 실패한 주소, 아니면 확정된 문서 주소.
 fn shownOf(s: *const Surface) ?[]const u8 {
-    return s.failed_url orelse s.url;
+    if (s.failed_url) |u| return u;
+    // 「페이지 소스 보기」 탭: CEF 는 소스 보기 문서의 주소를 안쪽 주소(`http://…`)로 알린다(실측 2026-12-22). 마지막으로 보낸 이동이
+    // `view-source:` + 그 주소면 그 탭은 소스를 보이고 있다 — 주소창·`browser.list`·저장에는 `view-source:` 주소를 보인다(Chrome 의
+    // 주소창과 같다). 보안 판단의 문서 주소(`docUrl`)는 안쪽 주소 그대로다.
+    if (s.url) |url| if (s.last_url) |last| {
+        if (ws.new_tab.viewSourceAllowed(last) and std.mem.eql(u8, last[ws.new_tab.view_source_prefix.len..], url)) return last;
+    };
+    return s.url;
 }
 
 /// `error_page.url` 을 보이는 실패 주소로 세운다(받지 못하는 주소면 지운다 — 옛 주소를 보인다). 바뀌면 주소창을 다시 낸다.
@@ -5918,6 +5927,23 @@ fn queueNewTab(gpa: std.mem.Allocator, s: *Surface, v: ws.message.OpenTab, now_m
 pub fn queueSearchTab(gpa: std.mem.Allocator, surface_id: u64, url: []const u8) bool {
     const s = surfaces.getPtr(surface_id) orelse return false;
     if (!ws.new_tab.urlAllowed(url) or s.new_tabs.items.len >= max_new_tabs) return false;
+    const owned = gpa.dupe(u8, url) catch return false;
+    s.new_tabs.append(gpa, .{ .url = owned, .placement = .foreground, .arrived_ms = monotonicNow() }) catch {
+        gpa.free(owned);
+        return false;
+    };
+    return true;
+}
+
+/// 「페이지 소스 보기」(우클릭 메뉴·⌥⌘U) — 그 탭의 확정된 문서 주소에 `view-source:` 를 붙여 그 탭의 새 탭 줄에 앞 탭으로 넣는다. 새 탭 줄의
+/// 다른 주소와 달리 http·https 가 아니라 `view-source:` + http·https 다(`new_tab.viewSourceAllowed` — 꺼내는 쪽은 주소를 다시 보지 않고
+/// `pending_url` 로 싣는다). 문서가 http·https 가 아니거나(빈 탭·이미 소스 보기) 그 탭이 없거나 줄이 차면 false.
+pub fn queueViewSourceTab(gpa: std.mem.Allocator, surface_id: u64) bool {
+    const s = surfaces.getPtr(surface_id) orelse return false;
+    var buf: [ws.wire.max_url_bytes]u8 = undefined;
+    // 보이는 주소로 — 소스 보기 탭은 `view-source:…` 를 보이므로 다시 열지 않는다(CEF 가 알린 안쪽 주소로는 갈리지 않는다).
+    const url = ws.new_tab.viewSourceUrl(shownOf(s) orelse return false, &buf) orelse return false;
+    if (!ws.new_tab.viewSourceAllowed(url) or s.new_tabs.items.len >= max_new_tabs) return false;
     const owned = gpa.dupe(u8, url) catch return false;
     s.new_tabs.append(gpa, .{ .url = owned, .placement = .foreground, .arrived_ms = monotonicNow() }) catch {
         gpa.free(owned);
@@ -9681,6 +9707,42 @@ test "requestFacts: 만드는 중·진행 중·오류 페이지는 열린 이동
     // 주소가 오면 그것이 엔진이 안 주소다.
     testApply(gpa, .{ .url_changed = .{ .browser = 61, .url = "https://a.test/" } });
     try std.testing.expectEqualStrings("https://a.test/", requestFacts(61).?.address.?);
+}
+
+test "페이지 소스 보기: 소스 탭은 view-source 주소를 보이고(CEF 는 안쪽 주소를 알린다), 그 탭에서는 다시 열지 않으며, 다른 문서로 가면 안쪽 주소로 돌아간다" {
+    const gpa = std.testing.allocator;
+    defer {
+        for (surfaces.values()) |*s| freeSurface(gpa, s);
+        surfaces.deinit(gpa);
+        surfaces = .empty;
+        testForget(gpa);
+    }
+    try testHold(gpa, 72);
+    testRunning(72);
+    testApply(gpa, .{ .url_changed = .{ .browser = 72, .url = "https://a.test/page" } });
+    try std.testing.expect(queueViewSourceTab(gpa, 72));
+    const opened = takeNewTab(72).?;
+    defer gpa.free(opened.url);
+    try std.testing.expectEqualStrings("view-source:https://a.test/page", opened.url);
+    try std.testing.expectEqual(ws.new_tab.Placement.foreground, opened.placement);
+
+    // 소스 탭 — maru 가 view-source 주소로 보냈고 CEF 는 안쪽 주소를 알린다.
+    try testHold(gpa, 73);
+    testRunning(73);
+    navigate(gpa, 73, "view-source:https://a.test/page");
+    testApply(gpa, .{ .url_changed = .{ .browser = 73, .url = "https://a.test/page" } });
+    try std.testing.expectEqualStrings("view-source:https://a.test/page", takeNavUpdate(73).?.url);
+    try std.testing.expectEqualStrings("view-source:https://a.test/page", shownUrl(73).?);
+    try std.testing.expectEqualStrings("view-source:https://a.test/page", requestFacts(73).?.address.?); // 저장도
+    try std.testing.expectEqualStrings("https://a.test/page", docUrl(73).?); // 보안 판단은 안쪽 주소
+    try std.testing.expect(!queueViewSourceTab(gpa, 73)); // 소스의 소스는 열지 않는다
+    try std.testing.expect(takeNewTab(73) == null);
+    // 소스 안의 링크 등으로 다른 문서로 가면 보이는 주소는 그 문서다(마지막으로 보낸 이동과 맞지 않는다).
+    testApply(gpa, .{ .url_changed = .{ .browser = 73, .url = "https://a.test/other" } });
+    try std.testing.expectEqualStrings("https://a.test/other", shownUrl(73).?);
+    // 빈 탭·about: 문서는 소스 보기 대상이 아니다.
+    testApply(gpa, .{ .url_changed = .{ .browser = 72, .url = "about:blank" } });
+    try std.testing.expect(!queueViewSourceTab(gpa, 72));
 }
 
 test "실패한 이동의 주소창(2026-11-18 「사람이 친 주소」): 오류 페이지면 보이는 주소는 실패한 주소 — 주소창·저장·get_url, 확정 문서 주소는 그대로, 새 문서·주소 확정·새 브라우저가 지운다, http(s)·상한 밖은 받지 않는다" {

@@ -33,7 +33,8 @@ uint32_t maru_macos_editor_url_drain(struct MaruAppHostSession *session, uint8_t
 /* v263: P0-3 — maru_macos_control_tick (the browser-control clock work that ran at the top of take_browser_op). */
 /* v264: browser.permission — maru_macos_app_session_take_osr_agent_allow (agent-allowed permission requests, answered through the sheet's Allow path). */
 /* v265: site permissions window — maru_macos_site_permissions_* (Chromium's remembered per-site allow/block, view and reset). */
-#define MARU_MACOS_APP_HOST_ABI_VERSION 265u
+/* v266: Chromium tab view page source — maru_macos_app_session_osr_context_menu_view_source (context menu kind 9) and the view_page_source action. */
+#define MARU_MACOS_APP_HOST_ABI_VERSION 266u
 
 /* A request notification carries no borrowed state and may run on a connection thread.
    Register after start; enqueue work on the main queue, never call app operations inline. */
@@ -2363,6 +2364,8 @@ int32_t maru_macos_app_session_osr_accepts_first_mouse(MaruAppHostSession *sessi
    take_new_window 는 메뉴 「새 창에서 링크 열기」의 주소 하나(cap 보다 길면 버리고 0), Swift 는 tick 뒤에 새 창을 만들고 그 창 세션에
    open_url_tab(http·https)으로 웹 탭을 연다. */
 int32_t maru_macos_app_session_osr_context_menu_search(MaruAppHostSession *session, uint32_t menu);
+/* v266: the shown menu's "View Page Source" (kind 9) was picked — opens the document source in a new foreground tab. Call before answering (cancel). 0 when not that menu or the page is not http/https. */
+int32_t maru_macos_app_session_osr_context_menu_view_source(MaruAppHostSession *session, uint32_t menu);
 uint32_t maru_macos_app_session_osr_new_windows_pending(MaruAppHostSession *session);
 int32_t maru_macos_app_session_osr_take_new_window(MaruAppHostSession *session, uint8_t *out, size_t cap, size_t *out_len);
 int32_t maru_macos_app_session_osr_open_url_tab(MaruAppHostSession *session, const uint8_t *url, size_t len);

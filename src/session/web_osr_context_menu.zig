@@ -3,7 +3,8 @@
 //!
 //! 순서와 문구는 Chrome 154 의 한국어 메뉴 실측을 따른다(사용자 결정 2026-10-02 — Google 서비스·아직 없는 기능을 뺀 것):
 //!
-//! - 빈 곳: 뒤로 · 앞으로 · 새로고침(뒤로·앞으로는 갈 곳이 없으면 꺼 둔다 — Chrome 과 같다)
+//! - 빈 곳: 뒤로 · 앞으로 · 새로고침 — 페이지 소스 보기(뒤로·앞으로는 갈 곳이 없으면 꺼 둔다 — Chrome 과 같다. 소스 보기는 maru 가
+//!   새 탭으로 연다 — Chrome 의 끝 묶음에서 이것만 둔다)
 //! - 링크: 새 탭에서 링크 열기 · 새 창에서 링크 열기 — 링크 주소 복사 —(링크 글이 선택됐으면) 복사 · 검색 — 음성 ▸ — 서비스 ▸
 //! - 이미지: 새 탭에서 이미지 열기 · 이미지 복사(픽셀이 없으면 꺼 둔다) · 이미지 주소 복사(링크 걸린 이미지는 링크 묶음 — 이미지 묶음)
 //! - 선택한 글: '…' 찾기 — 복사 · 「…에서 '…' 검색」 — 음성 ▸ — 서비스 ▸
@@ -45,6 +46,9 @@ pub const Kind = enum(u8) {
     emoji = 7,
     /// 「…에서 '…' 검색」(W6h①) — maru 가 검색 주소로 새 탭(앞)을 연다. 문구는 `searchLabel`.
     search = 8,
+    /// 「페이지 소스 보기」 — maru 가 `view-source:` + 문서 주소로 새 탭(앞)을 연다(Chrome 의 페이지 메뉴 끝 묶음, ⌥⌘U 와 같은 일).
+    /// 문서가 http·https 가 아니면(빈 탭·이미 소스 보기) 아무 일도 하지 않는다 — 그 주소는 Zig 가 알고 메뉴 모듈은 모른다.
+    view_source = 9,
 };
 
 pub const Item = struct {
@@ -170,6 +174,8 @@ pub fn build(flags: Flags, visible_text: bool) Menu {
             menu.command(flags, .back, .web_menu_back);
             menu.command(flags, .forward, .web_menu_forward);
             menu.command(flags, .reload, .web_menu_reload);
+            menu.separator();
+            menu.push(.{ .kind = .view_source, .label = .web_menu_view_source });
         }
     }
     while (menu.len > 0 and menu.items[menu.len - 1].kind == .separator) menu.len -= 1;
@@ -282,12 +288,19 @@ fn find(menu: Menu, cmd: Command) ?Item {
     return null;
 }
 
-test "the page menu is back · forward · reload with back and forward off when there is nowhere to go" {
+test "the page menu is back · forward · reload — view page source, with back and forward off when there is nowhere to go" {
     const menu = build(.{ .can_go_forward = true }, true);
-    try std.testing.expectEqual(@as(usize, 3), menu.len);
+    try std.testing.expectEqual(@as(usize, 5), menu.len);
     try std.testing.expectEqual(Command.back, menu.items[0].command);
     try std.testing.expect(!menu.items[0].enabled and menu.items[1].enabled and menu.items[2].enabled);
     try std.testing.expectEqual(Command.reload, menu.items[2].command);
+    try std.testing.expectEqual(Kind.separator, menu.items[3].kind);
+    try std.testing.expectEqual(Kind.view_source, menu.items[4].kind);
+    // 링크·이미지·선택·입력 칸·미디어 메뉴에는 없다(Chrome 의 그 메뉴들에도 없다).
+    for ([_]Flags{ .{ .link = true }, .{ .image = true }, .{ .selection = true }, .{ .editable = true }, .{ .media = true, .media_video = true } }) |flags| {
+        const other = build(flags, true);
+        for (other.slice()) |item| try std.testing.expect(item.kind != .view_source);
+    }
 }
 
 test "a link with its text selected is open in new tab · new window — copy link address — copy · search — speech — services, without look up or page items" {

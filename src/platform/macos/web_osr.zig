@@ -2595,7 +2595,20 @@ pub fn sendAppInput(gpa: std.mem.Allocator, message: Message) bool {
     return sendInputAs(gpa, message, false);
 }
 
+/// 사람의 ⌃ 편집 키(⌃A·⌃E·⌃K …) — 그 키 누름(`message` 는 CEF 로 보냈을 raw_down)을 DevTools `Input.dispatchKeyEvent` 로, 편집 명령을
+/// 실은 `params`(`web_cdp_keys.userChordParams`)로 보낸다. 사용자 시각·새 탭 장은 CEF 키와 같다(sidecar 의 장은 `new_tab_credit` 로 —
+/// CEF 키 경로는 sidecar 가 스스로 준다). 자리가 없거나(탭마다 둘 — 에이전트 호출과 나눈다) 대화상자가 떠 있으면 보내지 않고 false —
+/// 부른 쪽이 CEF 키로 보낸다(명령 없이 — 지금까지의 동작). 답은 버린다. 같은 관이라 뒤따르는 CEF 뗌보다 먼저 닿는다.
+pub fn sendUserKeyWithCommand(gpa: std.mem.Allocator, message: Message, params: []const u8) bool {
+    if (message != .key or message.key.kind != .raw_down) return false;
+    return sendInputVia(gpa, message, true, params);
+}
+
 fn sendInputAs(gpa: std.mem.Allocator, message: Message, from_user: bool) bool {
+    return sendInputVia(gpa, message, from_user, null);
+}
+
+fn sendInputVia(gpa: std.mem.Allocator, message: Message, from_user: bool, devtools_key: ?[]const u8) bool {
     const browser: u64 = switch (message) {
         .mouse => |m| m.browser,
         .wheel => |m| m.browser,
@@ -2609,6 +2622,14 @@ fn sendInputAs(gpa: std.mem.Allocator, message: Message, from_user: bool) bool {
     };
     const s = surfaces.getPtr(browser) orelse return false;
     if (!s.created or state != .running) return false;
+    if (devtools_key) |params| {
+        // 장은 DevTools 호출보다 먼저 sidecar 에 닿아야 한다(같은 관 — keydown 처리기가 연 팝업이 장을 찾는다).
+        const k = message.key;
+        const credit = ws.new_tab.grantsActivation(k.kind, k.windows_key_code, k.native_key_code);
+        if (devtoolsCallFree(browser) == 0 or jsDialogShowing(browser)) return false;
+        if (credit) send(gpa, .{ .new_tab_credit = browser });
+        _ = devtoolsCall(gpa, browser, "Input.dispatchKeyEvent", params, discard_sink) catch return false;
+    }
     // W9c② 적대 리뷰 1 회차: 대화상자의 원인을 가르는 사용자 시각은 입력의 종류를 가리지 않는다 — 스크롤·포인터 이동·떼기도 페이지
     // 처리기(scroll·mouseover·mouseup)가 대화상자를 띄운다(전에는 에이전트 것으로 봐 에이전트가 답했다). `last_user_input_ms`(datalist·
     // 다운로드의 몸짓 판정)는 그대로 둔다. 2 회차: 앱이 스스로 만든 입력은 찍지 않는다 — 수식 키를 누르면 같은 자리로 hover 를 다시
@@ -2670,8 +2691,19 @@ fn sendInputAs(gpa: std.mem.Allocator, message: Message, from_user: bool) bool {
         },
         else => {},
     }
-    send(gpa, message);
+    if (devtools_key == null) send(gpa, message);
     return true;
+}
+
+/// 그 탭에 지금 보낼 수 있는 DevTools 호출 자리 수(탭 상한과 전체 상한 중 작은 것).
+fn devtoolsCallFree(surface_id: u64) usize {
+    var of_surface: usize = 0;
+    var used: usize = 0;
+    for (devtools_pending) |p| if (p) |v| {
+        used += 1;
+        if (v.surface == surface_id) of_surface += 1;
+    };
+    return @min(ws.message.max_devtools_calls_per_browser -| of_surface, devtools_pending.len -| used);
 }
 
 /// 페이지에 조합이 열려 있다고 보는가.
@@ -8563,6 +8595,61 @@ fn devtoolsTestSurface(id: u64, created: bool) !void {
 fn expireDevtoolsD(gpa: std.mem.Allocator, now_ms: i64) void {
     expireDevtools(gpa, now_ms);
     deliverDevtools(gpa);
+}
+
+test "⌃ 편집 키: 누름은 장을 먼저 주고 DevTools 로 명령과 함께 가며, 자리가 없거나 대화상자가 떠 있으면 보내지 않는다" {
+    const gpa = std.testing.allocator;
+    state = .running;
+    test_record_sends = true;
+    defer {
+        test_record_sends = false;
+        for (&devtools_pending) |*p| if (p.*) |*v| {
+            v.result.deinit(gpa);
+            p.* = null;
+        };
+        for (devtools_done.items) |*d| d.result.deinit(gpa);
+        devtools_done.clearAndFree(gpa);
+        for (surfaces.values()) |*s| freeSurface(gpa, s);
+        surfaces.deinit(gpa);
+        surfaces = .empty;
+        outbox_pending.deinit(gpa);
+        outbox_pending = .empty;
+        state = .off;
+    }
+    try devtoolsTestSurface(7, true);
+    var frames: [8]Message = undefined;
+    const key: Message = .{ .key = .{ .browser = 7, .kind = .raw_down, .modifiers = .{ .control = true }, .native_key_code = 0, .character = 1, .unmodified_character = 'a' } };
+    const params = "{\"type\":\"rawKeyDown\",\"key\":\"a\",\"commands\":[\"moveToBeginningOfParagraph\"]}";
+
+    // 뗌·다른 종류는 이 길이 아니다.
+    var up = key;
+    up.key.kind = .up;
+    try std.testing.expect(!sendUserKeyWithCommand(gpa, up, params));
+    try std.testing.expectEqual(@as(usize, 0), sentFrames(&frames));
+
+    // 장 → 호출 → 인자. CEF 키(`key`)는 나가지 않고, 사용자 시각은 CEF 키처럼 찍힌다.
+    const before = surfaces.getPtr(7).?.user_action_ms;
+    try std.testing.expect(sendUserKeyWithCommand(gpa, key, params));
+    try std.testing.expectEqual(@as(usize, 3), sentFrames(&frames));
+    try std.testing.expectEqual(@as(u64, 7), frames[0].new_tab_credit);
+    try std.testing.expectEqualStrings("Input.dispatchKeyEvent", frames[1].devtools_call.method);
+    try std.testing.expectEqualStrings(params, frames[2].devtools_call_data.bytes);
+    try std.testing.expect(surfaces.getPtr(7).?.user_action_ms > before);
+
+    // 탭의 둘째 자리까지 쓰면 셋째는 보내지 않는다(장도) — 부른 쪽이 CEF 키로 보낸다.
+    try std.testing.expect(sendUserKeyWithCommand(gpa, key, params));
+    outbox_pending.clearRetainingCapacity();
+    try std.testing.expect(!sendUserKeyWithCommand(gpa, key, params));
+    try std.testing.expectEqual(@as(usize, 0), sentFrames(&frames));
+
+    // 자리가 비어도 JS 대화상자가 떠 있으면 보내지 않는다(답이 오지 않는다).
+    for (&devtools_pending) |*p| if (p.*) |*v| {
+        v.result.deinit(gpa);
+        p.* = null;
+    };
+    try surfaces.getPtr(7).?.dialogs.append(gpa, .{ .token = 1, .request = 1, .kind = .alert, .origin = try gpa.alloc(u8, 0), .message = try gpa.alloc(u8, 0), .default_text = try gpa.alloc(u8, 0), .accept = try gpa.alloc(u8, 0), .offer_suppress = false });
+    try std.testing.expect(!sendUserKeyWithCommand(gpa, key, params));
+    try std.testing.expectEqual(@as(usize, 0), sentFrames(&frames));
 }
 
 fn devtoolsUsed() usize {

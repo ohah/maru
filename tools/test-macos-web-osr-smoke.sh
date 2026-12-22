@@ -96,6 +96,15 @@ KEYS = ("<!doctype html><title>keys</title><style>html,body{margin:0;height:100%
     "t.addEventListener('focus',function(){ping('e=focus')});t.addEventListener('blur',function(){ping('e=blur')});"
     "requestAnimationFrame(function(){requestAnimationFrame(function(){ping('e=ready')})});"
     "</script>").encode()
+# ⌃ 편집 키 — 고정폭 textarea 가 keydown(키·code·수식·막음)과, 뗄 때의 값·커서를 일련번호(`n`)와 함께 알린다. 둘째 ⌃K 는 페이지가 막는다.
+EK = ("<!doctype html><title>ek</title><style>html,body{margin:0;height:100%}textarea{display:block;width:100%;height:100%;box-sizing:border-box;font:24px monospace}</style>"
+    "<body><textarea id=t></textarea><script>"
+    "var t=document.getElementById('t'),n=0,nk=0;function ping(q){new Image().src='/ev?n='+(++n)+'&'+q+'&t='+Date.now()}"
+    "t.addEventListener('keydown',function(e){if(e.ctrlKey&&e.key=='k'&&++nk==2)e.preventDefault();ping('e=kd&k='+encodeURIComponent(e.key)+'&code='+e.code+'&c='+(e.ctrlKey?1:0)+'&s='+(e.shiftKey?1:0)+'&p='+(e.defaultPrevented?1:0))});"
+    "t.addEventListener('keyup',function(e){ping('e=ku&k='+encodeURIComponent(e.key)+'&v='+encodeURIComponent(t.value)+'&a='+t.selectionStart+'&b='+t.selectionEnd)});"
+    "t.addEventListener('focus',function(){ping('e=focus')});"
+    "requestAnimationFrame(function(){requestAnimationFrame(function(){ping('e=ready')})});"
+    "</script>").encode()
 # W6a②: 팝업 위젯 — 빨간 select(왼쪽 위 절반) 하나와 초록 바탕. 초점을 `/ev` 로 알린다.
 SEL = ("<!doctype html><title>sel</title><style>html,body{margin:0;height:100%;background:#20a060}"
     "select{position:fixed;left:0;top:0;width:50%;height:40%;border:0;background:#ff0000;font:20px sans-serif}</style><body>"
@@ -215,6 +224,8 @@ class H(http.server.BaseHTTPRequestHandler):
             body = INPUT
         elif self.path == "/keys-app":
             body = KEYS
+        elif self.path == "/ek-app":
+            body = EK
         elif self.path == "/sel":
             body = SEL
         elif self.path == "/dl-app":
@@ -760,6 +771,127 @@ check(after(base + 'ㄴ') == base and not any('ㄴ' in v for v in done), 'Backsp
 check(after(base + 'ㅋ') == base and not any('ㅋ' in v for v in done), 'Esc cancels the composition')
 # 조합 없는 트랜잭션에서 확정(a) 뒤 새 조합(ㄱ)이 서도 a 는 남는다(적대 검증 — 쌓인 글이 조합에 덮여 사라졌다).
 check(any(v.endswith('漢aㄱ ') for v in allv), 'text typed right before a new composition in the same key survives (a then ㄱ)')
+sys.exit(0 if ok else 1)
+PY
+
+# ── ⌃ 편집 키: Chromium 탭의 텍스트 칸에서 macOS 표준 바인딩(⌃A·⌃E·⌃K·⌃Y …)이 동작한다 ─────────────────────────────────
+# CEF 키 이벤트에는 편집 명령 칸이 없어 ⌃A 가 keydown 만 주고 커서는 그대로였다(착수 전 실측). 이제 같은 keydown 을 DevTools 로 명령과
+# 함께 보낸다 — 페이지가 keydown 을 막으면 명령은 돌지 않는다(Chrome 과 같다). 값은 "abcd\nefgh"(고정폭), 각 키를 뗄 때의 값·커서로 본다.
+cat > "$root/ek.txt" <<'SCRIPT'
+sleep 7000
+mouse 1 0.5 0.5 0 0 0
+sleep 500
+ime 0 i:U+61
+ime 11 i:U+62
+ime 8 i:U+63
+ime 2 i:U+64
+key 36 U+D
+ime 14 i:U+65
+ime 3 i:U+66
+ime 5 i:U+67
+ime 4 i:U+68
+sleep 300
+key 0 U+1 U+61 16
+sleep 300
+key 14 U+5 U+65 16
+sleep 300
+key 35 U+10 U+70 16
+sleep 300
+key 45 U+E U+6E 16
+sleep 300
+key 11 U+2 U+62 16
+sleep 300
+key 3 U+6 U+66 16
+sleep 300
+key 0 U+1 U+61 16
+sleep 300
+key 14 U+5 U+45 20
+sleep 300
+key 0 U+1 U+61 16
+sleep 300
+key 40 U+B U+6B 16
+sleep 300
+key 16 U+19 U+79 16
+sleep 300
+key 4 U+8 U+68 16
+sleep 300
+key 11 U+2 U+62 16
+sleep 300
+key 2 U+4 U+64 16
+sleep 300
+key 17 U+14 U+74 16
+sleep 300
+key 0 U+1 U+61 16
+sleep 300
+key 40 U+B U+6B 16
+sleep 300
+key 35 U+10 U+70 16
+sleep 300
+key 0 U+1 U+61 16
+sleep 300
+key 9 U+16 U+76 16
+sleep 300
+key 8 U+3 U+63 16
+sleep 1500
+SCRIPT
+: > "$root/requests.log"
+run_app /ek-app 30000 "$root/ek.summary" MARU_WEB_OSR_TEST_INPUT="$root/ek.txt"
+python3 - "$root/requests.log" <<'PY' || fail "macOS text-editing control keys did not act in the Chromium text field"
+import sys, urllib.parse
+evs = []
+for line in open(sys.argv[1]):
+    line = line.strip()
+    if line.startswith('/ev?'):
+        evs.append(dict(urllib.parse.parse_qsl(line[4:], keep_blank_values=True)))
+evs.sort(key=lambda e: int(e.get('n', '0')))
+keys = [e for e in evs if e.get('e') in ('kd', 'ku')]
+# 첫 ⌃ keydown 부터가 ⌃ 키들이다(그 전은 글자·Enter).
+first_n = next((int(e['n']) for e in keys if e.get('e') == 'kd' and e.get('c') == '1'), None)
+seq = [e for e in keys if first_n is not None and int(e['n']) >= first_n]
+ctrl = [(e['k'], e['v'], int(e['a']), int(e['b'])) for e in seq if e.get('e') == 'ku']
+ok = True
+def check(cond, what):
+    global ok
+    print(('PASS ' if cond else 'FAIL ') + what)
+    ok = ok and cond
+want = [
+    ('a', 'abcd\nefgh', 5, 5),  # ⌃A 문단 처음
+    ('e', 'abcd\nefgh', 9, 9),  # ⌃E 문단 끝
+    ('p', 'abcd\nefgh', 4, 4),  # ⌃P 윗줄
+    ('n', 'abcd\nefgh', 9, 9),  # ⌃N 아랫줄
+    ('b', 'abcd\nefgh', 8, 8),  # ⌃B 뒤로
+    ('f', 'abcd\nefgh', 9, 9),  # ⌃F 앞으로
+    ('a', 'abcd\nefgh', 5, 5),
+    ('E', 'abcd\nefgh', 5, 9),  # ⌃⇧E 문단 끝까지 선택
+    ('a', 'abcd\nefgh', 5, 5),
+    ('k', 'abcd\n', 5, 5),      # ⌃K 끝까지 지우기
+    ('y', 'abcd\nefgh', 9, 9),  # ⌃Y 되살리기
+    ('h', 'abcd\nefg', 8, 8),   # ⌃H 앞 글자 지우기
+    ('b', 'abcd\nefg', 7, 7),
+    ('d', 'abcd\nef', 7, 7),    # ⌃D 뒤 글자 지우기
+    ('t', 'abcd\nfe', 7, 7),    # ⌃T 맞바꾸기
+    ('a', 'abcd\nfe', 5, 5),
+    ('k', 'abcd\nfe', 5, 5),    # 둘째 ⌃K — 페이지가 keydown 을 막았다
+    ('p', 'abcd\nfe', 0, 0),
+    ('a', 'abcd\nfe', 0, 0),
+]
+check(first_n is not None, 'a control key reached the page')
+for i, w in enumerate(want):
+    got = ctrl[i] if i < len(ctrl) else None
+    check(got == w, f'control key {i + 1} ({w[0]}) leaves {w[1]!r} with the caret at {w[2]}-{w[3]} ({got})')
+pd = ctrl[len(want)] if len(ctrl) > len(want) else None
+check(pd is not None and pd[0] == 'v' and pd[1] == 'abcd\nfe' and pd[2] >= 5, f'⌃V moves a page down from the top ({pd})')
+last = ctrl[-1] if ctrl else None
+check(len(ctrl) == len(want) + 2 and last[0] == 'c' and last[1:] == pd[1:], f'⌃C (no macOS editing command) changes nothing ({last})')
+ckd = [e for e in evs if e.get('e') == 'kd' and e.get('c') == '1']
+check(len(ckd) == len(want) + 2, f'every control key reaches the page as exactly one keydown ({len(ckd)})')
+first = ckd[0] if ckd else {}
+check(first.get('k') == 'a' and first.get('code') == 'KeyA' and first.get('s') == '0', f'⌃A is key a, code KeyA, without Shift ({first})')
+sel = [e for e in ckd if e.get('k') == 'E']
+check(len(sel) == 1 and sel[0].get('code') == 'KeyE' and sel[0].get('s') == '1', f'⌃⇧E is key E with Shift ({sel})')
+check([e.get('p') for e in ckd if e.get('k') == 'k'] == ['0', '1'], 'the page saw both ⌃K keydowns and blocked the second')
+# 누름·뗌 차례: ⌃ 키마다 keydown 다음에 그 keyup(DevTools 누름이 CEF 뗌보다 먼저 닿는다).
+check(len(seq) == 2 * (len(want) + 2) and all(seq[i].get('e') == 'kd' and seq[i + 1].get('e') == 'ku' and seq[i].get('k') == seq[i + 1].get('k') for i in range(0, len(seq) - 1, 2)), f'each control keydown comes right before its keyup ({[p.get("e") + ":" + p.get("k", "") for p in seq]})')
 sys.exit(0 if ok else 1)
 PY
 

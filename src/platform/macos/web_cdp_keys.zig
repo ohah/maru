@@ -255,6 +255,121 @@ fn writeEvent(s: *std.json.Stringify, p: *const Press, down: bool) !void {
     try s.endObject();
 }
 
+// ── 사람의 ⌃ 편집 키(Chromium 탭 — `app_session/web.osrKey`) ─────────────────────────────────────────────────────────────────
+
+/// 사람이 Chromium 탭에서 누른 키 하나(Swift `NSEvent` 에서 온 것 — `app_session/web.OsrKey`).
+pub const UserKey = struct {
+    /// macOS 가상 키코드(물리 자리).
+    native_key_code: u8,
+    /// `characters` 의 첫 글자(⌃A 면 보통 0x01 — 한글 입력 모드에서는 자모일 수 있다).
+    character: u16,
+    /// `charactersIgnoringModifiers` 의 첫 글자.
+    unmodified: u16,
+    shift: bool = false,
+    control: bool = false,
+    alt: bool = false,
+    command: bool = false,
+    is_repeat: bool = false,
+};
+
+/// macOS 표준 키 바인딩(`StandardKeyBinding.dict`)의 ⌃ 글자 항목 — ⇧ 가 붙은 칸이 없으면(⌃⇧D 등) macOS 도 명령이 없다. 이름은 Chrome 이
+/// 셀렉터를 Blink 명령으로 바꾸는 규칙(콜론을 빼고, `pageDown:` 은 `MovePageDown`)을 따른다. ⌃L(`centerSelectionInVisibleArea:` — Blink
+/// 명령이 없다)·⌃O(`insertNewlineIgnoringFieldEditor:` + `moveBackward:` — Chrome 은 insert 로 시작하는 명령을 버린다)는 싣지 않는다.
+const control_commands = [_]struct { letter: u8, plain: []const u8, shifted: ?[]const u8 }{
+    .{ .letter = 'a', .plain = "moveToBeginningOfParagraph", .shifted = "moveToBeginningOfParagraphAndModifySelection" },
+    .{ .letter = 'b', .plain = "moveBackward", .shifted = "moveBackwardAndModifySelection" },
+    .{ .letter = 'd', .plain = "deleteForward", .shifted = null },
+    .{ .letter = 'e', .plain = "moveToEndOfParagraph", .shifted = "moveToEndOfParagraphAndModifySelection" },
+    .{ .letter = 'f', .plain = "moveForward", .shifted = "moveForwardAndModifySelection" },
+    .{ .letter = 'h', .plain = "deleteBackward", .shifted = null },
+    .{ .letter = 'k', .plain = "deleteToEndOfParagraph", .shifted = null },
+    .{ .letter = 'n', .plain = "moveDown", .shifted = "moveDownAndModifySelection" },
+    .{ .letter = 'p', .plain = "moveUp", .shifted = "moveUpAndModifySelection" },
+    .{ .letter = 't', .plain = "transpose", .shifted = null },
+    .{ .letter = 'v', .plain = "movePageDown", .shifted = "movePageDownAndModifySelection" },
+    .{ .letter = 'y', .plain = "yank", .shifted = null },
+};
+
+/// US 배열에서 그 물리 자리의 영문자(아니면 null) — 한글 입력 모드의 ⌃ 조합은 글자가 자모라 자리로 읽는다(터미널 단축키와 같은 규칙).
+fn letterAtKeyCode(code: u8) ?u8 {
+    const letters = [_]struct { u8, u8 }{
+        .{ 0, 'a' },  .{ 11, 'b' }, .{ 8, 'c' },  .{ 2, 'd' },  .{ 14, 'e' }, .{ 3, 'f' },  .{ 5, 'g' },  .{ 4, 'h' },  .{ 34, 'i' },
+        .{ 38, 'j' }, .{ 40, 'k' }, .{ 37, 'l' }, .{ 46, 'm' }, .{ 45, 'n' }, .{ 31, 'o' }, .{ 35, 'p' }, .{ 12, 'q' }, .{ 15, 'r' },
+        .{ 1, 's' },  .{ 17, 't' }, .{ 32, 'u' }, .{ 9, 'v' },  .{ 13, 'w' }, .{ 7, 'x' },  .{ 16, 'y' }, .{ 6, 'z' },
+    };
+    for (letters) |e| if (e[0] == code) return e[1];
+    return null;
+}
+
+/// 글자가 아닌 키(Return·Tab·Space·Delete·Esc·Enter·Forward Delete) — ⌃⌫ 의 0x08 같은 제어 문자를 ⌃H 로 읽지 않게.
+fn namedKeyCode(code: u8) bool {
+    return switch (code) {
+        36, 48, 49, 51, 53, 76, 117 => true,
+        else => false,
+    };
+}
+
+fn userChordLetter(k: UserKey) ?u8 {
+    if (namedKeyCode(k.native_key_code)) return null;
+    if (k.character >= 1 and k.character <= 26) return @intCast('a' + k.character - 1);
+    if (k.unmodified < 0x80 and std.ascii.isAlphabetic(@intCast(k.unmodified))) return std.ascii.toLower(@intCast(k.unmodified));
+    return letterAtKeyCode(k.native_key_code);
+}
+
+/// 그 키가 macOS 편집 명령을 가진 ⌃ 조합이면 그 명령 이름(⌃ 만, 또는 ⌃⇧ — ⌘·⌥ 가 붙으면 아니다).
+pub fn userChordCommand(k: UserKey) ?[]const u8 {
+    if (!k.control or k.command or k.alt) return null;
+    const letter = userChordLetter(k) orelse return null;
+    for (control_commands) |e| if (e.letter == letter) return if (k.shift) e.shifted else e.plain;
+    return null;
+}
+
+/// ⌃ 편집 키의 `Input.dispatchKeyEvent` rawKeyDown 인자(소유) — 명령이 없는 키면 null. Chrome 은 키를 해석해 얻은 편집 명령을 그 keydown 에
+/// 실어 보내고, 페이지가 keydown 을 막지 않았을 때만 렌더러가 명령을 돈다 — OSR 의 CEF 키 이벤트에는 명령 칸이 없어 ⌃A·⌃E·⌃K 가 keydown 만
+/// 주고 아무것도 하지 않았다(착수 전 실측). 그래서 같은 keydown 을 DevTools 로 명령과 함께 보낸다. 뗌은 CEF 키로 그대로 간다.
+/// `key`·`code`·keyCode 는 Chrome 의 ⌃ 조합과 같게(영문 소문자 key — ⇧ 면 대문자, code 는 물리 자리).
+pub fn userChordParams(gpa: std.mem.Allocator, k: UserKey) error{OutOfMemory}!?[]u8 {
+    const command = userChordCommand(k) orelse return null;
+    const letter = userChordLetter(k).?;
+    const upper = std.ascii.toUpper(letter);
+    var key_buf: [1]u8 = .{if (k.shift) upper else letter};
+    var code_buf: [4]u8 = .{ 'K', 'e', 'y', 0 };
+    const code: []const u8 = if (letterAtKeyCode(k.native_key_code)) |at| blk: {
+        code_buf[3] = std.ascii.toUpper(at);
+        break :blk &code_buf;
+    } else "";
+    var aw: std.Io.Writer.Allocating = .init(gpa);
+    defer aw.deinit();
+    var s: std.json.Stringify = .{ .writer = &aw.writer, .options = .{} };
+    writeUserChord(&s, &key_buf, code, upper, k, command) catch return error.OutOfMemory;
+    return try aw.toOwnedSlice();
+}
+
+fn writeUserChord(s: *std.json.Stringify, key: []const u8, code: []const u8, vk: u8, k: UserKey, command: []const u8) !void {
+    try s.beginObject();
+    try s.objectField("type");
+    try s.write("rawKeyDown");
+    try s.objectField("key");
+    try s.write(key);
+    try s.objectField("code");
+    try s.write(code);
+    try s.objectField("windowsVirtualKeyCode");
+    try s.write(vk);
+    try s.objectField("nativeVirtualKeyCode");
+    try s.write(k.native_key_code);
+    try s.objectField("modifiers");
+    try s.write(Modifier.control | (if (k.shift) Modifier.shift else 0));
+    if (k.is_repeat) {
+        try s.objectField("autoRepeat");
+        try s.write(true);
+    }
+    try s.objectField("commands");
+    try s.beginArray();
+    try s.write(command);
+    try s.endArray();
+    try s.endObject();
+}
+
 inline fn eq(a: []const u8, b: []const u8) bool {
     return std.mem.eql(u8, a, b);
 }
@@ -307,4 +422,49 @@ test "키 이름: 틀린 이름은 거절한다" {
         try testing.expectError(error.InvalidKey, parse(bad, &p));
     }
     try testing.expectError(error.InvalidKey, parse(array_repeat.repeat("a", 65), &p));
+}
+
+fn expectUserChord(k: UserKey, want: ?[]const u8) !void {
+    const got = try userChordParams(testing.allocator, k);
+    defer if (got) |g| testing.allocator.free(g);
+    if (want) |w| {
+        try testing.expect(got != null);
+        try testing.expectEqualStrings(w, got.?);
+    } else try testing.expect(got == null);
+}
+
+test "사람의 ⌃ 편집 키: macOS 표준 바인딩의 명령을 keydown 에 싣는다" {
+    // ⌃A — 제어 문자(0x01)에서 글자를 읽고, code 는 물리 자리.
+    try expectUserChord(.{ .native_key_code = 0, .character = 0x01, .unmodified = 'a', .control = true }, "{\"type\":\"rawKeyDown\",\"key\":\"a\",\"code\":\"KeyA\",\"windowsVirtualKeyCode\":65,\"nativeVirtualKeyCode\":0,\"modifiers\":2,\"commands\":[\"moveToBeginningOfParagraph\"]}");
+    // ⌃⇧E — 선택을 넓힌다, key 는 대문자.
+    try expectUserChord(.{ .native_key_code = 14, .character = 0x05, .unmodified = 'E', .control = true, .shift = true }, "{\"type\":\"rawKeyDown\",\"key\":\"E\",\"code\":\"KeyE\",\"windowsVirtualKeyCode\":69,\"nativeVirtualKeyCode\":14,\"modifiers\":10,\"commands\":[\"moveToEndOfParagraphAndModifySelection\"]}");
+    // 누르고 있는 ⌃K — 반복 표시.
+    try expectUserChord(.{ .native_key_code = 40, .character = 0x0B, .unmodified = 'k', .control = true, .is_repeat = true }, "{\"type\":\"rawKeyDown\",\"key\":\"k\",\"code\":\"KeyK\",\"windowsVirtualKeyCode\":75,\"nativeVirtualKeyCode\":40,\"modifiers\":2,\"autoRepeat\":true,\"commands\":[\"deleteToEndOfParagraph\"]}");
+    // 한글 입력 모드: 글자가 자모(ㅁ)여도 물리 자리(A)로 읽는다.
+    try testing.expectEqualStrings("moveToBeginningOfParagraph", userChordCommand(.{ .native_key_code = 0, .character = 0x3141, .unmodified = 0x3141, .control = true }).?);
+    // 표의 나머지 — 이름이 하나라도 틀리면 Chromium 이 그 키를 조용히 버린다.
+    const rest = [_]struct { u8, u16, []const u8 }{
+        .{ 11, 0x02, "moveBackward" }, .{ 2, 0x04, "deleteForward" }, .{ 3, 0x06, "moveForward" }, .{ 4, 0x08, "deleteBackward" },
+        .{ 45, 0x0E, "moveDown" },     .{ 35, 0x10, "moveUp" },       .{ 17, 0x14, "transpose" },  .{ 9, 0x16, "movePageDown" },
+        .{ 16, 0x19, "yank" },
+    };
+    for (rest) |e| try testing.expectEqualStrings(e[2], userChordCommand(.{ .native_key_code = e[0], .character = e[1], .unmodified = e[1] + 0x60, .control = true }).?);
+}
+
+test "사람의 ⌃ 편집 키: 명령이 없는 조합은 싣지 않는다" {
+    // ⌘·⌥ 가 붙으면, ⌃ 가 없으면 아니다.
+    try expectUserChord(.{ .native_key_code = 0, .character = 0x01, .unmodified = 'a', .control = true, .command = true }, null);
+    try expectUserChord(.{ .native_key_code = 0, .character = 0x01, .unmodified = 'a', .control = true, .alt = true }, null);
+    try expectUserChord(.{ .native_key_code = 0, .character = 'a', .unmodified = 'a' }, null);
+    // 표에 없는 글자(⌃C·⌃L·⌃O)와 ⇧ 칸이 없는 것(⌃⇧K).
+    try expectUserChord(.{ .native_key_code = 8, .character = 0x03, .unmodified = 'c', .control = true }, null);
+    try expectUserChord(.{ .native_key_code = 37, .character = 0x0C, .unmodified = 'l', .control = true }, null);
+    try expectUserChord(.{ .native_key_code = 31, .character = 0x0F, .unmodified = 'o', .control = true }, null);
+    try expectUserChord(.{ .native_key_code = 40, .character = 0x0B, .unmodified = 'K', .control = true, .shift = true }, null);
+    // 글자가 아닌 키의 제어 문자(⌃⌫ 0x08·⌃Tab 0x09·⌃Return 0x0D)는 ⌃H 등이 아니다.
+    try expectUserChord(.{ .native_key_code = 51, .character = 0x08, .unmodified = 0x7F, .control = true }, null);
+    try expectUserChord(.{ .native_key_code = 48, .character = 0x09, .unmodified = 0x09, .control = true }, null);
+    try expectUserChord(.{ .native_key_code = 36, .character = 0x0D, .unmodified = 0x0D, .control = true }, null);
+    // 기능키(사설 영역 글자)·모르는 자리.
+    try expectUserChord(.{ .native_key_code = 123, .character = 0xF702, .unmodified = 0xF702, .control = true }, null);
 }

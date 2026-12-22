@@ -37,6 +37,7 @@ const addr_nav_url_cap = app_session_mod.addr_nav_url_cap;
 const config_mod = app_session_mod.config_mod;
 const dock_ops = @import("dock.zig");
 const web_osr = @import("../web_osr.zig");
+const web_cdp_keys = @import("../web_cdp_keys.zig");
 const layout_math = app_session_mod.layout_math;
 const nav_button_count = app_session_mod.nav_button_count;
 const CloseScope = app_session_mod.CloseScope;
@@ -1454,7 +1455,7 @@ pub fn osrKey(self: *AppSession, phase: i32, key: OsrKey) bool {
     syncOsrKeyTarget(self);
     const sid = osrKeyTarget(self) orelse return false;
     switch (phase) {
-        0 => sendKey(self, sid, .raw_down, key, key.character),
+        0 => if (!sendKeyWithCommand(self, sid, key)) sendKey(self, sid, .raw_down, key, key.character),
         1 => self.osr_armed_key = key,
         2 => sendKey(self, sid, .up, key, key.character),
         else => {
@@ -1465,6 +1466,32 @@ pub fn osrKey(self: *AppSession, phase: i32, key: OsrKey) bool {
             if (popupKeyHasChar(key)) sendKey(self, sid, .char, key, key.character);
         },
     }
+    return true;
+}
+
+/// macOS 편집 명령을 가진 ⌃ 조합(⌃A·⌃E·⌃K·⌃Y …)이면 그 누름을 명령과 함께 DevTools 로 보내고 true(`web_osr.sendUserKeyWithCommand`).
+/// 아니면, 자리가 없거나 대화상자가 떠 있으면 false — CEF 키로 보낸다(페이지는 keydown 만 받는다). 뗌은 늘 CEF 키다(짝은 같이 센다).
+fn sendKeyWithCommand(self: *AppSession, sid: u64, key: OsrKey) bool {
+    const params = (web_cdp_keys.userChordParams(self.allocator, .{
+        .native_key_code = key.key_code,
+        .character = key.character,
+        .unmodified = key.unmodified,
+        .shift = key.modifiers.shift,
+        .control = key.modifiers.control,
+        .alt = key.modifiers.alt,
+        .command = key.modifiers.command,
+        .is_repeat = key.modifiers.is_repeat,
+    }) catch return false) orelse return false;
+    defer self.allocator.free(params);
+    if (!web_osr.sendUserKeyWithCommand(self.allocator, .{ .key = .{
+        .browser = sid,
+        .kind = .raw_down,
+        .modifiers = key.modifiers,
+        .native_key_code = key.key_code,
+        .character = key.character,
+        .unmodified_character = key.unmodified,
+    } }, params)) return false;
+    self.osr_down_sent |= @as(u128, 1) << @intCast(key.key_code & 0x7F);
     return true;
 }
 

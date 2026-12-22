@@ -382,6 +382,10 @@ fn page(path: []const u8, query: []const u8, buf: []u8) ![]const u8 {
     if (std.mem.eql(u8, path, "/tip") or std.mem.eql(u8, path, "/tip2")) return tooltip_page;
     if (std.mem.eql(u8, path, "/find")) return find_page; // P0-2 — `find_check`
     if (std.mem.eql(u8, path, "/cm")) return context_menu_page;
+    // 큰 그림(12 메가픽셀 잡음 — PNG 로 만드는 데 1 초 남짓)과 작은 그림(`cm-image-big`).
+    if (std.mem.eql(u8, path, "/cm-big")) return "<!doctype html><title>loading</title><body style='margin:0'><img id=b style='position:absolute;left:0;top:0;width:300px;height:220px'><img id=s style='position:absolute;left:340px;top:0;width:100px;height:100px'>" ++
+        "<script>function u(w,h,x){return 'data:image/svg+xml,'+encodeURIComponent(\"<svg xmlns='http://www.w3.org/2000/svg' width='\"+w+\"' height='\"+h+\"'>\"+x+'</svg>')}var n=0;function l(){if(++n==2)document.title='cm-big-ready'}" ++
+        "b.onload=l;s.onload=l;b.src=u(4000,3000,\"<filter id='f'><feTurbulence baseFrequency='.9' numOctaves='1'/></filter><rect width='100%' height='100%' filter='url(#f)'/>\");s.src=u(8,8,\"<rect width='8' height='8' fill='red'/>\")</script>";
     // 팝업 이어 받기 판정(W6f①) — 자리는 `popupadopt_check.zig` 와 맞춘다.
     if (std.mem.eql(u8, path, "/pa")) return "<!doctype html><title>loading</title><style>body{margin:0}button{position:absolute;width:120px;height:30px}</style><body>" ++
         "<button style='left:0;top:10px' onclick=\"window.w=window.open('/pa-popup','pp')\">op</button>" ++

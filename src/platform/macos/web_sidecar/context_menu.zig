@@ -46,13 +46,24 @@ const Held = struct {
     open_media: ?[]u8 = null,
 };
 
-var image_callback: c.cef_download_image_callback_t = undefined;
+/// 「이미지 복사」 하나 — 고른 차례와, 고른 때의 클립보드 변경 번호. 쓸 때 더 나중 것을 골랐거나 클립보드가 바뀌었으면(그사이 사용자가 다른 것을
+/// 복사했다) 쓰지 않는다(W6c① 적대 검증 — 받기는 비동기다).
+const ImageCopy = struct { seq: u32 = 0, change_count: isize = 0 };
+
+/// 받기마다 다른 콜백을 준다 — 답이 어느 복사의 것인지 콜백 자리로 안다(CEF 는 주소만 돌려준다). 자리는 돌려 쓴다: 한꺼번에 받는 그림이 이보다
+/// 많으면 가장 오래된 것의 답이 나중 것으로 읽힐 수 있다(사람이 메뉴로 하나씩 고르는 것이라 생기지 않는다).
+const image_slots = 8;
+var image_callbacks: [image_slots]c.cef_download_image_callback_t = undefined;
+var image_copies: [image_slots]ImageCopy = @splat(.{});
+/// 마지막으로 고른 「이미지 복사」의 차례(1 부터).
+var image_seq = std.atomic.Value(u32).init(0);
+/// PNG 로 만드는 중인 작업 스레드 수 — 끝낼 때 기다린다(`finishImageCopies`).
+var image_encoders = std.atomic.Value(u32).init(0);
+/// 확인(차례·변경 번호)과 쓰기 사이에 다른 작업 스레드가 끼지 않게.
+var image_write_lock: std.c.pthread_mutex_t = std.c.PTHREAD_MUTEX_INITIALIZER;
 /// 마지막 메뉴 번호(1 부터 — 0 은 없다). sidecar 전체에서 오른다 — 브라우저마다면 같은 id 로 다시 만든 브라우저의 첫 메뉴가 닫힌
 /// 브라우저의 늦은 명령(같은 번호)을 받는다(W6c① 적대 검증).
 var last_menu: u32 = 0;
-/// 「이미지 복사」를 고른 때의 클립보드 변경 번호 — 받기를 마쳤을 때 바뀌었으면(그사이 사용자가 다른 것을 복사했다) 쓰지 않는다
-/// (W6c① 적대 검증 — 받기는 비동기다).
-var image_change_count: ?isize = null;
 
 /// CEF 가 거둔 메뉴의 콜백 — 거두기 콜백(`on_context_menu_dismissed`)이 끝난 뒤 task 로 놓는다. 그 안에서 마지막 참조를 놓으면
 /// host 가 죽었다(W6c① 판정 — SIGBUS, 메뉴가 떠 있는 채 이동. 변이로 가렸다: 그 안에서 `cancel` 만 하고 놓기를 미루면 17 판정
@@ -62,9 +73,11 @@ var release_task: c.cef_task_t = undefined;
 var release_posted = false;
 
 pub fn init() void {
-    image_callback = object.zeroed(c.cef_download_image_callback_t);
-    object.staticRefCounted(&image_callback.base);
-    image_callback.on_download_image_finished = &onImageDownloaded;
+    for (&image_callbacks) |*callback| {
+        callback.* = object.zeroed(c.cef_download_image_callback_t);
+        object.staticRefCounted(&callback.base);
+        callback.on_download_image_finished = &onImageDownloaded;
+    }
     release_task = object.zeroed(c.cef_task_t);
     object.staticRefCounted(&release_task.base);
     release_task.execute = &releaseLater;
@@ -359,10 +372,7 @@ pub fn onCommand(value: message.ContextMenuCommand) void {
         .copy_image_address => if (held.image) |image| {
             _ = pasteboard.writeText(boardName(), image, false);
         },
-        .copy_image => if (held.image) |image| {
-            image_change_count = pasteboard.changeCount(boardName());
-            downloadImage(entry, image);
-        },
+        .copy_image => if (held.image) |image| downloadImage(entry, image),
         // 메뉴의 답은 maru 가 띄운 메뉴에서 사용자가 고른 것이다 — 새 탭 한 장을 쓰지 않는다(W6e).
         .open_link_new_tab => if (held.open_link) |url| {
             browsers.state.writer.send(.{ .open_tab = .{ .browser = entry.id, .placement = .background, .url = url } }) catch {};
@@ -394,7 +404,8 @@ pub fn onCommand(value: message.ContextMenuCommand) void {
     answer(held, cefId(command));
 }
 
-/// 이미지를 브라우저의 네트워크로 받는다(쿠키·캐시 그대로 — `download_image`). 받으면 PNG 로 클립보드에 쓴다.
+/// 이미지를 브라우저의 네트워크로 받는다(쿠키·캐시 그대로 — `download_image`). 받으면 작업 스레드가 PNG 로 만들어 클립보드에 쓴다 — PNG 압축을
+/// 여기(UI 스레드)서 하면 끝날 때까지 **모든** 웹 탭이 멈췄다(실측 2026-12-23: 12 메가픽셀 1.3 초, 48 메가픽셀 5.2 초).
 fn downloadImage(entry: *registry_mod.Entry, url: []const u8) void {
     const browser: [*c]c.cef_browser_t = @ptrCast(@alignCast(entry.handle));
     const host = browser.*.get_host.?(browser);
@@ -403,12 +414,28 @@ fn downloadImage(entry: *registry_mod.Entry, url: []const u8) void {
     var address = std.mem.zeroes(c.cef_string_t);
     @import("library.zig").setString(browsers.state.api, &address, url);
     defer browsers.state.api.string_utf16_clear(&address);
-    host.*.download_image.?(host, &address, 0, 0, 0, &image_callback);
+    const seq = image_seq.fetchAdd(1, .acq_rel) + 1;
+    const slot = seq % image_slots;
+    image_copies[slot] = .{ .seq = seq, .change_count = pasteboard.changeCount(boardName()) };
+    host.*.download_image.?(host, &address, 0, 0, 0, &image_callbacks[slot]);
 }
 
-fn onImageDownloaded(_: [*c]c.cef_download_image_callback_t, _: [*c]const c.cef_string_t, status: c_int, image: [*c]c.cef_image_t) callconv(.c) void {
+fn onImageDownloaded(self: [*c]c.cef_download_image_callback_t, _: [*c]const c.cef_string_t, status: c_int, image: [*c]c.cef_image_t) callconv(.c) void {
     if (image == null) return std.debug.print("maru-web-host: copy image: download failed (status {d})\n", .{status});
+    const copy = for (&image_callbacks, image_copies) |*callback, copy| {
+        if (@as([*c]c.cef_download_image_callback_t, callback) == self) break copy;
+    } else return object.releaseArg(image);
+    _ = image_encoders.fetchAdd(1, .acq_rel);
+    const thread = std.Thread.spawn(.{}, encodeImage, .{ image, copy }) catch return encodeImage(image, copy); // 스레드를 못 띄우면 여기서 — 복사는 된다
+    thread.detach();
+}
+
+/// 작업 스레드 본문 — 그림(CEF 가 콜백에 넘긴 참조 하나를 이어 쥔다)을 PNG 로 만들어 클립보드에 쓴다. `cef_image_t` 의 함수는 어느 스레드에서나
+/// 부를 수 있다(헤더).
+fn encodeImage(image: [*c]c.cef_image_t, copy: ImageCopy) void {
+    defer _ = image_encoders.fetchSub(1, .acq_rel);
     defer object.releaseArg(image);
+    if (image_seq.load(.acquire) != copy.seq) return; // 더 나중에 고른 그림이 있다
     var width: c_int = 0;
     var height: c_int = 0;
     const png = image.*.get_as_png.?(image, 1.0, 1, &width, &height);
@@ -418,8 +445,17 @@ fn onImageDownloaded(_: [*c]c.cef_download_image_callback_t, _: [*c]const c.cef_
     const bytes = allocator.alloc(u8, size) catch return;
     defer allocator.free(bytes);
     const read = png.*.get_data.?(png, bytes.ptr, size, 0);
-    const expected = image_change_count orelse return;
-    image_change_count = null;
-    if (pasteboard.changeCount(boardName()) != expected) return; // 그사이 다른 것이 복사됐다
+    _ = std.c.pthread_mutex_lock(&image_write_lock);
+    defer _ = std.c.pthread_mutex_unlock(&image_write_lock);
+    if (image_seq.load(.acquire) != copy.seq or pasteboard.changeCount(boardName()) != copy.change_count) return; // 그사이 다른 것이 복사됐다
     if (!pasteboard.writePng(boardName(), bytes[0..read])) std.debug.print("maru-web-host: copy image: pasteboard refused\n", .{});
+}
+
+/// 끝낼 때(메시지 루프가 끝난 뒤, `cef_shutdown` 앞) 만들던 PNG 를 마저 쓴다 — 작업 스레드가 CEF 안에 있는 채 CEF 를 내리지 않게, 그리고 복사하고
+/// 곧 끝낸 그림이 남게. 끝나지 않으면 종료 감시견(`watchdog` — 10 초)이 프로세스를 끝낸다.
+pub fn finishImageCopies() void {
+    while (image_encoders.load(.acquire) != 0) {
+        const ts: std.c.timespec = .{ .sec = 0, .nsec = 5_000_000 };
+        _ = std.c.nanosleep(&ts, null);
+    }
 }

@@ -5,6 +5,9 @@
 //!   cm-page            빈 곳 — 링크·이미지·선택·입력 칸이 아니고, 자리가 우클릭한 곳이고, 뒤로는 못 간다
 //!   cm-link            링크 — 링크·선택(링크 글)·복사 가능. 「링크 주소 복사」가 그 주소를 글·URL 형식으로 쓴다
 //!   cm-image           다 받은 이미지 — 이미지·픽셀 있음. 「이미지 주소 복사」가 주소를, 「이미지 복사」가 PNG 를 쓴다
+//!   cm-image-big       큰 그림(12 메가픽셀)을 복사하는 동안 다른 탭이 멈추지 않는다(PNG 압축은 UI 스레드 밖 — 전에는 끝날 때까지 모든 탭이 멈췄다)
+//!   cm-image-last      큰 그림에 이어 작은 그림을 복사하면 늦게 끝난 큰 그림이 덮지 않는다 — 마지막에 고른 것이 남는다
+//!   cm-image-quit      큰 그림을 복사하자마자 끝내도 host 가 제때 정상으로 끝나고 그 그림이 남는다
 //!   cm-image-broken    못 받은 이미지 — 「이미지 복사」는 실행하지 않는다(취소로 바뀐다). 그 이미지는 다시 받으면 성공한다
 //!                      (`/flaky.svg`) — 막지 않으면 클립보드에 PNG 가 생긴다
 //!   cm-editable        입력 칸 — 입력 칸·붙여넣기·모두 선택 가능, 실행 취소는 아직 못 함. 「모두 선택」 뒤 친 글이 칸을 바꾼다
@@ -66,6 +69,8 @@ const Watch = struct {
     url_len: usize = 0,
     browser_closed: bool = false,
     renderer_gone: u32 = 0,
+    /// 마지막으로 답이 온 DevTools 호출 번호.
+    answered: u32 = 0,
 
     fn selection(self: *const Watch) []const u8 {
         return self.selection_buf[0..self.selection_len];
@@ -108,6 +113,7 @@ const Watch = struct {
             .browser_closed => |id| if (id == browser_id) {
                 self.browser_closed = true;
             },
+            .devtools_result => |v| self.answered = v.call,
             .renderer_gone => |v| if (v.browser == browser_id) {
                 self.renderer_gone += 1;
             },
@@ -181,6 +187,81 @@ const Watch = struct {
         try self.host.send(.{ .key = up });
     }
 };
+
+/// 옆 탭 — 큰 그림을 복사하는 동안 여기에 말을 걸어 host 의 UI 스레드가 얼마나 멈추는지 잰다.
+const side_id: u64 = 24;
+
+/// 옆 탭의 DevTools 한 번 왕복(ms) — host 의 UI 스레드를 지난다.
+fn roundTrip(w: *Watch, call: u32) !i64 {
+    const started = os.nowMs();
+    const params = "{\"expression\":\"1\"}";
+    try w.host.send(.{ .devtools_call = .{ .browser = side_id, .call = call, .method = "Runtime.evaluate", .params_size = params.len } });
+    try w.host.send(.{ .devtools_call_data = .{ .browser = side_id, .call = call, .bytes = params } });
+    while (w.answered != call and os.nowMs() - started < 20_000) w.step();
+    return os.nowMs() - started;
+}
+
+/// 큰 그림의 「이미지 복사」 — 따로 띄운 host 에서(마지막 판정이 host 를 끝낸다).
+pub fn runBigImage(report: Report, host_path: [:0]const u8, profile_arg: [:0]const u8, port: u16) !void {
+    var detail: [400]u8 = undefined;
+    var u: [256]u8 = undefined;
+    var name_buf: [64]u8 = undefined;
+    const board = std.fmt.bufPrint(&name_buf, "maru-web-judge-big-{d}", .{std.c.getpid()}) catch unreachable;
+    var env_buf: [128]u8 = undefined;
+    const env = std.fmt.bufPrintSentinel(&env_buf, "MARU_WEB_TEST_PASTEBOARD={s}", .{board}, 0) catch unreachable;
+    defer pasteboard.dispose(board);
+    var host = try Host.spawnWith(host_path, profile_arg, null, &.{env.ptr});
+    try browsers_check.handshake(&host);
+    var w: Watch = .{ .host = &host };
+    try host.send(.{ .create_browser = .{ .browser = side_id, .size = .{ .width = 640, .height = 480, .scale = 1 }, .hidden = false, .url = browsers_check.url(&u, port, "/title?t=side") } });
+    try host.send(.{ .create_browser = .{ .browser = browser_id, .size = .{ .width = 640, .height = 480, .scale = 1 }, .hidden = false, .url = browsers_check.url(&u, port, "/cm-big") } });
+    if (!w.untilTitle("cm-big-ready", wait_ms)) return error.MenuPageNotReady;
+    w.pump(500);
+    const big: Point = .{ .x = 100, .y = 100 };
+    const small: Point = .{ .x = 380, .y = 50 };
+    var call: u32 = 0;
+
+    // 복사하는 동안의 가장 긴 왕복을 걸린 시간과 견준다 — 기계 속도에 기대지 않게(UI 스레드에서 만들면 둘이 거의 같다).
+    _ = pasteboard.writeText(board, "before", false);
+    const menu = (try w.rightClick(big, 5_000)) orelse 0;
+    const started = os.nowMs();
+    if (menu != 0) try w.command(menu, .copy_image);
+    var worst: i64 = 0;
+    var big_len: usize = 0;
+    while (big_len == 0 and os.nowMs() - started < 30_000) {
+        call += 1;
+        worst = @max(worst, try roundTrip(&w, call));
+        big_len = pasteboard.dataLength(board, pasteboard.png_type);
+    }
+    const took = os.nowMs() - started;
+    report(menu != 0 and big_len > 1_000_000 and worst * 3 < took, "cm-image-big", std.fmt.bufPrint(&detail, "PNG {d} 바이트가 {d} ms 만에 · 그동안 옆 탭의 가장 긴 왕복 {d} ms(3 분의 1 아래여야)", .{ big_len, took, worst }) catch "");
+
+    // 큰 그림 → 곧 작은 그림. 큰 것이 끝나고도 남을 만큼 기다린 뒤에 작은 것이 남아 있어야 한다.
+    const again = (try w.rightClick(big, 5_000)) orelse 0;
+    if (again != 0) try w.command(again, .copy_image);
+    _ = w.untilClosed(again, 2_000);
+    const after = (try w.rightClick(small, 5_000)) orelse 0;
+    if (after != 0) try w.command(after, .copy_image);
+    const small_deadline = os.nowMs() + 20_000;
+    var small_len: usize = big_len;
+    while (small_len >= 1_000_000 and os.nowMs() < small_deadline) : (w.pump(20)) small_len = pasteboard.dataLength(board, pasteboard.png_type);
+    w.pump(@intCast(@min(took * 2, 20_000)));
+    const last_len = pasteboard.dataLength(board, pasteboard.png_type);
+    report(again != 0 and after != 0 and last_len > 0 and last_len < 10_000, "cm-image-last", std.fmt.bufPrint(&detail, "작은 그림 {d} 바이트 → 큰 그림이 끝난 뒤에도 {d} 바이트", .{ small_len, last_len }) catch "");
+
+    // 복사하자마자 끝낸다.
+    _ = pasteboard.writeText(board, "before", false);
+    const quit_menu = (try w.rightClick(big, 5_000)) orelse 0;
+    if (quit_menu != 0) try w.command(quit_menu, .copy_image);
+    const wait_encode = os.nowMs() + 250; // 받기가 끝나 압축이 시작된 뒤
+    while (os.nowMs() < wait_encode) w.step();
+    const quit_at = os.nowMs();
+    try host.send(.shutdown);
+    while (host.next(wait_ms) catch null) |_| {}
+    const code = host.wait(wait_ms);
+    const quit_len = pasteboard.dataLength(board, pasteboard.png_type);
+    report(quit_menu != 0 and code == 0 and quit_len == big_len, "cm-image-quit", std.fmt.bufPrint(&detail, "종료 코드 {?d} · {d} ms · 남은 PNG {d} 바이트", .{ code, os.nowMs() - quit_at, quit_len }) catch "");
+}
 
 fn isPage(flags: Flags) bool {
     return !flags.link and !flags.image and !flags.selection and !flags.editable;

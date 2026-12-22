@@ -823,6 +823,9 @@ fn contextMenuChecks(host_path: [:0]const u8, profile_root: []const u8) void {
     var profile_buf: [1024]u8 = undefined;
     const profile = std.fmt.bufPrintSentinel(&profile_buf, "--profile-dir={s}/k", .{profile_root}, 0) catch return report(false, "contextmenu", "프로필 경로가 길다", .{});
     contextmenu_check.run(&reportText, host_path, profile, server.port) catch |err| report(false, "contextmenu", "{s}", .{@errorName(err)});
+    var big_buf: [1024]u8 = undefined;
+    const big = std.fmt.bufPrintSentinel(&big_buf, "--profile-dir={s}/kb", .{profile_root}, 0) catch return report(false, "contextmenu", "프로필 경로가 길다", .{});
+    contextmenu_check.runBigImage(&reportText, host_path, big, server.port) catch |err| report(false, "cm-image-big", "{s}", .{@errorName(err)});
 }
 
 /// 끌어 놓기 판정(W6d①) — 프로필은 `<뿌리>/m`, 끌어 올 파일은 `<뿌리>/drag-files`.

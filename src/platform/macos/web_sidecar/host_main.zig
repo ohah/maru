@@ -134,6 +134,7 @@ fn run(init: std.process.Init) ExitCode {
 
     g_api.run_message_loop();
     g_accepting.store(false, .release);
+    @import("context_menu.zig").finishImageCopies();
     network.releaseSharedContext();
     g_api.shutdown();
     g_writer.finish(); // 마지막 알림(browser_closed 등)이 maru 에 닿게 — 2 초까지

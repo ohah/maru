@@ -1691,10 +1691,7 @@ pub const Connection = struct {
             return self.replyError(request_id, .invalid_request);
         const attachment = self.attachments.get(stream) orelse
             return self.replyError(request_id, .invalid_request);
-        if (!reg.Capability.has(
-            self.registry.capabilitiesOfSubscription(attachment.runtime_id, attachment.subscription_id),
-            reg.Capability.input,
-        )) return self.replyError(request_id, .unauthorized);
+        if (self.capabilityRejection(attachment.runtime_id, attachment.subscription_id, reg.Capability.input)) |code| return self.replyError(request_id, code);
         const current_generation = self.registry.controllerGeneration(attachment.runtime_id) catch
             return self.replyError(request_id, .runtime_not_found);
         if (current_generation != expected_generation)
@@ -1914,11 +1911,7 @@ pub const Connection = struct {
         const p = params orelse return self.replyError(request_id, .invalid_request);
         const stream = intFieldU64(p, "stream_id") orelse return self.replyError(request_id, .invalid_request);
         const sub = self.attachments.getPtr(stream) orelse return self.replyError(request_id, .runtime_not_found);
-        if (!reg.Capability.has(
-            self.registry.capabilitiesOfSubscription(sub.runtime_id, sub.subscription_id),
-            reg.Capability.observe,
-        ))
-            return self.replyError(request_id, .unauthorized);
+        if (self.capabilityRejection(sub.runtime_id, sub.subscription_id, reg.Capability.observe)) |code| return self.replyError(request_id, code);
         if (self.projection_budget != null)
             return self.dispatchPreparedObservation(request_id, stream, ops, sub);
 
@@ -2047,13 +2040,7 @@ pub const Connection = struct {
         const runtime_id = if (intFieldU64(p, "stream_id")) |stream| blk: {
             const attachment = self.attachments.get(stream) orelse
                 return self.replyError(request_id, .invalid_request);
-            if (!reg.Capability.has(
-                self.registry.capabilitiesOfSubscription(
-                    attachment.runtime_id,
-                    attachment.subscription_id,
-                ),
-                reg.Capability.input,
-            )) return self.replyError(request_id, .unauthorized);
+            if (self.capabilityRejection(attachment.runtime_id, attachment.subscription_id, reg.Capability.input)) |code| return self.replyError(request_id, code);
             break :blk attachment.runtime_id;
         } else if (strField(p, "runtime_id")) |id_hex| blk: {
             // Same-major legacy adapter: old clients do not know stream-scoped notification auth.
@@ -2915,10 +2902,7 @@ pub const Connection = struct {
             return self.replyError(request_id, .invalid_request);
         const sub = self.attachments.get(stream) orelse
             return self.replyError(request_id, .runtime_not_found);
-        if (!reg.Capability.has(
-            self.registry.capabilitiesOfSubscription(sub.runtime_id, sub.subscription_id),
-            reg.Capability.observe,
-        )) return self.replyError(request_id, .unauthorized);
+        if (self.capabilityRejection(sub.runtime_id, sub.subscription_id, reg.Capability.observe)) |code| return self.replyError(request_id, code);
 
         const identity: catchup_barrier_contract.CatchupIdentity = .{
             .host_id = self.host_id,
@@ -2981,8 +2965,7 @@ pub const Connection = struct {
         const stream = intFieldU64(p, "stream_id") orelse return self.replyError(request_id, .invalid_request);
         const sub = self.attachments.get(stream) orelse return self.replyError(request_id, .invalid_request);
         const runtime_id = sub.runtime_id;
-        if (!reg.Capability.has(self.registry.capabilitiesOfSubscription(runtime_id, sub.subscription_id), reg.Capability.input))
-            return self.replyError(request_id, .unauthorized);
+        if (self.capabilityRejection(runtime_id, sub.subscription_id, reg.Capability.input)) |code| return self.replyError(request_id, code);
         const command = core_command_wire.decodeParams(p) orelse return self.replyError(request_id, .invalid_request);
         if (self.runtime_ops) |ops| {
             ops.core_command(ops.ctx, runtime_id, command) catch return self.replyError(request_id, .internal);
@@ -3000,11 +2983,7 @@ pub const Connection = struct {
         const stream = intFieldU64(p, "stream_id") orelse return self.replyError(request_id, .invalid_request);
         const sub = self.attachments.get(stream) orelse return self.replyError(request_id, .invalid_request);
         const runtime_id = sub.runtime_id;
-        if (!reg.Capability.has(
-            self.registry.capabilitiesOfSubscription(runtime_id, sub.subscription_id),
-            reg.Capability.input,
-        ))
-            return self.replyError(request_id, .unauthorized);
+        if (self.capabilityRejection(runtime_id, sub.subscription_id, reg.Capability.input)) |code| return self.replyError(request_id, code);
         const report = MouseReport{
             .button = @intCast(@min(intFieldU64(p, "button") orelse 0, std.math.maxInt(u8))),
             .col = @intCast(@min(intFieldU64(p, "col") orelse 0, std.math.maxInt(u16))),
@@ -3040,10 +3019,9 @@ pub const Connection = struct {
             .all = optionalBoolField(p, "all") orelse return self.replyError(request_id, .invalid_request),
             .authoritative = optionalBoolField(p, "authoritative") orelse return self.replyError(request_id, .invalid_request),
         };
-        if ((span.all or span.authoritative) and !reg.Capability.has(
-            self.registry.capabilitiesOfSubscription(runtime_id, sub.subscription_id),
-            reg.Capability.input,
-        )) return self.replyError(request_id, .unauthorized);
+        if (span.all or span.authoritative) {
+            if (self.capabilityRejection(runtime_id, sub.subscription_id, reg.Capability.input)) |code| return self.replyError(request_id, code);
+        }
         const body = if (self.runtime_ops) |ops|
             ops.selected_text(ops.ctx, runtime_id, span, self.allocator) catch return self.replyError(request_id, .internal)
         else
@@ -3058,8 +3036,7 @@ pub const Connection = struct {
         const p = params orelse return self.replyError(request_id, .invalid_request);
         const stream = intFieldU64(p, "stream_id") orelse return self.replyError(request_id, .invalid_request);
         const sub = self.attachments.get(stream) orelse return self.replyError(request_id, .invalid_request);
-        if (!reg.Capability.has(self.registry.capabilitiesOfSubscription(sub.runtime_id, sub.subscription_id), reg.Capability.observe))
-            return self.replyError(request_id, .unauthorized);
+        if (self.capabilityRejection(sub.runtime_id, sub.subscription_id, reg.Capability.observe)) |code| return self.replyError(request_id, code);
         const action = intFieldU64(p, "action") orelse return self.replyError(request_id, .invalid_request);
         if (action >= 3) return self.dispatchRawOutput(request_id, p, stream, sub.runtime_id, action);
         if (action == 0) {
@@ -3169,8 +3146,7 @@ pub const Connection = struct {
         const runtime_id = sub.runtime_id;
         // 이 RPC는 host 상태를 **소비**한다(가져가면 write 버퍼가 비워진다). observer 모드 attachment가 controller의
         // 클립보드를 가로채지 못하도록 core_command와 같은 경계에서 input capability를 확인한다.
-        if (!reg.Capability.has(self.registry.capabilitiesOfSubscription(runtime_id, sub.subscription_id), reg.Capability.input))
-            return self.replyError(request_id, .unauthorized);
+        if (self.capabilityRejection(runtime_id, sub.subscription_id, reg.Capability.input)) |code| return self.replyError(request_id, code);
         const body = if (self.runtime_ops) |ops|
             ops.clipboard_write(ops.ctx, runtime_id, self.allocator) catch return self.replyError(request_id, .internal)
         else
@@ -3211,10 +3187,7 @@ pub const Connection = struct {
         const separators_hex = strField(p, "separators_hex") orelse "";
         const sub = self.attachments.get(stream) orelse return self.replyError(request_id, .invalid_request);
         const runtime_id = sub.runtime_id;
-        if (!reg.Capability.has(
-            self.registry.capabilitiesOfSubscription(runtime_id, sub.subscription_id),
-            reg.Capability.input,
-        )) return self.replyError(request_id, .unauthorized);
+        if (self.capabilityRejection(runtime_id, sub.subscription_id, reg.Capability.input)) |code| return self.replyError(request_id, code);
         const body = if (self.runtime_ops) |ops|
             ops.select_op(ops.ctx, runtime_id, op, row, col, separators_hex, self.allocator) catch return self.replyError(request_id, .internal)
         else
@@ -3236,13 +3209,9 @@ pub const Connection = struct {
         const attachment = self.attachments.get(stream) orelse
             return self.replyError(request_id, .invalid_request);
         const runtime_id = attachment.runtime_id;
-        if (scroll and !reg.Capability.has(
-            self.registry.capabilitiesOfSubscription(
-                runtime_id,
-                attachment.subscription_id,
-            ),
-            reg.Capability.input,
-        )) return self.replyError(request_id, .unauthorized);
+        if (scroll) {
+            if (self.capabilityRejection(runtime_id, attachment.subscription_id, reg.Capability.input)) |code| return self.replyError(request_id, code);
+        }
         const body = if (self.runtime_ops) |ops|
             ops.find(ops.ctx, runtime_id, query_hex, cur_index, scroll, regex, self.allocator) catch return self.replyError(request_id, .internal)
         else
@@ -4221,6 +4190,24 @@ pub const Connection = struct {
     }
 
     // ── low-level helpers ──────────────────────────────────────────────────
+
+    /// 구독 자리의 권한을 묻기 전에 그 runtime 이 아직 레지스트리에 있는지부터 가린다. runtime 이 저절로 끝나면
+    /// 레지스트리 항목이 먼저 지워지고, 연결의 attachment 는 detach 될 때까지 남는다. 그 틈에 온 요청에 권한부터 물으면
+    /// `capabilitiesOf` 가 0 이라 `unauthorized` 가 되고, 앱은 끝난 터미널의 캡처를 「권한 없음」으로 받는다.
+    /// 없는 runtime 은 권한 문제가 아니라 부재다 — `runtime_not_found`.
+    /// 권한이 모자란 살아 있는 runtime 만 `unauthorized` 다. 응답 없는 frame 경로(`return .none`)는 거절을 보내지 않으므로
+    /// 이 구분이 필요 없다.
+    fn capabilityRejection(
+        self: *Connection,
+        runtime_id: reg.RuntimeId,
+        subscription: subscription_identity.SubscriptionId,
+        capability: u8,
+    ) ?protocol.ErrorCode {
+        if (self.registry.get(runtime_id) == null) return .runtime_not_found;
+        if (!reg.Capability.has(self.registry.capabilitiesOfSubscription(runtime_id, subscription), capability))
+            return .unauthorized;
+        return null;
+    }
 
     fn replyError(self: *Connection, request_id: u64, code: protocol.ErrorCode) HandleError!Action {
         return .{ .reply = try self.replyErrorFrame(request_id, code) };
@@ -7373,6 +7360,56 @@ test "server: initial attach accepts exact viewport snapshot cap and rejects cap
         .connection = connection_key,
         .stream_id = 1,
     }) != null);
+}
+
+test "server: requests on an ended runtime's lingering attachment answer runtime_not_found, not unauthorized" {
+    // A naturally exiting terminal leaves the registry before its connection attachment is detached.
+    // In that window the app asked `runtime.capture` and got `unauthorized`, so a closed terminal looked
+    // like a permission failure. Absence is `runtime_not_found`; only a live runtime without the
+    // capability is `unauthorized` (the observer isolation test keeps that half).
+    const allocator = testing.allocator;
+    var registry = reg.TerminalRuntimeRegistry.init(allocator);
+    defer registry.deinit();
+    _ = try registry.register(0xAA, 80, 24);
+    var identities = subscription_identity.Table.init(allocator);
+    defer identities.deinit();
+    var fake: FakeRuntimeOps = .{};
+    var conn = Connection.initProduct(
+        allocator,
+        1,
+        &registry,
+        .{ .monotonic_id = 1, .slot_generation = 1 },
+        &identities,
+    );
+    defer conn.deinit();
+    conn.runtime_ops = fake.ops();
+    const hello = try feedJson(&conn, .hello, 1, "{\"protocol_min\":2,\"protocol_max\":2}");
+    if (hello.frame) |frame| frame.deinit(allocator);
+    const frames = try feedExpectFrames(
+        &conn,
+        .request,
+        2,
+        "{\"method\":\"runtime.attach\",\"params\":{\"runtime_id\":\"aa\",\"mode\":\"controller\"}}",
+    );
+    for (frames) |frame| frame.deinit(allocator);
+    allocator.free(frames);
+    try testing.expect(conn.attachments.contains(1));
+
+    registry.unregister(0xAA);
+    try testing.expect(conn.attachments.contains(1));
+
+    inline for (.{
+        "{\"method\":\"runtime.capture\",\"params\":{\"stream_id\":1,\"action\":0,\"max_rows\":100,\"max_bytes\":4096,\"id\":0,\"offset\":0}}",
+        "{\"method\":\"runtime.core_command\",\"params\":{\"stream_id\":1}}",
+        "{\"method\":\"runtime.clipboard_write\",\"params\":{\"stream_id\":1}}",
+        "{\"method\":\"runtime.selected_text\",\"params\":{\"stream_id\":1,\"sr\":0,\"sc\":0,\"er\":0,\"ec\":1,\"block\":false,\"all\":true}}",
+    }, 3..) |payload, request_id| {
+        const response = try feedJson(&conn, .request, request_id, payload);
+        defer if (response.frame) |frame| frame.deinit(allocator);
+        try testing.expect(std.mem.indexOf(u8, response.frame.?.payload, "runtime_not_found") != null);
+        try testing.expect(std.mem.indexOf(u8, response.frame.?.payload, "unauthorized") == null);
+    }
+    try testing.expectEqual(Connection.State.ready, conn.state);
 }
 
 test "server: product attach reserves retained budget before snapshot projection" {

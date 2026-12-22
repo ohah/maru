@@ -34,6 +34,7 @@ macOS 로컬 shell 1개 surface
 
 - [초단명 PTY 출력 보존과 혼합 허브 안정성](plans/pty-short-exit-output.md)
 - [Live Terminal Inspector — GUI와 CLI 진단](plans/terminal-inspector.md)
+- [경계 원장(digest·count) 형식 분석 — 충돌 빈도·값어치 실측과 좁히는 안](plans/boundary-ledger.md)
 - [UI 요소 인스펙터 — published tree 계층·검색·sidebar 상단 도구/카드/하위 세션·닫기·pane 탭·도크 뷰 바·파일 mode/breadcrumb/상태/충돌 도구·hover·선택·CLI](plans/ui-inspector.md)
 - [1~7단계 — facade·snapshot·parser·PTY·runtime·E2E·renderer 구현 계획](plans/core-slices.md)
 - [8단계 — 탭·사이드바·split 구현 계획](plans/tabs-and-splits.md)

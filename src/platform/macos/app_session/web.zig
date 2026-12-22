@@ -508,8 +508,12 @@ pub fn takeDownloadAsk(self: *AppSession) ?*const web_osr.downloads.Entry {
 
 /// 창 tick 마다(W3b): sidecar 파이프를 비우고, 이 창 OSR 탭의 새 주소·탐색 상태를 주소창에 넣고, 안내를 띄운다.
 pub fn tickWebOsr(self: *AppSession) void {
-    // W4d: 설정은 chromium 을 청했는데 설치가 없다 — 한 번 안내(엔진은 WebKit).
-    if (web_osr.takeInstallNotice()) self.showNoticeKey(.web_osr_not_installed);
+    // W4d: 설정은 chromium 을 청했는데 설치가 없다·이 macOS 에서는 돌지 않는다 — 한 번 안내(엔진은 WebKit).
+    switch (web_osr.takeInstallNotice()) {
+        .none => {},
+        .not_installed => self.showNoticeKey(.web_osr_not_installed),
+        .os_too_old => self.showNoticeKey(.web_osr_needs_macos13),
+    }
     if (!web_osr.enabled()) return;
     web_osr.pump(self.allocator, @intCast(app_session_mod.monotonicMs()));
     // W6f②: sidecar 에 팝업 번호를 맡겨 둔다(앱 전역 발급기 — 쓰이지 않으면 버려진다).
@@ -3786,7 +3790,10 @@ pub fn takeWebNavAction(self: *AppSession) ?WebNavAction {
 
 /// W4d: 설정의 브라우저 엔진이 바뀌었으면(파일 reload·설정 화면) 「재시작하면 적용」을 한 번 알린다.
 pub fn noteBrowserEngineConfig(self: *AppSession) void {
-    if (web_osr.engineChangeNeedsNotice(self.loaded_config.config.browser.engine == .chromium)) self.showNoticeKey(.set_browser_engine_restart);
+    // 낮은 macOS 에서 chromium 으로 바꾸면 「다시 시작하면 적용」 대신 「macOS 13 이상」 — 다시 시작해도 WebKit 이다.
+    const wants_chromium = self.loaded_config.config.browser.engine == .chromium;
+    if (web_osr.engineChangeNeedsNotice(wants_chromium))
+        self.showNoticeKey(if (wants_chromium and !web_osr.chromiumOsSupported()) .web_osr_needs_macos13 else .set_browser_engine_restart);
 }
 
 test "W9e② v20c N3: sheet 진입(대화상자·파일·권한·위치)은 답을 사람의 것으로 싣는다 — 기억된 위치 요청은 maru 가 답한다" {

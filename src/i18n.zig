@@ -1543,6 +1543,7 @@ const Table = struct {
     web_osr_crashed: [:0]const u8,
     web_osr_version_mismatch: [:0]const u8,
     web_osr_not_installed: [:0]const u8,
+    web_osr_needs_macos13: [:0]const u8,
     /// Chromium 탭 우클릭 메뉴(W6c② — D5). 문구와 순서는 Chrome 154 메뉴 실측 그대로다(사용자 결정 2026-10-02) — 그래서
     /// 파일 Term 메뉴의 `ctx_*`(「전체 선택」 등)와 따로 둔다. `web_menu_look_up` 의 `{0}` 은 선택한 글(줄인 것)이다.
     web_menu_back: [:0]const u8,
@@ -2647,6 +2648,7 @@ const en: Table = .{
     .web_osr_crashed = "The Chromium engine stopped repeatedly and will not restart. Restart maru to try again.",
     .web_osr_version_mismatch = "The installed Chromium engine (maru-chromium) does not match this maru. Update maru and maru-chromium to their latest versions, then restart maru.",
     .web_osr_not_installed = "The Chromium engine is not installed (brew install ohah/maru/maru-chromium). Browser tabs use WebKit.",
+    .web_osr_needs_macos13 = "The Chromium engine needs macOS 13 or later. Browser tabs use WebKit.",
     .web_menu_back = "Back",
     .web_menu_forward = "Forward",
     .web_menu_reload = "Reload",
@@ -4002,6 +4004,7 @@ const ko: Table = .{
     .web_osr_crashed = "Chromium 엔진이 거듭 멈춰 다시 시작하지 않습니다. maru 를 다시 켜 보세요.",
     .web_osr_version_mismatch = "설치된 Chromium 엔진(maru-chromium)이 이 maru 와 맞지 않습니다. maru 와 maru-chromium 을 모두 최신으로 올린 뒤 maru 를 다시 켜 주세요.",
     .web_osr_not_installed = "Chromium 엔진이 설치되어 있지 않습니다(brew install ohah/maru/maru-chromium). 브라우저 탭은 WebKit 으로 엽니다.",
+    .web_osr_needs_macos13 = "Chromium 엔진은 macOS 13 이상에서 쓸 수 있습니다. 브라우저 탭은 WebKit 으로 엽니다.",
     .web_menu_back = "뒤로",
     .web_menu_forward = "앞으로",
     .web_menu_reload = "새로고침",

@@ -710,7 +710,9 @@ var decided: ?bool = null;
 /// 결정할 때 설정이 청한 값(chromium 이면 true) — 설정이 바뀌면 「재시작하면 적용」을 한 번 알린다.
 var requested_chromium: bool = false;
 var last_change_notice: ?bool = null;
-var install_notice_pending = false;
+/// 첫 결정이 남긴 안내(한 번) — 청했는데 설치가 없다, 또는 이 macOS 에서는 돌지 않는다.
+pub const InstallNotice = enum { none, not_installed, os_too_old };
+var install_notice_pending: InstallNotice = .none;
 var install_buf: [512]u8 = undefined;
 var install_len: usize = 0;
 /// `findInstall` 이 찾은 설치의 brew prefix.
@@ -725,15 +727,39 @@ const install_candidates = [_][]const u8{
     "/usr/local",
 };
 
-/// 엔진 결정 규칙(순수 — 시험한다): 개발용 환경변수가 먼저, 설정이 chromium 을 청하고 설치가 있으면 그 설치, 청했는데
-/// 설치가 없으면 WebKit + 안내.
-pub const Decision = struct { chromium: bool, dir: ?[]const u8 = null, not_installed: bool = false };
+/// 엔진 결정 규칙(순수 — 시험한다): 개발용 환경변수가 먼저, 설정이 chromium 을 청했어도 이 macOS 가 `min_macos_major` 보다 낮으면
+/// WebKit + 「macOS 13 이상」 안내(설치를 찾지 않는다 — formula 가 설치를 거절하니 「설치하세요」는 따라 할 수 없다), 설치가 있으면 그 설치,
+/// 없으면 WebKit + 설치 안내.
+pub const Decision = struct { chromium: bool, dir: ?[]const u8 = null, not_installed: bool = false, os_too_old: bool = false };
 
-pub fn decideFrom(config_wants_chromium: bool, env_dir: ?[]const u8, installed_dir: ?[]const u8) Decision {
+/// `maru-chromium` 이 도는 가장 낮은 macOS — formula 의 `depends_on macos: :ventura`(CEF 154)와 같다.
+pub const min_macos_major: u32 = 13;
+
+pub fn decideFrom(config_wants_chromium: bool, env_dir: ?[]const u8, installed_dir: ?[]const u8, os_supported: bool) Decision {
     if (env_dir) |dir| return .{ .chromium = true, .dir = dir };
     if (!config_wants_chromium) return .{ .chromium = false };
+    if (!os_supported) return .{ .chromium = false, .os_too_old = true };
     if (installed_dir) |dir| return .{ .chromium = true, .dir = dir };
     return .{ .chromium = false, .not_installed = true };
+}
+
+/// 판 글(`kern.osproductversion` — `"12.7.6"`)의 주 번호가 `min_macos_major` 이상인가. 못 읽으면 true(막지 않는다 — 띄워 보고
+/// 실패하면 그 안내가 뜬다).
+pub fn osVersionSupported(version: []const u8) bool {
+    var it = std.mem.splitScalar(u8, version, '.');
+    const major = std.fmt.parseInt(u32, it.next() orelse return true, 10) catch return true;
+    return major >= min_macos_major;
+}
+
+/// 이 Mac 이 Chromium 엔진을 돌릴 수 있는 macOS 인가. 개발 판은 `MARU_WEB_OSR_TEST_OS_VERSION` 으로 판을 바꿔 본다(스모크 — 릴리스
+/// 판은 `HOMEBREW_PREFIX` 처럼 무시한다).
+pub fn chromiumOsSupported() bool {
+    if (builtin.os.tag != .macos) return true;
+    if (!install.hardenedRuntime()) if (std.c.getenv("MARU_WEB_OSR_TEST_OS_VERSION")) |v| return osVersionSupported(std.mem.span(v));
+    var buf: [32]u8 = undefined;
+    var len: usize = buf.len;
+    if (std.c.sysctlbyname("kern.osproductversion", &buf, &len, null, 0) != 0) return true;
+    return osVersionSupported(std.mem.sliceTo(buf[0..@min(len, buf.len)], 0));
 }
 
 /// 시험 전용 — 엔진 결정을 바꾸고 이전 값을 돌려준다(되돌릴 때 같은 함수로).
@@ -749,13 +775,16 @@ pub fn decide(config_wants_chromium: bool) void {
     if (decided != null) return;
     requested_chromium = config_wants_chromium;
     const env = envDir();
-    const d = decideFrom(config_wants_chromium, env, if (config_wants_chromium) findInstall() else null);
+    const os_supported = !config_wants_chromium or env != null or chromiumOsSupported();
+    const d = decideFrom(config_wants_chromium, env, if (config_wants_chromium and os_supported) findInstall() else null, os_supported);
     // 환경변수 경로는 복사하지 않는다(`installDir` 가 그대로 읽는다 — 길이 제한 없이). 설치 경로는 findInstall 이 상한 안에서 만든다.
     if (env == null) if (d.dir) |dir| setInstall(dir);
     decided = d.chromium;
-    install_notice_pending = d.not_installed; // 청했는데 설치가 없다 — 한 번 안내하고 WebKit 으로
+    // 청했는데 설치가 없다·이 macOS 에서는 돌지 않는다 — 한 번 안내하고 WebKit 으로.
+    install_notice_pending = if (d.os_too_old) .os_too_old else if (d.not_installed) .not_installed else .none;
     const log = std.log.scoped(.web_osr);
     if (d.not_installed) log.warn("browser.engine = chromium but maru-chromium is not installed — using WebKit", .{});
+    if (d.os_too_old) log.warn("browser.engine = chromium but the Chromium engine needs macOS {d} or later — using WebKit", .{min_macos_major});
     if (d.chromium) log.info("browser engine: chromium ({s})", .{installDir() orelse "?"});
     // 지난 실행이 남긴 사본을 지운다 — WebKit 으로 돌아갔어도(W7a2 적대 검증 1 차: 청소할 기회가 영영 없었다).
     if (!builtin.is_test) {
@@ -1347,12 +1376,22 @@ test "tooltip text is owned per surface, cleared by an empty text, and each chan
 }
 
 test "engine decision: env first, then an installed maru-chromium, else WebKit with a notice" {
-    try std.testing.expectEqual(Decision{ .chromium = true, .dir = "/dev/build" }, decideFrom(false, "/dev/build", null));
-    try std.testing.expectEqual(Decision{ .chromium = false }, decideFrom(false, null, "/opt/homebrew/opt/maru-chromium/libexec"));
-    const installed = decideFrom(true, null, "/opt/homebrew/opt/maru-chromium/libexec");
+    try std.testing.expectEqual(Decision{ .chromium = true, .dir = "/dev/build" }, decideFrom(false, "/dev/build", null, true));
+    try std.testing.expectEqual(Decision{ .chromium = false }, decideFrom(false, null, "/opt/homebrew/opt/maru-chromium/libexec", true));
+    const installed = decideFrom(true, null, "/opt/homebrew/opt/maru-chromium/libexec", true);
     try std.testing.expect(installed.chromium and !installed.not_installed);
     try std.testing.expectEqualStrings("/opt/homebrew/opt/maru-chromium/libexec", installed.dir.?);
-    try std.testing.expectEqual(Decision{ .chromium = false, .not_installed = true }, decideFrom(true, null, null));
+    try std.testing.expectEqual(Decision{ .chromium = false, .not_installed = true }, decideFrom(true, null, null, true));
+}
+
+test "engine decision: below macOS 13 the setting falls back to WebKit with a macOS notice, not an install notice" {
+    // 설치가 있어도(손으로 옮긴 것) 낮은 macOS 면 쓰지 않는다 — formula 와 같은 경계. 개발용 환경변수는 그래도 먼저다.
+    try std.testing.expectEqual(Decision{ .chromium = false, .os_too_old = true }, decideFrom(true, null, null, false));
+    try std.testing.expectEqual(Decision{ .chromium = false, .os_too_old = true }, decideFrom(true, null, "/usr/local/opt/maru-chromium/libexec", false));
+    try std.testing.expectEqual(Decision{ .chromium = false }, decideFrom(false, null, null, false));
+    try std.testing.expectEqual(Decision{ .chromium = true, .dir = "/dev/build" }, decideFrom(true, "/dev/build", null, false));
+    for ([_][]const u8{ "11.7.10", "12.7.6", "12", "10.15.7" }) |old| try std.testing.expect(!osVersionSupported(old));
+    for ([_][]const u8{ "13.0", "13.7.8", "14.6.1", "15.5", "26.1", "", "x.y", "999999999999.1" }) |ok| try std.testing.expect(osVersionSupported(ok));
 }
 
 test "W9d② 재검증 9 차: a hardened (release) build does not pass the sidecar's test and diagnostic env vars to the host" {
@@ -1821,10 +1860,10 @@ pub fn engineChangeNeedsNotice(config_wants_chromium: bool) bool {
     return true;
 }
 
-/// 설정은 chromium 을 청했는데 설치가 없어 WebKit 으로 열었다 — 한 번.
-pub fn takeInstallNotice() bool {
+/// 설정은 chromium 을 청했는데 설치가 없거나 이 macOS 에서는 돌지 않아 WebKit 으로 열었다 — 한 번.
+pub fn takeInstallNotice() InstallNotice {
     const v = install_notice_pending;
-    install_notice_pending = false;
+    install_notice_pending = .none;
     return v;
 }
 

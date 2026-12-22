@@ -3184,6 +3184,20 @@ if [ "$real_install" = 0 ]; then
     grep -Eq '^web_panel_count=[1-9]' "$root/engine-missing.log" || fail "without maru-chromium the browser tab did not open in WebKit"
 fi
 echo "browser.engine: installed → Chromium, missing → WebKit with a notice"
+# 낮은 macOS(11·12): 설치가 있어도 sidecar 를 띄우지 않고 「macOS 13 이상」 안내 뒤 WebKit 으로 — formula 가 설치를 거절하니
+# 「설치하세요」 안내는 따라 할 수 없다. 판은 개발 판 시험 훅으로 바꾼다(릴리스 판은 무시한다).
+: > "$root/requests.log"
+MARU_WEB_OSR_TEST_OS_VERSION=12.7.6 engine_app "$root/prefix" engine-oldos &
+oldos_pid=$!
+sleep 8
+oldos_child=$(host_under "$oldos_pid" || true)
+wait "$oldos_pid" || true
+[ -z "$oldos_child" ] || fail "below macOS 13 browser.engine = chromium still started the Chromium sidecar"
+! grep -q '^/osr-smoke' "$root/requests.log" || fail "below macOS 13 the tab still opened in Chromium"
+grep -q 'the Chromium engine needs macOS 13 or later' "$root/engine-oldos.log" || fail "no macOS 13 notice below macOS 13"
+! grep -q 'maru-chromium is not installed' "$root/engine-oldos.log" || fail "below macOS 13 the notice still asks to install maru-chromium"
+grep -Eq '^web_panel_count=[1-9]' "$root/engine-oldos.log" || fail "below macOS 13 the browser tab did not open in WebKit"
+echo "browser.engine: below macOS 13 → WebKit with a macOS 13 notice"
 
 # W7a2: 설치 안이 믿을 수 없으면(그룹이 쓸 수 있는 파일) 띄우지 않고 이유를 남긴다.
 chmod g+w "$root/prefix/Cellar/maru-chromium/0.0.0/libexec/maru-web-helper"

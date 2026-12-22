@@ -8790,11 +8790,12 @@ pub fn build(b: *std.Build) void {
                 "initial attach accepts exact viewport snapshot cap",
                 "상한이 거절한 attach 는 그 요청만 죽고",
                 "product attach reserves retained budget before snapshot projection",
+                "lingering attachment answer runtime_not_found",
             },
         });
         const run_attach_isolation_tests = b.addRunArtifact(attach_isolation_tests);
-        run_attach_isolation_tests.addArg("--maru-expect-tests=5");
-        run_attach_isolation_tests.addArg("--maru-expect-passed=5");
+        run_attach_isolation_tests.addArg("--maru-expect-tests=6");
+        run_attach_isolation_tests.addArg("--maru-expect-passed=6");
         session_host_attach_isolation_step.dependOn(&run_attach_isolation_tests.step);
         if (attach_isolation_optimize == optimize)
             session_host_step.dependOn(&run_attach_isolation_tests.step);

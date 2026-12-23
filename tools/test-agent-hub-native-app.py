@@ -52,6 +52,13 @@ def wait_for(predicate, timeout=30):
     raise TimeoutError("fixture condition timed out")
 
 
+def publish_json(path, value):
+    # 바깥 프로세스가 파일이 생기면 곧바로 읽는다 — 쓰다 만 JSON 을 보이지 않게 다 쓴 뒤 이름을 바꾼다.
+    temporary = path.with_name(path.name + f".tmp-{os.getpid()}")
+    temporary.write_text(json.dumps(value))
+    temporary.replace(path)
+
+
 def cli(root, executable, *args, ok=True, extra_env=None):
     env = dict(os.environ, **(extra_env or {}))
     process = subprocess.run([executable, *map(str, args)], env=env, capture_output=True, text=True, timeout=10)
@@ -322,9 +329,9 @@ def pane(root, executable, kind):
                 click_control("advanced", visible=False)
         # Agent controls and workspace rows share the sidebar; no navigation switch.
         assert cli(root, executable, "hub", "status")["view"] == "workspaces"
-        (root / "result.json").write_text(json.dumps(dict(passed=True, window=window, launches=launches)))
+        publish_json(root / "result.json", dict(passed=True, window=window, launches=launches))
     except Exception as exc:
-        (root / "result.json").write_text(json.dumps(dict(passed=False, error=repr(exc))))
+        publish_json(root / "result.json", dict(passed=False, error=repr(exc)))
     while True:
         time.sleep(1)
 

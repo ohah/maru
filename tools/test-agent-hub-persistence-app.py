@@ -32,6 +32,13 @@ def wait(predicate, seconds=30):
     raise TimeoutError('fixture condition timed out')
 
 
+def publish_json(path, value):
+    # 읽는 쪽은 파일이 생기면 곧바로 읽는다 — 쓰다 만 JSON 을 보이지 않게 다 쓴 뒤 이름을 바꾼다(lifecycle 하네스와 같다).
+    temporary = path.with_name(path.name + f'.tmp-{os.getpid()}')
+    temporary.write_text(json.dumps(value))
+    temporary.replace(path)
+
+
 def helper(root):
     spec = importlib.util.spec_from_file_location('hub_fixture', root / 'helper.py')
     module = importlib.util.module_from_spec(spec)
@@ -56,9 +63,9 @@ def pane(root, executable):
                 args = json.loads(path.read_text())
                 result = subprocess.run([executable, *map(str, args)], capture_output=True, text=True, timeout=15)
                 record = dict(args=args, code=result.returncode, stdout=result.stdout, stderr=result.stderr)
-                (root / f'reply-{sequence}.json').write_text(json.dumps(record))
+                publish_json(root / f'reply-{sequence}.json', record)
             except Exception as exc:
-                (root / f'reply-{sequence}.json').write_text(json.dumps(dict(code=-1, error=repr(exc))))
+                publish_json(root / f'reply-{sequence}.json', dict(code=-1, error=repr(exc)))
             sequence += 1
     os.execv('/bin/bash', ['bash', '--noprofile', '--norc', '-i'])
 
@@ -66,13 +73,13 @@ def pane(root, executable):
 def provider(root, executable, kind, argv):
     task = int(os.environ['MARU_HUB_TASK'])
     incarnation = int(os.environ['MARU_HUB_INCARNATION'])
-    (root / f'launch-{incarnation}.json').write_text(json.dumps(dict(task=task, incarnation=incarnation, pid=os.getpid(), kind=kind, argv=argv)))
+    publish_json(root / f'launch-{incarnation}.json', dict(task=task, incarnation=incarnation, pid=os.getpid(), kind=kind, argv=argv))
     mcp = helper(root).MCP(executable, root, dict(os.environ))
     try:
         if task == 0:
             first = mcp.call('hub_submit', dict(key='persist-one', title='Persist one', prompt='Write FIRST to the isolated fixture target'))
             second = mcp.call('hub_submit', dict(key='persist-two', title='Persist two', prompt='Write SECOND to the isolated fixture target'))
-            (root / 'submitted.json').write_text(json.dumps([first['id'], second['id']]))
+            publish_json(root / 'submitted.json', [first['id'], second['id']])
             while True:
                 time.sleep(.2)
         lock = os.open(root / 'writer-lock', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -98,7 +105,7 @@ def provider(root, executable, kind, argv):
             os.close(lock)
             (root / 'writer-lock').unlink()
     except Exception as exc:
-        (root / f'provider-error-{incarnation}.json').write_text(json.dumps(dict(error=repr(exc))))
+        publish_json(root / f'provider-error-{incarnation}.json', dict(error=repr(exc)))
         raise
     finally:
         mcp.close()
@@ -113,7 +120,7 @@ class Driver:
         self.sequence += 1
         n = self.sequence
         path = self.root / f'command-{n}.json'
-        path.write_text(json.dumps(args))
+        publish_json(path, args)
         reply = self.root / f'reply-{n}.json'
         wait(reply.exists, 20)
         record = json.loads(reply.read_text())

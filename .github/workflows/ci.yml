@@ -772,8 +772,8 @@ jobs:
     if: ${{ github.event.pull_request.draft != true && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.runtime == 'true') && needs.changes.outputs.proven_appkit != 'true' }}
     runs-on: macos-15
     # 세 잡이 각 20분이었다. 합친 실측 예상은 11~12분(콜드 번들 빌드 한 번 + 스모크 합)이라 30분이면
-    # 여유가 있고, hang 은 계속 유한하게 닫는다.
-    timeout-minutes: 30
+    # 여유가 있고, hang 은 계속 유한하게 닫는다. 2026-12-22 실측은 23~26분이라 35분으로 올렸다.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -841,11 +841,17 @@ jobs:
       # 이 판들의 결함 넷이 숫자 판정자를 지나 캡처로만 보였다(tests/golden/header_hover_visual.zig).
       # 골든은 개발기에서 만들었다. 첫 도입(#4425)은 막지 않고 돌려 러너 GPU 의 캡처가 **0 픽셀**로 맞는 것을 확인했고
       # (run 38402599021 — 14장 캡처 약 49초, `All 2 tests passed`), 그 뒤로 막는 게이트다.
+
+      # 단위 시험(빌드 포함 3~4분)과 실제 앱 시험(4~5분)이 한 단계의 8분을 나눠 쓰면 느린 러너에서 넘긴다
+      # (2026-12-22 — 성공 7분 59초 바로 다음 실행이 8분 초과). 각자 제한을 갖는다.
+      - name: Agent hub unit suites
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: mise exec -- zig build test-agent-hub test-agent-hub-native test-agent-view-state test-agent-hub-viewport test-agent-mailbox test-agent-mailbox-exec test-agent-wait-transport test-session-host-ended-retirement test-session-host-ended-tracker-diagnostics -j2
       - name: Agent hub external CLI wiring (Codex and Claude fixtures)
         if: ${{ !cancelled() }}
         timeout-minutes: 8
         run: |
-          mise exec -- zig build test-agent-hub test-agent-hub-native test-agent-view-state test-agent-hub-viewport test-agent-mailbox test-agent-mailbox-exec test-agent-wait-transport test-session-host-ended-retirement test-session-host-ended-tracker-diagnostics -j2
           for provider in codex claude; do
             supervisor=claude
             [ "$provider" = claude ] && supervisor=codex

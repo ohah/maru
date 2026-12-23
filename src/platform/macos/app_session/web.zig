@@ -551,6 +551,7 @@ pub fn tickWebOsr(self: *AppSession) void {
                 if (web_osr.takeHistoryKey(sid)) |forward| setBrowserNavAction(self, sid, if (forward) .forward else .back);
                 if (web_osr.takeNavUpdate(sid)) |nav| setWebNavStateWithError(self, sid, nav.can_go_back, nav.can_go_forward, nav.url, nav.net_error, nav.blocked_rule);
                 if (web_osr.takeGpuNotice(sid)) self.showNoticeKey(.web_osr_gpu_unavailable);
+                if (web_osr.takePrintFailed(sid)) self.showNoticeKey(.web_osr_print_failed);
                 // W9d③: 에이전트 규칙이 이 탭의 요청을 막는다(사용자가 몬 탭의 이동이 막혔다·규칙이 있는 탭을 처음 몰았다 — 세대마다 한 번).
                 if (web_osr.takeBlockNotice(sid)) self.showNoticeKey(.web_osr_block_notice);
                 // W9d④: 에이전트의 가짜 응답(▣)이 이 탭의 내용을 바꾼다(사용자가 몬 탭의 주 프레임 문서가 가짜였다·규칙이 있는 탭을 처음 몰았다).
@@ -2170,6 +2171,32 @@ pub fn osrViewActiveSource(self: *AppSession) bool {
     return opened;
 }
 
+/// 띄운 메뉴에서 「인쇄…」를 골랐다. 인쇄 창은 키보드 초점을 가진 탭에만 뜨므로(`takeOsrPrint`) 그 탭의 pane 을 활성으로 올린다 — 우클릭은 초점을
+/// 옮기지 않는다.
+pub fn osrContextMenuPrint(self: *AppSession, menu: u32) bool {
+    const m = osrContextMenuShown(self, menu) orelse return false;
+    if (!web_osr.print(self.allocator, m.surface)) return false;
+    releaseKeyHold(self, m.surface);
+    if (self.activateSurfaceById(m.surface)) self.focusWorkspaceInput();
+    return true;
+}
+
+/// `print_page` 동작(⌘P·메뉴 「파일 > 인쇄…」·커맨드 팝업) — 활성 탭이 Chromium 탭이면 인쇄한다.
+pub fn osrPrintActive(self: *AppSession) bool {
+    const term = pane_ops.activePane(self).activeTerm();
+    if (!isOsrTerm(term)) return false;
+    if (!web_osr.print(self.allocator, term.surfaceId())) return false;
+    releaseKeyHold(self, term.surfaceId());
+    return true;
+}
+
+/// 이 창에 인쇄 창으로 띄울 PDF 의 경로. 키보드 초점을 가진 Chromium 탭의 것만 — 보이기만 하는 옆 pane 의 페이지가 스스로 인쇄를 부르면 sheet 가
+/// 키를 가져가, 터미널에 치던 Return 이 「프린트」를 눌렀을 것이다(JS 대화상자와 같은 규칙 — `tickOsrDialog`). 초점이 오면 그때 뜬다.
+pub fn takeOsrPrint(self: *AppSession, buf: []u8) ?[]const u8 {
+    if (self.osr_key_target == 0 or osrKeyTarget(self) != self.osr_key_target) return null;
+    return web_osr.takePrint(self.osr_key_target, buf);
+}
+
 /// 띄운 메뉴의 「검색」 문구에 넣을 엔진 이름(설정 틀의 호스트).
 pub fn osrSearchEngineName(self: *AppSession) []const u8 {
     return maru.session.web_search.engineName(self.loaded_config.config.browser.search_url);
@@ -3455,7 +3482,22 @@ pub fn webContextIsEditable(self: *AppSession, surface_id: u64) bool {
 }
 
 pub fn webKeyRoute(self: *AppSession, surface_id: u64, event: terminal.KeyEvent) config_mod.keybinding.WebKeyRoute {
-    return self.loaded_config.keyBindingResolver().resolveWeb(event, webContextIsEditable(self, surface_id));
+    const editable = webContextIsEditable(self, surface_id);
+    const resolver = self.loaded_config.keyBindingResolver();
+    const route = resolver.resolveWeb(event, editable);
+    // Chromium 탭의 ⌘P 는 페이지가 먼저 쓴다 — 안 쓰면 sidecar 가 인쇄한다. sidecar 는 ⌘P 만 알아보므로 다른 키로 바꾼 인쇄는 곧바로 한다.
+    if (route != .app_action or !web_osr.owns(surface_id) or !isPlainCommandP(event)) return route;
+    const action = resolver.resolveWebAppAction(event, editable) orelse return route;
+    return if (action == .print_page) .page_first else route;
+}
+
+fn isPlainCommandP(event: terminal.KeyEvent) bool {
+    const m = event.modifiers;
+    if (!m.command or m.control or m.option or m.shift) return false;
+    return switch (event.key) {
+        .char => |ch| ch == 'p' or ch == 'P',
+        else => false,
+    };
 }
 
 /// WebKeyRoute 조회 뒤 실제 dispatch까지 살아 있는 **active WebView capability**를 다시 증명한다. dock entry

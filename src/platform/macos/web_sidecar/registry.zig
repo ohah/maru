@@ -71,6 +71,8 @@ pub const Entry = struct {
     /// 페이지 찾기 한 판(P0-2 — maru 의 번호와 CEF identifier 의 짝, `protocol.find`). identifier 의 셈은 프로세스에 하나다
     /// (`browsers.state.find_counter`).
     find: protocol.find.Session = .{},
+    /// 사람이 마지막으로 누르거나 친 때(`print.zig` — 표시 없이 온 인쇄가 어느 탭의 것인가).
+    print_input_ms: u64 = 0,
 };
 
 pub const Error = error{ Duplicate, Full };

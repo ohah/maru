@@ -84,8 +84,8 @@ pub fn register(b: *std.Build, ctx: Context) void {
     }
 
     const host = sidecarExe(b, ctx, sdk, protocol_mod, "maru-web-host", "src/platform/macos/web_sidecar/host_main.zig");
-    // 픽셀 링(W2) — IOSurface 세 장을 만들고 mach 로 넘긴다. helper 는 샌드박스 전 적재를 줄이려 붙이지 않는다.
-    linkMacosFrameworks(b, ctx, host, &.{ "IOSurface", "CoreFoundation", "AppKit" });
+    // 픽셀 링(W2) — IOSurface 세 장을 만들고 mach 로 넘긴다. ApplicationServices 는 인쇄 대상(PMSession — `print_panel.zig`). helper 는 샌드박스 전 적재를 줄이려 붙이지 않는다.
+    linkMacosFrameworks(b, ctx, host, &.{ "IOSurface", "CoreFoundation", "AppKit", "ApplicationServices" });
     // W6c: 우클릭 메뉴의 복사(링크·이미지 주소·이미지)를 클립보드에 쓴다 — Objective-C 런타임을 직접 부른다(`pasteboard.zig`).
     linkObjc(b, ctx, host);
     const helper = sidecarExe(b, ctx, sdk, protocol_mod, "maru-web-helper", "src/platform/macos/web_sidecar/helper_main.zig");

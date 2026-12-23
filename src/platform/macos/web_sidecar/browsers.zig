@@ -103,6 +103,7 @@ fn command(_: *anyopaque, message: Message, writer: *events.Writer) void {
         .nav_action => |value| navAction(value, writer),
         .find => |value| find(value, writer), // P0-2
         .find_stop => |value| findStop(value),
+        .print => |browser| @import("print.zig").request(browser),
         .site_permissions => |value| @import("site_settings.zig").apply(value), // 사람의 「Site Permissions…」 창(2026-11-18)
         .frame_channel => |value| frameChannel(value, writer),
         .context_menu_command => |value| context_menus.onCommand(value),
@@ -119,7 +120,10 @@ fn command(_: *anyopaque, message: Message, writer: *events.Writer) void {
 /// 편집 명령·놓음 — `nav_exempt.humanUseOf`, 적대 검증 3 회차 A3-1)은 trace 를 버리고 조건을 푼다.
 fn noteHumanInput(message: Message) void {
     const nav_exempt = @import("nav_exempt.zig");
-    if (nav_exempt.gestureOf(message)) |browser| @import("blocking.zig").humanInput(browser);
+    if (nav_exempt.gestureOf(message)) |browser| {
+        @import("blocking.zig").humanInput(browser);
+        @import("print.zig").input(browser);
+    }
     // 사람의 이동(`navigate{user}`·`nav_action{user}` — 멈춤 빼고)도 — maru 가 보내는 쪽에서 쓰는 가름과 같은 것(`human_use.touchOf`).
     if (protocol.human_use.touchOf(message)) |browser| humanTouched(browser);
 }
@@ -345,6 +349,7 @@ pub fn onClosed(cef_id: c_int) void {
     new_tab.openerClosed(cef_id); // 그것이 연 기다리는 팝업(W6f)
     if (state.registry.remove(cef_id)) |entry| {
         dialogs.dropBrowser(entry.id);
+        @import("print.zig").forget(entry.id);
         @import("net_body.zig").browserClosed(cef_id, entry.id); // W9d②: 기다리던 본문은 `detached`(`browser_closed` 앞), 관찰자 등록을 놓는다
         @import("network.zig").browserClosed(entry.id); // W9d①: 지켜보기도 끝난다
         const browser: [*c]c.cef_browser_t = @ptrCast(@alignCast(entry.handle));

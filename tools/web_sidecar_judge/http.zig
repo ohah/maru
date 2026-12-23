@@ -158,6 +158,37 @@ fn image(conn: c_int, rest: []const u8) void {
     }
 }
 
+/// 판정자가 만든 PDF(`print_check` 의 PDF 탭).
+pub var print_pdf: []const u8 = "";
+
+const print_script = "var b=document.getElementById('b'),m=document.getElementById('m');b.onclick=function(){var r=go();document.title='done'+(r?' '+r:'')};document.title='ready'";
+
+/// 인쇄 판정(`print_check`)의 페이지 — 왼쪽 위 단추가 `go()` 를 부른다.
+fn printPage(kind: []const u8, buf: []u8) ![]const u8 {
+    const Page = struct { kind: []const u8, style: []const u8 = "", body: []const u8 = "<h1>ORIGINAL</h1>", go: []const u8 = "function go(){window.print()}" };
+    const pages = [_]Page{
+        .{ .kind = "swap", .go = "function go(){var o=m.innerHTML;m.innerHTML='<h1>RECEIPT</h1>';window.print();m.innerHTML=o;return m.textContent}" },
+        .{ .kind = "iframe", .go = "function go(){var f=document.createElement('iframe');f.style.display='none';document.body.appendChild(f);var d=f.contentDocument;d.write('<h1>INVOICE</h1>');d.close();f.contentWindow.focus();f.contentWindow.print();f.remove()}" },
+        .{ .kind = "popup", .go = "function go(){var w=window.open('','x');w.document.write('<h1>TICKET</h1>');w.document.close();w.print();w.close()}" },
+        .{ .kind = "xo", .body = "<h1>ORIGINAL</h1><iframe id=f width=400 height=200></iframe><script>document.getElementById('f').src='http://localhost:'+location.port+'/pr?k=xo-inner'</script>", .go = "onmessage=function(){document.title='ready up'};function go(){document.getElementById('f').contentWindow.postMessage('p','*')}" },
+        .{ .kind = "xo-inner", .body = "<h1>OTHER SITE</h1><script>onmessage=function(){window.print()};parent.postMessage('up','*')</script>" },
+        .{ .kind = "events", .go = "function go(){var n='';onbeforeprint=function(){n+='b';m.innerHTML='<h1>BEFORE</h1>'};onafterprint=function(){n+='a'};window.print();return n}" },
+        .{ .kind = "land", .style = "@page{size:A4 landscape;margin:10mm}" },
+        .{ .kind = "label", .style = "@page{size:letter}@media print{@page{size:80mm 200mm;margin:0}}", .body = "<h1>LABEL</h1>" },
+        .{ .kind = "screen", .style = "@media screen{@page{size:A3 landscape}}@page :first{size:A5}" },
+        .{ .kind = "keep", .go = "addEventListener('keydown',function(e){if(e.metaKey&&e.key==='p'){e.preventDefault();document.title='done kept'}});function go(){}" },
+        .{ .kind = "exec", .go = "function go(){document.execCommand('print')}" },
+        .{ .kind = "second", .body = "<h1>SECOND TAB</h1>" },
+        .{ .kind = "spam", .go = "var n=0;setInterval(function(){window.print();document.title='ready '+(++n)},200);function go(){}" },
+        .{ .kind = "loop", .go = "function go(){var t=performance.now(),n=0;while(performance.now()-t<3000){window.print();n++}return n}" },
+        .{ .kind = "long", .style = "@page{size:letter}", .body = "<script>for(var i=1;i<=150;i++)document.write('<h2>LONG '+i+'</h2><p>'+'한글 본문과 text. '.repeat(12)+'</p>')</script>" },
+    };
+    for (pages) |p| if (std.mem.eql(u8, p.kind, kind)) {
+        return std.fmt.bufPrint(buf, "<!doctype html><title>loading</title><style>{s}</style><button id=b style='position:fixed;left:0;top:0;width:200px;height:60px'>P</button><div id=m>{s}</div><script>{s};{s}</script>", .{ p.style, p.body, p.go, print_script });
+    };
+    return error.NotFound;
+}
+
 fn handle(conn: c_int) void {
     var req: [4096]u8 = undefined;
     const n = std.c.read(conn, &req, req.len);
@@ -170,6 +201,18 @@ fn handle(conn: c_int) void {
     const query = if (std.mem.indexOfScalar(u8, target, '=')) |eq| target[eq + 1 ..] else "";
     if (std.mem.startsWith(u8, path, "/img/")) return image(conn, path["/img/".len..]);
     if (std.mem.eql(u8, path, "/dl/tone.wav")) return tone(conn);
+    if (std.mem.eql(u8, path, "/pr.pdf")) {
+        var hb: [160]u8 = undefined;
+        const head = std.fmt.bufPrint(&hb, "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{print_pdf.len}) catch return;
+        _ = std.c.write(conn, head.ptr, head.len);
+        var off: usize = 0;
+        while (off < print_pdf.len) {
+            const w = std.c.write(conn, print_pdf[off..].ptr, print_pdf.len - off);
+            if (w <= 0) break;
+            off += @intCast(w);
+        }
+        return;
+    }
     if (std.mem.startsWith(u8, path, "/dl/f/")) return download(conn, path["/dl/f/".len..]);
     // 실패한 이동의 주소(`addr_failed_check`): 실패하는 주소로 가는 리다이렉트(마지막 홉), 안전하지 않은 리다이렉트(http → file:).
     if (std.mem.eql(u8, path, "/af-redirect")) return redirect(conn, "http://127.0.0.1:1/af-hop");
@@ -441,6 +484,7 @@ fn page(path: []const u8, query: []const u8, buf: []u8) ![]const u8 {
     if (std.mem.eql(u8, path, "/vis")) {
         return "<!doctype html><title>loading</title><script>function t(){document.title='vis='+document.visibilityState}t();document.addEventListener('visibilitychange',t)</script>";
     }
+    if (std.mem.eql(u8, path, "/pr")) return printPage(query, buf);
     if (std.mem.eql(u8, path, "/print")) {
         return "<!doctype html><title>loading</title><body>print me<script>window.print();document.title='print-tried'</script>";
     }

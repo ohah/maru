@@ -114,6 +114,11 @@ const Surface = struct {
     can_go_forward: bool = false,
     /// 사람의 ⌘←(거짓)·⌘→(참)를 페이지도 칸도 쓰지 않았다(`history_key`) — 창의 tick 이 가져가 뒤로·앞으로 보낸다.
     history_key: ?bool = null,
+    /// 인쇄 창을 기다리는 PDF 의 번호(`print_ready`) — 창이 하나씩 가져간다. 페이지가 되풀이해 불러도 이만큼만 쌓고 나머지는 버린다.
+    prints: [max_prints]u32 = undefined,
+    prints_len: usize = 0,
+    /// 사람이 청한 인쇄를 sidecar 가 PDF 로 만들지 못했다 — 창이 한 번 알린다.
+    print_failed: bool = false,
     /// 렌더러가 죽은 뒤 아직 새 이동이 없다 — 키를 넣어도 돌아오지 않는다(실측), ⌘← 는 묻지 않고 뒤로 간다.
     renderer_dead: bool = false,
     /// Chromium 이 이 탭을 불러오는 중인가(`nav_state.loading` — 이동이 막 시작된 것도 참이다, W9b①b 의 wait --load).
@@ -2729,6 +2734,57 @@ pub fn takeHistoryKey(surface_id: u64) ?bool {
     const s = surfaces.getPtr(surface_id) orelse return null;
     defer s.history_key = null;
     return s.history_key;
+}
+
+const max_prints = 3;
+
+/// 그 탭을 인쇄한다 — sidecar 가 PDF 로 만들어 `print_ready` 로 답한다. 브라우저가 없거나 렌더러가 죽었거나 JS 대화상자로 멈췄으면 false.
+pub fn print(gpa: std.mem.Allocator, surface_id: u64) bool {
+    const s = surfaces.getPtr(surface_id) orelse return false;
+    if (!s.created or state != .running or s.renderer_dead or jsDialogShowing(surface_id)) return false;
+    noteUserAction(surface_id);
+    send(gpa, .{ .print = surface_id });
+    return true;
+}
+
+/// 인쇄 창으로 띄울 PDF 의 경로(가져간 쪽이 지운다).
+pub fn takePrint(surface_id: u64, buf: []u8) ?[]const u8 {
+    const s = surfaces.getPtr(surface_id) orelse return null;
+    if (s.prints_len == 0) return null;
+    const job = s.prints[0];
+    s.prints_len -= 1;
+    std.mem.copyForwards(u32, s.prints[0..s.prints_len], s.prints[1 .. s.prints_len + 1]);
+    return printPath(buf, job);
+}
+
+pub fn takePrintFailed(surface_id: u64) bool {
+    const s = surfaces.getPtr(surface_id) orelse return false;
+    defer s.print_failed = false;
+    return s.print_failed;
+}
+
+fn printPath(buf: []u8, job: u32) ?[:0]const u8 {
+    var profile_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const profile = profileDir(&profile_buf) orelse return null;
+    return std.fmt.bufPrintSentinel(buf, "{s}/{s}/{d}.pdf", .{ profile, ws.message.PrintReady.dir_name, job }, 0) catch null;
+}
+
+/// 시험용 — 버린 PDF 의 수(시험은 실제 홈의 파일을 건드리지 않는다).
+var test_prints_discarded: usize = 0;
+
+fn discardPrint(job: u32) void {
+    if (builtin.is_test) {
+        test_prints_discarded += 1;
+        return;
+    }
+    var buf: [std.fs.max_path_bytes + 64]u8 = undefined;
+    if (printPath(&buf, job)) |path| _ = std.c.unlink(path);
+}
+
+/// 띄우지 못한 PDF 를 버린다 — 탭이 닫혔거나, sidecar 가 새로 떠 번호를 처음부터 다시 매긴다(옛 번호가 새 파일을 가리키지 않게).
+fn dropPrints(s: *Surface) void {
+    for (s.prints[0..s.prints_len]) |job| discardPrint(job);
+    s.prints_len = 0;
 }
 
 /// 페이지에 조합이 열려 있다고 보는가.
@@ -6321,6 +6377,7 @@ fn freeSurface(gpa: std.mem.Allocator, s: *Surface) void {
     s.url = null;
     s.failed_url = null;
     dropDialogs(gpa, s);
+    dropPrints(s);
     s.dialogs.deinit(gpa);
     dropNotes(gpa, s);
     s.notes.deinit(gpa);
@@ -6580,7 +6637,8 @@ fn fail(notice: Notice) void {
 var profile_held = false;
 var retiring_profile_held = false;
 
-/// W10b: 프로필의 `download-staging`(sidecar 가 결정 전 다운로드를 받아 두는 곳 — `web_sidecar/preferences.zig`)의 파일을 지운다.
+/// W10b: 프로필의 `download-staging`(sidecar 가 결정 전 다운로드를 받아 두는 곳 — `web_sidecar/preferences.zig`)과 `print`(인쇄 창에 띄우지 못한
+/// PDF — `web_sidecar/print.zig`)의 파일을 지운다.
 /// sidecar 가 없을 때만 부른다(죽었거나 끝났다 — 다시 뜨면 sidecar 도 비운다).
 /// W10d: 지난 실행이 받는 중에 죽어 남긴 임시 파일을 지운다 — 이 실행에서 처음 프로필을 잡았을 때 한 번(같은 프로필의 다른 maru 가
 /// 받는 중이면 잡지 못해 여기 오지 않는다). 기록은 프로필 안(`maru-download-parts`) — 작업 스레드가 임시 파일을 만들 때마다 적는다.
@@ -6622,11 +6680,13 @@ fn clearDownloadStaging(held: bool) void {
     var profile_buf: [std.fs.max_path_bytes]u8 = undefined;
     const profile = profileDir(&profile_buf) orelse return;
     var dir_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
-    const dir = std.fmt.bufPrintSentinel(&dir_buf, "{s}/download-staging", .{profile}, 0) catch return;
-    // 순회하며 지우면 항목을 건너뛸 수 있다 — 지운 것이 있으면 몇 번 더 돈다(9 회차).
-    var pass: u8 = 0;
-    while (pass < 4) : (pass += 1) {
-        if (clearDirOnce(dir) == 0) break;
+    for ([_][]const u8{ "download-staging", ws.message.PrintReady.dir_name }) |name| {
+        const dir = std.fmt.bufPrintSentinel(&dir_buf, "{s}/{s}", .{ profile, name }, 0) catch return;
+        // 순회하며 지우면 항목을 건너뛸 수 있다 — 지운 것이 있으면 몇 번 더 돈다(9 회차).
+        var pass: u8 = 0;
+        while (pass < 4) : (pass += 1) {
+            if (clearDirOnce(dir) == 0) break;
+        }
     }
 }
 
@@ -6978,6 +7038,7 @@ fn forgetSidecar(gpa: std.mem.Allocator) void {
     for (surfaces.values()) |*s| {
         s.nav_uncommitted = false; // 그 이동은 새 sidecar 에서 다시 시작한다(그때 다시 알린다)
         dropDialogs(gpa, s);
+        dropPrints(s);
         dropDeferredCalls(gpa, s); // 그 렌더러의 묶음은 함께 사라졌다
         dropNotes(gpa, s);
         setTooltip(gpa, s, ""); // 죽은 sidecar 의 툴팁은 끝났다(W6b)
@@ -7554,6 +7615,16 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
         .history_key => |v| if (surfaces.getPtr(v.browser)) |s| {
             s.history_key = v.value;
         },
+        .print_ready => |v| if (surfaces.getPtr(v.browser)) |s| {
+            if (v.job == 0) {
+                s.print_failed = true;
+            } else if (s.prints_len == max_prints) {
+                discardPrint(v.job);
+            } else {
+                s.prints[s.prints_len] = v.job;
+                s.prints_len += 1;
+            }
+        } else if (v.job != 0) discardPrint(v.job),
         .renderer_gone => |v| if (surfaces.getPtr(v.browser)) |s| {
             s.renderer_dead = true;
             setTooltip(gpa, s, ""); // 메뉴는 sidecar 가 닫음을 보낸다(W6c①)
@@ -7680,7 +7751,7 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
             };
         },
         // 방향이 다른 tag 는 decoder 가 이미 거절했다.
-        .hello, .create_browser, .destroy_browser, .resize, .set_hidden, .set_focus, .navigate, .shutdown, .frame_channel, .nav_action, .mouse, .wheel, .key, .ime_set_composition, .ime_commit_text, .ime_finish_composing, .ime_cancel_composition, .edit_command, .capture_lost, .dialog_reply, .file_dialog_path, .file_dialog_reply, .permission_reply, .geolocation, .web_notification_click, .context_menu_command, .drag_data, .drag_target, .drag_source_end, .drag_file_request, .popup_reserve, .close_asking, .new_tab_credit, .net_watch, .net_record, .net_block, .net_mock_rule, .net_mock_body, .net_mock_commit, .emulation, .trace, .find, .find_stop, .site_permissions, .datalist_pick, .download_decide, .download_control, .devtools_call, .devtools_call_data => unreachable,
+        .hello, .create_browser, .destroy_browser, .resize, .set_hidden, .set_focus, .navigate, .shutdown, .frame_channel, .nav_action, .mouse, .wheel, .key, .ime_set_composition, .ime_commit_text, .ime_finish_composing, .ime_cancel_composition, .edit_command, .capture_lost, .dialog_reply, .file_dialog_path, .file_dialog_reply, .permission_reply, .geolocation, .web_notification_click, .context_menu_command, .drag_data, .drag_target, .drag_source_end, .drag_file_request, .popup_reserve, .close_asking, .new_tab_credit, .net_watch, .net_record, .net_block, .net_mock_rule, .net_mock_body, .net_mock_commit, .emulation, .trace, .find, .find_stop, .print, .site_permissions, .datalist_pick, .download_decide, .download_control, .devtools_call, .devtools_call_data => unreachable,
     }
 }
 
@@ -8626,6 +8697,49 @@ fn devtoolsTestSurface(id: u64, created: bool) !void {
 fn expireDevtoolsD(gpa: std.mem.Allocator, now_ms: i64) void {
     expireDevtools(gpa, now_ms);
     deliverDevtools(gpa);
+}
+
+test "printing: finished jobs wait in order up to a cap, and every one not taken is discarded" {
+    const gpa = std.testing.allocator;
+    state = .running;
+    test_prints_discarded = 0;
+    defer {
+        for (surfaces.values()) |*s| freeSurface(gpa, s);
+        surfaces.deinit(gpa);
+        surfaces = .empty;
+        state = .off;
+    }
+    try devtoolsTestSurface(7, true);
+    try devtoolsTestSurface(8, false);
+    try std.testing.expect(print(gpa, 7));
+    try std.testing.expect(!print(gpa, 8) and !print(gpa, 9)); // 브라우저가 아직 없다·없는 탭
+
+    var buf: [4096]u8 = undefined;
+    try std.testing.expect(takePrint(7, &buf) == null);
+    for (1..6) |job| apply(gpa, .{ .print_ready = .{ .browser = 7, .job = @intCast(job) } }, 0);
+    try std.testing.expectEqual(@as(usize, 2), test_prints_discarded); // 셋까지만 쌓는다
+    try std.testing.expect(std.mem.endsWith(u8, takePrint(7, &buf).?, "/print/1.pdf"));
+    try std.testing.expect(std.mem.endsWith(u8, takePrint(7, &buf).?, "/print/2.pdf"));
+    apply(gpa, .{ .print_ready = .{ .browser = 99, .job = 6 } }, 0); // 없는 탭 — 파일만 버린다
+    try std.testing.expectEqual(@as(usize, 3), test_prints_discarded);
+
+    // 못 만들었다 — 한 번만 알린다.
+    apply(gpa, .{ .print_ready = .{ .browser = 7, .job = 0 } }, 0);
+    apply(gpa, .{ .print_ready = .{ .browser = 99, .job = 0 } }, 0);
+    try std.testing.expectEqual(@as(usize, 3), test_prints_discarded);
+    try std.testing.expect(takePrintFailed(7));
+    try std.testing.expect(!takePrintFailed(7) and !takePrintFailed(99));
+
+    // 탭을 닫으면 남은 하나를 버린다.
+    var closed = surfaces.fetchSwapRemove(7).?.value;
+    freeSurface(gpa, &closed);
+    try std.testing.expectEqual(@as(usize, 4), test_prints_discarded);
+
+    // 렌더러가 죽은 탭은 인쇄하지 않는다.
+    surfaces.getPtr(8).?.created = true;
+    try std.testing.expect(print(gpa, 8));
+    apply(gpa, .{ .renderer_gone = .{ .browser = 8, .reason = .crashed } }, 0);
+    try std.testing.expect(!print(gpa, 8));
 }
 
 test "Cmd+Left/Right: the page is asked only while it can answer, and an unused key comes back once" {

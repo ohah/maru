@@ -206,6 +206,9 @@ pub const WebKeyRoute = enum(u32) {
     app_action = 1,
     consume_unbound = 2,
     web_editor = 3,
+    /// 페이지에 먼저 묻는 앱 액션(Chromium 탭의 ⌘P — Google Docs 처럼 제 인쇄를 띄우는 페이지가 있다). 페이지가 안 쓰면 sidecar 가 그 액션을 한다.
+    /// 물을 수 없는 탭이면 `app_action` 과 같다. `app_session/web.zig` 만 낸다(키바인딩만으로는 알 수 없다).
+    page_first = 4,
 };
 
 const WebResolution = union(enum) {
@@ -447,6 +450,7 @@ pub const default_app_bindings = [_]AppBinding{
     .{ .chord = .{ .modifiers = .{ .command = true, .option = true }, .key = .{ .char = 'I' } }, .action = .toggle_inspector },
     .{ .chord = .{ .modifiers = .{ .command = true, .shift = true }, .key = .{ .char = 'J' } }, .action = .show_downloads }, // Cmd+Shift+J: 다운로드 목록(W10a)
     .{ .chord = .{ .modifiers = .{ .command = true, .option = true }, .key = .{ .char = 'U' } }, .action = .view_page_source }, // Opt+Cmd+U: 페이지 소스 보기(Chrome 과 같다)
+    .{ .chord = .{ .modifiers = .{ .command = true }, .key = .{ .char = 'P' } }, .action = .print_page }, // Cmd+P: Chromium 탭 인쇄(macOS 관례)
     // Cmd+F: 스크롤백 Find 토글(macOS 보편 Find 단축키 — Terminal.app/iTerm2/브라우저 관례). 'f'→'F' fold,
     // 모디파이어 정확 비교(셸 Ctrl+F[커서 전진]와 안 겹친다). Find 열림 동안엔 handleKeyEvent가 키를 검색 입력으로
     // 가로채 이 경로 안 탄다(Enter=다음 매치, Shift+Enter=이전, Esc=닫기).

@@ -7,7 +7,7 @@ const protocol = @import("web_sidecar_protocol");
 const message = protocol.message;
 
 /// 제안 목록 대리 스크립트 — 렌더러가 http(s) 출처 문서가 생길 때(주 프레임과 iframe — 다른 출처 iframe 도) `(function(send,main){…})`
-/// 로 감싸 돌린다(`renderer.runDatalistScript` — 페이지 스크립트보다 먼저, `send` 와 「주 프레임인가」는 인자로). 큰따옴표·역슬래시
+/// 로 감싸 돌린다(`renderer.runWithSend` — 페이지 스크립트보다 먼저, `send` 와 「주 프레임인가」는 인자로). 큰따옴표·역슬래시
 /// 없이 쓴다(아래 comptime 검사가 지킨다).
 ///
 /// W6m③: 열린 shadow DOM 안의 칸 — window 수신자에서 사건 대상은 shadow host 로 바뀌므로(retarget) `composedPath()` 의 첫 것을

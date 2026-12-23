@@ -34,7 +34,7 @@ const BrowserId = message.BrowserId;
 /// `showNotification` 이 권한이 있을 때 돌려준 Promise 의 `constructor` 를 읽고(then 의 species), 누르기 이벤트는 `isTrusted`
 /// 가 false 다.
 ///
-/// 제안 목록(W6m)은 여기 없다 — 렌더러가 주 프레임 문서가 생길 때 직접 돌린다(`renderer.runDatalistScript` — 이 스크립트는 새
+/// 제안 목록(W6m)은 여기 없다 — 렌더러가 주 프레임 문서가 생길 때 직접 돌린다(`renderer.runWithSend` — 이 스크립트는 새
 /// 탭의 첫 문서에 빠질 수 있다).
 const proxy_script = "(function(){var send=window." ++ renderer.stash_name ++ ";try{delete window." ++ renderer.stash_name ++ "}catch(e){}" ++
     "if(typeof send!=='function')return;" ++
@@ -179,7 +179,7 @@ fn admit(id: BrowserId) bool {
     return true;
 }
 
-/// client 의 `on_process_message_received` — 렌더러의 알림(`maru.notify`)과 제안 목록(`maru.datalist` — W6m①)만 본다.
+/// client 의 `on_process_message_received` — 렌더러의 알림(`maru.notify`)·제안 목록(`maru.datalist` — W6m①)·인쇄 표시(`maru.print`)만 본다.
 pub fn onProcessMessageReceived(_: [*c]c.cef_client_t, browser: [*c]c.cef_browser_t, frame: [*c]c.cef_frame_t, source: c.cef_process_id_t, msg: [*c]c.cef_process_message_t) callconv(.c) c_int {
     defer object.releaseArg(browser);
     defer object.releaseArg(frame);
@@ -195,6 +195,10 @@ pub fn onProcessMessageReceived(_: [*c]c.cef_client_t, browser: [*c]c.cef_browse
         const id = dialogs.browserId(browser) orelse return 1;
         const entry = browsers.state.registry.byId(id) orelse return 1;
         datalist.onMessage(id, browser, frame, msg, entry.size);
+        return 1;
+    }
+    if (std.mem.eql(u8, name_text, renderer.print_message)) {
+        @import("print.zig").onMessage(dialogs.browserId(browser) orelse return 1, msg);
         return 1;
     }
     if (!std.mem.eql(u8, name_text, renderer.notify_message)) return 0;

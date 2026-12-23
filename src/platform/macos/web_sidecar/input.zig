@@ -158,11 +158,17 @@ pub fn keyboardHandler() *c.cef_keyboard_handler_t {
     return &keyboard;
 }
 
-/// 렌더러와 페이지가 쓰지 않은 키 — ⌘←·⌘→ 만 maru 에 알린다(`history_key`). 늘 0: CEF 의 나머지 처리는 그대로 둔다(창 없는 브라우저라 없다).
+/// 렌더러와 페이지가 쓰지 않은 키 — ⌘P 는 그 탭을 인쇄하고(`print.zig`), ⌘←·⌘→ 는 maru 에 알린다(`history_key`). 늘 0: CEF 의 나머지 처리는 그대로 둔다(창 없는 브라우저라 없다).
 fn onKeyEvent(_: [*c]c.cef_keyboard_handler_t, browser: [*c]c.cef_browser_t, event: [*c]const c.cef_key_event_t, _: c.cef_event_handle_t) callconv(.c) c_int {
     defer object.releaseArg(browser);
     if (browser == null or event == null or event.*.type != c.KEYEVENT_RAWKEYDOWN) return 0;
-    const direction = protocol.edit_keys.historyKey(input_map.modifiersOf(event.*.modifiers), event.*.native_key_code, event.*.focus_on_editable_field != 0) orelse return 0;
+    const modifiers = input_map.modifiersOf(event.*.modifiers);
+    if (protocol.print_rules.isPrintKey(modifiers, event.*.native_key_code, event.*.unmodified_character)) {
+        const entry = browsers.state.registry.byCefId(browser.*.get_identifier.?(browser)) orelse return 0;
+        @import("print.zig").request(entry.id);
+        return 0;
+    }
+    const direction = protocol.edit_keys.historyKey(modifiers, event.*.native_key_code, event.*.focus_on_editable_field != 0) orelse return 0;
     const entry = browsers.state.registry.byCefId(browser.*.get_identifier.?(browser)) orelse return 0;
     browsers.state.writer.send(.{ .history_key = .{ .browser = entry.id, .value = direction == .forward } }) catch {};
     return 0;

@@ -12,6 +12,7 @@ import CoreServices
 import Darwin
 import Foundation
 import Metal
+import PDFKit // Chromium 탭 인쇄 — sidecar 가 만든 PDF 를 macOS 인쇄 창에 넘긴다
 import QuartzCore
 import UniformTypeIdentifiers // NSOpenPanel.allowedContentTypes = [.png] (배경 이미지 파일 선택, v81)
 import UserNotifications
@@ -6281,6 +6282,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         // W10b: 그 창에 붙은 저장 창 — 치움(.abort)이라 다운로드는 보류로 돌아간다(끝 처리기의 코드를 AppKit 에 맡기지 않는다 — 1 회차).
         if let closing = notification.object as? NSWindow {
             for panel in downloadAskPanels.values where panel.sheetParent === closing { closing.endSheet(panel, returnCode: .abort) }
+            // 그 창에 붙은 인쇄 창 — 취소로 끝낸다(남기면 인쇄가 닫힌 창을 쥔다).
+            if osrPrints.contains(where: { $0.window === closing }) { Self.cancelSheets(of: closing) }
         }
         // 닫히는 창의 일반-창 surface(quick은 delegate를 안 써 여기 안 옴). 마지막 일반 창이면 앱 종료
         // (정리·요약은 applicationWillTerminate — primary가 살아 있어야 요약이 그 세션 기준. 원래 단일 창 동작
@@ -8944,6 +8947,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             drainOsrDragOut() // W6d②: Chromium 탭에서 시작한 끌기 — 누른 채면 macOS 끌기 세션으로.
             drainOsrDiscardMarked() // W4c: Zig 가 끝낸 Chromium 탭 조합을 입력기 세션에서도 버린다.
             drainOsrDialog() // W5a: Chromium 탭의 JS 대화상자·파일 선택을 maru 창에 붙는 sheet 로 묻는다.
+            drainOsrPrint() // Chromium 탭 인쇄 — 만들어진 PDF 를 macOS 인쇄 창으로 이 창에 붙인다.
             drainOsrDatalist() // W6m②: 키 대상 Chromium 탭의 제안 목록을 칸 아래 네이티브 창으로 — sheet 를 붙인 뒤에 본다(sheet 위에 남지 않게).
             drainDownloads() // W10a: Chromium 탭 다운로드 — 목록 창을 고치고, 새 다운로드·⇧⌘J 에 창을 낸다.
             drainSitePermissions() // 사이트 권한 창(2026-11-18) — 세대가 바뀌면 다시 그린다.
@@ -10331,6 +10335,14 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
                 // accept-types 받을형식 — 파일 선택의 형식 변환 결과(모르면 none — 제한하지 않는다).
                 let types = Self.osrContentTypes(line[1]).map { $0.map(\.identifier).joined(separator: ",") } ?? "none"
                 Self.testReport("accept-types \(line[1]) \(types)")
+            case "print-answer" where line.count >= 2:
+                // print-answer 경로 — 다음 인쇄를 인쇄 창 없이 이 PDF 로 저장한다.
+                osrTestPrintPath = line[1]
+            case "print-sheet":
+                // 떠 있는 인쇄 창 — `print-sheet attached=… 창의 종류`.
+                Self.testReport("print-sheet count=\(osrPrints.count) attached=\(window?.attachedSheet.map { String(describing: type(of: $0)) } ?? "none")")
+            case "print-cancel":
+                if let window { Self.cancelSheets(of: window) }
             case "file-answer":
                 // file-answer 경로… — 다음 파일 선택을 열기 창 없이 이 경로들로 답한다(경로가 없으면 취소).
                 osrTestFileAnswer = Array(line.dropFirst())
@@ -10501,11 +10513,14 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             }
         }
         guard var keyEvent = normalizedKeyEvent(from: event) else { return false }
-        switch maru_macos_app_session_web_key_route(session, sid, &keyEvent) {
+        let route = maru_macos_app_session_web_key_route(session, sid, &keyEvent)
+        switch route {
         case MARU_WEB_KEY_ROUTE_PASS_THROUGH, MARU_WEB_KEY_ROUTE_WEB_EDITOR:
             return false
-        case MARU_WEB_KEY_ROUTE_APP_ACTION:
+        case MARU_WEB_KEY_ROUTE_APP_ACTION, MARU_WEB_KEY_ROUTE_PAGE_FIRST:
             guard commitComposition() else { return true }
+            // ⌘P 는 페이지에 먼저 묻는다 — 안 쓰면 sidecar 가 인쇄한다. 물을 수 없는 탭이면 곧바로.
+            if route == MARU_WEB_KEY_ROUTE_PAGE_FIRST, osrKey(event, phase: 4) { return true }
             syncLastWindowBeforeKeyDispatch(session, owner: activeSurface)
             _ = maru_macos_app_session_dispatch_web_app_action(session, sid, &keyEvent)
             reconcileWebFocus()
@@ -10630,6 +10645,77 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         if let alert = osrBlockedAlert, let parent = alert.window.sheetParent { parent.endSheet(alert.window, returnCode: .cancel) }
         // W10b 저장 창 — 치움(.abort)이라 그 다운로드는 보류로 돌아간다(종료를 그만두면 목록에서 다시 받는다 — 설계 공격 M4).
         for panel in Array(downloadAskPanels.values) { panel.sheetParent?.endSheet(panel, returnCode: .abort) }
+        // 인쇄 창 — 「PDF로 저장」이 그 위에 저장 창을 띄웠을 수 있다. 안쪽부터 취소로 닫는다.
+        for shown in osrPrints { if let window = shown.window { Self.cancelSheets(of: window) } }
+    }
+
+    private static func cancelSheets(of window: NSWindow) {
+        guard let sheet = window.attachedSheet else { return }
+        cancelSheets(of: sheet)
+        window.endSheet(sheet, returnCode: .cancel)
+    }
+
+    private struct OsrPrint {
+        weak var window: NSWindow?
+        let operation: NSPrintOperation
+    }
+
+    /// 떠 있는 인쇄 창.
+    private var osrPrints: [OsrPrint] = []
+    /// 시험기 전용(`print-answer`) — 다음 인쇄를 인쇄 창 없이 이 PDF 로 저장한다(대본이 인쇄 창의 단추를 누를 수 없다). 용지·쪽·배율은 제품과 같은
+    /// 설정을 지난다.
+    private var osrTestPrintPath: String?
+
+    /// Chromium 탭 인쇄: sidecar 가 만든 PDF 를 macOS 인쇄 창으로 이 창에 붙인다(미리보기·프린터·「PDF로 저장」은 macOS 것). 페이지는 이미 그
+    /// 용지로 배치돼 있다 — 인쇄 창에서 용지를 바꾸면 다시 배치하지 않고 줄여 맞춘다.
+    private func drainOsrPrint() {
+        guard let session = appSession, let window, window.attachedSheet == nil else { return }
+        guard !quitConfirmPending, !osrDialogsHeldForExit, !osrQuitRequested else { return }
+        let path = withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 2048) { buf -> String? in
+            let length = maru_macos_app_session_take_osr_print(session, buf.baseAddress, buf.count)
+            return length > 0 ? String(decoding: UnsafeBufferPointer(rebasing: buf[..<length]), as: UTF8.self) : nil
+        }
+        guard let path else { return }
+        // 연 뒤 곧 지운다 — 인쇄한 페이지를 디스크에 남기지 않는다(펼쳐 둔 내용은 인쇄가 끝날 때까지 산다).
+        let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .alwaysMapped)
+        unlink(path)
+        guard let data, let pdf = PDFDocument(data: data), let page = pdf.page(at: 0), let info = NSPrintInfo.shared.copy() as? NSPrintInfo else {
+            Self.testNote("print unreadable")
+            return
+        }
+        let size = page.bounds(for: .mediaBox).size
+        if abs(size.width - info.paperSize.width) > 1 || abs(size.height - info.paperSize.height) > 1 {
+            info.orientation = size.width > size.height ? .landscape : .portrait
+            info.paperSize = size
+        }
+        // 여백은 페이지(CSS)가 이미 넣었다.
+        info.topMargin = 0
+        info.bottomMargin = 0
+        info.leftMargin = 0
+        info.rightMargin = 0
+        if let answer = osrTestPrintPath {
+            info.jobDisposition = .save
+            info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = URL(fileURLWithPath: answer)
+        }
+        guard let operation = pdf.printOperation(for: info, scalingMode: .pageScaleDownToFit, autoRotate: true) else { return }
+        // 「PDF로 저장」의 파일 이름이 된다 — Chromium 이 PDF 에 문서 제목을 넣는다.
+        if let title = pdf.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String, !title.isEmpty { operation.jobTitle = title }
+        operation.printPanel.options = [.showsCopies, .showsPageRange, .showsPaperSize, .showsOrientation, .showsScaling, .showsPreview]
+        Self.testNote("print pages=\(pdf.pageCount) paper=\(Int(info.paperSize.width.rounded()))x\(Int(info.paperSize.height.rounded())) title=\(operation.jobTitle ?? "-")")
+        if osrTestPrintPath != nil {
+            osrTestPrintPath = nil
+            operation.showsPrintPanel = false
+            operation.showsProgressPanel = false
+            Self.testNote("print saved=\(operation.run())")
+            return
+        }
+        osrPrints.append(OsrPrint(window: window, operation: operation))
+        operation.runModal(for: window, delegate: self, didRun: #selector(osrPrintDidRun(_:success:contextInfo:)), contextInfo: nil)
+    }
+
+    @objc private func osrPrintDidRun(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
+        osrPrints.removeAll { $0.operation === operation || $0.window == nil }
+        Self.testNote("print done=\(success)")
     }
 
     /// 메뉴 「Quit maru」(⌘Q — W6k). 실측(2026-10-06, 앱이 맨 앞·접근성으로 메뉴를 누름): 페이지 대화상자 sheet 가 떠 있으면
@@ -10655,7 +10741,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             withSurface(target) { reconcileWebFocus() }
             return
         }
-        guard !osrDialogSheets.isEmpty || osrBlockedAlert?.window.sheetParent != nil || !downloadAskPanels.isEmpty else {
+        guard !osrDialogSheets.isEmpty || osrBlockedAlert?.window.sheetParent != nil || !downloadAskPanels.isEmpty
+            || osrPrints.contains(where: { $0.window?.attachedSheet != nil }) else {
             NSApp.terminate(sender)
             return
         }
@@ -12066,6 +12153,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         case 8: _ = maru_macos_app_session_osr_context_menu_search(session, shown.token)
         // 페이지 소스 보기 — 검색처럼 답하기 **전에** maru 가 소스 탭을 넣고, sidecar 에는 취소로 답한다.
         case 9: _ = maru_macos_app_session_osr_context_menu_view_source(session, shown.token)
+        // 인쇄 — PDF 가 되면 `drainOsrPrint` 가 띄운다. sidecar 에는 취소로 답한다.
+        case 10: _ = maru_macos_app_session_osr_context_menu_print(session, shown.token)
         case 4:
             let speech = osrSpeech ?? NSSpeechSynthesizer()
             osrSpeech = speech
@@ -13940,6 +14029,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         file.addItem(catalogMenuItem("new_editor_tab", catalog)) // U1: 활성 pane에 이름 없는 편집기 Term(빈 문서)
         file.addItem(.separator())
         file.addItem(catalogMenuItem("close_term", catalog))
+        file.addItem(.separator())
+        file.addItem(catalogMenuItem("print_page", catalog)) // Chromium 탭 인쇄(⌘P)
         attachSubmenu(mainMenu, "File", file)
 
         // Edit — Select All/Clear은 Zig 액션(카탈로그), Copy/Paste는 네이티브(NSPasteboard 소유).

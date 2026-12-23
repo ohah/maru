@@ -9,7 +9,11 @@
 //! `disable-back-forward-cache`(W9e① 옮긴 판 검증 — 사용자 결정 2026-11-12 「bfcache 끄기」) — 뒤로·앞으로가 문서를 bfcache 에서 되살리면
 //! `on_before_browse` 를 지나지 않아, 사용자 탭의 사이트에 묶인 기기 흉내가 남은 채 사이트 밖 문서의 pageshow 가 돌았고 그 안의 요청이 흉내
 //! UA·Accept-Language 를 실었다(판정자 `emu-site-bound-bfcache`). 이 스위치면 `pageshow.persisted` 가 늘 거짓이다(CEF 154 실측) — 뒤로·앞으로는
-//! 문서를 다시 불러온다(그만큼 느리다). 값을 갖는 `disable-features=BackForwardCache` 는 다른 쪽이 준 `disable-features` 목록과 겹치므로 쓰지 않는다.
+//! 문서를 다시 불러온다(그만큼 느리다).
+//!
+//! `disable-features=EnableOopPrintDrivers`(인쇄 — `print.zig`) — Chromium 은 인쇄를 드라이버용 별도 프로세스에 맡기는데, 그 길은 창 없는
+//! 브라우저의 인쇄 창 답을 받지 못하고 오류 창을 띄웠다(CEF 154 실측). 프로세스 안에서 부르게 한다 — 우리는 파일로만 쓰므로 프린터
+//! 드라이버를 거치지 않는다. 값을 갖는 스위치라 먼저 있던 목록(CEF 가 넣은 것)에 이어 붙인다.
 
 const std = @import("std");
 const c = @import("cef.zig").c;
@@ -65,4 +69,27 @@ fn onBeforeCommandLineProcessing(
         defer api.string_utf16_clear(&value);
         command_line.*.append_switch.?(command_line, &value);
     }
+    disableFeature(command_line, "EnableOopPrintDrivers");
+}
+
+fn disableFeature(command_line: [*c]c.cef_command_line_t, feature: []const u8) void {
+    var name = std.mem.zeroes(c.cef_string_t);
+    library.setString(api, &name, "disable-features");
+    defer api.string_utf16_clear(&name);
+    var buf: [4096]u8 = undefined;
+    var len: usize = 0;
+    const old = command_line.*.get_switch_value.?(command_line, &name);
+    if (old != null) {
+        defer api.string_userfree_utf16_free(old);
+        len = library.readString(api, old, buf[0 .. buf.len - feature.len - 1]).len;
+    }
+    if (len > 0) {
+        buf[len] = ',';
+        len += 1;
+    }
+    @memcpy(buf[len..][0..feature.len], feature);
+    var value = std.mem.zeroes(c.cef_string_t);
+    library.setString(api, &value, buf[0 .. len + feature.len]);
+    defer api.string_utf16_clear(&value);
+    command_line.*.append_switch_with_value.?(command_line, &name, &value);
 }

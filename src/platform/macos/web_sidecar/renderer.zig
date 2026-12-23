@@ -19,17 +19,24 @@
 //! 「고르기」 함수(문서마다 처음 한 번). 전역에 숨긴 알림용 `send` 는 `'dl'` 을 받지 않는다 — 알림 스크립트가 첫 문서 경쟁에 지면
 //! 그 함수가 페이지에 남아, 페이지가 사용자 사건 없이 네이티브 목록 창을 띄울 수 있었다(W6m② 적대 검증 4 차). 브라우저가 `maru.datalist.pick` 을 보내면
 //! 그 문서(표식)의 고르기 함수를 (판, 번호)로 부른다 — 판·초점은 대리 스크립트가 본다.
+//!
+//! 인쇄(`print_page.zig`)는 **모든** 문서의 `window.print` 앞뒤에 `maru.print` 를 보낸다 — `about:blank` 팝업·`srcdoc` iframe 에 써서 찍는
+//! 페이지가 흔하다. 문서마다 쥐는 것은 없다.
 
 const std = @import("std");
 const c = @import("cef.zig").c;
 const object = @import("object.zig");
 const library = @import("library.zig");
 const datalist_page = @import("datalist_page.zig");
+const print_page = @import("print_page.zig");
 
 pub const notify_message = "maru.notify";
 pub const click_message = "maru.notify.click";
 pub const datalist_message = "maru.datalist";
 pub const datalist_pick_message = "maru.datalist.pick";
+/// 인쇄 표시(렌더러 → 브라우저 — [0] `print_page` 의 종류, [1] `@page` 의 size)와, 주 프레임의 size 를 묻는 말(브라우저 → 렌더러).
+pub const print_message = "maru.print";
+pub const print_ask_message = "maru.print.ask";
 
 /// `send` 를 숨겨 두는 전역 이름 — 대리 스크립트가 꺼내 지운다(`notifications.zig` 와 같은 값).
 pub const stash_name = "__maruNotifySend";
@@ -51,6 +58,7 @@ var app: c.cef_app_t = undefined;
 var render_handler: c.cef_render_process_handler_t = undefined;
 var send_handler: c.cef_v8_handler_t = undefined;
 var datalist_send_handler: c.cef_v8_handler_t = undefined;
+var print_send_handler: c.cef_v8_handler_t = undefined;
 var ready = false;
 
 /// 문서(주 세계 컨텍스트)마다 — 프레임 식별자의 해시, 무작위 표식, 컨텍스트와 누르기 함수(참조를 쥔다), 빈도 제한.
@@ -95,6 +103,9 @@ pub fn get(api: *const library.Api) *c.cef_app_t {
         datalist_send_handler = object.zeroed(c.cef_v8_handler_t);
         object.staticRefCounted(&datalist_send_handler.base);
         datalist_send_handler.execute = &executeDatalist;
+        print_send_handler = object.zeroed(c.cef_v8_handler_t);
+        object.staticRefCounted(&print_send_handler.base);
+        print_send_handler.execute = &executePrint;
     }
     return &app;
 }
@@ -151,6 +162,7 @@ fn onContextCreated(_: [*c]c.cef_render_process_handler_t, browser: [*c]c.cef_br
     defer if (!kept) object.releaseArg(context);
     if (context.*.enter.?(context) == 0) return;
     defer _ = context.*.exit.?(context);
+    runWithSend(context, print_page.wrap, &print_send_handler, null);
     const global = context.*.get_global.?(context);
     if (global == null) return;
     defer object.release(global);
@@ -177,7 +189,7 @@ fn onContextCreated(_: [*c]c.cef_render_process_handler_t, browser: [*c]c.cef_br
     // DevTools 로 넣는 알림 스크립트는 브라우저를 만든 뒤에야 등록할 수 있어 새 탭의 첫 문서가 그보다 먼저 커밋되면 빠진다(앱의 첫
     // 문서가 그 경쟁에 져 목록이 오지 않았다 — 실측). 제안 목록은 표준 DOM 만 쓰므로 이 시점에 돌 수 있다. `send` 는 전역에 두지
     // 않고 인자로 넘긴다.
-    runDatalistScript(context, main);
+    runWithSend(context, datalist_wrapper, &datalist_send_handler, @intFromBool(main)); // 1 = 주 프레임
     if (!notify) return;
     const api = api_ref.?;
     var name = std.mem.zeroes(c.cef_string_t);
@@ -192,10 +204,12 @@ fn onContextCreated(_: [*c]c.cef_render_process_handler_t, browser: [*c]c.cef_br
 // 엄격 모드 — 고르기 중 페이지의 `input`·`change` 처리기가 `caller` 로 우리 함수를 꺼내지 못하게(적대 검증 4 차).
 const datalist_wrapper = "(function(send,main){'use strict';" ++ datalist_page.script_part ++ "})";
 
-fn runDatalistScript(context: [*c]c.cef_v8_context_t, main: bool) void {
+/// 함수 글 `source` 를 그 문서에서 `(send[, extra])` 로 부른다 — `send` 는 `handler` 의 네이티브 함수다(전역에 두지 않는다). 컨텍스트에 들어가 있어야
+/// 한다.
+fn runWithSend(context: [*c]c.cef_v8_context_t, source: []const u8, handler: *c.cef_v8_handler_t, extra: ?c_int) void {
     const api = api_ref.?;
     var code = std.mem.zeroes(c.cef_string_t);
-    setString(&code, datalist_wrapper);
+    setString(&code, source);
     defer api.string_utf16_clear(&code);
     var script_url = std.mem.zeroes(c.cef_string_t);
     var fn_value: [*c]c.cef_v8_value_t = null;
@@ -209,14 +223,75 @@ fn runDatalistScript(context: [*c]c.cef_v8_context_t, main: bool) void {
     setString(&name, "send");
     defer api.string_utf16_clear(&name);
     // 넘긴 인자의 참조는 CEF 로 옮겨 간다(누르기 경로와 같다).
-    const send_fn = api.v8_value_create_function(&name, &datalist_send_handler) orelse return;
-    const main_value = api.v8_value_create_int(@intFromBool(main)) orelse { // 1 = 주 프레임
+    const send_fn = api.v8_value_create_function(&name, handler) orelse return;
+    var args = [_][*c]c.cef_v8_value_t{ send_fn, null };
+    if (extra) |n| args[1] = api.v8_value_create_int(n) orelse {
         object.release(send_fn);
         return;
     };
-    const args = [_][*c]c.cef_v8_value_t{ send_fn, main_value };
-    const result = fn_value.*.execute_function.?(fn_value, null, 2, &args);
+    const result = fn_value.*.execute_function.?(fn_value, null, if (extra == null) 1 else 2, &args);
     if (result != null) object.release(result);
+}
+
+/// 인쇄 스크립트의 `send(kind, size)` — 그 프레임의 메시지로 보낸다. 페이지는 이 함수를 받지 못한다.
+fn executePrint(
+    _: [*c]c.cef_v8_handler_t,
+    _: [*c]const c.cef_string_t,
+    this: [*c]c.cef_v8_value_t,
+    count: usize,
+    arguments: [*c]const [*c]c.cef_v8_value_t,
+    _: [*c][*c]c.cef_v8_value_t,
+    _: [*c]c.cef_string_t,
+) callconv(.c) c_int {
+    object.releaseArg(this);
+    defer for (0..count) |i| object.releaseArg(arguments[i]);
+    if (count != 2 or arguments[0] == null or arguments[1] == null) return 1;
+    const kind = arguments[0];
+    const size = arguments[1];
+    if (kind.*.is_int.?(kind) == 0 or size.*.is_string.?(size) == 0) return 1;
+    const api = api_ref.?;
+    const context = api.v8_context_get_current_context();
+    if (context == null) return 1;
+    defer object.release(context);
+    const frame = context.*.get_frame.?(context);
+    if (frame == null) return 1;
+    defer object.release(frame);
+    const message = emptyMessage(api, print_message) orelse return 1;
+    const list = message.*.get_argument_list.?(message);
+    if (list != null) {
+        defer object.release(list);
+        _ = list.*.set_int.?(list, 0, kind.*.get_int_value.?(kind));
+        const text = size.*.get_string_value.?(size);
+        defer if (text != null) api.string_userfree_utf16_free(text);
+        _ = list.*.set_string.?(list, 1, text);
+    }
+    frame.*.send_process_message.?(frame, c.PID_BROWSER, message);
+    return 1;
+}
+
+fn emptyMessage(api: *const library.Api, name_text: []const u8) ?*c.cef_process_message_t {
+    var name = std.mem.zeroes(c.cef_string_t);
+    library.setString(api, &name, name_text);
+    defer api.string_utf16_clear(&name);
+    return api.process_message_create(&name) orelse null;
+}
+
+/// 브라우저 프로세스가 부른다 — 그 프레임의 렌더러에 인자 없는 말을 보낸다.
+pub fn sendEmpty(api: *const library.Api, frame: [*c]c.cef_frame_t, name_text: []const u8) void {
+    const message = emptyMessage(api, name_text) orelse return;
+    // 넘긴 메시지의 참조는 CEF 로 옮겨 간다.
+    frame.*.send_process_message.?(frame, c.PID_RENDERER, message);
+}
+
+/// 사람이 인쇄를 청했다 — 이 문서의 `@page` 용지를 답한다. 답하지 못하면(스크립트를 끈 문서) 브라우저가 기다리다 기본 용지로 찍는다.
+fn printAsked(frame: [*c]c.cef_frame_t) c_int {
+    const context = frame.*.get_v8_context.?(frame);
+    if (context == null) return 1;
+    defer object.release(context);
+    if (context.*.enter.?(context) == 0) return 1;
+    defer _ = context.*.exit.?(context);
+    runWithSend(context, print_page.ask, &print_send_handler, null);
+    return 1;
 }
 
 /// 대리 스크립트가 돌 문서인가 — 부모를 따라 주 프레임까지 이 프로세스에서 이어지고(CEF 는 부모가 다른 프로세스면 null 을
@@ -459,6 +534,7 @@ fn onProcessMessageReceived(_: [*c]c.cef_render_process_handler_t, browser: [*c]
     var name_buf: [32]u8 = undefined;
     const name_text = library.readString(api, name, &name_buf);
     if (std.mem.eql(u8, name_text, datalist_pick_message)) return pickReceived(frame, message);
+    if (std.mem.eql(u8, name_text, print_ask_message)) return printAsked(frame);
     if (!std.mem.eql(u8, name_text, click_message)) return 0;
     const list = message.*.get_argument_list.?(message);
     if (list == null) return 1;

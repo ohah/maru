@@ -242,6 +242,8 @@ class H(http.server.BaseHTTPRequestHandler):
             body = DLF_INNER
         elif self.path.startswith("/cm-app"):
             body = MENU
+        elif self.path == "/pr-app":
+            body = "<!doctype html><meta charset=utf-8><title>인쇄 시험</title><style>@page{size:A5;margin:10mm}html,body{margin:0;height:100%}h1{margin:0}</style><body><h1>PRINT ORIGINAL</h1><script>var own=false,b=document.body;addEventListener('click',function(){var o=b.innerHTML;b.innerHTML='<h1>PRINT RECEIPT</h1>';print();b.innerHTML=o});addEventListener('keydown',function(e){if(e.key==='b')own=true;if(own&&e.metaKey&&e.key==='p'){e.preventDefault();new Image().src='/ev?e=own&t='+Date.now()}})</script>".encode()
         elif self.path == "/vs-app":
             # 페이지 소스 보기: 스크립트가 돌면 알린다 — 소스 보기 탭은 같은 주소를 다시 받지만 스크립트를 돌리지 않는다.
             body = b"<!doctype html><title>vs</title><style>html,body{margin:0;height:100%;background:#20a060}</style><body><script>new Image().src='/ev?e=vsload&t='+Date.now()</script>"
@@ -1178,7 +1180,7 @@ def check(cond, what):
     print(('PASS ' if cond else 'FAIL ') + what)
     ok = ok and cond
 check(len(shown) == 7, f'seven menus were shown (blank, link, input, selection, held, blank with two windows, moving cell) — {len(shown)}')
-check(len(shown) > 0 and shown[0] == '뒤로(off)|앞으로(off)|새로고침|—|페이지 소스 보기', f'the blank-page menu is back(off) · forward(off) · reload — view page source in Chrome words ({shown[0] if shown else None})')
+check(len(shown) > 0 and shown[0] == '뒤로(off)|앞으로(off)|새로고침|—|인쇄…|페이지 소스 보기', f'the blank-page menu is back(off) · forward(off) · reload — view page source in Chrome words ({shown[0] if shown else None})')
 marks = {l.split()[2]: int(l.split()[3]) for l in report if l.startswith('osr-test mark ')}
 def t_of(line):
     m = re.search(r'[?&]t=(\d+)', line)
@@ -1197,7 +1199,7 @@ held_ups = [l for l in requests if l.startswith('/ev?e=up&b=2') and marks.get('h
 check(len(held_ups) == 1, f'the release the held menu ate reached the page once, before the real release (sent by maru) — {len(held_ups)}')
 # 다시 불러오기만 센다(새 창이 같은 시험 페이지를 처음 불러오는 것은 navigate — 시각으로 가르면 그것이 늦게 오면 흔들렸다).
 two = [l for l in requests if l.startswith('/ev?e=load&nt=reload') and marks.get('secondwindow', 0) < t_of(l) < marks.get('twowindows', 0)]
-check('osr-test menu items=뒤로(off)|앞으로(off)|새로고침|—|페이지 소스 보기' in report and len(two) == 1,
+check('osr-test menu items=뒤로(off)|앞으로(off)|새로고침|—|인쇄…|페이지 소스 보기' in report and len(two) == 1,
       f'with a second window open, the menu stays open for its own window and its pick runs (another window tick must not close it) — reloads {len(two)}')
 check(report.count('osr-test menu closed-by-page') == 1 and report[-1] == 'osr-test menu none', f'only the menu open while the page navigates is closed, and nothing stays open ({report[-2:]})')
 sys.exit(0 if ok else 1)
@@ -1253,10 +1255,92 @@ first, nested, picked = tabs(between(None, 'actioned')), tabs(between('actioned'
 check(len(first) == 1 and 'placement=foreground' in first[0], f'the view_page_source action opened one foreground tab ({first})')
 check(len(nested) == 0, f'the action on the source tab opened nothing — no view-source of view-source ({nested})')
 shown = [l[len('osr-test menu shown items='):] for l in report if l.startswith('osr-test menu shown items=')]
-check(shown == ['뒤로(off)|앞으로(off)|새로고침|—|페이지 소스 보기'], f'the page menu ends with view page source after a separator ({shown})')
+check(shown == ['뒤로(off)|앞으로(off)|새로고침|—|인쇄…|페이지 소스 보기'], f'the page menu ends with view page source after a separator ({shown})')
 check(len(picked) == 1 and 'placement=foreground' in picked[0], f'picking view page source opened one foreground tab ({picked})')
 check(requests.count('/vs-app') == 3, f'the page was fetched once for itself and once for each source tab ({requests.count("/vs-app")})')
 check(sum(1 for r in requests if r.startswith('/ev?e=vsload')) == 1, 'the source tabs ran no page script (one load ping, from the page itself)')
+sys.exit(0 if ok else 1)
+PY
+
+# ── 인쇄 — ⌘P·페이지의 print()·메뉴 막대·우클릭 메뉴가 macOS 인쇄 창까지 ─────────────────────────────────────────────────
+# 인쇄 창의 단추는 대본이 누를 수 없어, 앞 넷은 `print-answer` 로 인쇄 창 없이 같은 설정으로 PDF 에 저장하고(글·용지·제목을 본다) 끝의 둘은 진짜 창을
+# 띄운다 — 하나는 취소하고, 하나는 띄운 채 앱을 끝낸다. 페이지는 누르면 본문을 영수증으로 바꾸고 `print()` 뒤 곧바로 되돌리며, `b` 를 친 뒤로는
+# ⌘P 를 스스로 쓴다(막는다).
+printf 'ui.language = ko\n' > "$root/pr.conf"
+cat > "$root/pr.txt" <<SCRIPT
+sleep 7000
+print-answer $root/pr-key.pdf
+key 35 U+70 U+70 32
+sleep 2500
+mark key
+print-answer $root/pr-click.pdf
+mouse 1 0.5 0.5 0 0 0
+mouse 3 0.5 0.5 0 0 0
+sleep 2500
+mark click
+key 11 U+62
+sleep 300
+print-answer $root/pr-menu.pdf
+key 35 U+70 U+70 32
+sleep 2000
+mark blocked
+menu Print…
+sleep 2500
+mark menu
+print-answer $root/pr-context.pdf
+view down 0.5 0.5 0 0 1
+view up 0.5 0.5 0 0 1
+sleep 900
+menupick 인쇄…
+sleep 2500
+mark context
+action print_page
+sleep 3000
+print-sheet
+print-cancel
+sleep 1000
+print-sheet
+mark cancelled
+action print_page
+sleep 3000
+print-sheet
+mark open
+SCRIPT
+: > "$root/requests.log"
+run_app /pr-app 34000 "$root/pr.summary" MARU_WEB_OSR_TEST_INPUT="$root/pr.txt" MARU_WEB_OSR_TEST_REPORT="$root/pr.report" MARU_WEB_OSR_TEST_CONTEXT_MENU=1 MARU_CONFIG="$root/pr.conf"
+cat "$root/pr.report"
+for name in key click menu context; do
+    osascript -l JavaScript -e 'ObjC.import("PDFKit"); function run(a){var d=$.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(a[1]));if(d.isNil())return a[0]+" none";var b=d.pageAtIndex(0).boundsForBox(0).size;return a[0]+" "+d.pageCount+" "+Math.round(b.width)+"x"+Math.round(b.height)+" "+ObjC.unwrap(d.string).replace(/\s+/g," ")}' "$name" "$root/pr-$name.pdf"
+done > "$root/pr.pdfs"
+cat "$root/pr.pdfs"
+left=$(find "$root/home/Library/Application Support/maru/web" -path '*/profile/print/*' 2>/dev/null | wc -l | tr -d ' ')
+python3 - "$root/pr.report" "$root/pr.pdfs" "$root/requests.log" "$left" <<'PY' || fail "a Chromium tab did not print through the macOS print sheet as expected"
+import sys
+report = [l.strip() for l in open(sys.argv[1])]
+pdfs = dict(l.strip().split(' ', 1) for l in open(sys.argv[2]))
+requests = [l.strip() for l in open(sys.argv[3])]
+ok = True
+def check(cond, what):
+    global ok
+    print(('PASS ' if cond else 'FAIL ') + what)
+    ok = ok and cond
+steps, lines = {}, []
+for l in report:
+    if l.startswith('mark '): steps[l.split()[1]] = lines; lines = []
+    else: lines.append(l)
+made = 'print pages=1 paper=420x595 title=인쇄 시험'
+saved = [made, 'print saved=true']
+for name, words, what in (('key', 'PRINT ORIGINAL', 'Cmd+P the page did not use'), ('click', 'PRINT RECEIPT', "the page's own print() with the body swapped only for the call"),
+                          ('menu', 'PRINT ORIGINAL', 'the File > Print… menu item'), ('context', 'PRINT ORIGINAL', 'the right-click menu')):
+    got = [l for l in steps.get(name, []) if l.startswith('print')]
+    check(got == saved and pdfs.get(name) == f'1 420x595 {words}', f"{what} printed the page on its own @page paper ({got} — {pdfs.get(name)})")
+check(not any(l.startswith('print') for l in steps.get('blocked', ['print'])) and sum(1 for r in requests if r.startswith('/ev?e=own')) == 1,
+      f"Cmd+P the page handles itself is the page's ({steps.get('blocked')})")
+sheet = steps.get('cancelled', [])
+check(len(sheet) == 4 and sheet[0] == made and sheet[1].startswith('print-sheet count=1 attached=') and 'none' not in sheet[1] and sheet[2:] == ['print done=false', 'print-sheet count=0 attached=none'],
+      f'the print sheet attaches to the window and cancelling it ends the job ({sheet})')
+check(any(l.startswith('print-sheet count=1 attached=') and 'none' not in l for l in steps.get('open', [])), f"another print shows the sheet again ({steps.get('open')})")
+check(sys.argv[4] == '0', f'no printed page is left in the profile ({sys.argv[4]})')
 sys.exit(0 if ok else 1)
 PY
 

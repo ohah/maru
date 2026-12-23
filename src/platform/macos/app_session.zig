@@ -383,7 +383,7 @@ fn navButtonAt(x_px: f64, band_x: u32, cw: u32) ?NavButton {
 // v263: P0-3 maru_macos_control_tick (browser-control clock work — wake sleeping Chromium ops, expire, reap, prune — moved out of take_browser_op).
 // v264: browser.permission — maru_macos_app_session_take_osr_agent_allow (an agent-allowed permission request; Swift answers it through the same path as the sheet's Allow button).
 // v265: site permissions window — maru_macos_site_permissions_{refresh,generation,state,count,row,reset,text,footer}.
-pub const abi_version: u32 = 266;
+pub const abi_version: u32 = 267;
 // 166: CIM4b — MaruAppHostDividerSmokeProbe 끝에 탭 드래그 관측 8필드(tab_bar_present/tab_count/tab_first_x_px/
 // tab_slot_w_px/tab_bar_y_px/tab_drag_active/tab_visible_first_id/tab_model_first_id) 추가. 기존 필드 offset과
 // export 시그니처는 불변이지만 **레코드가 40바이트 커진다** — Swift는 이 구조체를 자기 스택에 잡고 Zig가 채우므로,
@@ -11828,6 +11828,7 @@ pub const AppSession = struct {
             .toggle_inspector => inspector_ops.toggle(self),
             .show_downloads => self.show_downloads_pending = true, // W10a: 다운로드 목록 창 — Swift 가 띄운다
             .view_page_source => _ = web_ops.osrViewActiveSource(self), // Chromium 탭의 문서 소스를 앞 탭으로(WebKit·터미널이면 무동작)
+            .print_page => _ = web_ops.osrPrintActive(self), // Chromium 탭 인쇄(WebKit·터미널이면 무동작)
             .install_cli => self.installCli(), // maru CLI를 PATH에 symlink(결과 notice)
             // Find 토글(⌘F). 열려 있으면 닫고, 아니면 연다(상태머신은 FindState). **여는 UI는 하나이고, 질의가
             // 가는 곳만 갈린다** — 활성 탭이 터미널이면 스크롤백, 웹(마크다운 뷰어·browser)이면 그 페이지다
@@ -103651,6 +103652,45 @@ test "W9c② 적대 리뷰 5 회차 재현 B: 뒤 탭을 에이전트가 닫은 
     // Y 의 focus 처리기: confirm("새 판이 있다. 다시 불러올까?")
     web_osr.testApplyNow(allocator, .{ .js_dialog = .{ .browser = y, .request = 1, .kind = .confirm, .origin = "https://app.test", .message = "Reload?" } });
     try std.testing.expect(web_osr.testReplyCause(y) != .agent); // 2026-11-17 A4: 원인은 그대로 갈린다(사용자 쪽) — 답은 막지 않는다
+}
+
+test "Chromium 탭 인쇄: ⌘P 는 페이지가 먼저이고, 인쇄 창은 키보드 초점을 가진 탭의 것만 띄운다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const y = try w9c2R5Web(session, allocator);
+    const v = try w9c2R5Web(session, allocator); // 활성
+    const Route = config_mod.keybinding.WebKeyRoute;
+    const cmd_p: terminal.KeyEvent = .{ .key = .{ .char = 'p' }, .modifiers = .{ .command = true } };
+    const other: terminal.KeyEvent = .{ .key = .{ .char = 'p' }, .modifiers = .{ .command = true, .option = true } };
+    try std.testing.expectEqual(Route.page_first, web_ops.webKeyRoute(session, v, cmd_p));
+    try std.testing.expectEqual(Route.app_action, web_ops.webKeyRoute(session, 0, cmd_p)); // Chromium 탭이 아니다
+    // 다른 키로 바꾼 인쇄는 곧바로, ⌘P 를 다른 동작에 걸면 그 동작이다.
+    var binds = [_]config_mod.AppBinding{ .{ .chord = try config_mod.KeyChord.parse("Cmd+Alt+P"), .action = .print_page }, .{ .chord = try config_mod.KeyChord.parse("Cmd+P"), .action = .new_term } };
+    const before = session.loaded_config.keybindings;
+    session.loaded_config.keybindings = &binds;
+    try std.testing.expectEqual(Route.app_action, web_ops.webKeyRoute(session, v, other));
+    try std.testing.expectEqual(Route.app_action, web_ops.webKeyRoute(session, v, cmd_p));
+    session.loaded_config.keybindings = before;
+
+    web_ops.syncOsrKeyTarget(session);
+    try std.testing.expectEqual(v, session.osr_key_target);
+    try std.testing.expect(web_ops.osrPrintActive(session));
+    var buf: [4096]u8 = undefined;
+    web_osr.testApply(allocator, .{ .print_ready = .{ .browser = y, .job = 1 } });
+    try std.testing.expect(web_ops.takeOsrPrint(session, &buf) == null); // 뒤 탭의 것은 기다린다
+    web_osr.testApply(allocator, .{ .print_ready = .{ .browser = v, .job = 2 } });
+    session.osr_key_hold = v; // 에이전트가 보인 탭 — 사람이 누를 때까지 키를 주지 않는다
+    try std.testing.expect(web_ops.takeOsrPrint(session, &buf) == null);
+    session.osr_key_hold = 0;
+    try std.testing.expect(std.mem.endsWith(u8, web_ops.takeOsrPrint(session, &buf).?, "/print/2.pdf"));
+    try std.testing.expect(web_ops.takeOsrPrint(session, &buf) == null);
+    try std.testing.expect(session.runAction("previous_term"));
+    web_ops.syncOsrKeyTarget(session);
+    try std.testing.expect(std.mem.endsWith(u8, web_ops.takeOsrPrint(session, &buf).?, "/print/1.pdf")); // 초점이 오면 뜬다
 }
 
 test "W9c② 적대 리뷰 5 회차 대조 B: 닫기가 없어도 사용자의 탭 전환 뒤 focus confirm 은 원인이 사용자 쪽으로 갈린다(2026-11-17 A4 부터 답은 막지 않는다)" {

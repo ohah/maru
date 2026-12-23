@@ -34,7 +34,8 @@ uint32_t maru_macos_editor_url_drain(struct MaruAppHostSession *session, uint8_t
 /* v264: browser.permission — maru_macos_app_session_take_osr_agent_allow (agent-allowed permission requests, answered through the sheet's Allow path). */
 /* v265: site permissions window — maru_macos_site_permissions_* (Chromium's remembered per-site allow/block, view and reset). */
 /* v266: Chromium tab view page source — maru_macos_app_session_osr_context_menu_view_source (context menu kind 9) and the view_page_source action. */
-#define MARU_MACOS_APP_HOST_ABI_VERSION 266u
+/* v267: Chromium tab printing — maru_macos_app_session_take_osr_print, maru_macos_app_session_osr_context_menu_print (context menu kind 10), MARU_WEB_KEY_ROUTE_PAGE_FIRST and the print_page action. */
+#define MARU_MACOS_APP_HOST_ABI_VERSION 267u
 
 /* A request notification carries no borrowed state and may run on a connection thread.
    Register after start; enqueue work on the main queue, never call app operations inline. */
@@ -97,6 +98,8 @@ int maru_macos_app_session_chrome_ime_substring(struct MaruAppHostSession *sessi
 #define MARU_WEB_KEY_ROUTE_APP_ACTION 1u
 #define MARU_WEB_KEY_ROUTE_CONSUME_UNBOUND 2u
 #define MARU_WEB_KEY_ROUTE_WEB_EDITOR 3u
+/* v267: an app action the page may use first (Cmd+P in a Chromium tab) — offer the key with maru_macos_app_session_osr_key phase 4, dispatch as APP_ACTION when that returns 0. */
+#define MARU_WEB_KEY_ROUTE_PAGE_FIRST 4u
 #define MARU_APP_ASSET_ROLE_APP 0u
 #define MARU_APP_ASSET_ROLE_RENDER 1u
 #define MARU_FILE_TREE_TRASH_KIND_REGULAR 1u
@@ -2366,6 +2369,10 @@ int32_t maru_macos_app_session_osr_accepts_first_mouse(MaruAppHostSession *sessi
 int32_t maru_macos_app_session_osr_context_menu_search(MaruAppHostSession *session, uint32_t menu);
 /* v266: the shown menu's "View Page Source" (kind 9) was picked — opens the document source in a new foreground tab. Call before answering (cancel). 0 when not that menu or the page is not http/https. */
 int32_t maru_macos_app_session_osr_context_menu_view_source(MaruAppHostSession *session, uint32_t menu);
+/* v267: the shown menu's "Print…" (kind 10) was picked — prints that tab and gives its pane the focus. Call before answering (cancel). 0 when not that menu or the tab cannot print. */
+int32_t maru_macos_app_session_osr_context_menu_print(MaruAppHostSession *session, uint32_t menu);
+/* v267: the next PDF to show in a print sheet on this window — the focused Chromium tab's, ready to print. Writes its path (UTF-8, no NUL) and returns the length, 0 when none. The caller owns the file: read it, then delete it. */
+size_t maru_macos_app_session_take_osr_print(MaruAppHostSession *session, uint8_t *path, size_t cap);
 uint32_t maru_macos_app_session_osr_new_windows_pending(MaruAppHostSession *session);
 int32_t maru_macos_app_session_osr_take_new_window(MaruAppHostSession *session, uint8_t *out, size_t cap, size_t *out_len);
 int32_t maru_macos_app_session_osr_open_url_tab(MaruAppHostSession *session, const uint8_t *url, size_t len);

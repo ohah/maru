@@ -1534,6 +1534,7 @@ const Table = struct {
     // W9d④: 에이전트의 가짜 응답이 이 탭의 내용을 바꾼다는 알림 — 사용자가 마지막으로 몬 탭의 주 프레임 문서가 가짜였거나 규칙이 있는 탭을 처음
     // 몰 때(가짜 문서는 주소창에 진짜 주소를 보인다).
     web_osr_mock_notice: [:0]const u8,
+    web_osr_print_failed: [:0]const u8,
     // W9e①: 사용자가 흉내 중인 에이전트 탭을 처음 몰 때의 알림(탭·세대마다 한 번 — 계획 §9).
     web_osr_emulation_notice: [:0]const u8,
     web_osr_conditions_released: [:0]const u8,
@@ -1550,6 +1551,7 @@ const Table = struct {
     web_menu_forward: [:0]const u8,
     web_menu_reload: [:0]const u8,
     web_menu_view_source: [:0]const u8,
+    web_menu_print: [:0]const u8,
     web_menu_open_link_new_tab: [:0]const u8,
     web_menu_open_link_new_window: [:0]const u8,
     web_menu_open_image_new_tab: [:0]const u8,
@@ -2640,6 +2642,7 @@ const en: Table = .{
     .ws_checkpoint_write_failed = "Workspace checkpoint save failed",
     .web_osr_block_notice = "Agent rules (⊘) are blocking requests in this tab — manage them in Browser Grants.",
     .web_osr_mock_notice = "Agent mock responses (▣) are changing this tab — the page you see may not be real. Manage them in Browser Grants.",
+    .web_osr_print_failed = "This page could not be prepared for printing.",
     .web_osr_emulation_notice = "The agent made this tab look like another device (◫) — screen size, language, time zone or location may differ from yours. Turn it off in Browser Grants.",
     .web_osr_conditions_released = "You used this tab, so the agent's slowed CPU and network conditions on it were turned off.",
     .web_osr_gpu_unavailable = "The Chromium engine can't draw on this Mac (no GPU path). Use the built-in engine for this page.",
@@ -2653,6 +2656,7 @@ const en: Table = .{
     .web_menu_forward = "Forward",
     .web_menu_reload = "Reload",
     .web_menu_view_source = "View Page Source",
+    .web_menu_print = "Print…",
     .web_menu_open_link_new_tab = "Open Link in New Tab",
     .web_menu_open_link_new_window = "Open Link in New Window",
     .web_menu_open_image_new_tab = "Open Image in New Tab",
@@ -3996,6 +4000,7 @@ const ko: Table = .{
     .ws_checkpoint_write_failed = "작업 공간 체크포인트 저장에 실패했습니다",
     .web_osr_block_notice = "에이전트 규칙(⊘)이 이 탭의 요청을 막고 있습니다 — Browser Grants 에서 관리하세요.",
     .web_osr_mock_notice = "에이전트의 가짜 응답(▣)이 이 탭의 내용을 바꾸고 있습니다 — 보이는 페이지가 진짜가 아닐 수 있습니다. Browser Grants 에서 관리하세요.",
+    .web_osr_print_failed = "이 페이지를 인쇄할 수 있게 만들지 못했습니다.",
     .web_osr_emulation_notice = "에이전트가 이 탭을 다른 기기처럼 보이게 했습니다(◫) — 화면 크기·언어·시간대·위치가 실제와 다를 수 있습니다. Browser Grants 에서 끕니다.",
     .web_osr_conditions_released = "이 탭을 직접 써서 에이전트가 건 느린 CPU·네트워크 조건을 껐습니다.",
     .web_osr_gpu_unavailable = "이 Mac 에서는 Chromium 엔진으로 그릴 수 없습니다(GPU 경로 없음). 이 페이지는 내장 엔진을 쓰세요.",
@@ -4009,6 +4014,7 @@ const ko: Table = .{
     .web_menu_forward = "앞으로",
     .web_menu_reload = "새로고침",
     .web_menu_view_source = "페이지 소스 보기",
+    .web_menu_print = "인쇄…",
     .web_menu_open_link_new_tab = "새 탭에서 링크 열기",
     .web_menu_open_link_new_window = "새 창에서 링크 열기",
     .web_menu_open_image_new_tab = "새 탭에서 이미지 열기",

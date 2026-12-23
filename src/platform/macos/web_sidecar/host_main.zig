@@ -23,6 +23,7 @@ const settings_mod = @import("settings.zig");
 const profile = @import("profile.zig");
 const browsers = @import("browsers.zig");
 const preferences = @import("preferences.zig");
+const print = @import("print.zig");
 const watchdog = @import("watchdog.zig");
 const network = @import("network.zig");
 
@@ -112,7 +113,16 @@ fn run(init: std.process.Init) ExitCode {
         _ = profile.clearFiles(path);
         break :blk path;
     };
-    const unset = preferences.apply(&g_api, staging);
+    // 인쇄할 PDF 를 쓸 곳(`print.zig`) — 지난번이 남긴 것은 비운다. maru 는 `print_ready` 의 번호로 이 폴더의 파일을 읽고 지운다.
+    var print_buf: [1100]u8 = undefined;
+    const printing = blk: {
+        const path = std.fmt.bufPrintSentinel(&print_buf, "{s}/{s}", .{ profile_dir, protocol.message.PrintReady.dir_name }, 0) catch break :blk false;
+        profile.ensurePrivateDir(path) catch break :blk false;
+        _ = profile.clearFiles(path);
+        break :blk print.install(path);
+    };
+    if (!printing) std.debug.print("maru-web-host: printing is unavailable\n", .{});
+    const unset = preferences.apply(&g_api, staging, printing);
     if (unset != 0) std.debug.print("maru-web-host: {d} product preference(s) not applied\n", .{unset});
     // W9d①: 서비스 워커 요청을 보는 context 하나 — 첫 서비스 워커가 뜨기 전에(브라우저 전) 만들어 끝까지 쥔다. 브라우저는 전역 context 그대로.
     network.createSharedContext();

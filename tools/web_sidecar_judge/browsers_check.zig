@@ -11,7 +11,7 @@
 //!                      — 제스처 없는 `window.open` 은 Chromium 팝업 차단기가 먼저 막는다(처리기를 풀어도 통과)
 //!   no-popup-js        `javascript:` 이동으로 부른 `window.open`(브라우저가 시작한 이동이라 팝업 차단기를 안 거친다)도
 //!                      창 0 개·팝업 페이지 요청 0 — 우리 팝업 처리기가 막는다
-//!   no-print           `window.print()` 가 인쇄 창을 띄우지 않고 바로 돌아온다(창 0 개)
+//!   no-print           `window.print()` 가 네이티브 인쇄 창을 띄우지 않고 돌아온다(창 0 개 — 인쇄 자체는 `print_check.zig`)
 //!   title-flood        2 초 동안 제목을 약 40 만 번 바꾸는 페이지의 제목 알림이 조절되고(간격 50ms 기준 상한 안),
 //!                      마지막 제목은 온다
 //!   title-control      제어 문자가 든 제목도 온다(제어 문자는 공백으로) — codec 이 거절해 조용히 사라지지 않는다

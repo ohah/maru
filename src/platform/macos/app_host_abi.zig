@@ -207,7 +207,7 @@ test "BI1: 못 읽어도 줄은 만든다 — 부재가 같은 혼동을 만들�
 }
 
 test "ABI v192 early app log redirect and pre-session exports match the C header" {
-    try std.testing.expectEqual(@as(u32, 266), abi_version);
+    try std.testing.expectEqual(@as(u32, 267), abi_version);
     const Location = session_mod.web_ops.LocationStatus;
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_POSITION), @backingInt(Location.position));
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_UNAVAILABLE), @backingInt(Location.unavailable));
@@ -1009,6 +1009,7 @@ test "ABI file panel mode, key route, and asset role values match the C header" 
     try std.testing.expectEqual(@as(u32, c.MARU_WEB_KEY_ROUTE_APP_ACTION), @backingInt(maru.config.keybinding.WebKeyRoute.app_action));
     try std.testing.expectEqual(@as(u32, c.MARU_WEB_KEY_ROUTE_CONSUME_UNBOUND), @backingInt(maru.config.keybinding.WebKeyRoute.consume_unbound));
     try std.testing.expectEqual(@as(u32, c.MARU_WEB_KEY_ROUTE_WEB_EDITOR), @backingInt(maru.config.keybinding.WebKeyRoute.web_editor));
+    try std.testing.expectEqual(@as(u32, c.MARU_WEB_KEY_ROUTE_PAGE_FIRST), @backingInt(maru.config.keybinding.WebKeyRoute.page_first));
     try std.testing.expectEqual(@as(u32, c.MARU_APP_ASSET_ROLE_APP), @backingInt(maru.session.app_scheme.AppAssetRole.app));
     try std.testing.expectEqual(@as(u32, c.MARU_APP_ASSET_ROLE_RENDER), @backingInt(maru.session.app_scheme.AppAssetRole.render));
 }
@@ -5676,6 +5677,19 @@ pub export fn maru_macos_app_session_osr_context_menu_search(session: ?*AppSessi
 pub export fn maru_macos_app_session_osr_context_menu_view_source(session: ?*AppSession, menu: u32) i32 {
     const app = session orelse return 0;
     return @intFromBool(session_mod.web_ops.osrContextMenuViewSource(app, menu));
+}
+
+/// v267: 띄운 메뉴에서 「인쇄…」(종류 10)를 골랐다 — 그 탭을 인쇄하고 그 pane 에 초점을 준다. Swift 는 이것을 부른 **뒤** 평소처럼 취소(0)로 답한다.
+pub export fn maru_macos_app_session_osr_context_menu_print(session: ?*AppSession, menu: u32) i32 {
+    const app = session orelse return 0;
+    return @intFromBool(session_mod.web_ops.osrContextMenuPrint(app, menu));
+}
+
+/// v267: 이 창에 인쇄 창으로 띄울 PDF 의 경로(키보드 초점을 가진 Chromium 탭의 것, 한 번). 없으면 0. 파일은 가져간 쪽이 읽고 지운다.
+pub export fn maru_macos_app_session_take_osr_print(session: ?*AppSession, path: ?[*]u8, cap: usize) usize {
+    const app = session orelse return 0;
+    const out = path orelse return 0;
+    return (session_mod.web_ops.takeOsrPrint(app, out[0..cap]) orelse return 0).len;
 }
 
 /// v214(W6h①): 가져가지 않은 「새 창에서 링크 열기」 요청 수 — Swift 는 0 이 아닐 때만 버퍼를 만들어 `take_new_window` 를 부른다.

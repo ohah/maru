@@ -214,6 +214,8 @@ pub const Tag = enum(u8) {
     /// 사이트 권한 목록을 묻는다(2026-11-18 — 사람의 「Site Permissions…」 창). `reset_kind` 가 있으면 먼저 그 출처의 그 종류를 기본(묻기)으로 되돌린다
     /// (CEF `set_content_setting(…, DEFAULT)`). 답은 `site_permissions_list` 하나.
     site_permissions = 144,
+    /// 그 탭을 인쇄한다(⌘P·메뉴) — 주 프레임을 PDF 로 만들어 `print_ready` 로 답한다(늘 하나). 페이지의 `window.print()` 는 이것 없이 `print_ready` 만 온다.
+    print = 145,
 
     /// 주 프레임의 이동이 시작된다(W9a 적대 리뷰 5 회차 — CEF `on_before_browse`, 리다이렉트마다도). 확정(`page_started`)·끝(`load_finished`)·
     /// 불러오기 끝까지 그 탭은 「확정되지 않은 이동 중」 이다 — 그동안 보낸 DevTools 의 페이지 호출은 Chromium 이 붙잡았다가 새 문서에서 돌렸다.
@@ -280,6 +282,8 @@ pub const Tag = enum(u8) {
     /// 사람이 누른 ⌘←(거짓)·⌘→(참)를 페이지도 글을 쓰는 칸도 쓰지 않았다(CEF `on_key_event`) — maru 가 그 탭을 뒤로·앞으로 보낸다. 칸 안이면
     /// 줄 처음·끝으로 가고 이 알림은 오지 않는다(`edit_keys.zig`).
     history_key = 88,
+    /// 인쇄할 PDF 가 됐거나(`<프로필>/print/<job>.pdf` — maru 가 읽고 지운다) 만들지 못했다.
+    print_ready = 89,
 
     /// `devtools_call` 결과의 한 조각(W9-0b) — `devtools_result` 앞에 온다. 결과는 CDP 가 준 JSON(`result` 또는 `error` 객체)이다.
     devtools_result_data = 64,
@@ -1020,6 +1024,15 @@ pub const Resize = struct {
 pub const BrowserFlag = struct {
     browser: BrowserId,
     value: bool,
+};
+
+/// `print_ready` — `job` 은 sidecar 가 매긴 번호로 파일 이름이다(경로를 싣지 않는다 — maru 가 아는 폴더 안의 그 이름만 연다). 못 만들었으면 0.
+pub const PrintReady = struct {
+    browser: BrowserId,
+    job: u32,
+
+    /// 그 번호의 파일이 있는 프로필 안의 폴더.
+    pub const dir_name = "print";
 };
 
 /// 링 알림을 받을 mach port 의 bootstrap 이름과, 알림마다 실어 보낼 128 비트 비밀 토큰(C3).
@@ -2185,6 +2198,7 @@ pub const Message = union(Tag) {
     find: Find,
     find_stop: FindStop,
     site_permissions: SitePermissions,
+    print: BrowserId,
     main_frame_navigating: BrowserId,
     console_message: ConsoleMessage,
     error_page: ErrorPage,
@@ -2208,6 +2222,7 @@ pub const Message = union(Tag) {
     find_result: FindResult,
     site_permissions_list: SitePermissionsList,
     history_key: BrowserFlag,
+    print_ready: PrintReady,
 
     devtools_result_data: DevtoolsData,
     devtools_result: DevtoolsResult,

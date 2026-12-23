@@ -191,6 +191,8 @@ pub const entries = [_]Entry{
     .{ .action = .show_downloads, .key = "show_downloads", .title = "Downloads", .search_ko = "다운로드 목록" },
     // Chromium 탭의 페이지 소스 보기(⌥⌘U).
     .{ .action = .view_page_source, .key = "view_page_source", .title = "View Page Source", .search_ko = "페이지 소스 보기" },
+    // Chromium 탭 인쇄(⌘P).
+    .{ .action = .print_page, .key = "print_page", .title = "Print…", .search_ko = "인쇄 프린트" },
 };
 
 /// 전역(OS) 단축키 카탈로그 한 항목(정적). in-app `Entry`와 평행하되 action이 GlobalAction이다. action_key는

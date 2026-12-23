@@ -372,6 +372,12 @@ pub fn run(report: Report, self_path: [*:0]const u8, host_path: [:0]const u8, pr
     const name = std.fmt.bufPrintSentinel(&name_buf, "{s}", .{receiver.serviceName()}, 0) catch unreachable;
     receiver.close();
     var probe: mach.Port = mach.null_port;
-    const lookup = mach.bootstrap_look_up(mach.bootstrap_port, name, &probe);
+    // launchd 는 닫힌 이름을 조금 뒤에 지운다(실측 600 번에 6 번은 바로 물으면 아직 있었다, 길어야 0.44 ms) — 지워질 때까지 묻는다.
+    const closed_deadline = os.nowMs() + 1_000;
+    var lookup = mach.bootstrap_look_up(mach.bootstrap_port, name, &probe);
+    while (lookup == 0 and os.nowMs() < closed_deadline) {
+        os.sleepMs(5);
+        lookup = mach.bootstrap_look_up(mach.bootstrap_port, name, &probe);
+    }
     report(lookup != 0, "channel-closed", std.fmt.bufPrint(&detail, "받는 권리를 닫은 뒤 look_up → {d}", .{lookup}) catch "");
 }

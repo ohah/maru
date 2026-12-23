@@ -12,10 +12,10 @@
 //!   모두 선택 (— 검색 — 음성 ▸ — 서비스 ▸) — 편집 항목은 할 수 없으면 꺼 둔다(Chrome 과 같다)
 //! - 동영상·오디오(W6h②): 연속 재생 ✓ · 모든 제어 기능 표시 ✓ — 새 탭에서 동영상(오디오) 열기 · 동영상(오디오) 주소 복사.
 //!   체크 표시는 지금 상태, 켜고 끌 수 없으면 꺼 둔다(오디오의 제어 기능 — Chrome 154 실측). 동영상 프레임 복사·PIP·저장은 뺀다
-//!   (사용자 결정 2026-10-05 — D5·W6 행 「W6h① 남은 것」). 그 밖의 미디어(canvas·플러그인): 항목 없음 — 메뉴를 띄우지 않는다
+//!   (사용자 결정 2026-10-05 — D5·W6 행 「W6h① 남은 것」). 그 밖의 미디어(canvas·플러그인): 「검사」만
 //!
 //! W6h① 이 더한 것(Chrome 154 한국어 메뉴 재실측 2026-10-05 — 접근성 API): 새 창에서 링크 열기(maru 는 새 창의 웹 탭), 새 탭에서
-//! 이미지 열기, 선택한 글 검색(설정 `browser.search-url` — `web_search`). 시크릿·분할 뷰·저장·검사·하이라이트 링크·번역·렌즈는
+//! 이미지 열기, 선택한 글 검색(설정 `browser.search-url` — `web_search`). 「검사」는 어느 메뉴에서나 끝에 있다(DevTools — 2026-12-23). 시크릿·분할 뷰·저장·하이라이트 링크·번역·렌즈는
 //! 뺀다(maru 에 없다 — 결정 D5·§7).
 //!
 //! 명령 항목은 `message.contextMenuAllows` 로 켜고 끈다 — sidecar 도 같은 규칙으로 명령을 거른다.
@@ -51,6 +51,8 @@ pub const Kind = enum(u8) {
     view_source = 9,
     /// 「인쇄…」 — maru 가 그 탭의 인쇄를 sidecar 에 청하고 macOS 인쇄 창을 띄운다(⌘P 와 같은 일).
     print = 10,
+    /// 「검사」 — maru 가 그 탭에 DevTools 를 붙이고 누른 요소를 고른다(Chrome 처럼 어느 메뉴에서나 끝에 있다).
+    inspect = 11,
 };
 
 pub const Item = struct {
@@ -65,7 +67,7 @@ pub const Item = struct {
     label: ?i18n.Key = null,
 };
 
-pub const max_items = 24;
+pub const max_items = 26;
 
 pub const Menu = struct {
     items: [max_items]Item = undefined,
@@ -107,8 +109,19 @@ pub const Menu = struct {
 
 /// `visible_text` 는 선택한 글에 보이는 글자가 있는가(`hasVisibleText` — 빈칸뿐인 선택이면 「''찾기」가 됐다, W6c② 적대 검증 3 차) —
 /// 「찾기」와 「검색」은 그때만 둔다.
-pub fn build(flags: Flags, visible_text: bool) Menu {
+/// `devtools` 는 DevTools 화면의 메뉴인가 — 화면은 제 메뉴를 스스로 그리고 여기로는 글 칸·선택한 글의 것만 온다: 편집과 복사만 담는다.
+pub fn build(flags: Flags, visible_text: bool, devtools: bool) Menu {
+    var menu = buildPage(flags, visible_text, devtools);
+    if (!devtools) {
+        menu.separator();
+        menu.push(.{ .kind = .inspect, .label = .web_menu_inspect });
+    }
+    return menu;
+}
+
+fn buildPage(flags: Flags, visible_text: bool, devtools: bool) Menu {
     var menu: Menu = .{};
+    if (devtools and !flags.editable and !flags.selection) return menu;
     const search = flags.selection and visible_text;
     if (flags.editable) {
         if (flags.selection and visible_text) {
@@ -292,7 +305,7 @@ fn find(menu: Menu, cmd: Command) ?Item {
 }
 
 test "the page menu is back · forward · reload — print · view page source, with back and forward off when there is nowhere to go" {
-    const menu = build(.{ .can_go_forward = true }, true);
+    const menu = buildPage(.{ .can_go_forward = true }, true, false);
     try std.testing.expectEqual(@as(usize, 6), menu.len);
     try std.testing.expectEqual(Command.back, menu.items[0].command);
     try std.testing.expect(!menu.items[0].enabled and menu.items[1].enabled and menu.items[2].enabled);
@@ -302,14 +315,14 @@ test "the page menu is back · forward · reload — print · view page source, 
     try std.testing.expectEqual(Kind.view_source, menu.items[5].kind);
     // 링크·이미지·선택·입력 칸·미디어 메뉴에는 없다(Chrome 의 그 메뉴들에도 없다).
     for ([_]Flags{ .{ .link = true }, .{ .image = true }, .{ .selection = true }, .{ .editable = true }, .{ .media = true, .media_video = true } }) |flags| {
-        const other = build(flags, true);
+        const other = buildPage(flags, true, false);
         for (other.slice()) |item| try std.testing.expect(item.kind != .view_source and item.kind != .print);
     }
 }
 
 test "a link with its text selected is open in new tab · new window — copy link address — copy · search — speech — services, without look up or page items" {
     var buf: [max_items]Kind = undefined;
-    const menu = build(.{ .link = true, .link_openable = true, .selection = true, .can_copy = true, .can_go_back = true }, true);
+    const menu = buildPage(.{ .link = true, .link_openable = true, .selection = true, .can_copy = true, .can_go_back = true }, true, false);
     try std.testing.expectEqualSlices(Kind, &.{ .command, .command, .separator, .command, .separator, .command, .search, .separator, .speech, .speech_start, .speech_stop, .separator, .services }, kinds(menu, &buf));
     try std.testing.expectEqual(Command.open_link_new_tab, menu.items[0].command);
     try std.testing.expectEqual(Command.open_link_new_window, menu.items[1].command);
@@ -318,19 +331,19 @@ test "a link with its text selected is open in new tab · new window — copy li
     try std.testing.expectEqual(Command.copy, menu.items[5].command);
     try std.testing.expectEqual(@as(u8, 1), menu.items[9].depth);
     // http·https 가 아닌 링크(`mailto:`)는 새 탭·새 창 열기를 꺼 둔다(W6e·W6h①).
-    const mail = build(.{ .link = true }, true);
+    const mail = buildPage(.{ .link = true }, true, false);
     try std.testing.expect(!find(mail, .open_link_new_tab).?.enabled and !find(mail, .open_link_new_window).?.enabled);
     try std.testing.expect(find(menu, .back) == null);
 }
 
 test "an image is open image in new tab (off unless http/https) · copy image (off without pixels) · copy image address; a linked image puts the link group first" {
-    const loading = build(.{ .image = true }, true);
+    const loading = buildPage(.{ .image = true }, true, false);
     try std.testing.expectEqual(@as(usize, 3), loading.len);
     try std.testing.expectEqual(Command.open_image_new_tab, loading.items[0].command);
     try std.testing.expect(!loading.items[0].enabled and !find(loading, .copy_image).?.enabled and find(loading, .copy_image_address).?.enabled);
-    try std.testing.expect(find(build(.{ .image = true, .image_openable = true }, true), .open_image_new_tab).?.enabled);
+    try std.testing.expect(find(buildPage(.{ .image = true, .image_openable = true }, true, false), .open_image_new_tab).?.enabled);
     var buf: [max_items]Kind = undefined;
-    const linked = build(.{ .link = true, .link_openable = true, .image = true, .image_loaded = true, .image_openable = true }, true);
+    const linked = buildPage(.{ .link = true, .link_openable = true, .image = true, .image_loaded = true, .image_openable = true }, true, false);
     try std.testing.expectEqualSlices(Kind, &.{ .command, .command, .separator, .command, .separator, .command, .command, .command }, kinds(linked, &buf));
     try std.testing.expectEqual(Command.copy_link_address, linked.items[3].command);
     try std.testing.expectEqual(Command.open_image_new_tab, linked.items[5].command);
@@ -339,11 +352,11 @@ test "an image is open image in new tab (off unless http/https) · copy image (o
 
 test "an input shows emoji and all seven edit items, each off when it cannot run; a selection adds look up first and speech/services last" {
     var buf: [max_items]Kind = undefined;
-    const plain = build(.{ .editable = true, .can_paste = true, .can_select_all = true }, true);
+    const plain = buildPage(.{ .editable = true, .can_paste = true, .can_select_all = true }, true, false);
     try std.testing.expectEqualSlices(Kind, &.{ .emoji, .separator, .command, .command, .separator, .command, .command, .command, .command, .command }, kinds(plain, &buf));
     try std.testing.expect(!find(plain, .undo).?.enabled and !find(plain, .cut).?.enabled and !find(plain, .copy).?.enabled);
     try std.testing.expect(find(plain, .paste).?.enabled and find(plain, .paste_and_match_style).?.enabled and find(plain, .select_all).?.enabled);
-    const selected = build(.{ .editable = true, .selection = true, .can_copy = true, .can_cut = true }, true);
+    const selected = buildPage(.{ .editable = true, .selection = true, .can_copy = true, .can_cut = true }, true, false);
     try std.testing.expectEqual(Kind.look_up, selected.items[0].kind);
     try std.testing.expectEqual(Kind.services, selected.items[selected.len - 1].kind);
     // 모두 선택 — 검색 — 음성(Chrome 154 재실측 — W6h①).
@@ -357,14 +370,14 @@ test "an input shows emoji and all seven edit items, each off when it cannot run
 
 test "a selection outside inputs is look up — copy · search — speech — services; media has no items" {
     var buf: [max_items]Kind = undefined;
-    const menu = build(.{ .selection = true, .can_copy = true }, true);
+    const menu = buildPage(.{ .selection = true, .can_copy = true }, true, false);
     try std.testing.expectEqualSlices(Kind, &.{ .look_up, .separator, .command, .search, .separator, .speech, .speech_start, .speech_stop, .separator, .services }, kinds(menu, &buf));
-    try std.testing.expectEqual(@as(usize, 0), build(.{ .media = true, .can_go_back = true }, true).len);
+    try std.testing.expectEqual(@as(usize, 0), buildPage(.{ .media = true, .can_go_back = true }, true, false).len);
 }
 
 test "a video is loop · show all controls (checked by state, off when they cannot change) — open in new tab · copy address; audio says audio (W6h②)" {
     var buf: [max_items]Kind = undefined;
-    const video = build(.{ .media = true, .media_video = true, .media_loop = true, .media_can_loop = true, .media_can_toggle_controls = true, .media_openable = true, .media_copyable = true, .can_go_back = true }, true);
+    const video = buildPage(.{ .media = true, .media_video = true, .media_loop = true, .media_can_loop = true, .media_can_toggle_controls = true, .media_openable = true, .media_copyable = true, .can_go_back = true }, true, false);
     try std.testing.expectEqualSlices(Kind, &.{ .command, .command, .separator, .command, .command }, kinds(video, &buf));
     try std.testing.expectEqual(Command.media_loop, video.items[0].command);
     try std.testing.expect(video.items[0].checked and video.items[0].enabled);
@@ -374,13 +387,13 @@ test "a video is loop · show all controls (checked by state, off when they cann
     try std.testing.expectEqual(i18n.Key.web_menu_copy_video_address, video.items[4].label.?);
     try std.testing.expect(find(video, .back) == null);
     // 오디오 — 제어 기능을 끌 수 없으면 꺼 둔다(켜져 있으면 체크는 남는다), `blob:` 처럼 열고 복사할 수 없으면 꺼 둔다.
-    const audio = build(.{ .media = true, .media_audio = true, .media_can_loop = true, .media_controls = true }, true);
+    const audio = buildPage(.{ .media = true, .media_audio = true, .media_can_loop = true, .media_controls = true }, true, false);
     try std.testing.expect(audio.items[1].checked and !audio.items[1].enabled);
     try std.testing.expectEqual(i18n.Key.web_menu_open_audio_new_tab, audio.items[3].label.?);
     try std.testing.expect(!audio.items[3].enabled and !audio.items[4].enabled);
-    for (build(.{ .link = true, .selection = true, .can_copy = true }, true).slice()) |item| try std.testing.expect(!item.checked);
+    for (buildPage(.{ .link = true, .selection = true, .can_copy = true }, true, false).slice()) |item| try std.testing.expect(!item.checked);
     // 링크 안의 동영상 — 링크 묶음 — 미디어 묶음.
-    const linked = build(.{ .link = true, .link_openable = true, .media = true, .media_video = true, .media_can_loop = true }, true);
+    const linked = buildPage(.{ .link = true, .link_openable = true, .media = true, .media_video = true, .media_can_loop = true }, true, false);
     try std.testing.expectEqualSlices(Kind, &.{ .command, .command, .separator, .command, .separator, .command, .command, .separator, .command, .command }, kinds(linked, &buf));
     try std.testing.expectEqual(Command.copy_link_address, linked.items[3].command);
     try std.testing.expectEqual(Command.media_loop, linked.items[5].command);
@@ -412,7 +425,8 @@ test "no flag combination makes a leading, trailing or doubled separator or over
 fn checkMenu(flags: Flags) !void {
     {
         for ([_]bool{ true, false }) |visible_text| { // 보이는 글이 없는 선택(찾기·검색 없음)도
-            const menu = build(flags, visible_text);
+            const menu = build(flags, visible_text, false);
+            try std.testing.expectEqual(Kind.inspect, menu.items[menu.len - 1].kind);
             const items = menu.slice();
             if (items.len == 0) continue;
             try std.testing.expect(items[0].kind != .separator and items[items.len - 1].kind != .separator);
@@ -426,13 +440,24 @@ fn checkMenu(flags: Flags) !void {
     }
 }
 
+test "every page menu ends with inspect; the DevTools menu keeps editing and copying only and never inspects itself" {
+    var buf: [max_items]Kind = undefined;
+    try std.testing.expectEqualSlices(Kind, &.{ .command, .command, .command, .separator, .print, .view_source, .separator, .inspect }, kinds(build(.{}, true, false), &buf));
+    try std.testing.expectEqualSlices(Kind, &.{.inspect}, kinds(build(.{ .media = true }, true, false), &buf)); // canvas 등 — 전에는 메뉴가 없었다
+    try std.testing.expectEqual(@as(usize, 0), build(.{ .can_go_back = true }, true, true).len);
+    try std.testing.expectEqual(@as(usize, 0), build(.{ .link = true, .link_openable = true }, true, true).len);
+    const input = build(.{ .editable = true, .can_paste = true }, true, true);
+    try std.testing.expect(find(input, .paste).?.enabled);
+    for (input.slice()) |item| try std.testing.expect(item.kind != .inspect);
+}
+
 test "a selection of only spaces or invisible characters gets no look up item" {
     try std.testing.expect(!hasVisibleText("  \n\u{200B}\u{202E} "));
     try std.testing.expect(hasVisibleText(" a "));
-    const blank = build(.{ .selection = true, .can_copy = true }, false);
+    const blank = buildPage(.{ .selection = true, .can_copy = true }, false, false);
     try std.testing.expect(blank.items[0].kind != .look_up);
     try std.testing.expectEqual(Kind.command, blank.items[0].kind); // 복사가 맨 앞 — 앞 구분선이 남지 않는다
-    try std.testing.expect(build(.{ .editable = true, .selection = true }, false).items[0].kind == .emoji);
+    try std.testing.expect(buildPage(.{ .editable = true, .selection = true }, false, false).items[0].kind == .emoji);
     for (blank.slice()) |item| try std.testing.expect(item.kind != .search); // 빈칸뿐이면 검색도 없다
 }
 

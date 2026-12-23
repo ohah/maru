@@ -35,7 +35,8 @@ uint32_t maru_macos_editor_url_drain(struct MaruAppHostSession *session, uint8_t
 /* v265: site permissions window — maru_macos_site_permissions_* (Chromium's remembered per-site allow/block, view and reset). */
 /* v266: Chromium tab view page source — maru_macos_app_session_osr_context_menu_view_source (context menu kind 9) and the view_page_source action. */
 /* v267: Chromium tab printing — maru_macos_app_session_take_osr_print, maru_macos_app_session_osr_context_menu_print (context menu kind 10), MARU_WEB_KEY_ROUTE_PAGE_FIRST and the print_page action. */
-#define MARU_MACOS_APP_HOST_ABI_VERSION 267u
+/* v268: Chromium DevTools docked in the page's own tab — maru_macos_app_session_osr_context_menu_inspect (context menu kind 11) and the toggle_devtools action. */
+#define MARU_MACOS_APP_HOST_ABI_VERSION 268u
 
 /* A request notification carries no borrowed state and may run on a connection thread.
    Register after start; enqueue work on the main queue, never call app operations inline. */
@@ -2371,6 +2372,8 @@ int32_t maru_macos_app_session_osr_context_menu_search(MaruAppHostSession *sessi
 int32_t maru_macos_app_session_osr_context_menu_view_source(MaruAppHostSession *session, uint32_t menu);
 /* v267: the shown menu's "Print…" (kind 10) was picked — prints that tab and gives its pane the focus. Call before answering (cancel). 0 when not that menu or the tab cannot print. */
 int32_t maru_macos_app_session_osr_context_menu_print(MaruAppHostSession *session, uint32_t menu);
+/* v268: the shown menu's "Inspect" (kind 11) was picked — docks DevTools in that tab and selects the clicked element. Call before answering (cancel). 0 when not that menu or DevTools cannot open. */
+int32_t maru_macos_app_session_osr_context_menu_inspect(MaruAppHostSession *session, uint32_t menu);
 /* v267: the next PDF to show in a print sheet on this window — the focused Chromium tab's, ready to print. Writes its path (UTF-8, no NUL) and returns the length, 0 when none. The caller owns the file: read it, then delete it. */
 size_t maru_macos_app_session_take_osr_print(MaruAppHostSession *session, uint8_t *path, size_t cap);
 uint32_t maru_macos_app_session_osr_new_windows_pending(MaruAppHostSession *session);

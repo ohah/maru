@@ -368,12 +368,23 @@ fn onBeforeBrowse(_: [*c]c.cef_request_handler_t, browser: [*c]c.cef_browser_t, 
     defer object.releaseArg(browser);
     defer object.releaseArg(frame);
     defer object.releaseArg(req);
+    if (devtoolsLeaves(browser, frame, req)) return 1;
     blocking.beforeBrowse(browser, frame, req, is_redirect, user_gesture); // W9d④: 몸짓 — 사람의 링크·폼 이동(Q2)
     @import("emulation.zig").beforeBrowse(browser, frame, req); // W9e①: 사용자 탭의 흉내는 grant 사이트에서만(Q1 — 홉마다)
     if (frame == null or frame.*.is_main.?(frame) == 0) return 0;
     const id = (entryOf(browser) orelse return 0).id;
     browsers.state.writer.send(.{ .main_frame_navigating = id }) catch {};
     return 0;
+}
+
+/// DevTools 화면이 제 문서 밖으로 가려 한다 — 막는다(다리를 쥔 탭에 다른 문서를 두지 않는다).
+fn devtoolsLeaves(browser: [*c]c.cef_browser_t, frame: [*c]c.cef_frame_t, req: [*c]c.cef_request_t) bool {
+    const entry = entryOf(browser) orelse return false;
+    if (!entry.devtools or frame == null or req == null or frame.*.is_main.?(frame) == 0) return false;
+    const url = req.*.get_url.?(req);
+    defer if (url != null) browsers.state.api.string_userfree_utf16_free(url);
+    var buf: [256]u8 = undefined;
+    return !@import("devtools_ui.zig").mayNavigate(library.readString(browsers.state.api, url, &buf));
 }
 
 /// `on_load_start` — 새 문서면 툴팁 기억을 비우고(W6b — 옛 페이지 툴팁이 남지 않게, 새 문서의 같은 글이 다시 오게) 대화상자

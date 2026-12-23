@@ -359,7 +359,7 @@ fn files(dir: []const u8) usize {
     return n;
 }
 
-fn readAll(path: [:0]const u8) ?[]const u8 {
+pub fn readAll(path: [:0]const u8) ?[]const u8 {
     const fd = std.c.open(path, .{ .ACCMODE = .RDONLY });
     if (fd < 0) return null;
     defer _ = std.c.close(fd);

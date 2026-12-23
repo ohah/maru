@@ -12155,6 +12155,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         case 9: _ = maru_macos_app_session_osr_context_menu_view_source(session, shown.token)
         // 인쇄 — PDF 가 되면 `drainOsrPrint` 가 띄운다. sidecar 에는 취소로 답한다.
         case 10: _ = maru_macos_app_session_osr_context_menu_print(session, shown.token)
+        // 검사 — maru 가 그 탭에 DevTools 를 붙인다. sidecar 에는 취소로 답한다.
+        case 11: _ = maru_macos_app_session_osr_context_menu_inspect(session, shown.token)
         case 4:
             let speech = osrSpeech ?? NSSpeechSynthesizer()
             osrSpeech = speech
@@ -14088,6 +14090,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         view.addItem(catalogMenuItem("toggle_inspector", catalog))
         view.addItem(catalogMenuItem("show_downloads", catalog)) // W10a: Chromium 탭 다운로드 목록(⇧⌘J)
         view.addItem(catalogMenuItem("view_page_source", catalog)) // Chromium 탭의 페이지 소스 보기(⌥⌘U)
+        view.addItem(catalogMenuItem("toggle_devtools", catalog)) // Chromium 탭의 DevTools(그 탭에서는 ⌥⌘I)
         view.addItem(.separator())
         view.addItem(nativeMenuItem("Toggle Full Screen", #selector(menuToggleFullScreen(_:)), key: "f", mods: [.control, .command], target: self))
         attachSubmenu(mainMenu, "View", view)

@@ -29,6 +29,7 @@ const object = @import("object.zig");
 const library = @import("library.zig");
 const datalist_page = @import("datalist_page.zig");
 const print_page = @import("print_page.zig");
+const devtools_page = @import("devtools_page.zig");
 
 pub const notify_message = "maru.notify";
 pub const click_message = "maru.notify.click";
@@ -37,6 +38,8 @@ pub const datalist_pick_message = "maru.datalist.pick";
 /// 인쇄 표시(렌더러 → 브라우저 — [0] `print_page` 의 종류, [1] `@page` 의 size)와, 주 프레임의 size 를 묻는 말(브라우저 → 렌더러).
 pub const print_message = "maru.print";
 pub const print_ask_message = "maru.print.ask";
+/// DevTools 화면이 자기를 띄운 쪽에 하는 말(`devtools_page` — [0] 종류, [1] 글).
+pub const devtools_message = "maru.devtools";
 
 /// `send` 를 숨겨 두는 전역 이름 — 대리 스크립트가 꺼내 지운다(`notifications.zig` 와 같은 값).
 pub const stash_name = "__maruNotifySend";
@@ -59,6 +62,7 @@ var render_handler: c.cef_render_process_handler_t = undefined;
 var send_handler: c.cef_v8_handler_t = undefined;
 var datalist_send_handler: c.cef_v8_handler_t = undefined;
 var print_send_handler: c.cef_v8_handler_t = undefined;
+var devtools_send_handler: c.cef_v8_handler_t = undefined;
 var ready = false;
 
 /// 문서(주 세계 컨텍스트)마다 — 프레임 식별자의 해시, 무작위 표식, 컨텍스트와 누르기 함수(참조를 쥔다), 빈도 제한.
@@ -106,6 +110,9 @@ pub fn get(api: *const library.Api) *c.cef_app_t {
         print_send_handler = object.zeroed(c.cef_v8_handler_t);
         object.staticRefCounted(&print_send_handler.base);
         print_send_handler.execute = &executePrint;
+        devtools_send_handler = object.zeroed(c.cef_v8_handler_t);
+        object.staticRefCounted(&devtools_send_handler.base);
+        devtools_send_handler.execute = &executeDevtools;
     }
     return &app;
 }
@@ -163,6 +170,7 @@ fn onContextCreated(_: [*c]c.cef_render_process_handler_t, browser: [*c]c.cef_br
     if (context.*.enter.?(context) == 0) return;
     defer _ = context.*.exit.?(context);
     runWithSend(context, print_page.wrap, &print_send_handler, null);
+    if (devtoolsDocument(frame)) runWithSend(context, devtools_page.script, &devtools_send_handler, null);
     const global = context.*.get_global.?(context);
     if (global == null) return;
     defer object.release(global);
@@ -264,6 +272,53 @@ fn executePrint(
         const text = size.*.get_string_value.?(size);
         defer if (text != null) api.string_userfree_utf16_free(text);
         _ = list.*.set_string.?(list, 1, text);
+    }
+    frame.*.send_process_message.?(frame, c.PID_BROWSER, message);
+    return 1;
+}
+
+/// DevTools 화면의 문서인가 — 그 문서에서만 다리 스크립트를 돌린다(어느 브라우저의 것인지는 브라우저 프로세스가 가른다 — `devtools_ui.onMessage`).
+fn devtoolsDocument(frame: [*c]c.cef_frame_t) bool {
+    if (frame.*.is_main.?(frame) == 0) return false;
+    const api = api_ref.?;
+    const url = frame.*.get_url.?(frame);
+    if (url == null) return false;
+    defer api.string_userfree_utf16_free(url);
+    var buf: [devtools_page.url_prefix.len]u8 = undefined;
+    return std.mem.eql(u8, library.readString(api, url, &buf), devtools_page.url_prefix);
+}
+
+/// DevTools 화면의 `send(종류, 글)` — 그대로 브라우저 프로세스에 보낸다.
+fn executeDevtools(
+    _: [*c]c.cef_v8_handler_t,
+    _: [*c]const c.cef_string_t,
+    this: [*c]c.cef_v8_value_t,
+    count: usize,
+    arguments: [*c]const [*c]c.cef_v8_value_t,
+    _: [*c][*c]c.cef_v8_value_t,
+    _: [*c]c.cef_string_t,
+) callconv(.c) c_int {
+    object.releaseArg(this);
+    defer for (0..count) |i| object.releaseArg(arguments[i]);
+    if (count != 2 or arguments[0] == null or arguments[1] == null) return 1;
+    const kind = arguments[0];
+    const text = arguments[1];
+    if (kind.*.is_int.?(kind) == 0 or text.*.is_string.?(text) == 0) return 1;
+    const api = api_ref.?;
+    const context = api.v8_context_get_current_context();
+    if (context == null) return 1;
+    defer object.release(context);
+    const frame = context.*.get_frame.?(context);
+    if (frame == null) return 1;
+    defer object.release(frame);
+    const message = emptyMessage(api, devtools_message) orelse return 1;
+    const list = message.*.get_argument_list.?(message);
+    if (list != null) {
+        defer object.release(list);
+        _ = list.*.set_int.?(list, 0, kind.*.get_int_value.?(kind));
+        const value = text.*.get_string_value.?(text);
+        defer if (value != null) api.string_userfree_utf16_free(value);
+        _ = list.*.set_string.?(list, 1, value);
     }
     frame.*.send_process_message.?(frame, c.PID_BROWSER, message);
     return 1;

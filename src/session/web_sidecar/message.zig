@@ -216,6 +216,11 @@ pub const Tag = enum(u8) {
     site_permissions = 144,
     /// 그 탭을 인쇄한다(⌘P·메뉴) — 주 프레임을 PDF 로 만들어 `print_ready` 로 답한다(늘 하나). 페이지의 `window.print()` 는 이것 없이 `print_ready` 만 온다.
     print = 145,
+    /// 그 탭(`target`)에 Chromium DevTools 를 붙인다(사용자 결정 2026-12-23) — sidecar 가 DevTools 화면을 `browser` 번호의 창 없는 브라우저로 만들고 대상
+    /// 탭의 CDP 세션에 잇는다. 그 뒤 `browser` 는 보통 브라우저처럼 크기·입력·`destroy_browser` 를 받는다(이동은 받지 않는다).
+    devtools_open = 146,
+    /// DevTools 가 붙은 탭(`browser`)의 그 자리 요소를 Elements 에서 고른다(우클릭 「검사」). 붙는 중이면 붙은 뒤에 고른다.
+    devtools_inspect = 147,
 
     /// 주 프레임의 이동이 시작된다(W9a 적대 리뷰 5 회차 — CEF `on_before_browse`, 리다이렉트마다도). 확정(`page_started`)·끝(`load_finished`)·
     /// 불러오기 끝까지 그 탭은 「확정되지 않은 이동 중」 이다 — 그동안 보낸 DevTools 의 페이지 호출은 Chromium 이 붙잡았다가 새 문서에서 돌렸다.
@@ -284,6 +289,9 @@ pub const Tag = enum(u8) {
     history_key = 88,
     /// 인쇄할 PDF 가 됐거나(`<프로필>/print/<job>.pdf` — maru 가 읽고 지운다) 만들지 못했다.
     print_ready = 89,
+    /// DevTools 화면이 페이지를 그릴 자리를 정했다(위치 단추·경계 끌기·휴대폰 화면 — `setInspectedPageBounds`·`setIsDocked`). maru 는 그 탭의 페이지를
+    /// 그 사각형에, 나머지를 DevTools 로 그린다.
+    devtools_dock = 90,
 
     /// `devtools_call` 결과의 한 조각(W9-0b) — `devtools_result` 앞에 온다. 결과는 CDP 가 준 JSON(`result` 또는 `error` 객체)이다.
     devtools_result_data = 64,
@@ -1024,6 +1032,28 @@ pub const Resize = struct {
 pub const BrowserFlag = struct {
     browser: BrowserId,
     value: bool,
+};
+
+pub const DevtoolsOpen = struct {
+    /// maru 가 매긴 DevTools 화면의 번호(탭 번호와 겹치지 않는다).
+    browser: BrowserId,
+    target: BrowserId,
+    size: ViewSize,
+};
+
+pub const DevtoolsInspect = struct {
+    /// 대상 탭(DevTools 화면이 아니다)과 그 view 의 자리(DIP).
+    browser: BrowserId,
+    point: Point,
+};
+
+pub const DevtoolsDock = struct {
+    /// DevTools 화면의 번호.
+    browser: BrowserId,
+    /// 거짓이면 「별도 창으로 분리」를 골랐다(`page` 는 뜻이 없다).
+    docked: bool,
+    /// 페이지 자리 — DevTools 화면의 왼쪽 위에서 잰 DIP.
+    page: Rect,
 };
 
 /// `print_ready` — `job` 은 sidecar 가 매긴 번호로 파일 이름이다(경로를 싣지 않는다 — maru 가 아는 폴더 안의 그 이름만 연다). 못 만들었으면 0.
@@ -2199,6 +2229,8 @@ pub const Message = union(Tag) {
     find_stop: FindStop,
     site_permissions: SitePermissions,
     print: BrowserId,
+    devtools_open: DevtoolsOpen,
+    devtools_inspect: DevtoolsInspect,
     main_frame_navigating: BrowserId,
     console_message: ConsoleMessage,
     error_page: ErrorPage,
@@ -2223,6 +2255,7 @@ pub const Message = union(Tag) {
     site_permissions_list: SitePermissionsList,
     history_key: BrowserFlag,
     print_ready: PrintReady,
+    devtools_dock: DevtoolsDock,
 
     devtools_result_data: DevtoolsData,
     devtools_result: DevtoolsResult,

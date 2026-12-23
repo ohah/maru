@@ -1,7 +1,7 @@
 # Terminal Inspector
 
 실행 중 터미널의 관측 상태를 읽는 진단 화면이다. View → Terminal Inspector,
-명령 팔레트, 기본 단축키 `⌥⌘I`로 연다. `toggle_inspector` 키바인딩을 변경하거나
+명령 팔레트, 기본 단축키 `⌥⌘I`로 연다(Chromium 웹 탭이 앞이면 그 키는 웹 개발자 도구를 연다 — 메뉴는 그대로다). `toggle_inspector` 키바인딩을 변경하거나
 unbind할 수 있다. 파일·SCM 도크와 별개인 독립 도구 화면이며 모달이나 workspace Pane이 아니다.
 상·하·좌·우 배치와 구분선 크기 조절, 별도 OS 창으로 분리·재도킹을 지원한다. 터미널과 진단 화면을 동시에 사용할 수 있다. Trace 파일의 단계별 HTML replay 뷰어와는 별개다.
 

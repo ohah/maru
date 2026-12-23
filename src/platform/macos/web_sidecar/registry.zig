@@ -73,6 +73,8 @@ pub const Entry = struct {
     find: protocol.find.Session = .{},
     /// 사람이 마지막으로 누르거나 친 때(`print.zig` — 표시 없이 온 인쇄가 어느 탭의 것인가).
     print_input_ms: u64 = 0,
+    /// DevTools 화면이다(`devtools_ui`) — 인쇄·뒤로·팝업·다른 곳으로의 이동이 없다.
+    devtools: bool = false,
 };
 
 pub const Error = error{ Duplicate, Full };

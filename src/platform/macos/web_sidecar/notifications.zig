@@ -197,6 +197,10 @@ pub fn onProcessMessageReceived(_: [*c]c.cef_client_t, browser: [*c]c.cef_browse
         datalist.onMessage(id, browser, frame, msg, entry.size);
         return 1;
     }
+    if (std.mem.eql(u8, name_text, renderer.devtools_message)) {
+        @import("devtools_ui.zig").onMessage(browser, frame, msg);
+        return 1;
+    }
     if (std.mem.eql(u8, name_text, renderer.print_message)) {
         @import("print.zig").onMessage(dialogs.browserId(browser) orelse return 1, msg);
         return 1;

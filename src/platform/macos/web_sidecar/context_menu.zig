@@ -103,7 +103,7 @@ fn releaseLater(_: [*c]c.cef_task_t) callconv(.c) void {
 }
 
 /// 판정자 전용(`MARU_WEB_TEST_PASTEBOARD`) — 이름이 있으면 사용자 클립보드 대신 그 이름의 클립보드에 쓴다.
-fn boardName() ?[]const u8 {
+pub fn boardName() ?[]const u8 {
     return if (std.c.getenv("MARU_WEB_TEST_PASTEBOARD")) |name| std.mem.span(name) else null;
 }
 

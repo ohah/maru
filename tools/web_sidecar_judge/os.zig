@@ -148,11 +148,15 @@ pub fn machoUuid(path: [*:0]const u8, out: *[36]u8) ?[]const u8 {
     return null;
 }
 
+/// 판정이 일부러 렌더러 하나를 죽인 host(`devtools_ui_check` 의 `Page.crash`) — 그 host 의 자식이 낸 보고 **하나**만 셈에서 뺀다.
+pub var intended_crash_host: c_int = 0;
+
 /// `since`(유닉스 초) 이후에 생긴 크래시 보고 가운데 **이 빌드의 실행 파일**(`uuids` — `machoUuid`)이 낸 것의 수. 판정 중
 /// 어느 host·helper 가 죽어도 — 종료 코드를 판정하지 않는 자리(부모 사망·재실행)에서도 — 놓치지 않는다(실측: 통과한
 /// 실행 속에 host 크래시가 있었다). 보고의 실행 경로는 가려져(`\/private\/tmp\/*\/…`) 쓸 수 없어, 보고 머리의
 /// `slice_uuid` 로 다른 작업 트리·설치본의 크래시를 가른다.
 pub fn crashReportsSince(since: i64, uuids: []const []const u8) usize {
+    var intended: usize = if (intended_crash_host != 0) 1 else 0;
     const home = std.c.getenv("HOME") orelse return 0;
     var path_buf: [1024]u8 = undefined;
     const dir_path = std.fmt.bufPrintSentinel(&path_buf, "{s}/Library/Logs/DiagnosticReports", .{std.mem.span(home)}, 0) catch return 0;
@@ -169,14 +173,16 @@ pub fn crashReportsSince(since: i64, uuids: []const []const u8) usize {
         defer _ = std.c.close(fd);
         var st: std.c.Stat = undefined;
         if (std.c.fstat(fd, &st) != 0 or st.mtime().sec < since) continue;
-        var head: [1024]u8 = undefined;
+        var head: [8192]u8 = undefined; // 머리 줄과 본문의 앞(부모 pid)
         const n = std.c.read(fd, &head, head.len);
         if (n <= 0) continue;
         for (uuids) |uuid| {
             var key: [64]u8 = undefined;
             const needle = std.fmt.bufPrint(&key, "\"slice_uuid\":\"{s}\"", .{uuid}) catch continue;
             if (std.mem.indexOf(u8, head[0..@intCast(n)], needle) != null) {
-                count += 1;
+                var parent: [40]u8 = undefined;
+                const mine = std.fmt.bufPrint(&parent, "\"parentPid\" : {d},", .{intended_crash_host}) catch "";
+                if (intended > 0 and std.mem.indexOf(u8, head[0..@intCast(n)], mine) != null) intended -= 1 else count += 1;
                 break;
             }
         }

@@ -163,6 +163,18 @@ pub var print_pdf: []const u8 = "";
 
 const print_script = "var b=document.getElementById('b'),m=document.getElementById('m');b.onclick=function(){var r=go();document.title='done'+(r?' '+r:'')};document.title='ready'";
 
+/// DevTools 판정(`devtools_ui_check`)의 페이지. 단추는 멈춘 뒤 제목을 바꾼다.
+fn devtoolsPage(kind: []const u8, buf: []u8) ![]const u8 {
+    if (std.mem.eql(u8, kind, "frame")) return "<!doctype html><title>du frame</title><i>other site</i><script>console.log('from frame')</script>";
+    if (std.mem.eql(u8, kind, "second")) return "<!doctype html><title>du second</title><h2>Second Page</h2>";
+    if (!std.mem.eql(u8, kind, "main")) return error.NotFound;
+    return std.fmt.bufPrint(buf, "<!doctype html><title>du main</title><style>.big{{color:rgb(200,30,30);font-size:40px;margin:80px 0 0}}</style>" ++
+        "<button id=b style='position:fixed;left:0;top:0;width:200px;height:60px' onclick='debugger;document.title=\"resumed \"+(++n)'>stop</button>" ++
+        "<h1 id=hello class=big>Hello DevTools</h1><iframe id=f width=300 height=80></iframe>" ++
+        "<script>var n=0;console.log('from page');document.getElementById('f').src='http://localhost:'+location.port+'/du?k=frame';" ++
+        "new Worker(URL.createObjectURL(new Blob(['console.log(\"from worker\")'])))</script>", .{});
+}
+
 /// 인쇄 판정(`print_check`)의 페이지 — 왼쪽 위 단추가 `go()` 를 부른다.
 fn printPage(kind: []const u8, buf: []u8) ![]const u8 {
     const Page = struct { kind: []const u8, style: []const u8 = "", body: []const u8 = "<h1>ORIGINAL</h1>", go: []const u8 = "function go(){window.print()}" };
@@ -485,6 +497,7 @@ fn page(path: []const u8, query: []const u8, buf: []u8) ![]const u8 {
         return "<!doctype html><title>loading</title><script>function t(){document.title='vis='+document.visibilityState}t();document.addEventListener('visibilitychange',t)</script>";
     }
     if (std.mem.eql(u8, path, "/pr")) return printPage(query, buf);
+    if (std.mem.eql(u8, path, "/du")) return devtoolsPage(query, buf);
     if (std.mem.eql(u8, path, "/print")) {
         return "<!doctype html><title>loading</title><body>print me<script>window.print();document.title='print-tried'</script>";
     }

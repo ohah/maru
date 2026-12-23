@@ -104,6 +104,8 @@ fn command(_: *anyopaque, message: Message, writer: *events.Writer) void {
         .find => |value| find(value, writer), // P0-2
         .find_stop => |value| findStop(value),
         .print => |browser| @import("print.zig").request(browser),
+        .devtools_open => |value| @import("devtools_ui.zig").open(value),
+        .devtools_inspect => |value| @import("devtools_ui.zig").inspect(value),
         .site_permissions => |value| @import("site_settings.zig").apply(value), // 사람의 「Site Permissions…」 창(2026-11-18)
         .frame_channel => |value| frameChannel(value, writer),
         .context_menu_command => |value| context_menus.onCommand(value),
@@ -134,7 +136,7 @@ pub fn humanTouched(browser: protocol.message.BrowserId) void {
     @import("emulation.zig").humanInput(browser);
 }
 
-fn create(value: protocol.message.CreateBrowser, writer: *events.Writer) void {
+pub fn create(value: protocol.message.CreateBrowser, writer: *events.Writer) void {
     if (state.registry.byId(value.browser) != null) return fail(writer, value.browser, .duplicate_browser, "browser id already exists");
     if (state.registry.full()) return fail(writer, value.browser, .browser_create_failed, "too many browsers");
     new_tab.forgetReserved(value.browser); // maru 가 맡긴 번호를 직접 쓴다(W6f)
@@ -205,7 +207,13 @@ fn destroy(browser_id: BrowserId, writer: *events.Writer) void {
     dialogs.cancelFor(browser_id);
     permissions.cancelMedia(browser_id);
     entry.closing = true;
+    @import("devtools_ui.zig").closing(browser_id); // 화면이면 세션을 먼저 뗀다(멈춘 페이지가 이어 돈다), 대상 탭이면 화면도 닫는다
     closeBrowser(browserOf(entry));
+}
+
+/// sidecar 가 스스로 닫는다(DevTools 화면 — 화면의 ✕·대상 탭이 닫힘). maru 는 `browser_closed` 로 안다.
+pub fn destroyOwn(browser_id: BrowserId) void {
+    if (state.registry.byId(browser_id) != null) destroy(browser_id, state.writer);
 }
 
 /// 사용자가 그 탭을 닫는다 — 강제하지 않고 닫는다(W6j). 떠나기 확인을 건 페이지면 CEF 가 `on_before_unload_dialog` 로 묻고(maru 에 —
@@ -350,6 +358,7 @@ pub fn onClosed(cef_id: c_int) void {
     if (state.registry.remove(cef_id)) |entry| {
         dialogs.dropBrowser(entry.id);
         @import("print.zig").forget(entry.id);
+        @import("devtools_ui.zig").closing(entry.id); // `destroy` 를 지나지 않은 닫힘(페이지의 `window.close`)
         @import("net_body.zig").browserClosed(cef_id, entry.id); // W9d②: 기다리던 본문은 `detached`(`browser_closed` 앞), 관찰자 등록을 놓는다
         @import("network.zig").browserClosed(entry.id); // W9d①: 지켜보기도 끝난다
         const browser: [*c]c.cef_browser_t = @ptrCast(@alignCast(entry.handle));

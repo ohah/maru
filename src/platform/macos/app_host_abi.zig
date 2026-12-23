@@ -207,7 +207,7 @@ test "BI1: 못 읽어도 줄은 만든다 — 부재가 같은 혼동을 만들�
 }
 
 test "ABI v192 early app log redirect and pre-session exports match the C header" {
-    try std.testing.expectEqual(@as(u32, 267), abi_version);
+    try std.testing.expectEqual(@as(u32, 268), abi_version);
     const Location = session_mod.web_ops.LocationStatus;
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_POSITION), @backingInt(Location.position));
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_UNAVAILABLE), @backingInt(Location.unavailable));
@@ -5683,6 +5683,12 @@ pub export fn maru_macos_app_session_osr_context_menu_view_source(session: ?*App
 pub export fn maru_macos_app_session_osr_context_menu_print(session: ?*AppSession, menu: u32) i32 {
     const app = session orelse return 0;
     return @intFromBool(session_mod.web_ops.osrContextMenuPrint(app, menu));
+}
+
+/// v268: 띄운 메뉴에서 「검사」(종류 11)를 골랐다 — 그 탭에 DevTools 를 붙이고 누른 요소를 고른다. Swift 는 이것을 부른 **뒤** 평소처럼 취소(0)로 답한다.
+pub export fn maru_macos_app_session_osr_context_menu_inspect(session: ?*AppSession, menu: u32) i32 {
+    const app = session orelse return 0;
+    return @intFromBool(session_mod.web_ops.osrContextMenuInspect(app, menu));
 }
 
 /// v267: 이 창에 인쇄 창으로 띄울 PDF 의 경로(키보드 초점을 가진 Chromium 탭의 것, 한 번). 없으면 0. 파일은 가져간 쪽이 읽고 지운다.

@@ -45,7 +45,7 @@ fn sane(band: f64, limit: f64) f64 {
     return if (std.math.isFinite(band) and band > 0 and band <= limit) band else 0;
 }
 
-/// 이 점이 올라 있는 OSR 본문(divider 띠 제외). 겹치지 않으므로 처음 맞는 것.
+/// 이 점이 올라 있는 OSR 본문(divider 띠 제외) — 처음 맞는 것. 겹치는 것은 DevTools 가 붙은 탭뿐이고, 위에 그리는 페이지가 화면보다 앞에 있다.
 pub fn hit(targets: []const Target, x_px: f64, y_px: f64) ?Target {
     if (!std.math.isFinite(x_px) or !std.math.isFinite(y_px)) return null;
     for (targets) |t| {
@@ -57,6 +57,42 @@ pub fn hit(targets: []const Target, x_px: f64, y_px: f64) ?Target {
         return t;
     }
     return null;
+}
+
+/// DevTools 가 붙은 탭의 페이지 겹 — 화면이 정한 자리(`page`, 본문 왼쪽 위에서 잰 DIP)를 창 backing px 로 옮기고 본문 안으로 자른다(창을 줄이면
+/// 화면이 새 자리를 알리기 전까지 옛 자리가 본문을 넘는다). 본문 가장자리에 닿은 쪽만 divider 띠를 물려받는다. 본문 밖이면 null.
+pub fn pageLayer(body: Target, page: message.Rect, scale_milli: u32) ?Target {
+    const scale: f64 = if (scale_milli == 0) 1.0 else @as(f64, @floatFromInt(scale_milli)) / 1000.0;
+    const bw: f64 = @floatFromInt(body.rect.w);
+    const bh: f64 = @floatFromInt(body.rect.h);
+    const x0 = std.math.clamp(@round(@as(f64, @floatFromInt(page.x)) * scale), 0, bw);
+    const y0 = std.math.clamp(@round(@as(f64, @floatFromInt(page.y)) * scale), 0, bh);
+    const x1 = std.math.clamp(@round((@as(f64, @floatFromInt(page.x)) + @as(f64, @floatFromInt(page.width))) * scale), 0, bw);
+    const y1 = std.math.clamp(@round((@as(f64, @floatFromInt(page.y)) + @as(f64, @floatFromInt(page.height))) * scale), 0, bh);
+    if (x1 <= x0 or y1 <= y0) return null;
+    var layer = body;
+    layer.rect = .{ .x = body.rect.x + @as(u32, @intFromFloat(x0)), .y = body.rect.y + @as(u32, @intFromFloat(y0)), .w = @intFromFloat(x1 - x0), .h = @intFromFloat(y1 - y0) };
+    if (x0 > 0) layer.seam_edges &= ~@as(u8, 1);
+    if (x1 < bw) layer.seam_edges &= ~@as(u8, 2);
+    if (y1 < bh) layer.seam_edges &= ~@as(u8, 4);
+    return layer;
+}
+
+test "a docked page takes the place DevTools gave it: scaled, clipped to the body, and only on a shared edge does the divider band stay" {
+    const body: Target = .{ .surface_id = 7, .rect = .{ .x = 100, .y = 50, .w = 2200, .h = 1400 }, .seam_edges = 7, .left_band_px = 8, .right_band_px = 8, .bottom_band_px = 8 };
+    const right = pageLayer(body, .{ .x = 0, .y = 0, .width = 545, .height = 700 }, 2000).?; // DevTools 가 오른쪽
+    try std.testing.expectEqual(Rect{ .x = 100, .y = 50, .w = 1090, .h = 1400 }, right.rect);
+    try std.testing.expectEqual(@as(u8, 1 | 4), right.seam_edges);
+    const left = pageLayer(body, .{ .x = 555, .y = 0, .width = 545, .height = 700 }, 2000).?;
+    try std.testing.expectEqual(Rect{ .x = 1210, .y = 50, .w = 1090, .h = 1400 }, left.rect);
+    try std.testing.expectEqual(@as(u8, 2 | 4), left.seam_edges);
+    const phone = pageLayer(body, .{ .x = 73, .y = 67, .width = 400, .height = 613 }, 2000).?;
+    try std.testing.expectEqual(@as(u8, 0), phone.seam_edges);
+    // 창이 줄었는데 옛 자리다 — 본문까지만, 본문을 벗어났으면 없다.
+    const small: Target = .{ .surface_id = 7, .rect = .{ .x = 0, .y = 0, .w = 800, .h = 600 } };
+    try std.testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 800, .h = 600 }, pageLayer(small, .{ .x = 0, .y = 0, .width = 545, .height = 700 }, 2000).?.rect);
+    try std.testing.expect(pageLayer(small, .{ .x = 555, .y = 0, .width = 545, .height = 700 }, 2000) == null);
+    try std.testing.expectEqual(@as(u64, 7), phone.surface_id);
 }
 
 /// 팝업 위젯 한 장을 본문 위에 붙일 자리(W6a② — D4). 창 backing px 좌상단.

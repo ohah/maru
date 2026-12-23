@@ -42,6 +42,7 @@ const popup_check = @import("popup_check.zig");
 const tooltip_check = @import("tooltip_check.zig");
 const find_check = @import("find_check.zig"); // P0-2
 const print_check = @import("print_check.zig");
+const devtools_ui_check = @import("devtools_ui_check.zig");
 const site_perms_check = @import("site_perms_check.zig"); // 사이트 권한 창(2026-11-18)
 const addr_failed_check = @import("addr_failed_check.zig"); // 실패한 이동의 주소(2026-11-18)
 const contextmenu_check = @import("contextmenu_check.zig");
@@ -534,6 +535,14 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         tooltipChecks(host, std.mem.span(argv[3]));
         return if (failures == 0) 0 else 1;
     }
+    if (argv.len == 4 and std.mem.eql(u8, std.mem.span(argv[1]), "--devtools-ui")) {
+        _ = signal(13, 1);
+        var host_buf: [1024]u8 = undefined;
+        const host = std.fmt.bufPrintSentinel(&host_buf, "{s}/maru-web-host", .{std.mem.span(argv[2])}, 0) catch return 2;
+        warmUp(host, std.mem.span(argv[3]));
+        devtoolsUiChecks(host, std.mem.span(argv[3]));
+        return if (failures == 0) 0 else 1;
+    }
     if (argv.len == 4 and std.mem.eql(u8, std.mem.span(argv[1]), "--print")) {
         _ = signal(13, 1);
         var host_buf: [1024]u8 = undefined;
@@ -615,6 +624,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     tooltipChecks(host_path, profile_root);
     findChecks(host_path, profile_root);
     printChecks(host_path, profile_root);
+    devtoolsUiChecks(host_path, profile_root);
     addrFailedChecks(host_path, profile_root);
     contextMenuChecks(host_path, profile_root);
     dragChecks(host_path, profile_root);
@@ -929,6 +939,13 @@ fn sitePermsChecks(host_path: [:0]const u8, profile_root: []const u8) void {
 }
 
 /// 페이지 찾기 판정(P0-2) — 프로필은 `<뿌리>/fd`.
+fn devtoolsUiChecks(host_path: [:0]const u8, profile_root: []const u8) void {
+    const server = http.Server.start() catch |err| return report(false, "devtools-ui", "HTTP 서버: {s}", .{@errorName(err)});
+    var profile_buf: [1024]u8 = undefined;
+    const profile = std.fmt.bufPrint(&profile_buf, "{s}/du", .{profile_root}) catch return report(false, "devtools-ui", "프로필 경로가 길다", .{});
+    devtools_ui_check.run(&reportText, host_path, profile, server.port) catch |err| report(false, "devtools-ui", "{s}", .{@errorName(err)});
+}
+
 fn printChecks(host_path: [:0]const u8, profile_root: []const u8) void {
     const server = http.Server.start() catch |err| return report(false, "print", "HTTP 서버: {s}", .{@errorName(err)});
     var profile_buf: [1024]u8 = undefined;

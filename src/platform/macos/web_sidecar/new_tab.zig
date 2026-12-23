@@ -129,7 +129,7 @@ pub fn beforePopup(
         return 1;
     }
     const entry = browsers.state.registry.byCefId(browser.*.get_identifier.?(browser)) orelse return 1;
-    if (entry.closing) return 1;
+    if (entry.closing or entry.devtools) return 1;
     const placement = rules.placement(@intCast(disposition)) orelse return 1;
     if (user_gesture == 0 or !rules.creditLive(entry.new_tab_credit_ms, nowMs())) return 1;
     var buf: [protocol.wire.max_url_bytes + 4]u8 = undefined;
@@ -242,7 +242,7 @@ pub fn nowMs() i64 {
 pub fn request(browser: [*c]c.cef_browser_t, url: [*c]const c.cef_string_t, disposition: c.cef_window_open_disposition_t, user_gesture: c_int) bool {
     if (browser == null or browsers.state.shutting_down) return false;
     const entry = browsers.state.registry.byCefId(browser.*.get_identifier.?(browser)) orelse return false;
-    if (entry.closing) return false;
+    if (entry.closing or entry.devtools) return false;
     const placement = rules.placement(@intCast(disposition)) orelse return false;
     if (user_gesture == 0 or !rules.creditLive(entry.new_tab_credit_ms, nowMs())) return false;
     var buf: [protocol.wire.max_url_bytes + 4]u8 = undefined;
@@ -251,6 +251,15 @@ pub fn request(browser: [*c]c.cef_browser_t, url: [*c]const c.cef_string_t, disp
     entry.new_tab_credit_ms = 0;
     browsers.state.writer.send(.{ .open_tab = .{ .browser = entry.id, .placement = placement, .url = address } }) catch return false;
     return true;
+}
+
+/// DevTools 화면의 「새 탭에서 열기」(링크·네트워크 요청) — 사람이 그 화면을 누른 뒤에만, http·https 만. maru 는 그 화면이 붙은 탭 옆에 연다.
+pub fn openFromDevtools(id: protocol.message.BrowserId, url: []const u8) void {
+    const entry = browsers.state.registry.byId(id) orelse return;
+    if (entry.closing or browsers.state.shutting_down or !rules.creditLive(entry.new_tab_credit_ms, nowMs())) return;
+    if (url.len == 0 or url.len > protocol.wire.max_url_bytes or !rules.urlAllowed(url)) return;
+    entry.new_tab_credit_ms = 0;
+    browsers.state.writer.send(.{ .open_tab = .{ .browser = id, .placement = .foreground, .url = url } }) catch {};
 }
 
 /// 주소 전체(wire 상한을 넘으면 null — 잘린 주소를 열지 않는다). `out` 은 상한보다 4 바이트 크다 — 글자 경계에서 잘려도 상한을

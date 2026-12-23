@@ -165,11 +165,13 @@ fn onKeyEvent(_: [*c]c.cef_keyboard_handler_t, browser: [*c]c.cef_browser_t, eve
     const modifiers = input_map.modifiersOf(event.*.modifiers);
     if (protocol.print_rules.isPrintKey(modifiers, event.*.native_key_code, event.*.unmodified_character)) {
         const entry = browsers.state.registry.byCefId(browser.*.get_identifier.?(browser)) orelse return 0;
+        if (entry.devtools) return 0;
         @import("print.zig").request(entry.id);
         return 0;
     }
     const direction = protocol.edit_keys.historyKey(modifiers, event.*.native_key_code, event.*.focus_on_editable_field != 0) orelse return 0;
     const entry = browsers.state.registry.byCefId(browser.*.get_identifier.?(browser)) orelse return 0;
+    if (entry.devtools) return 0;
     browsers.state.writer.send(.{ .history_key = .{ .browser = entry.id, .value = direction == .forward } }) catch {};
     return 0;
 }

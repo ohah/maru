@@ -992,6 +992,7 @@ fn onRaw(_: [*c]c.cef_dev_tools_message_observer_t, browser: [*c]c.cef_browser_t
     if (browser == null or message == null) return 0;
     const m = @as([*]const u8, @ptrCast(message.?))[0..size];
     const sid = sw_mod.sessionTail(m) orelse return 0;
+    if (@import("devtools_ui.zig").ownsSession(browser, sid)) return 1; // DevTools 화면의 세션 — 아래는 모르는 세션의 워커를 놓거나 뗀다
     // 모르는·옛 세대의 세션도 삼킨다 — CEF 파서는 어차피 넘기지 않는다(실측 p1 0/285).
     // 재검증 12 차: 놓기의 답(세션이 표에 있든 없든 — 기록하지 않는 탭·떼는 세션) — 뗄 세션이면 이제 뗀다.
     if (!test_noreply) if (sw_mod.resultId(m)) |rid| if (sw.pendDone(sid, rid)) |p| pendFinished(p, .reply);

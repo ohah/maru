@@ -100,11 +100,12 @@ keybind = F4 = esc:[2J
   (찾기를 **바꾸기 줄과 함께** 연다 — 빌트인 `⌥⌘F`. 이미 열려 있으면 닫지 않고 바꾸기 줄만 켜므로
   `⌘F`로 친 검색어가 살아 있다. 바꾸기는 **편집기 문서에서만** 동작한다 — 스크롤백·웹 페이지는
   읽기 전용이라 그 대상에서는 줄이 뜨지 않는다)·`find_next`·
-  `find_previous`·`toggle_command_palette`·`toggle_settings`(세팅 화면 ⌘,)·`toggle_inspector`(Terminal Inspector ⌥⌘I —
+  `find_previous`·`toggle_command_palette`·`toggle_settings`(세팅 화면 ⌘,)·`toggle_inspector`(Terminal Inspector ⌥⌘I — Chromium 탭에서는 그 키가 개발자 도구를 연다,
   사용자 지정·unbind는 공통 키바인딩 규칙을 따른다)·`show_downloads`(Chromium 탭의 다운로드 목록 창 ⇧⌘J —
   다른 액션처럼 키바인딩으로 바꾸거나 끌 수 있다)·`view_page_source`(Chromium 탭의 페이지 소스 보기 ⌥⌘U — 문서 주소에
   `view-source:` 를 붙여 오른쪽 앞 탭으로 연다. 활성 탭이 Chromium 탭이 아니거나 문서가 http·https 가 아니면 아무 일도 하지 않는다)·`print_page`(Chromium 탭 인쇄 ⌘P —
-  페이지가 ⌘P 를 스스로 쓰면 페이지 것이고, 아니면 macOS 인쇄 창이 뜬다. 활성 탭이 Chromium 탭이 아니면 아무 일도 하지 않는다)·`reset_settings`
+  페이지가 ⌘P 를 스스로 쓰면 페이지 것이고, 아니면 macOS 인쇄 창이 뜬다. 활성 탭이 Chromium 탭이 아니면 아무 일도 하지 않는다)·`toggle_devtools`(Chromium 탭의
+  개발자 도구 — 같은 탭 안에 붙는다. 기본 키는 없고, Chromium 탭에서는 `toggle_inspector` 의 키(⌥⌘I)가 이 동작을 한다)·`reset_settings`
   (설정을 기본값으로 되돌리는 통합 리셋 — 커맨드 팝업 "Reset All Settings to Defaults". 단
   `session.keep-alive-after-quit`은 위 소유권 예외대로 현재 값을 보존·materialize하고, 나머지 config 파일의
   schema·특수 키·주석은 내장 기본 상태로 돌린다).

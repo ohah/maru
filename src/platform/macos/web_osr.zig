@@ -114,6 +114,15 @@ const Surface = struct {
     can_go_forward: bool = false,
     /// 사람의 ⌘←(거짓)·⌘→(참)를 페이지도 칸도 쓰지 않았다(`history_key`) — 창의 tick 이 가져가 뒤로·앞으로 보낸다.
     history_key: ?bool = null,
+    /// 이 탭에 붙은 DevTools 화면의 번호(0 = 없음). 화면도 이 표에 제 기록을 둔다(`devtools_of` 가 이 탭) — 탭이 아니라 이 탭 본문의 한 겹이다.
+    devtools: u64 = 0,
+    devtools_of: u64 = 0,
+    /// 화면이 정한 페이지 자리(본문 왼쪽 위에서 잰 DIP). 화면이 알리기 전에는 null — 페이지가 본문을 다 쓰고 화면은 그리지 않는다.
+    devtools_page: ?ws.message.Rect = null,
+    /// 키가 페이지가 아니라 화면으로 간다(대상 탭의 기록에 둔다 — 마지막으로 누른 쪽, 열면 화면).
+    devtools_focus: bool = false,
+    /// 「별도 창으로 분리」를 골랐다 — 아직 없다고 창이 한 번 알린다.
+    devtools_undock_notice: bool = false,
     /// 인쇄 창을 기다리는 PDF 의 번호(`print_ready`) — 창이 하나씩 가져간다. 페이지가 되풀이해 불러도 이만큼만 쌓고 나머지는 버린다.
     prints: [max_prints]u32 = undefined,
     prints_len: usize = 0,
@@ -2881,6 +2890,7 @@ pub fn markCloseAskClosed(surface_id: u64) void {
 
 /// Term 이 사라졌다 — 브라우저를 파괴한다. 마지막이면 sidecar 도 내린다.
 pub fn destroy(gpa: std.mem.Allocator, surface_id: u64) void {
+    closeDevtools(gpa, surface_id); // 붙은 화면이 먼저다(sidecar 도 대상 탭이 닫히면 닫는다)
     var kv = surfaces.fetchSwapRemove(surface_id) orelse return;
     destroyed_ids[destroyed_next] = surface_id;
     destroyed_next = (destroyed_next + 1) % destroyed_ids.len;
@@ -2895,7 +2905,7 @@ pub fn destroy(gpa: std.mem.Allocator, surface_id: u64) void {
     web_downloads.closeHeldFor(surface_id); // 보류(받기로 한 적이 없다)는 탭과 함께 끝난다 — 그것만으로는 주차하지 않는다(3 회차)
     // W10c: 받던 다운로드가 있으면 닫지 않고 숨겨 남긴다 — 닫으면 Chromium 이 서버 연결을 끊고 받던 파일을 지운다(실측 — 판정
     // `dl-closed`). about:blank 로 보내 페이지는 끝낸다(숨김·이동만으로 끝까지 받는다 — 판정 `dl-park`).
-    const park_it = live and kv.value.created and web_downloads.unfinishedFor(surface_id) > 0;
+    const park_it = live and kv.value.created and kv.value.devtools_of == 0 and web_downloads.unfinishedFor(surface_id) > 0;
     // 브라우저가 살아 남는다 — 쌓인 요청에 답한다(버리면 sidecar 가 그 콜백을 끝없이 쥐었다 — 닫을 때는 브라우저와 함께 사라졌다,
     // 적대 리뷰 4 회차).
     if (park_it) settleForPark(gpa, &kv.value);
@@ -2904,6 +2914,90 @@ pub fn destroy(gpa: std.mem.Allocator, surface_id: u64) void {
         park(gpa, surface_id);
     } else if (live) send(gpa, .{ .destroy_browser = surface_id });
     if (surfaces.count() == 0 and parked.count() == 0) retire(gpa, monotonicNow());
+}
+
+/// 그 탭에 DevTools 를 붙인다 — 화면의 번호 `id` 는 부른 쪽이 탭 번호 발급기에서 낸다. 키는 화면으로 간다. 탭의 브라우저가 없거나 이미 붙었으면 false.
+pub fn openDevtools(gpa: std.mem.Allocator, page: u64, id: u64) bool {
+    const s = surfaces.getPtr(page) orelse return false;
+    if (state != .running or !s.created or s.renderer_dead or s.devtools != 0 or s.devtools_of != 0 or surfaces.contains(id)) return false;
+    const size = s.record.size;
+    surfaces.put(gpa, id, .{ .record = .{ .surface_id = id, .size = size, .hidden = false }, .devtools_of = page }) catch return false;
+    surfaces.getPtr(id).?.view.expect(pixels(size.width, size.scale), pixels(size.height, size.scale));
+    const target = surfaces.getPtr(page).?; // `put` 이 표를 옮겼을 수 있다
+    target.devtools = id;
+    target.devtools_page = null;
+    target.devtools_focus = true;
+    send(gpa, .{ .devtools_open = .{ .browser = id, .target = page, .size = size } });
+    return true;
+}
+
+/// 붙은 화면을 닫는다(없으면 아무 일도 아니다).
+pub fn closeDevtools(gpa: std.mem.Allocator, page: u64) void {
+    const id = devtoolsOf(page);
+    if (id == 0) return;
+    forgetDevtools(page);
+    destroy(gpa, id);
+}
+
+fn forgetDevtools(page: u64) void {
+    const s = surfaces.getPtr(page) orelse return;
+    s.devtools = 0;
+    s.devtools_page = null;
+    s.devtools_focus = false;
+}
+
+/// 화면이 스스로 사라졌다(화면의 ✕·만들지 못함) — sidecar 에는 이미 없다.
+fn devtoolsGone(gpa: std.mem.Allocator, id: u64) void {
+    var kv = surfaces.fetchSwapRemove(id) orelse return;
+    forgetDevtools(kv.value.devtools_of);
+    for (kv.value.view.clear()) |ring| if (ring) |r| r.release();
+    for (kv.value.popup_view.clear()) |ring| if (ring) |r| r.release();
+    failDevtools(gpa, id, .closed, false);
+    freeSurface(gpa, &kv.value);
+}
+
+/// 그 탭에 붙은 화면의 번호(없으면 0).
+pub fn devtoolsOf(page: u64) u64 {
+    return if (surfaces.getPtr(page)) |s| s.devtools else 0;
+}
+
+/// 화면이면 그것이 붙은 탭, 아니면 그 번호 그대로 — 탭을 찾는 자리(활성으로 올리기·새 탭)가 쓴다.
+pub fn tabOf(id: u64) u64 {
+    const s = surfaces.getPtr(id) orelse return id;
+    return if (s.devtools_of != 0) s.devtools_of else id;
+}
+
+pub fn isDevtools(id: u64) bool {
+    return tabOf(id) != id;
+}
+
+/// 화면이 정한 페이지 자리(본문 기준 DIP) — 아직 모르면 null.
+pub fn devtoolsPage(page: u64) ?ws.message.Rect {
+    return if (surfaces.getPtr(page)) |s| s.devtools_page else null;
+}
+
+/// 그 탭의 키를 받을 곳 — 화면이 붙었고 마지막으로 화면을 눌렀으면(또는 방금 열었으면) 화면.
+pub fn keySurface(page: u64) u64 {
+    const s = surfaces.getPtr(page) orelse return page;
+    return if (s.devtools != 0 and s.devtools_focus) s.devtools else page;
+}
+
+/// 사람이 그 겹을 눌렀다 — 키가 그리로 간다.
+pub fn focusLayer(id: u64) void {
+    const page = tabOf(id);
+    if (surfaces.getPtr(page)) |s| s.devtools_focus = page != id;
+}
+
+/// 그 탭의 그 자리(페이지 DIP) 요소를 Elements 에서 고른다. 화면이 아직 뜨는 중이면 sidecar 가 뜬 뒤에 고른다.
+pub fn inspectDevtools(gpa: std.mem.Allocator, page: u64, point: ws.message.Point) void {
+    if (devtoolsOf(page) != 0) send(gpa, .{ .devtools_inspect = .{ .browser = page, .point = point } });
+}
+
+/// 「별도 창으로 분리」를 골랐는가(한 번).
+pub fn takeDevtoolsUndock(page: u64) bool {
+    const s = surfaces.getPtr(page) orelse return false;
+    defer s.devtools_undock_notice = false;
+    return s.devtools_undock_notice;
 }
 
 /// 주차하는 탭의 쌓인 요청에 답한다 — 떠나기 확인은 떠나기(사용자가 닫았다), JS 대화상자·파일 선택은 취소, 권한은 「못 물음」,
@@ -6019,8 +6113,9 @@ pub fn answerContextMenu(gpa: std.mem.Allocator, surface_id: u64, menu: u32, com
 
 // ── W6e: 페이지가 연 새 탭 ─────────────────────────────────────────────────────────────────────────────
 
-fn queueNewTab(gpa: std.mem.Allocator, s: *Surface, v: ws.message.OpenTab, now_ms: i64) void {
-    if (!ws.new_tab.urlAllowed(v.url) or s.new_tabs.items.len >= max_new_tabs) return;
+/// `s` 는 사람이 누른 곳(장을 쥔다), `opener` 는 새 탭이 옆에 설 탭 — DevTools 화면이 연 것만 다르다(화면이 붙은 탭).
+fn queueNewTab(gpa: std.mem.Allocator, s: *Surface, opener: *Surface, v: ws.message.OpenTab, now_ms: i64) void {
+    if (!ws.new_tab.urlAllowed(v.url) or opener.new_tabs.items.len >= max_new_tabs) return;
     var by_agent = false;
     if (v.placement == .new_window) {
         // 새 창은 메뉴 「새 창에서 링크 열기」를 고른 직후에만(W6h①) — 한 번 쓴다.
@@ -6032,7 +6127,7 @@ fn queueNewTab(gpa: std.mem.Allocator, s: *Surface, v: ws.message.OpenTab, now_m
         by_agent = ws.new_tab.takeCredit(&s.new_tab_credits, &s.agent_new_tab_credits, now_ms) orelse return;
     }
     const url = gpa.dupe(u8, v.url) catch return;
-    s.new_tabs.append(gpa, .{ .url = url, .placement = v.placement, .arrived_ms = now_ms, .by_agent = by_agent, .agent_pane = if (by_agent) s.agent_credit_pane else 0 }) catch gpa.free(url);
+    opener.new_tabs.append(gpa, .{ .url = url, .placement = v.placement, .arrived_ms = now_ms, .by_agent = by_agent, .agent_pane = if (by_agent) s.agent_credit_pane else 0 }) catch gpa.free(url);
 }
 
 /// 우클릭 메뉴 「…에서 '…' 검색」(W6h①) — maru 가 만든 검색 주소를 그 탭의 새 탭 줄에 앞 탭으로 넣는다(사용자가 maru 의 메뉴에서
@@ -7035,6 +7130,12 @@ fn expireDevtools(gpa: std.mem.Allocator, now_ms: i64) void {
 /// 번호도 새 sidecar 에서 다시 매겨지므로 아직 내보내지 않은 알림과 누를 수 있던 기록을 지운다(옛 번호가 새 알림을 누르지
 /// 않게 — 적대 검증).
 fn forgetSidecar(gpa: std.mem.Allocator) void {
+    // 붙어 있던 DevTools 는 되살리지 않는다 — 죽은 sidecar 의 세션이었다(사람이 다시 연다).
+    var i: usize = surfaces.count();
+    while (i > 0) {
+        i -= 1;
+        if (surfaces.values()[i].devtools_of != 0) devtoolsGone(gpa, surfaces.keys()[i]);
+    }
     for (surfaces.values()) |*s| {
         s.nav_uncommitted = false; // 그 이동은 새 sidecar 에서 다시 시작한다(그때 다시 알린다)
         dropDialogs(gpa, s);
@@ -7334,6 +7435,7 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
             s.composing = false;
         },
         .browser_closed => |id| if (surfaces.getPtr(id)) |s| {
+            if (s.devtools_of != 0) return devtoolsGone(gpa, id); // 화면의 ✕, 또는 대상 탭의 브라우저가 닫혔다
             // maru 가 닫지 않았는데 닫혔다(maru 가 닫은 탭은 이미 표에 없다) — 페이지가 `window.close` 했다(이어 받은 팝업, 또는 기록이 하나뿐이라 스크립트가 닫을 수 있는
             // 탭 — Blink 규칙). 붙기 전이면 줄에서 빼고, 아니면 창이 그 탭을 닫는다(유일한 탭이면 빈 탭으로 새로). 그대로 두면 죽은 번호의
             // 탭이 남았다(W6f② 적대 검증 4 차).
@@ -7382,7 +7484,7 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
             f.state = if (v.ok and v.size == f.expected and f.contents.items.len == f.expected) .ready else .failed;
         },
         // W6e: 새 탭 — maru 가 주소를 다시 거른다(sidecar 도 걸렀다). 모르는 탭이면 버린다.
-        .open_tab => |v| if (surfaces.getPtr(v.browser)) |s| queueNewTab(gpa, s, v, now_ms),
+        .open_tab => |v| if (surfaces.getPtr(v.browser)) |s| queueNewTab(gpa, s, surfaces.getPtr(tabOf(v.browser)) orelse s, v, now_ms),
         // W6f②: 맡긴 번호로 만든 팝업 — 붙이거나 닫는다(`adoptPopup`).
         .popup_created => |v| adoptPopup(gpa, v, now_ms),
         .url_changed => |v| if (surfaces.getPtr(v.browser)) |s| {
@@ -7475,7 +7577,7 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
             .profile_in_use => stopWith(gpa, .profile_in_use),
             .cef_initialize_failed, .protocol_violation => protocolBroken(gpa, now_ms),
             // 맡긴 번호로 팝업을 등록하지 못했다(W6f① — sidecar 가 닫았다) — 그 번호는 쓰였다고 보고 거둔다(다시 맡긴다).
-            .browser_create_failed => if (takeReserved(f.browser)) |r| if (r.ring) |ring| ring.release(),
+            .browser_create_failed => if (isDevtools(f.browser)) devtoolsGone(gpa, f.browser) else if (takeReserved(f.browser)) |r| if (r.ring) |ring| ring.release(),
             .unknown_browser, .duplicate_browser, .frame_channel_failed => {},
         },
         // W9b③: 이동을 보낸 뒤의 주 프레임 불러오기 끝 — 실패한 이동(오류 페이지)도 온다. 만들어진 뒤 첫 about:blank 의 끝은 넘긴다.
@@ -7615,6 +7717,12 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
         .history_key => |v| if (surfaces.getPtr(v.browser)) |s| {
             s.history_key = v.value;
         },
+        // 화면이 페이지 자리를 정했다 — 다음 배치(tick)가 그 크기로 페이지를 맞춘다. 화면이 자리를 다시 재는 사이의 1×1 은 버린다(페이지가 깜박인다).
+        .devtools_dock => |v| if (surfaces.getPtr(tabOf(v.browser))) |s| if (s.devtools == v.browser) {
+            if (!v.docked) {
+                s.devtools_undock_notice = true;
+            } else if (v.page.width > 1 and v.page.height > 1) s.devtools_page = v.page;
+        },
         .print_ready => |v| if (surfaces.getPtr(v.browser)) |s| {
             if (v.job == 0) {
                 s.print_failed = true;
@@ -7626,6 +7734,7 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
             }
         } else if (v.job != 0) discardPrint(v.job),
         .renderer_gone => |v| if (surfaces.getPtr(v.browser)) |s| {
+            if (s.devtools_of != 0) return closeDevtools(gpa, s.devtools_of); // 죽은 화면은 닫는다 — 페이지는 그대로다(세션은 sidecar 가 뗀다)
             s.renderer_dead = true;
             setTooltip(gpa, s, ""); // 메뉴는 sidecar 가 닫음을 보낸다(W6c①)
             dropDatalist(gpa, s); // sidecar 도 닫기를 보내지만(W6m①) 먼저 닫는다
@@ -7720,7 +7829,7 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
         },
         .download_update => |v| web_downloads.onUpdate(v),
         .datalist_hide => |v| if (surfaces.getPtr(v.browser)) |s| if (s.datalist) |d| if (v.list == 0 or v.list == d.list) dropDatalist(gpa, s),
-        // W6c②: 우클릭 메뉴 — 그 탭이 보이는 창이 가져가 띄운다. 모르는 탭이거나 담을 항목이 없으면(동영상 자리) 곧바로 취소한다.
+        // W6c②: 우클릭 메뉴 — 그 탭이 보이는 창이 가져가 띄운다. 모르는 탭이거나 담을 항목이 없으면(DevTools 화면의 빈 곳) 곧바로 취소한다.
         // 앞 메뉴가 남았으면(생기지 않는다 — CEF 는 메뉴가 떠 있는 동안 새 메뉴를 만들지 않는다) 그것은 취소로 끝낸다.
         .context_menu => |v| {
             const s = surfaces.getPtr(v.browser) orelse {
@@ -7729,7 +7838,7 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
             };
             cancelContextMenu(gpa, s);
             const selection = gpa.dupe(u8, v.selection) catch null;
-            if (selection == null or maru.session.web_osr_context_menu.build(v.flags, true).len == 0) {
+            if (selection == null or maru.session.web_osr_context_menu.build(v.flags, true, isDevtools(v.browser)).len == 0) {
                 if (selection) |b| gpa.free(b);
                 send(gpa, .{ .context_menu_command = .{ .browser = v.browser, .menu = v.menu, .command = .cancel } });
                 return;
@@ -7751,7 +7860,7 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
             };
         },
         // 방향이 다른 tag 는 decoder 가 이미 거절했다.
-        .hello, .create_browser, .destroy_browser, .resize, .set_hidden, .set_focus, .navigate, .shutdown, .frame_channel, .nav_action, .mouse, .wheel, .key, .ime_set_composition, .ime_commit_text, .ime_finish_composing, .ime_cancel_composition, .edit_command, .capture_lost, .dialog_reply, .file_dialog_path, .file_dialog_reply, .permission_reply, .geolocation, .web_notification_click, .context_menu_command, .drag_data, .drag_target, .drag_source_end, .drag_file_request, .popup_reserve, .close_asking, .new_tab_credit, .net_watch, .net_record, .net_block, .net_mock_rule, .net_mock_body, .net_mock_commit, .emulation, .trace, .find, .find_stop, .print, .site_permissions, .datalist_pick, .download_decide, .download_control, .devtools_call, .devtools_call_data => unreachable,
+        .hello, .create_browser, .destroy_browser, .resize, .set_hidden, .set_focus, .navigate, .shutdown, .frame_channel, .nav_action, .mouse, .wheel, .key, .ime_set_composition, .ime_commit_text, .ime_finish_composing, .ime_cancel_composition, .edit_command, .capture_lost, .dialog_reply, .file_dialog_path, .file_dialog_reply, .permission_reply, .geolocation, .web_notification_click, .context_menu_command, .drag_data, .drag_target, .drag_source_end, .drag_file_request, .popup_reserve, .close_asking, .new_tab_credit, .net_watch, .net_record, .net_block, .net_mock_rule, .net_mock_body, .net_mock_commit, .emulation, .trace, .find, .find_stop, .print, .devtools_open, .devtools_inspect, .site_permissions, .datalist_pick, .download_decide, .download_control, .devtools_call, .devtools_call_data => unreachable,
     }
 }
 
@@ -8104,7 +8213,7 @@ test "context menus wait for a window, are answered exactly once, and a menu nob
     try std.testing.expect(!contextMenuOpen(7, 5));
     answerContextMenu(gpa, 7, 5, .reload);
     try std.testing.expectEqual(@as(usize, 1), sentFrames(&frames));
-    // 아무 창도 가져가지 않으면 2 초 뒤 취소, 항목이 없으면(동영상 자리) 곧바로 취소, 모르는 탭도 곧바로 취소.
+    // 아무 창도 가져가지 않으면 2 초 뒤 취소, 항목이 없으면(DevTools 화면의 빈 곳) 곧바로 취소, 모르는 탭도 곧바로 취소.
     apply(gpa, .{ .context_menu = .{ .browser = 7, .menu = 6, .point = .{ .x = 1, .y = 2 }, .flags = .{ .selection = true, .can_copy = true }, .selection = "글" } }, 1_000);
     try std.testing.expectEqualStrings("글", contextMenuSelection(7, 6));
     expireContextMenus(gpa, 2_500);
@@ -8112,7 +8221,8 @@ test "context menus wait for a window, are answered exactly once, and a menu nob
     expireContextMenus(gpa, 3_100);
     try std.testing.expectEqual(@as(usize, 2), sentFrames(&frames));
     try std.testing.expectEqual(ws.message.ContextMenuCommandKind.cancel, frames[1].context_menu_command.command);
-    apply(gpa, .{ .context_menu = .{ .browser = 7, .menu = 7, .point = .{ .x = 1, .y = 2 }, .flags = .{ .media = true } } }, 0);
+    try surfaces.put(gpa, 20, .{ .record = .{ .surface_id = 20, .size = .{ .width = 10, .height = 10, .scale = 1 }, .hidden = false }, .created = true, .devtools_of = 7 });
+    apply(gpa, .{ .context_menu = .{ .browser = 20, .menu = 7, .point = .{ .x = 1, .y = 2 }, .flags = .{ .can_go_back = true } } }, 0);
     apply(gpa, .{ .context_menu = .{ .browser = 99, .menu = 8, .point = .{ .x = 1, .y = 2 }, .flags = .{} } }, 0);
     try std.testing.expectEqual(@as(usize, 4), sentFrames(&frames));
     try std.testing.expectEqual(@as(u32, 7), frames[2].context_menu_command.menu);
@@ -8697,6 +8807,62 @@ fn devtoolsTestSurface(id: u64, created: bool) !void {
 fn expireDevtoolsD(gpa: std.mem.Allocator, now_ms: i64) void {
     expireDevtools(gpa, now_ms);
     deliverDevtools(gpa);
+}
+
+test "DevTools: opens once on a live tab, its links open beside the page, and a failed, dead or closed front end leaves the page alone" {
+    const gpa = std.testing.allocator;
+    state = .starting; // 보낸 frame 을 outbox 에 쌓게(sidecar 없이)
+    defer testTeardown(gpa);
+    try testSurfaces(gpa, &.{ 7, 8 });
+    try std.testing.expect(!openDevtools(gpa, 7, 20)); // 엔진이 아직 뜨는 중
+    state = .running;
+    test_record_sends = true;
+    defer test_record_sends = false;
+    try std.testing.expect(!openDevtools(gpa, 99, 20) and !openDevtools(gpa, 7, 8)); // 없는 탭·이미 쓰는 번호
+    try std.testing.expect(openDevtools(gpa, 7, 20));
+    try std.testing.expect(!openDevtools(gpa, 7, 21) and !openDevtools(gpa, 20, 21)); // 이미 붙었다·화면에 또 붙이지 않는다
+    try std.testing.expect(keySurface(7) == 20 and keySurface(8) == 8 and tabOf(20) == 7 and tabOf(7) == 7 and isDevtools(20) and !isDevtools(7));
+    focusLayer(7);
+    try std.testing.expectEqual(@as(u64, 7), keySurface(7));
+    focusLayer(20);
+    try std.testing.expectEqual(@as(u64, 20), keySurface(7));
+
+    // 화면의 링크 — 사람이 화면을 누른 뒤에만, 새 탭은 페이지 탭의 줄에 선다.
+    surfaces.getPtr(20).?.created = true;
+    const link: ws.message.OpenTab = .{ .browser = 20, .placement = .foreground, .url = "https://a.example/x" };
+    apply(gpa, .{ .open_tab = link }, monotonicNow());
+    try std.testing.expect(!newTabPending(7));
+    _ = sendInput(gpa, .{ .mouse = .{ .browser = 20, .kind = .down, .point = .{ .x = 1, .y = 1 }, .click_count = 1 } });
+    apply(gpa, .{ .open_tab = link }, monotonicNow());
+    try std.testing.expect(!newTabPending(20));
+    const tab = takeNewTab(7).?;
+    defer gpa.free(tab.url);
+    try std.testing.expectEqualStrings("https://a.example/x", tab.url);
+
+    // 죽은 화면은 닫는다. 만들지 못한 화면·스스로 닫힌 화면은 기록만 지운다(sidecar 에 없다). 어느 쪽이든 페이지는 산다.
+    outbox_pending.clearRetainingCapacity();
+    apply(gpa, .{ .renderer_gone = .{ .browser = 20, .reason = .crashed } }, 0);
+    var sent: [8]Message = undefined;
+    try std.testing.expect(sentFrames(&sent) == 1 and sent[0].destroy_browser == 20);
+    try std.testing.expect(devtoolsOf(7) == 0 and owns(7) and !owns(20) and keySurface(7) == 7);
+    try std.testing.expect(openDevtools(gpa, 7, 21));
+    outbox_pending.clearRetainingCapacity();
+    apply(gpa, .{ .failure = .{ .browser = 21, .code = .browser_create_failed, .detail = "" } }, 0);
+    try std.testing.expect(devtoolsOf(7) == 0 and !owns(21));
+    try std.testing.expect(openDevtools(gpa, 7, 22));
+    outbox_pending.clearRetainingCapacity();
+    apply(gpa, .{ .browser_closed = 22 }, 0);
+    try std.testing.expect(devtoolsOf(7) == 0 and !owns(22) and sentFrames(&sent) == 0);
+    // 페이지의 렌더러가 죽으면 화면은 남아 다시 열리기를 기다린다. 죽은 페이지에 새로 붙이지는 않는다.
+    try std.testing.expect(openDevtools(gpa, 7, 23));
+    apply(gpa, .{ .renderer_gone = .{ .browser = 7, .reason = .crashed } }, 0);
+    try std.testing.expectEqual(@as(u64, 23), devtoolsOf(7));
+    closeDevtools(gpa, 7);
+    try std.testing.expect(!openDevtools(gpa, 7, 24));
+    // sidecar 가 사라지면(다시 뜨든 멈추든) 화면은 함께 끝난다 — 옛 그림이 페이지를 가리지 않게.
+    try std.testing.expect(openDevtools(gpa, 8, 25));
+    forgetSidecar(gpa);
+    try std.testing.expect(devtoolsOf(8) == 0 and !owns(25) and owns(7) and owns(8));
 }
 
 test "printing: finished jobs wait in order up to a cap, and every one not taken is discarded" {

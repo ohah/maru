@@ -102,7 +102,7 @@ EK = ("<!doctype html><title>ek</title><style>html,body{margin:0;height:100%}tex
     "<body><textarea id=t></textarea><script>"
     "var t=document.getElementById('t'),n=0,nk=0,nb=0;function ping(q){new Image().src='/ev?n='+(++n)+'&'+q+'&t='+Date.now()}"
     "t.addEventListener('keydown',function(e){if(e.metaKey)return;if(e.ctrlKey&&e.key=='k'&&++nk==2)e.preventDefault();ping('e=kd&k='+encodeURIComponent(e.key)+'&code='+e.code+'&c='+(e.ctrlKey?1:0)+'&s='+(e.shiftKey?1:0)+'&p='+(e.defaultPrevented?1:0))});"
-    "t.addEventListener('keyup',function(e){ping('e=ku&k='+encodeURIComponent(e.key)+'&v='+encodeURIComponent(t.value)+'&a='+t.selectionStart+'&b='+t.selectionEnd)});"
+    "t.addEventListener('keyup',function(e){ping('e=ku&k='+encodeURIComponent(e.key)+'&code='+e.code+'&s='+(e.shiftKey?1:0)+'&v='+encodeURIComponent(t.value)+'&a='+t.selectionStart+'&b='+t.selectionEnd)});"
     "addEventListener('keydown',function(e){if(!e.metaKey)return;var on=document.activeElement==t?1:0;if(!on&&e.key=='ArrowLeft'&&++nb==1)e.preventDefault();var p=e.defaultPrevented?1:0,k=e.key,sh=e.shiftKey?1:0;setTimeout(function(){ping('e=mk&k='+k+'&s='+sh+'&p='+p+'&on='+on+'&v='+encodeURIComponent(t.value)+'&a='+t.selectionStart+'&b='+t.selectionEnd)},80)});"
     "t.addEventListener('focus',function(){ping('e=focus')});addEventListener('pageshow',function(){ping('e=shown-ek')});"
     "requestAnimationFrame(function(){requestAnimationFrame(function(){ping('e=ready')})});"
@@ -244,6 +244,8 @@ class H(http.server.BaseHTTPRequestHandler):
             body = MENU
         elif self.path == "/pr-app":
             body = "<!doctype html><meta charset=utf-8><title>인쇄 시험</title><style>@page{size:A5;margin:10mm}html,body{margin:0;height:100%}h1{margin:0}</style><body><h1>PRINT ORIGINAL</h1><script>var own=false,b=document.body;addEventListener('click',function(){var o=b.innerHTML;b.innerHTML='<h1>PRINT RECEIPT</h1>';print();b.innerHTML=o});addEventListener('keydown',function(e){if(e.key==='b')own=true;if(own&&e.metaKey&&e.key==='p'){e.preventDefault();new Image().src='/ev?e=own&t='+Date.now()}})</script>".encode()
+        elif self.path == "/du-app":
+            body = "<!doctype html><meta charset=utf-8><title>개발자 도구 시험</title><style>html,body{margin:0;height:100%;background:#20a060}</style><script>function say(q){fetch('/ev?e='+q+'&t='+Date.now())}addEventListener('resize',function(){say('size&w='+innerWidth+'&h='+innerHeight)});addEventListener('click',function(e){say('click&x='+e.clientX+'&w='+innerWidth)});function zz(){say('typed')}say('load&w='+innerWidth+'&h='+innerHeight)</script>".encode()
         elif self.path == "/vs-app":
             # 페이지 소스 보기: 스크립트가 돌면 알린다 — 소스 보기 탭은 같은 주소를 다시 받지만 스크립트를 돌리지 않는다.
             body = b"<!doctype html><title>vs</title><style>html,body{margin:0;height:100%;background:#20a060}</style><body><script>new Image().src='/ev?e=vsload&t='+Date.now()</script>"
@@ -882,6 +884,10 @@ for line in open(sys.argv[1]):
         arrived.append(evs[-1])
 evs.sort(key=lambda e: int(e.get('n', '0')))
 keys = [e for e in evs if e.get('e') in ('kd', 'ku')]
+# 이 Mac 의 입력 소스가 한글이면 뗌의 글자가 한글이다(⌃A 의 뗌이 「ㅁ」 — 편집 명령이 아닌 ⌃C 는 누름도). 시험은 입력 소스를 바꾸지 않고 자판 자리로 읽는다.
+for e in keys:
+    if not e.get('k', '').isascii() and e.get('code', '').startswith('Key'):
+        e['k'] = e['code'][3] if e.get('s') == '1' else e['code'][3].lower()
 # 첫 ⌃ keydown 부터가 ⌃ 키들이다(그 전은 글자·Enter).
 first_n = next((int(e['n']) for e in keys if e.get('e') == 'kd' and e.get('c') == '1'), None)
 seq = [e for e in keys if first_n is not None and int(e['n']) >= first_n]
@@ -1180,17 +1186,17 @@ def check(cond, what):
     print(('PASS ' if cond else 'FAIL ') + what)
     ok = ok and cond
 check(len(shown) == 7, f'seven menus were shown (blank, link, input, selection, held, blank with two windows, moving cell) — {len(shown)}')
-check(len(shown) > 0 and shown[0] == '뒤로(off)|앞으로(off)|새로고침|—|인쇄…|페이지 소스 보기', f'the blank-page menu is back(off) · forward(off) · reload — view page source in Chrome words ({shown[0] if shown else None})')
+check(len(shown) > 0 and shown[0] == '뒤로(off)|앞으로(off)|새로고침|—|인쇄…|페이지 소스 보기|—|검사', f'the blank-page menu is back(off) · forward(off) · reload — view page source in Chrome words ({shown[0] if shown else None})')
 marks = {l.split()[2]: int(l.split()[3]) for l in report if l.startswith('osr-test mark ')}
 def t_of(line):
     m = re.search(r'[?&]t=(\d+)', line)
     return int(m.group(1)) if m else 0
 loads = [l for l in requests if l.startswith('/ev?e=load') and t_of(l) < marks.get('reloaded', 0)]
 check(len(loads) == 2, f'picking reload loaded the page again (loads before the mark: {len(loads)})')
-check(len(shown) > 1 and shown[1] == '새 탭에서 링크 열기|새 창에서 링크 열기|—|링크 주소 복사', f'the link menu (no text under the pointer) is open link in new tab · new window — copy link address ({shown[1] if len(shown) > 1 else None})')
-edit = re.compile(r'^그림 이모티콘 & 기호\|—\|실행 취소\(off\)\|다시 실행\(off\)\|—\|잘라내기\(off\)\|복사\(off\)\|붙여넣기(\(off\))?\|붙여넣고 스타일 일치시킴(\(off\))?\|모두 선택$')
+check(len(shown) > 1 and shown[1] == '새 탭에서 링크 열기|새 창에서 링크 열기|—|링크 주소 복사|—|검사', f'the link menu (no text under the pointer) is open link in new tab · new window — copy link address ({shown[1] if len(shown) > 1 else None})')
+edit = re.compile(r'^그림 이모티콘 & 기호\|—\|실행 취소\(off\)\|다시 실행\(off\)\|—\|잘라내기\(off\)\|복사\(off\)\|붙여넣기(\(off\))?\|붙여넣고 스타일 일치시킴(\(off\))?\|모두 선택\|—\|검사$')
 check(len(shown) > 2 and bool(edit.match(shown[2])), f'the input menu is emoji — undo · redo — cut · copy · paste · paste and match style · select all ({shown[2] if len(shown) > 2 else None})')
-selection = "'\u2068hello\u2069' 찾기|—|복사|Google에서 '\u2068hello\u2069' 검색|—|음성▸[말하기 시작|말하기 중지(off)]|—|서비스▸[]"
+selection = "'\u2068hello\u2069' 찾기|—|복사|Google에서 '\u2068hello\u2069' 검색|—|음성▸[말하기 시작|말하기 중지(off)]|—|서비스▸[]|—|검사"
 check(len(shown) > 3 and shown[3] == selection, f"a selected word is look up — copy · search Google — speech ▸ — services ▸ ({shown[3] if len(shown) > 3 else None})")
 check(any(l.startswith('/ev?e=input&v=z') for l in requests), f'select all from the menu, then z, replaced the field ({[l for l in requests if l.startswith("/ev?e=input")]})')
 cursor = [l for l in report if l.startswith('osr-test cursor')]
@@ -1199,7 +1205,7 @@ held_ups = [l for l in requests if l.startswith('/ev?e=up&b=2') and marks.get('h
 check(len(held_ups) == 1, f'the release the held menu ate reached the page once, before the real release (sent by maru) — {len(held_ups)}')
 # 다시 불러오기만 센다(새 창이 같은 시험 페이지를 처음 불러오는 것은 navigate — 시각으로 가르면 그것이 늦게 오면 흔들렸다).
 two = [l for l in requests if l.startswith('/ev?e=load&nt=reload') and marks.get('secondwindow', 0) < t_of(l) < marks.get('twowindows', 0)]
-check('osr-test menu items=뒤로(off)|앞으로(off)|새로고침|—|인쇄…|페이지 소스 보기' in report and len(two) == 1,
+check('osr-test menu items=뒤로(off)|앞으로(off)|새로고침|—|인쇄…|페이지 소스 보기|—|검사' in report and len(two) == 1,
       f'with a second window open, the menu stays open for its own window and its pick runs (another window tick must not close it) — reloads {len(two)}')
 check(report.count('osr-test menu closed-by-page') == 1 and report[-1] == 'osr-test menu none', f'only the menu open while the page navigates is closed, and nothing stays open ({report[-2:]})')
 sys.exit(0 if ok else 1)
@@ -1255,7 +1261,7 @@ first, nested, picked = tabs(between(None, 'actioned')), tabs(between('actioned'
 check(len(first) == 1 and 'placement=foreground' in first[0], f'the view_page_source action opened one foreground tab ({first})')
 check(len(nested) == 0, f'the action on the source tab opened nothing — no view-source of view-source ({nested})')
 shown = [l[len('osr-test menu shown items='):] for l in report if l.startswith('osr-test menu shown items=')]
-check(shown == ['뒤로(off)|앞으로(off)|새로고침|—|인쇄…|페이지 소스 보기'], f'the page menu ends with view page source after a separator ({shown})')
+check(shown == ['뒤로(off)|앞으로(off)|새로고침|—|인쇄…|페이지 소스 보기|—|검사'], f'the page menu ends with view page source after a separator ({shown})')
 check(len(picked) == 1 and 'placement=foreground' in picked[0], f'picking view page source opened one foreground tab ({picked})')
 check(requests.count('/vs-app') == 3, f'the page was fetched once for itself and once for each source tab ({requests.count("/vs-app")})')
 check(sum(1 for r in requests if r.startswith('/ev?e=vsload')) == 1, 'the source tabs ran no page script (one load ping, from the page itself)')
@@ -1344,6 +1350,98 @@ check(sys.argv[4] == '0', f'no printed page is left in the profile ({sys.argv[4]
 sys.exit(0 if ok else 1)
 PY
 
+# ── 개발자 도구 — ⌥⌘I·우클릭 「검사」·메뉴 막대가 같은 탭 안에 DevTools 를 붙인다 ─────────────────────────────────────────
+# 초록 페이지 옆에 DevTools 가 그려지고(화면을 떠서 본다), 페이지는 좁아진 폭을 안다. 누른 겹이 키를 받는다 — DevTools 의 콘솔에 친 `zz()` 가 페이지에서
+# 돈다(누르는 자리는 960×600 창에서 DevTools 의 Console 탭). 마지막은 DevTools 를 연 채 탭을 닫는다. 화면을 뜨는 길은 `MARU_INSPECTOR_APP_TEST` 가 연다.
+printf 'ui.language = ko\n' > "$root/du.conf"
+cat > "$root/du.txt" <<SCRIPT
+sleep 7000
+key 34 U+69 U+69 40
+sleep 4500
+inspect-main-capture $root/du-open.ppm
+sleep 500
+mark open
+mouse 1 0.35 0.5 0 0 0
+mouse 3 0.35 0.5 0 0 0
+sleep 700
+mark page
+mouse 1 0.602 0.202 0 0 0
+mouse 3 0.602 0.202 0 0 0
+sleep 1500
+key 6 U+7A
+key 6 U+7A
+key 25 U+28 U+28 4
+key 29 U+29 U+29 4
+sleep 300
+key 36 U+0D
+sleep 1500
+inspect-main-capture $root/du-typed.ppm
+sleep 300
+mark typed
+key 34 U+69 U+69 40
+sleep 1500
+mark closed
+view down 0.5 0.5 0 0 1
+view up 0.5 0.5 0 0 1
+sleep 900
+menupick 검사
+sleep 4000
+mark inspect
+menu Developer Tools
+sleep 1500
+mark menu
+action toggle_devtools
+sleep 3000
+mark again
+key 13 U+77 U+77 32
+sleep 1500
+mark end
+SCRIPT
+: > "$root/requests.log"
+run_app /du-app 40000 "$root/du.summary" MARU_WEB_OSR_TEST_INPUT="$root/du.txt" MARU_WEB_OSR_TEST_REPORT="$root/du.report" MARU_WEB_OSR_TEST_CONTEXT_MENU=1 MARU_INSPECTOR_APP_TEST=1 MARU_CONFIG="$root/du.conf"
+cat "$root/du.report"
+grep '^/ev' "$root/requests.log" || true
+python3 - "$root/du.report" "$root/requests.log" "$root/du-open.ppm" <<'PY' || fail "DevTools did not dock in the Chromium tab as expected"
+import re, sys
+report = [l.strip() for l in open(sys.argv[1])]
+events = [l.strip() for l in open(sys.argv[2]) if l.startswith('/ev?')]
+ok = True
+def check(cond, what):
+    global ok
+    print(('PASS ' if cond else 'FAIL ') + what)
+    ok = ok and cond
+marks = [(l.split()[1], int(l.split()[2])) for l in report if l.startswith('mark ')]
+def between(name):
+    at = [i for i, m in enumerate(marks) if m[0] == name]
+    if not at: return []
+    lo = marks[at[0] - 1][1] if at[0] else 0
+    return [e for e in events if lo < int(re.search(r't=(\d+)', e).group(1)) <= marks[at[0]][1]]
+def width(es):
+    ws = [int(re.search(r'w=(\d+)', e).group(1)) for e in es if 'w=' in e and 'e=click' not in e]
+    return ws[-1] if ws else None
+load = next((e for e in events if 'e=load' in e), '')
+full = int(re.search(r'w=(\d+)', load).group(1)) if load else 0
+docked = width([e for e in between('open') if 'e=size' in e])
+check(full > 0 and docked is not None and 150 < docked < full * 0.75, f'Opt+Cmd+I docks DevTools beside the page and the page knows its narrower width ({full} -> {docked})')
+d = open(sys.argv[3], 'rb').read()
+_, dims, _, px = d.split(b'\n', 3)
+w, h = map(int, dims.split())
+row = lambda y: [px[(y * w + x) * 3:(y * w + x) * 3 + 3] for x in range(w)]
+green = bytes.fromhex('20a060')
+mid = row(h // 2)
+greens = [x for x, p in enumerate(mid) if p == green]
+right = [p for y in range(h // 4, h * 3 // 4, 7) for p in row(y)[greens[-1] + 4:]] if greens else []
+check(bool(greens) and greens[-1] < w * 0.8 and greens[-1] - greens[0] + 1 == len(greens) and green not in right and len(set(right)) > 20,
+      f'the page fills the left part without holes and DevTools is drawn to its right (page x {greens[0] if greens else None}..{greens[-1] if greens else None} of {w}, {len(set(right))} colours beside it)')
+clicks = [e for e in between('page') if 'e=click' in e]
+check(len(clicks) == 1, f'a click on the page reaches the page ({clicks})')
+check(not any('e=click' in e for e in between('typed')) and sum('e=typed' in e for e in between('typed')) == 1, f'a click on DevTools moves the keyboard there: zz() typed in its console ran in the page ({between("typed")})')
+check(width(between('closed')) == full, f'the same keys close it and the page gets the whole body back ({width(between("closed"))})')
+check('menu pick-missing' not in ' '.join(report) and width(between('inspect')) == docked, f'Inspect in the right-click menu docks it again ({width(between("inspect"))})')
+check(width(between('menu')) == full and width(between('again')) == docked, f'the Developer Tools menu item closes it and the action opens it ({width(between("menu"))}, {width(between("again"))})')
+check(any(m[0] == 'end' for m in marks), 'closing the tab with DevTools open leaves the app running')
+sys.exit(0 if ok else 1)
+PY
 # ── W6h①: 우클릭 메뉴 빈칸 — 새 창에서 링크 열기·새 탭에서 이미지 열기·선택한 글 검색 ─────────────────────────────
 # 링크 메뉴의 「새 창에서 링크 열기」는 새 maru 창을 만들어 그 창에 웹 탭으로 연다(사용자 결정 2026-10-05). 이미지 메뉴의 「새 탭에서
 # 이미지 열기」는 뒤 탭으로 그 이미지를, 선택한 글 메뉴의 「…에서 '…' 검색」은 설정 `browser.search-url`(여기서는 이 시험 서버)로
@@ -1409,7 +1507,7 @@ def t_of(line):
 press = next((i for i, l in enumerate(requests) if l.startswith('/ev?e=up&b=2') and t_of(l) >= marks.get('image', 1 << 62)), None)
 search = next((i for i, l in enumerate(requests) if l.startswith('/search')), len(requests))
 image_loaded = press is not None and '/img/cat.png' in requests[press:search]
-check(len(shown) > 1 and shown[1] == '새 탭에서 이미지 열기|이미지 복사|이미지 주소 복사' and len(image_tabs) == 1 and image_loaded,
+check(len(shown) > 1 and shown[1] == '새 탭에서 이미지 열기|이미지 복사|이미지 주소 복사|—|검사' and len(image_tabs) == 1 and image_loaded,
       f'the image menu opens the image in a background tab ({shown[1] if len(shown) > 1 else None} · {image_tabs} · image requested after the right click {image_loaded})')
 label = "127.0.0.1에서 '⁨hello⁩' 검색"
 search_tabs = [l for l in report if l.startswith('osr-test newtab') and 'placement=foreground' in l]
@@ -1450,7 +1548,7 @@ def check(cond, what):
     global ok
     print(('PASS ' if cond else 'FAIL ') + what)
     ok = ok and cond
-first = '연속 재생|모든 제어 기능 표시✓(off)|—|새 탭에서 오디오 열기|오디오 주소 복사'
+first = '연속 재생|모든 제어 기능 표시✓(off)|—|새 탭에서 오디오 열기|오디오 주소 복사|—|검사'
 check(len(shown) == 2 and shown[0] == first, f'the audio menu is loop · show all controls (checked, off for audio) — open audio in new tab · copy audio address ({shown})')
 loops = [l for l in requests if l.startswith('/ev?e=loop')]
 check(len(loops) == 1 and loops[0].startswith('/ev?e=loop&v=01') and len(shown) == 2 and shown[1].startswith('연속 재생✓|'),

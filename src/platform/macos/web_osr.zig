@@ -860,8 +860,8 @@ pub fn decide(want: Engine) void {
         .not_installed => if (hintReady()) .hint else .none,
         else => .none,
     };
-    // 지난 실행이 남긴 사본을 지운다 — WebKit 으로 돌아갔어도(W7a2 적대 검증 1 차: 청소할 기회가 영영 없었다).
-    if (!builtin.is_test) {
+    // WebKit 으로 정했다 — 남겨 둔 실행 사본을 지운다(W7a2 적대 검증 1 차: 청소할 기회가 영영 없었다). Chromium 이면 띄울 때 작업 스레드가 옛것만 지운다.
+    if (!builtin.is_test and decided == false) {
         var cache_buf: [std.fs.max_path_bytes]u8 = undefined;
         if (install.runCacheRoot(&cache_buf, install.hardenedRuntime())) |root| install.sweepRunCopies(root);
     }
@@ -1727,10 +1727,10 @@ const TestStart = struct {
         }
     }
 
-    /// 실행 사본이 하나도 없다.
+    /// 이번만 쓰는 실행 사본이 하나도 없다(확인을 마쳐 남겨 둔 것은 있어도 된다).
     fn noCopies(self: *TestStart) !void {
         try web_osr_prepare.testQuiet();
-        try self.fake.sh(&.{ "/bin/sh", "-c", "[ -z \"$(ls -A home/Library/Caches/maru/web-osr-run 2>/dev/null)\" ]" }, self.fake.root);
+        try self.fake.sh(&.{ "/bin/sh", "-c", "[ -z \"$(ls -A home/Library/Caches/maru/web-osr-run 2>/dev/null | grep -v '^keep-')\" ]" }, self.fake.root);
     }
 
     fn end(self: *TestStart, gpa: std.mem.Allocator) void {
@@ -1775,11 +1775,20 @@ test "the first tab only hands the checks over: the sidecar starts on a later ti
     try std.testing.expect(latched == null);
     // 죽으면 다시 뒤에서 확인하고 띄운다 — 탭도 다시 만든다.
     const first = process.?.pid;
+    const copy = try gpa.dupeSentinel(u8, run_copy.?.dir(), 0);
+    defer gpa.free(copy);
+    failures = @splat(null);
     crashed(gpa, monotonicNow());
     try std.testing.expect(state == .starting and process == null and preparing != null and outbox_pending.items.len > 0);
     try TestStart.settle(gpa);
     try std.testing.expect(process != null and process.?.pid != first);
-    stopWith(gpa, .start_failed);
+    try std.testing.expectEqualStrings(copy, run_copy.?.dir()); // 같은 사본을 다시 쓴다
+    // 세 번째 죽음 — 다시 띄우지 않고, 그 사본도 버린다(상한 사본이면 다시 켜도 낫지 않는다).
+    crashed(gpa, monotonicNow());
+    try TestStart.settle(gpa);
+    try std.testing.expect(TestCopy.exists(copy));
+    crashed(gpa, monotonicNow());
+    try std.testing.expect(state == .failed and run_copy == null and !TestCopy.exists(copy));
     try t.noCopies();
 }
 
@@ -7634,7 +7643,6 @@ fn crashed(gpa: std.mem.Allocator, now_ms: i64) void {
         p.deinit(gpa);
     }
     process = null;
-    releaseRunCopy(&run_copy);
     state = .off;
     outbox_pending.clearRetainingCapacity();
     failures[failure_head] = now_ms;
@@ -7644,6 +7652,12 @@ fn crashed(gpa: std.mem.Allocator, now_ms: i64) void {
         const t = at orelse continue;
         if (now_ms - t < restart_window_ms) recent += 1;
     }
+    // 거듭 죽었으면 사본도 버린다 — 사본이 상해 그랬다면 다음 실행이 새 사본으로 낫는다(남겨 두면 다시 켜도 낫지 않는다).
+    if (recent >= restart_budget) if (run_copy) |*c| {
+        c.discard();
+        run_copy = null;
+    };
+    releaseRunCopy(&run_copy);
     forgetSidecar(gpa);
     if (recent >= restart_budget) return fail(.crashed_repeatedly);
     if (surfaces.count() == 0) return;

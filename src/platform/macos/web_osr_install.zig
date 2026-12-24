@@ -13,12 +13,16 @@
 //!   환경변수로 고른 실행 파일을 띄우면 hardened runtime 의 `DYLD_*` 차단을 우회한다(W7 착수 전 공격). 판정은 빌드 플래그가
 //!   아니라 실행 중인 이 프로세스의 서명 상태(`csops` 의 `CS_RUNTIME`)로 한다 — 빠뜨릴 수 없게. 같은 사용자 권한의 공격자에게는
 //!   경계가 아니라 심층 방어다(keg 와 사본은 그 사용자가 쓸 수 있다).
-//! - **실행 사본**: 검증한 설치를 `~/Library/Caches/maru/web-osr-run/run-<pid>-<무작위>` 로 APFS 복제(`fclonefileat` — 333MB·
-//!   461 항목에 첫 회 약 9ms·이후 2~7ms, 원본 keg 가 남아 있는 동안 추가 용량 0 — 실측)해 거기서 띄운다. 도는 동안 `brew upgrade` 가 옛 keg 를 지워도 새 렌더러가 뜬다(W7 착수 전 실측:
-//!   설치가 지워지면 새 사이트·새 탭이 영영 로딩). 사본마다 옆의 `.lock` 을 공유 잠금으로 **그 sidecar 가 끝날 때까지** 쥐고
-//!   (`RunCopy` — 거둘 때 지운다), 띄울 때와 엔진을 정할 때 잠기지 않은 옛 사본을 지운다(다른 maru 인스턴스가 쓰는 사본은
-//!   잠겨 있어 남는다). brew 설치는 복제가 안 되면 띄우지 않는다(설치에서 바로 띄우면 CEF 가 helper 를 경로로 다시 띄워 검사가
-//!   무력해진다 — 사용자 확인 2026-09-30). 개발 디렉터리(`MARU_WEB_OSR_DIR`)는 복제가 안 되면 그 자리에서 띄운다.
+//! - **실행 사본**: 검증한 설치를 `~/Library/Caches/maru/web-osr-run` 아래로 APFS 복제(`fclonefileat` — 333MB·461 항목에 첫 회 약 9ms·이후
+//!   2~7ms, 원본 keg 가 남아 있는 동안 추가 용량 0 — 실측)해 거기서 띄운다. 도는 동안 `brew upgrade` 가 옛 keg 를 지워도 새 렌더러가 뜬다(W7
+//!   착수 전 실측: 설치가 지워지면 새 사이트·새 탭이 영영 로딩). 사본마다 옆의 `.lock` 을 공유 잠금으로 **그 sidecar 가 끝날 때까지** 쥔다.
+//! - **사본을 남긴다**(2026-12-24): macOS 는 새 파일을 처음 읽어 들일 때 한 번 검사한다 — CEF 프레임워크는 3.5~6 초, 둘째부터 0.02 초(실측). 처음엔
+//!   띄울 때마다 새 사본을 만들어 첫 페이지가 매번 약 4 초 늦었다. 이제 확인을 마친 사본에 `keep-<설치의 지문>` 이름을 주고(`RunCopy.keep`) 다음
+//!   시작이 다시 쓴다(`copyForRun`). 설치가 바뀌면 지문이 달라 새로 만들고, 사본이 설치와 달라졌으면(캐시를 비우는 앱·macOS 가 일부를 지움)
+//!   버리고 새로 만든다. 확인을 마치지 못한 사본은 `run-<pid>-<무작위>` 이름 그대로이고 놓을 때 지운다.
+//!   띄울 때 잠기지 않은 다른 사본을 지운다(다른 maru 인스턴스가 쓰는 사본은 잠겨 있어 남는다). WebKit 으로 정한 실행은 모두 지운다.
+//!   brew 설치는 복제가 안 되면 띄우지 않는다(설치에서 바로 띄우면 CEF 가 helper 를 경로로 다시 띄워 검사가 무력해진다 — 사용자 확인
+//!   2026-09-30). 개발 디렉터리(`MARU_WEB_OSR_DIR`)는 복제가 안 되면 그 자리에서 띄운다.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -27,12 +31,16 @@ const ws = maru.session.web_sidecar;
 
 extern "c" fn csops(pid: std.c.pid_t, ops: c_uint, useraddr: ?*anyopaque, usersize: usize) c_int;
 extern "c" fn fclonefileat(src_fd: c_int, dst_dir_fd: c_int, dst: [*:0]const u8, flags: u32) c_int;
+extern "c" fn renameatx_np(from_fd: c_int, from: [*:0]const u8, to_fd: c_int, to: [*:0]const u8, flags: c_uint) c_int;
 extern "c" fn arc4random_buf(buf: [*]u8, len: usize) void;
 extern "c" fn nanosleep(rqtp: *const std.c.timespec, rmtp: ?*std.c.timespec) c_int;
 
 const cs_ops_status: c_uint = 0;
 const cs_runtime: u32 = 0x0001_0000;
 const clone_nofollow: u32 = 0x0001;
+/// 그 이름이 이미 있으면 실패한다(`RENAME_EXCL`).
+const rename_excl: c_uint = 0x0004;
+const lock_sh: c_int = 1;
 const lock_ex: c_int = 2;
 const lock_nb: c_int = 4;
 const s_ifmt: u32 = 0o170000;
@@ -168,6 +176,60 @@ const Entries = struct {
     }
 };
 
+/// 설치물의 항목 수 상한(설치물은 461 항목 — 실측).
+const max_entries: u32 = 5000;
+
+/// 디렉터리 하나의 지문 — 남겨 둔 사본을 다시 써도 되는지 가른다. 내용은 읽지 않는다(띄울 때마다 330 MB 를 읽지 않게): 서명은 host·helper 만
+/// 따로 확인하고, 같은 사용자가 고친 때까지 맞춰 바꾼 것은 가르지 못한다(그 사용자에게는 keg 도 사본도 경계가 아니다 — 위).
+const Fingerprint = struct {
+    /// 이름·종류·권한·크기·고친 때 — 복제가 그대로 옮기는 것. 사본이 설치와 같은지 본다.
+    content: u128 = 0,
+    /// 위에 inode 까지 — 같은 판을 다시 설치하면(bottle 은 고친 때가 늘 같을 수 있다) 달라진다. 사본의 이름이 된다.
+    identity: u128 = 0,
+
+    fn of(dir_fd: c_int) ?Fingerprint {
+        var self: Fingerprint = .{};
+        var budget = max_entries;
+        return if (self.add(dir_fd, &@as([16]u8, @splat(0)), 0, &budget)) self else null;
+    }
+
+    /// 항목마다의 해시를 더한다 — 읽는 차례는 디렉터리마다 다르다.
+    fn add(self: *Fingerprint, dir_fd: c_int, parent: *const [16]u8, depth: u32, budget: *u32) bool {
+        if (depth > 16) return false;
+        var entries = Entries.open(dir_fd) orelse return false;
+        defer entries.close();
+        while (entries.next()) |name| {
+            if (budget.* == 0) return false;
+            budget.* -= 1;
+            var st: std.c.Stat = undefined;
+            if (std.c.fstatat(dir_fd, name, &st, std.c.AT.SYMLINK_NOFOLLOW) != 0) return false;
+            var hash = std.crypto.hash.Blake3.init(.{});
+            hash.update(parent);
+            hash.update(std.mem.span(name));
+            var path: [16]u8 = undefined;
+            hash.final(&path);
+            hash.update(&.{0});
+            hash.update(std.mem.asBytes(&@as(u32, st.mode)));
+            if (st.mode & s_ifmt == s_ifreg) {
+                const changed = st.mtime();
+                hash.update(std.mem.asBytes(&[_]i64{ st.size, changed.sec, changed.nsec }));
+            }
+            var out: [16]u8 = undefined;
+            hash.final(&out);
+            self.content +%= std.mem.readInt(u128, &out, .little);
+            hash.update(std.mem.asBytes(&@as(u64, st.ino)));
+            hash.final(&out);
+            self.identity +%= std.mem.readInt(u128, &out, .little);
+            if (st.mode & s_ifmt != s_ifdir) continue;
+            const child = openDirAt(dir_fd, name);
+            if (child < 0) return false;
+            defer closeFd(child);
+            if (!self.add(child, &path, depth + 1, budget)) return false;
+        }
+        return !entries.failed;
+    }
+};
+
 /// 연 디렉터리 아래 전체의 소유·권한·종류. 항목 수·깊이에 상한을 둔다(설치물은 461 항목·libexec 아래 깊이 4 — 실측). 하위 디렉터리는
 /// 방금 본 그것인지(장치·inode) 확인하고 들어간다.
 fn treeProblemAt(dir_fd: c_int, my_uid: u32, depth: u32, budget: *u32) ?Problem {
@@ -235,7 +297,7 @@ pub fn openBrewSource(dir: []const u8, prefix: []const u8) Opened {
         closeFd(libexec);
         return .{ .bad = p };
     }
-    var budget: u32 = 5000;
+    var budget = max_entries;
     if (treeProblemAt(libexec, my_uid, 0, &budget)) |p| {
         closeFd(libexec);
         return .{ .bad = p };
@@ -465,32 +527,93 @@ pub fn runCacheRoot(buf: []u8, hardened: bool) ?[]const u8 {
     return std.fmt.bufPrint(buf, "{s}/Library/Caches/maru/web-osr-run", .{home}) catch null;
 }
 
-/// 지금 쓰는 실행 사본 — 그 sidecar 가 끝날 때까지 쥐고(공유 잠금), 거둔 뒤 `release` 로 지운다.
+/// 지금 쓰는 실행 사본 — 그 sidecar 가 끝날 때까지 쥐고(공유 잠금), 거둔 뒤 `release` 로 놓는다.
 pub const RunCopy = struct {
     lock_fd: c_int,
     path_buf: [std.fs.max_path_bytes]u8 = undefined,
     path_len: usize = 0,
-    /// 경로에서 이름(`run-…`)이 시작하는 곳.
+    /// 경로에서 이름(`run-…`·`keep-…`)이 시작하는 곳.
     name_at: usize = 0,
+    /// 확인을 마쳐 남겨 둔 것(`keep`) — 놓아도 지우지 않는다.
+    kept: bool = false,
+    /// 복제한 설치의 지문(읽지 못했으면 null — 남기지 않는다).
+    source: ?Fingerprint = null,
+
+    const NameBuf = [80]u8;
+
+    fn named(cache_root: []const u8, comptime fmt: []const u8, args: anytype) ?RunCopy {
+        var self: RunCopy = .{ .lock_fd = -1, .name_at = cache_root.len + 1 };
+        const path = std.fmt.bufPrint(&self.path_buf, "{s}/" ++ fmt, .{cache_root} ++ args) catch return null;
+        self.path_len = path.len;
+        return if (path.len - self.name_at + ".lock".len < @sizeOf(NameBuf)) self else null;
+    }
 
     pub fn dir(self: *const RunCopy) []const u8 {
         return self.path_buf[0..self.path_len];
     }
 
-    /// 사본과 잠금 파일을 지우고 잠금을 놓는다.
+    fn name(self: *const RunCopy) []const u8 {
+        return self.path_buf[self.name_at..self.path_len];
+    }
+
+    fn nameZ(self: *const RunCopy, buf: *NameBuf) [:0]const u8 {
+        return std.fmt.bufPrintSentinel(buf, "{s}", .{self.name()}, 0) catch unreachable; // `named` 이 길이를 봤다
+    }
+
+    fn lockZ(self: *const RunCopy, buf: *NameBuf) [:0]const u8 {
+        return std.fmt.bufPrintSentinel(buf, "{s}.lock", .{self.name()}, 0) catch unreachable;
+    }
+
+    fn openRoot(self: *const RunCopy) c_int {
+        var buf: [std.fs.max_path_bytes]u8 = undefined;
+        const root = std.fmt.bufPrintSentinel(&buf, "{s}", .{self.path_buf[0 .. self.name_at - 1]}, 0) catch return -1;
+        return std.c.open(root, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true });
+    }
+
+    /// 잠금을 놓는다. 남겨 둔 것이 아니면 사본도 지운다.
     pub fn release(self: *RunCopy) void {
-        var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-        var name_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const root = std.fmt.bufPrintSentinel(&root_buf, "{s}", .{self.path_buf[0 .. self.name_at - 1]}, 0) catch return self.unlock();
-        const name = std.fmt.bufPrintSentinel(&name_buf, "{s}", .{self.path_buf[self.name_at..self.path_len]}, 0) catch return self.unlock();
-        const root_fd = std.c.open(root, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .NOFOLLOW = true, .CLOEXEC = true });
+        if (self.kept) return self.unlock();
+        self.remove();
+    }
+
+    /// 남겨 둔 것이어도 지운다 — 사본을 믿을 수 없을 때. 다른 sidecar(물러나는 것·다른 maru)가 쥐고 있으면 그대로 둔다.
+    pub fn discard(self: *RunCopy) void {
+        if (self.kept and std.c.flock(self.lock_fd, lock_ex | lock_nb) != 0) return self.unlock();
+        self.remove();
+    }
+
+    /// 사본과 잠금 파일을 지우고 잠금을 놓는다.
+    fn remove(self: *RunCopy) void {
+        const root_fd = self.openRoot();
         if (root_fd >= 0) {
             defer closeFd(root_fd);
-            removeTreeAt(root_fd, name, 0);
-            var lock_buf: [std.fs.max_path_bytes]u8 = undefined;
-            if (std.fmt.bufPrintSentinel(&lock_buf, "{s}.lock", .{name}, 0)) |lock| _ = std.c.unlinkat(root_fd, lock, 0) else |_| {}
+            var buf: NameBuf = undefined;
+            removeTreeAt(root_fd, self.nameZ(&buf), 0);
+            _ = std.c.unlinkat(root_fd, self.lockZ(&buf), 0);
         }
         self.unlock();
+    }
+
+    /// 확인을 마친 사본을 남긴다 — 다음 시작이 다시 쓴다. 남기지 못하면(다른 maru 가 먼저 남겼다·복제하는 사이 설치가 바뀌었다) 이번만 쓰고 놓을 때
+    /// 지운다. 잠금은 새 이름의 것을 **먼저** 쥔 뒤에 옮긴다 — 어느 순간에도 다른 maru 의 청소가 잠기지 않은 사본으로 보지 않게.
+    pub fn keep(self: *RunCopy) void {
+        const source = self.source orelse return;
+        if (self.kept) return;
+        const root_fd = self.openRoot();
+        if (root_fd < 0) return;
+        defer closeFd(root_fd);
+        var from_buf: NameBuf = undefined;
+        if (!sameContent(root_fd, self.nameZ(&from_buf), source)) return;
+        var to = keptName(self.path_buf[0 .. self.name_at - 1], source) orelse return;
+        var buf: NameBuf = undefined;
+        const to_lock = to.lockZ(&buf);
+        to.lock_fd = std.c.openat(root_fd, to_lock, .{ .ACCMODE = .RDWR, .CREAT = true, .NOFOLLOW = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
+        if (to.lock_fd < 0) return;
+        if (std.c.flock(to.lock_fd, lock_sh | lock_nb) != 0 or !lockStillNamed(root_fd, to_lock, to.lock_fd)) return to.unlock();
+        if (renameatx_np(root_fd, self.nameZ(&from_buf), root_fd, to.nameZ(&buf), rename_excl) != 0) return to.unlock();
+        _ = std.c.unlinkat(root_fd, self.lockZ(&buf), 0);
+        self.unlock();
+        self.* = to;
     }
 
     fn unlock(self: *RunCopy) void {
@@ -501,7 +624,61 @@ pub const RunCopy = struct {
 
 pub const Cloned = union(enum) { ok: RunCopy, bad: Problem };
 
-/// 연 설치(`source`)를 `<cache_root>/run-<pid>-<무작위>` 로 복제하고 그 잠금을 쥔다. 먼저 잠기지 않은 옛 사본을 지운다.
+fn keptName(cache_root: []const u8, source: Fingerprint) ?RunCopy {
+    var copy = RunCopy.named(cache_root, "keep-{x:0>32}", .{source.identity}) orelse return null;
+    copy.kept = true;
+    copy.source = source;
+    return copy;
+}
+
+/// 뿌리 아래 그 사본이 설치와 같은가(빠지거나 더해지거나 바뀐 항목이 없다).
+fn sameContent(root_fd: c_int, name: [*:0]const u8, source: Fingerprint) bool {
+    const fd = openDirAt(root_fd, name);
+    if (fd < 0) return false;
+    defer closeFd(fd);
+    const copy = Fingerprint.of(fd) orelse return false;
+    return copy.content == source.content;
+}
+
+/// 지금 설치로 만들어 남겨 둔 사본을 쥔다. 없거나 다른 maru 가 지우는 중이면 null. 설치와 달라졌거나 남이 손댈 수 있게 됐으면 버리고 null.
+fn takeKept(root_fd: c_int, cache_root: []const u8, source: Fingerprint) ?RunCopy {
+    var copy = keptName(cache_root, source) orelse return null;
+    var buf: RunCopy.NameBuf = undefined;
+    const lock = copy.lockZ(&buf);
+    copy.lock_fd = std.c.openat(root_fd, lock, .{ .ACCMODE = .RDWR, .NOFOLLOW = true, .CLOEXEC = true });
+    if (copy.lock_fd < 0) return null;
+    if (std.c.flock(copy.lock_fd, lock_sh | lock_nb) != 0 or !lockStillNamed(root_fd, lock, copy.lock_fd)) {
+        copy.unlock();
+        return null;
+    }
+    const good = good: {
+        const fd = openDirAt(root_fd, copy.nameZ(&buf));
+        if (fd < 0) break :good false;
+        defer closeFd(fd);
+        const st = fdStat(fd) orelse break :good false;
+        var budget = max_entries;
+        if (entryProblem(st.mode, st.uid, myUid()) != null or treeProblemAt(fd, myUid(), 0, &budget) != null) break :good false;
+        const now = Fingerprint.of(fd) orelse break :good false;
+        break :good now.content == source.content;
+    };
+    if (good) return copy;
+    copy.discard();
+    return null;
+}
+
+/// 연 설치(`source`)의 실행 사본을 쥔다 — 지금 설치로 만들어 남겨 둔 것이 있으면 그것, 없으면 새로 복제한 것.
+pub fn copyForRun(source: c_int, cache_root: []const u8) Cloned {
+    if (Fingerprint.of(source)) |fp| if (openCacheRoot(cache_root)) |root_fd| {
+        defer closeFd(root_fd);
+        if (takeKept(root_fd, cache_root, fp)) |copy| {
+            sweepAt(root_fd, copy.name());
+            return .{ .ok = copy };
+        }
+    } else |_| {}; // 뿌리가 나쁘면 아래가 그 까닭을 준다
+    return cloneForRun(source, cache_root);
+}
+
+/// 연 설치(`source`)를 `<cache_root>/run-<pid>-<무작위>` 로 복제하고 그 잠금을 쥔다. 먼저 잠기지 않은 다른 사본을 지운다.
 /// 캐시 뿌리는 이 사용자 소유에 남이 못 들어오는(0700) 디렉터리여야 한다.
 pub fn cloneForRun(source: c_int, cache_root: []const u8) Cloned {
     const root_fd = openCacheRoot(cache_root) catch |e| return .{ .bad = switch (e) {
@@ -511,20 +688,19 @@ pub fn cloneForRun(source: c_int, cache_root: []const u8) Cloned {
         error.too_large => .too_large,
     } };
     defer closeFd(root_fd);
-    sweepAt(root_fd);
+    sweepAt(root_fd, null);
+    const fingerprint = Fingerprint.of(source);
     var attempt: u32 = 0;
     while (attempt < 3) : (attempt += 1) {
-        var copy: RunCopy = .{ .lock_fd = -1 };
         var rand: [8]u8 = undefined;
         arc4random_buf(&rand, rand.len);
         const name_hex = std.fmt.bytesToHex(rand, .lower);
-        const path = std.fmt.bufPrint(&copy.path_buf, "{s}/run-{d}-{s}", .{ cache_root, std.c.getpid(), &name_hex }) catch return .{ .bad = .too_large };
-        copy.path_len = path.len;
-        copy.name_at = cache_root.len + 1;
-        var name_buf: [64]u8 = undefined;
-        const name = std.fmt.bufPrintSentinel(&name_buf, "{s}", .{path[copy.name_at..]}, 0) catch return .{ .bad = .too_large };
-        var lock_buf: [80]u8 = undefined;
-        const lock = std.fmt.bufPrintSentinel(&lock_buf, "{s}.lock", .{name}, 0) catch return .{ .bad = .too_large };
+        var copy = RunCopy.named(cache_root, "run-{d}-{s}", .{ std.c.getpid(), &name_hex }) orelse return .{ .bad = .too_large };
+        copy.source = fingerprint;
+        var name_buf: RunCopy.NameBuf = undefined;
+        const name = copy.nameZ(&name_buf);
+        var lock_buf: RunCopy.NameBuf = undefined;
+        const lock = copy.lockZ(&lock_buf);
         // 잠금을 **먼저** 만들고 쥔다 — 다른 maru 의 청소가 복제 중인 사본을 지우지 않게.
         copy.lock_fd = std.c.openat(root_fd, lock, .{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true, .NOFOLLOW = true, .CLOEXEC = true, .SHLOCK = true }, @as(std.c.mode_t, 0o600));
         if (copy.lock_fd < 0) return .{ .bad = .clone_failed };
@@ -572,7 +748,7 @@ fn openCacheRoot(cache_root: []const u8) error{ unreadable, not_owned, writable_
     return fd;
 }
 
-/// 엔진을 정할 때 — 사본을 만들지 않아도(WebKit 으로 돌아갔어도) 잠기지 않은 옛 사본을 지운다. 캐시 뿌리가 없으면 무동작.
+/// WebKit 으로 정했을 때 — 이 실행은 사본을 쓰지 않는다: 잠기지 않은 것을 남겨 둔 것까지 모두 지운다. 캐시 뿌리가 없으면 무동작.
 pub fn sweepRunCopies(cache_root: []const u8) void {
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     const z = std.fmt.bufPrintSentinel(&buf, "{s}", .{cache_root}, 0) catch return;
@@ -580,17 +756,18 @@ pub fn sweepRunCopies(cache_root: []const u8) void {
     if (st.mode & s_ifmt != s_ifdir) return;
     const fd = openCacheRoot(cache_root) catch return;
     defer closeFd(fd);
-    sweepAt(fd);
+    sweepAt(fd, null);
 }
 
-/// 잠기지 않은 사본과 그 잠금 파일을 지운다. 잠금 파일이 없는 `run-*` 디렉터리(잠금보다 먼저 죽은 것)와 사본 없이 남은
+/// 잠기지 않은 사본과 그 잠금 파일을 지운다(`spare` — 지금 쓸 사본의 이름 — 는 남긴다). 잠금 파일이 없는 `run-*` 디렉터리(잠금보다 먼저 죽은 것)와 사본 없이 남은
 /// 잠금 파일(복제 전에 죽은 것)도 지운다.
-fn sweepAt(root_fd: c_int) void {
+fn sweepAt(root_fd: c_int, spare: ?[]const u8) void {
     var entries = Entries.open(root_fd) orelse return;
     defer entries.close();
     while (entries.next()) |name_z| {
         const name = std.mem.span(name_z);
-        if (!std.mem.startsWith(u8, name, "run-")) continue;
+        if (!std.mem.startsWith(u8, name, "run-") and !std.mem.startsWith(u8, name, "keep-")) continue;
+        if (spare) |keep| if (std.mem.startsWith(u8, name, keep)) continue; // 그 사본과 그 잠금 파일
         if (std.mem.endsWith(u8, name, ".lock")) {
             var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
             const dir_name = std.fmt.bufPrintSentinel(&dir_buf, "{s}", .{name[0 .. name.len - ".lock".len]}, 0) catch continue;
@@ -1174,4 +1351,88 @@ test "the run cache must be a private directory of this user" {
         .bad => return error.CloneFailed,
     };
     copy.release();
+}
+
+test "a checked copy is kept and used again until the install changes; one that is no longer whole is replaced" {
+    var fake: Fake = .{};
+    try fake.make(ws.wire.version);
+    defer fake.cleanup();
+    const source = openDevSource(fake.libexec) orelse return error.NoSource;
+    defer closeFd(source);
+    var cache_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cache = try std.fmt.bufPrint(&cache_buf, "{s}/cache", .{fake.root});
+    // 확인을 마치기 전에는 이번만의 사본이다. 남기면 이름이 바뀌고, 놓아도 남는다 — 둘째 시작은 같은 파일(inode)을 쓴다.
+    var first = copyForRun(source, cache).ok;
+    try std.testing.expect(!first.kept and std.mem.startsWith(u8, first.name(), "run-"));
+    first.keep();
+    try std.testing.expect(first.kept and std.mem.startsWith(u8, first.name(), "keep-"));
+    var kept_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const kept = try std.fmt.bufPrint(&kept_buf, "{s}", .{first.dir()});
+    var host_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const host = try std.fmt.bufPrintSentinel(&host_buf, "{s}/maru-web-host", .{kept}, 0);
+    const ino = statNoFollow(host).?.ino;
+    try fake.sh(&.{ "/bin/sh", "-c", "[ \"$(ls -A cache | wc -l)\" -eq 2 ]" }, fake.root); // 사본과 그 잠금뿐
+    // 도는 동안 다른 maru 의 청소는 지우지 못하고, 함께 쥘 수 있다.
+    sweepRunCopies(cache);
+    var shared = copyForRun(source, cache).ok;
+    try std.testing.expect(shared.kept and std.mem.eql(u8, shared.dir(), kept));
+    shared.discard(); // 남이 쥐고 있다 — 지우지 않는다
+    try std.testing.expect(statNoFollow(host) != null);
+    first.release();
+    var second = copyForRun(source, cache).ok;
+    try std.testing.expect(second.kept and std.mem.eql(u8, second.dir(), kept) and statNoFollow(host).?.ino == ino);
+    second.release();
+    // 사본의 일부가 사라졌다·더해졌다·바뀌었다·남이 쓸 수 있게 됐다 — 버리고 새로 만든다.
+    for ([_][]const u8{ "rm maru-web-helper", "touch extra", "printf x >> maru-web-host", "chmod g+w fw" }) |damage| {
+        try fake.sh(&.{ "/bin/sh", "-c", damage }, kept);
+        var fresh = copyForRun(source, cache).ok;
+        try std.testing.expect(!fresh.kept and statNoFollow(host) == null);
+        fresh.keep();
+        try std.testing.expect(fresh.kept and std.mem.eql(u8, fresh.dir(), kept));
+        fresh.release();
+    }
+    // 같은 내용·같은 고친 때로 다시 설치했다 — 다른 사본을 만들고 옛것은 지운다.
+    try fake.sh(&.{ "/bin/sh", "-c", "cp -p maru-web-host new && mv new maru-web-host" }, fake.libexec);
+    var reinstalled = copyForRun(source, cache).ok;
+    try std.testing.expect(!reinstalled.kept and statNoFollow(host) == null);
+    reinstalled.keep();
+    try std.testing.expect(reinstalled.kept and !std.mem.eql(u8, reinstalled.dir(), kept));
+    // 믿을 수 없는 사본은 남겨 둔 것이어도 버린다.
+    reinstalled.discard();
+    try fake.sh(&.{ "/bin/sh", "-c", "[ -z \"$(ls -A cache)\" ]" }, fake.root);
+    // WebKit 으로 정한 실행은 남겨 둔 것도 지운다.
+    var last = copyForRun(source, cache).ok;
+    last.keep();
+    last.release();
+    try fake.sh(&.{ "/bin/sh", "-c", "ls cache | grep -q '^keep-'" }, fake.root);
+    sweepRunCopies(cache);
+    try fake.sh(&.{ "/bin/sh", "-c", "[ -z \"$(ls -A cache)\" ]" }, fake.root);
+}
+
+test "two starts that copy at once keep one, and an install that changed while it was copied is not kept" {
+    var fake: Fake = .{};
+    try fake.make(ws.wire.version);
+    defer fake.cleanup();
+    const source = openDevSource(fake.libexec) orelse return error.NoSource;
+    defer closeFd(source);
+    var cache_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cache = try std.fmt.bufPrint(&cache_buf, "{s}/cache", .{fake.root});
+    var one = copyForRun(source, cache).ok;
+    var two = copyForRun(source, cache).ok;
+    one.keep();
+    two.keep();
+    try std.testing.expect(one.kept and !two.kept);
+    var two_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const two_dir = try std.fmt.bufPrintSentinel(&two_buf, "{s}", .{two.dir()}, 0);
+    try std.testing.expect(statNoFollow(two_dir) != null); // 이번에는 제 사본으로 돈다
+    two.release();
+    try std.testing.expect(statNoFollow(two_dir) == null);
+    one.discard();
+    // 지문을 잰 뒤에 설치가 바뀌었다 — 사본이 그 지문과 다르다.
+    var mixed = cloneForRun(source, cache).ok;
+    try fake.sh(&.{ "/usr/bin/touch", "late" }, mixed.dir());
+    mixed.keep();
+    try std.testing.expect(!mixed.kept);
+    mixed.release();
+    try fake.sh(&.{ "/bin/sh", "-c", "[ -z \"$(ls -A cache)\" ]" }, fake.root);
 }

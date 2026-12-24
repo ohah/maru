@@ -5,7 +5,7 @@
 //! 않는 스레드에서는 기한을 길게 두고 다시 시도할 수 있다.
 //!
 //! - 메인은 `start` 로 맡기고 tick 마다 `take` 로 본다. 필요 없어지면(마지막 탭을 닫음·앱 종료) `abandon` — 도는 `codesign` 은 곧 죽고, 만든 사본은
-//!   작업이나 메인 가운데 **나중에 손을 떼는 쪽**이 지운다(`phase` 를 한 번만 바꿔 정한다).
+//!   작업이나 메인 가운데 **나중에 손을 떼는 쪽**이 놓는다(`phase` 를 한 번만 바꿔 정한다 — 확인을 마치지 않은 사본은 지워지고, 마친 것은 남는다).
 //! - 다시 시도하는 것은 「확인하지 못했다」(`signature_unverified`)뿐이다. 깨진 서명·권한·버전 같은 진짜 거절은 바로 끝낸다.
 //! - 스레드는 이 모듈의 `Job` 만 만진다 — `web_osr` 의 상태는 메인 전용 그대로다.
 
@@ -78,7 +78,7 @@ const Job = struct {
     /// `phase` 가 `done` 이 되기 전에는 작업 스레드 것이다.
     result: Result = .no_copy,
 
-    /// 결과를 쓰지 않는다 — 만든 사본까지 지운다.
+    /// 결과를 쓰지 않는다 — 쥔 사본을 놓는다.
     fn discard(self: *Job) void {
         switch (self.result) {
             .ready => |*copy| if (copy.*) |*c| c.release(),
@@ -151,17 +151,21 @@ fn prepare(job: *Job) Result {
     defer _ = std.c.close(source_fd);
     // 실행 사본 — 도는 동안 `brew upgrade` 가 설치를 지워도 새 렌더러가 뜨게. brew 설치는 복제가 안 되면 띄우지 않는다(설치에서 바로 띄우면 CEF 가
     // helper 를 경로로 다시 띄워 검사가 무력해진다). 개발 디렉터리는 그 자리에서.
-    var copy: ?install.RunCopy = null;
-    if (job.cache_root.len > 0) switch (install.cloneForRun(source_fd, job.cache_root.slice())) {
-        .ok => |c| copy = c,
-        .bad => |problem| log.warn("could not make the maru-chromium run copy: {s}", .{@tagName(problem)}),
-    };
+    var copy = if (job.cache_root.len > 0) usable(install.copyForRun(source_fd, job.cache_root.slice())) else null;
     if (copy == null and !job.dev) return .no_copy;
     var check = job.limits.check;
     check.cancel = &job.cancel;
     var attempt: u32 = 1;
     while (install.verifyRunDir(if (copy) |*c| c.dir() else source, !job.dev, check)) |problem| : (attempt += 1) {
         const canceled = job.cancel.load(.acquire);
+        // 남겨 둔 사본이 상했다 — 버리고 설치에서 새로 만들어 다시 본다(설치가 깨졌으면 그때 거절된다).
+        if (copy) |*c| if (c.kept and problem != .signature_unverified and !canceled) {
+            log.warn("the kept maru-chromium copy is no longer good ({s}) — copying it again", .{@tagName(problem)});
+            c.discard();
+            copy = usable(install.cloneForRun(source_fd, job.cache_root.slice()));
+            if (copy == null and !job.dev) return .no_copy;
+            continue;
+        };
         if (problem != .signature_unverified or canceled or attempt >= job.limits.attempts) {
             if (copy) |*c| c.release();
             return .{ .rejected = problem };
@@ -170,7 +174,18 @@ fn prepare(job: *Job) Result {
         var rested: u32 = 0;
         while (rested < job.limits.gap_ms and !job.cancel.load(.acquire)) : (rested += 20) install.sleepMs(20);
     }
+    if (copy) |*c| c.keep(); // 확인을 마친 사본만 남긴다 — 다음 시작이 다시 쓴다
     return .{ .ready = copy };
+}
+
+fn usable(cloned: install.Cloned) ?install.RunCopy {
+    switch (cloned) {
+        .ok => |copy| return copy,
+        .bad => |problem| {
+            std.log.scoped(.web_osr).warn("could not make the maru-chromium run copy: {s}", .{@tagName(problem)});
+            return null;
+        },
+    }
 }
 
 // ── 시험 ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -216,8 +231,19 @@ test "a checked install comes back with its run copy; a broken one is refused at
     var good = try testTake(start(req).?);
     try std.testing.expect(good == .ready and good.ready != null);
     try std.testing.expect(std.mem.startsWith(u8, good.ready.?.dir(), cache));
+    const kept = try std.testing.allocator.dupe(u8, good.ready.?.dir());
+    defer std.testing.allocator.free(kept);
     good.ready.?.release();
     try std.testing.expectEqual(@as(usize, 0), try testCopies(cache));
+    // 확인을 마친 사본은 남아 둘째 시작이 다시 쓴다. 고친 때까지 같게 상했으면(서명이 가른다) 버리고 새로 만들어 띄운다.
+    var again = try testTake(start(req).?);
+    try std.testing.expectEqualStrings(kept, again.ready.?.dir());
+    again.ready.?.release();
+    try fake.sh(&.{ "/bin/sh", "-c", "touch -r maru-web-host ../when && printf x | dd of=maru-web-host bs=1 seek=20000 conv=notrunc 2>/dev/null && touch -r ../when maru-web-host && rm ../when" }, kept);
+    var healed = try testTake(start(req).?);
+    try std.testing.expect(healed == .ready);
+    try std.testing.expectEqual(@as(?install.Problem, null), install.verifyRunDir(healed.ready.?.dir(), true, .{}));
+    healed.ready.?.release();
     // brew 설치는 사본 없이 띄우지 않는다. 개발 판은 그 자리에서 띄운다.
     var no_cache = req;
     no_cache.cache_root = "";
@@ -286,7 +312,7 @@ test "giving up while the check runs kills it and removes the copy, whether or n
         try std.testing.expectEqual(@as(usize, 0), try testCopies(cache));
         try fake.sh(&.{ "/bin/rm", "-f", "began" }, fake.root);
     }
-    // 이미 끝난 뒤에 버려도 사본을 지운다.
+    // 이미 끝난 뒤에 버리면 확인을 마친 사본은 놓기만 한다 — 다음 시작이 쓴다.
     test_limits = null;
     const handle = start(req).?;
     var waited: u32 = 0;
@@ -294,8 +320,11 @@ test "giving up while the check runs kills it and removes the copy, whether or n
         if (waited > 20_000) return error.TimedOut;
         install.sleepMs(5);
     }
-    try std.testing.expect(try testCopies(cache) > 0);
     handle.abandon(0);
     try std.testing.expectEqual(@as(usize, 0), try testCopies(cache));
+    var next = try testTake(start(req).?);
+    try std.testing.expect(next.ready.?.kept);
+    next.ready.?.discard(); // 아무도 쥐고 있지 않다 — 버릴 수 있다
+    try fake.sh(&.{ "/bin/sh", "-c", "[ -z \"$(ls -A cache)\" ]" }, fake.root);
     try testQuiet();
 }

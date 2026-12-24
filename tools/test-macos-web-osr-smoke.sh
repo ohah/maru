@@ -386,8 +386,9 @@ done
 echo "sidecar pid $host_pid (parent $app_pid)"
 # W7a2: sidecar 는 설치(여기선 개발 디렉터리)가 아니라 그 실행 사본에서 돈다.
 run_root="$root/home/Library/Caches/maru/web-osr-run"
-case "$(ps -o command= -p "$host_pid")" in
-    "$run_root"/run-*/maru-web-host*) echo "the sidecar runs from its run copy" ;;
+host_command=$(ps -o command= -p "$host_pid")
+case "$host_command" in
+    "$run_root"/keep-*/maru-web-host*) echo "the sidecar runs from its run copy" ;;
     *) fail "the sidecar does not run from a run copy under $run_root ($(ps -o command= -p "$host_pid"))" ;;
 esac
 
@@ -416,7 +417,9 @@ for _ in $(seq 1 150); do
     sleep 0.1
 done
 [ "$(grep -cx "/osr-smoke" "$root/requests.log")" -ge 2 ] || fail "the restarted sidecar did not reopen the page"
-echo "restarted as $second and reopened the page"
+# 남겨 둔 사본을 다시 쓴다 — 새로 만들면 macOS 가 새 파일을 다시 검사하느라 첫 페이지가 약 4 초 늦는다.
+[ "$(ps -o command= -p "$second")" = "$host_command" ] || fail "the restarted sidecar did not reuse the kept run copy ($(ps -o command= -p "$second"))"
+echo "restarted as $second from the same run copy and reopened the page"
 kill -KILL "$second"
 third=$(wait_new_child "$second")
 [ -n "$third" ] || fail "no restart after the second crash"
@@ -425,8 +428,8 @@ sleep 3
 latched=$(pgrep -P "$app_pid" -f 'maru-web-host --profile-dir' || true)
 [ -z "$latched" ] || fail "restarted again after three crashes in a minute ($latched)"
 echo "third crash within a minute: no restart (budget)"
-# 죽은 sidecar 의 사본은 거둘 때 지운다 — 멈춘 뒤 남은 사본이 없다.
-left=$(find "$run_root" -mindepth 1 -maxdepth 1 -name 'run-*' 2>/dev/null)
+# 거듭 죽어 멈췄으면 남겨 둔 사본도 지운다(상한 사본이면 다시 켜도 낫지 않는다) — 아무것도 남지 않는다.
+left=$(find "$run_root" -mindepth 1 -maxdepth 1 2>/dev/null)
 [ -z "$left" ] || fail "run copies left after the crashed sidecars were reaped: $left"
 host_pid=$third
 
@@ -3595,11 +3598,13 @@ on_command=$(ps -o command= -p "${on_child:-0}" 2>/dev/null || true)
 wait "$on_pid" || true
 [ -n "$on_child" ] || fail "the child-sidecar probe did not see the Chromium sidecar of an installed engine"
 case "$on_command" in
-    "$run_root"/run-*/maru-web-host*) ;;
+    "$run_root"/keep-*/maru-web-host*) ;;
     *) fail "the brew install was not started from a run copy ($on_command)" ;;
 esac
 left=$(find "$run_root" -mindepth 1 -maxdepth 1 -name 'run-*' 2>/dev/null)
-[ -z "$left" ] || fail "the run copy was left after the app quit: $left"
+[ -z "$left" ] || fail "an unchecked run copy was left after the app quit: $left"
+kept=$(find "$run_root" -mindepth 1 -maxdepth 1 -type d -name 'keep-*' 2>/dev/null | wc -l | tr -d ' ')
+[ "$kept" = 1 ] || fail "expected one kept run copy after the app quit, found $kept"
 grep -q '^/osr-smoke' "$root/requests.log" || fail "browser.engine = chromium with maru-chromium installed did not open the tab in Chromium"
 grep -q 'browser engine: chromium' "$root/engine-on.log" || fail "the chromium engine decision was not logged"
 grep -q '^web_panel_count=0$' "$root/engine-on.log" || fail "the Chromium engine still made a WKWebView for the browser tab"

@@ -653,7 +653,7 @@ mark end
 SCRIPT
 : > "$root/report"
 # sidecar 를 죽여 떠 있던 sheet 가 답 없이 닫히는지 본다(`mark crash` 를 보고 죽인다). sidecar 는 임시 홈 아래 실행 사본에서
-# 돈다(W7a2 — `~/Library/Caches/maru/web-osr-run/run-*`).
+# 돈다(W7a2 — `~/Library/Caches/maru/web-osr-run/keep-*`).
 ( while ! grep -q '^mark crash' "$root/report" 2>/dev/null; do sleep 0.2; done
   for k in $(procs_under "$root/home/Library/Caches/maru/web-osr-run" /maru-web-host); do kill -KILL "$k" 2>/dev/null || true; done ) &
 crash_pid=$!

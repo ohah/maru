@@ -41,7 +41,7 @@ final class SitePermissionsWindow: NSObject, NSTableViewDataSource, NSTableViewD
         window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         window.delegate = self
         window.center()
-        window.setFrameAutosaveName("MaruSitePermissions")
+        window.rememberFrame("MaruSitePermissions")
 
         for (id, width) in [("site", 200.0), ("permission", 140.0), ("decision", 56.0), ("remove", 80.0)] {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))

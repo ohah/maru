@@ -49,10 +49,12 @@ test "IME 조합 확정은 키보드·포인터·메뉴·드롭·외부 URL 경�
     // ⑤ Chromium(OSR) 탭 키 — ⌘·⌃ chord·기능키가 입력기를 거치지 않고 페이지로 가기 **전**(W4c). 키보드 갈래와 같은
     //    이유지만 터미널 우회 갈래보다 앞에 따로 있다. 확정이 거절되면 키를 보내지 않는다.
     try std.testing.expect(count(swift, "                guard commitMarkedTextIfComposing() else { return }\n                _ = controller?.osrKey(event, phase: 0)") == 1);
-    // ⑥ Chromium 탭 key equivalent 가 소비하는 갈래(탐색·앱 액션·삼킴) — 조합 중 ⌘T·⌘⇧P 로 대상이 바뀌면 입력기 세션에
+    // ⑥ Chromium 탭 key equivalent 가 소비하는 갈래(탐색·DevTools 화면의 키·앱 액션·삼킴) — 조합 중 ⌘T·⌘⇧P 로 대상이 바뀌면 입력기 세션에
     //    남은 조합이 다음 자모와 이어져 새 대상에 글자가 겹친다(W4c 적대 검증). 거절되면 탐색·앱 액션을 하지 않는다.
     try std.testing.expect(count(swift, "commitComposition: { self.commitMarkedTextIfComposing() }") == 1);
-    try std.testing.expect(count(swift, "guard commitComposition() else { return true }") == 2);
+    try std.testing.expect(count(swift, "guard commitComposition() else { return true }") == 3);
+    //    DevTools 화면의 키(메뉴 막대보다 먼저 화면으로 — ABI 270)도 확정한 뒤에 보낸다.
+    try std.testing.expect(count(swift, "            guard commitComposition() else { return true }\n            _ = osrKey(event, phase: 0)\n            return true\n") == 1);
     // ⑦ Chromium 탭 메뉴 편집 명령(잘라내기·복사·붙여넣기·전체 선택) — 붙여넣기가 페이지 조합을 끝내면 입력기 세션의
     //    조합이 남아 글자가 겹친다(W4c 적대 검증). 거절되면 명령을 보내지 않는다.
     try std.testing.expect(count(swift, "        guard metalTerminalView?.commitMarkedTextIfComposing() != false else { return true }\n        return maru_macos_app_session_osr_edit(") == 1);

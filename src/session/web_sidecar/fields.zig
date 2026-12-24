@@ -881,6 +881,7 @@ pub fn checkContextMenu(menu: u32, flags: message.ContextMenuFlags, selection: [
     const media_detail = flags.media_loop or flags.media_can_loop or flags.media_controls or flags.media_can_toggle_controls or
         flags.media_openable or flags.media_copyable;
     if (media_detail and !(flags.media_video or flags.media_audio)) return error.InvalidContextMenu;
+    if (flags.media_frame and !flags.media_video) return error.InvalidContextMenu;
     if (flags._reserved != 0) return error.InvalidContextMenu;
     if (flags.image_loaded and !flags.image) return error.InvalidContextMenu;
     if (flags.selection_truncated and !flags.selection) return error.InvalidContextMenu;

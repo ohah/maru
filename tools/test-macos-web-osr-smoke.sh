@@ -1503,6 +1503,14 @@ windowsize 1200 700
 sleep 900
 inspect-main-capture $root/dw-large.ppm
 sleep 300
+mark zoom
+key 24 U+3D U+3D 32
+key 24 U+3D U+3D 32
+sleep 1000
+inspect-main-capture $root/dw-zoom.ppm
+sleep 300
+key 29 U+30 U+30 32
+sleep 900
 mark phone
 mouse 1 0 0 44 14 0
 mouse 3 0 0 44 14 0
@@ -1570,7 +1578,7 @@ mark end
 mainwindow
 SCRIPT
 : > "$root/requests.log"
-run_app /du-app 53000 "$root/dw.summary" MARU_WEB_OSR_TEST_INPUT="$root/dw.txt" MARU_WEB_OSR_TEST_REPORT="$root/dw.report" MARU_WEB_OSR_TEST_CONTEXT_MENU=1 MARU_INSPECTOR_APP_TEST=1 MARU_CONFIG="$root/du.conf"
+run_app /du-app 56000 "$root/dw.summary" MARU_WEB_OSR_TEST_INPUT="$root/dw.txt" MARU_WEB_OSR_TEST_REPORT="$root/dw.report" MARU_WEB_OSR_TEST_CONTEXT_MENU=1 MARU_INSPECTOR_APP_TEST=1 MARU_CONFIG="$root/du.conf"
 cat "$root/dw.report"
 grep '^/ev' "$root/requests.log" || true
 python3 - "$root" "$port" <<'PY' || fail "DevTools did not live in its own window as expected"
@@ -1614,6 +1622,11 @@ check(sum('e=typed' in e for e in between('click')) == 1, f'zz() typed in that w
 check(sum('e=한&' in e for e in between('hangul')) == 1, f'Hangul composed in its console arrives whole ({between("hangul")})')
 lw, lh, _ = ppm('dw-large.ppm')
 check((lw, lh) == (1200, 700) and colours('dw-large.ppm', 0.0, 0.05) > 20, f'DevTools follows the window size ({lw}x{lh})')
+def bar(name):  # 위 막대의 빈 곳(1200 폭에서 950)이 같은 색으로 이어지는 높이
+    w, h, px = ppm(name)
+    col = [px[(y * w + 950) * 3:(y * w + 950) * 3 + 3] for y in range(80)]
+    return next((y for y in range(4, 80) if col[y] != col[4]), 80) - 4
+check(bar('dw-zoom.ppm') > bar('dw-large.ppm') * 1.15 and not between('zoom'), f'Cmd+= twice enlarges DevTools, not the terminal font (bar {bar("dw-large.ppm")} -> {bar("dw-zoom.ppm")}, page events {between("zoom")})')
 w, g = green_columns('dw-phone.ppm')
 check(widths(between('phone'))[-1:] == [980] and 100 < len(g) < full * 0.8 and g[-1] - g[0] + 1 == len(g) and colours('dw-phone.ppm', 0.15, 0.3) > 20, f'the phone screen sits in the tab inside its frame while DevTools stays in its window (page width {widths(between("phone"))}, {len(g)} green columns)')
 check(widths(between('plain'))[-1:] == [full], f'turning it off gives the page back ({widths(between("plain"))})')

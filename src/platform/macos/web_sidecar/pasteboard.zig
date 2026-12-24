@@ -107,6 +107,11 @@ pub fn readText(name: []const u8, kind: [:0]const u8, out: []u8) ?[]const u8 {
 
 /// 그 형식의 바이트 수(판정자 — PNG 가 들어 있는가). 없으면 0.
 pub fn dataLength(name: []const u8, kind: [:0]const u8) usize {
+    return readData(name, kind, &.{});
+}
+
+/// 그 형식의 바이트를 `out` 이 드는 만큼 읽고 전체 수를 돌려준다(판정자). 없으면 0.
+pub fn readData(name: []const u8, kind: [:0]const u8, out: []u8) usize {
     const pool = objc_autoreleasePoolPush();
     defer objc_autoreleasePoolPop(pool);
     const pb = board(name) orelse return 0;
@@ -115,7 +120,11 @@ pub fn dataLength(name: []const u8, kind: [:0]const u8) usize {
     const get: *const fn (Id, Sel, Id) callconv(.c) Id = @ptrCast(&objc_msgSend);
     const data = get(pb, sel_registerName("dataForType:"), kind_ns) orelse return 0;
     const length: *const fn (Id, Sel) callconv(.c) usize = @ptrCast(&objc_msgSend);
-    return length(data, sel_registerName("length"));
+    const total = length(data, sel_registerName("length"));
+    const bytes: *const fn (Id, Sel) callconv(.c) ?[*]const u8 = @ptrCast(&objc_msgSend);
+    const n = @min(total, out.len);
+    if (n != 0) @memcpy(out[0..n], (bytes(data, sel_registerName("bytes")) orelse return 0)[0..n]);
+    return total;
 }
 
 /// 판정자가 쓴 이름의 클립보드를 비우고 놓는다(`releaseGlobally`).

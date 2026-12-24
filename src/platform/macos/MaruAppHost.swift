@@ -7096,9 +7096,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         window.contentView = MaruTerminalContainerView(frame: NSRect(origin: .zero, size: size), controller: self)
         window.acceptsMouseMovedEvents = true
         window.center()
-        // 옮기고 키운 자리를 macOS 가 기억한다(둘째 창은 이름을 쓰지 못해 가운데에서 비켜 선다). 시험 대본에서는 쓰지 않는다 — HOME 을 따로 두어도 사용자의 진짜
-        // 설정 저장소에 쓴다(실측 2026-12-24).
-        if !Self.downloadsTestMode { window.setFrameAutosaveName("MaruDevTools") }
+        window.rememberFrame("MaruDevTools") // 둘째 창은 이름을 쓰지 못해 가운데에서 비켜 선다
         let shift = CGFloat(devtoolsWindows.count * 26)
         window.setFrameOrigin(NSPoint(x: window.frame.minX + shift, y: window.frame.minY - shift))
         let surface = makeTerminalSurface()
@@ -10478,8 +10476,9 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
                 }
             case "mainwindow", "devtoolswindow":
                 // 첫 창 ↔ DevTools 의 별도 창. 진짜 키 창도 옮기고(앱이 활성이면 tick 이 키 창에 맞춰 초점을 바로잡는다) 비활성 앱을 위해 delegate 도 부른다(위
-                // `newwindow` 와 같은 까닭). DevTools 창의 수와 제목을 알린다.
-                let tool = devtoolsWindows.values.first, main = windows.first
+                // `newwindow` 와 같은 까닭). DevTools 창의 수와 제목을 알린다. `devtoolswindow 1` 은 둘째로 연 창이다.
+                let tools = devtoolsWindows.sorted { $0.key < $1.key }.map(\.value), at = line.count >= 2 ? Int(line[1]) ?? 0 : 0
+                let tool = at < tools.count ? tools[at] : nil, main = windows.first
                 let next = line[0] == "mainwindow" ? main : tool, previous = line[0] == "mainwindow" ? tool : main
                 Self.testReport(line[0] == "mainwindow" ? "window main count=\(devtoolsWindows.count)"
                     : "window devtools count=\(devtoolsWindows.count) title=\(tool?.window?.title ?? "-")")
@@ -10493,6 +10492,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
                 window?.setContentSize(NSSize(width: Double(line[1]) ?? 900, height: Double(line[2]) ?? 600))
             case "windowclose":
                 window?.performClose(nil)
+            case "windowfullscreen":
+                window?.toggleFullScreen(nil)
             case "closewindow":
                 // W6i: 창이 둘 이상일 때 맨 뒤(`windows.last`) 창을 닫는다(빨간 단추와 같은 길 — windowShouldClose). 1 초 뒤 창 수를
                 // 알린다. 대본은 첫 창으로 잇는다. 하나뿐이면 닫지 않는다(닫으면 앱 종료 확인으로 가 대본이 멈춘다).
@@ -10654,6 +10655,10 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         switch route {
         case MARU_WEB_KEY_ROUTE_PASS_THROUGH, MARU_WEB_KEY_ROUTE_WEB_EDITOR:
             return false
+        case MARU_WEB_KEY_ROUTE_TO_PAGE: // DevTools 화면의 키 — 같은 키를 단 메뉴 항목보다 먼저다
+            guard commitComposition() else { return true }
+            _ = osrKey(event, phase: 0)
+            return true
         case MARU_WEB_KEY_ROUTE_APP_ACTION, MARU_WEB_KEY_ROUTE_PAGE_FIRST:
             guard commitComposition() else { return true }
             // ⌘P 는 페이지에 먼저 묻는다 — 안 쓰면 sidecar 가 인쇄한다. 물을 수 없는 탭이면 곧바로.

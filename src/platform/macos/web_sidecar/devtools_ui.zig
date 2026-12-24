@@ -154,6 +154,7 @@ pub fn onMessage(browser: [*c]c.cef_browser_t, frame: [*c]c.cef_frame_t, msg: [*
             .page = .{ .x = d.x, .y = d.y, .width = d.w, .height = d.h },
         } }) catch {},
         page.close => browsers.destroyOwn(s.front),
+        page.zoom => zoomFront(s, text),
         page.raise => browsers.state.writer.send(.{ .devtools_raise = s.front }) catch {},
         page.open_tab => @import("new_tab.zig").openFromDevtools(s.front, text),
         page.copy => _ = pasteboard.writeText(@import("context_menu.zig").boardName(), text, false),
@@ -300,6 +301,15 @@ fn run(s: *const Slot, code: []const u8) void {
     defer browsers.state.api.string_utf16_clear(&script);
     var url = std.mem.zeroes(c.cef_string_t);
     frame.*.execute_java_script.?(frame, &script, &url, 0);
+}
+
+/// 화면의 확대·축소·원래대로(⌘+·⌘-·⌘0) — Chromium 의 단계 그대로다. 배율은 Chromium 이 `devtools://` 의 것으로 프로필에 적어 다음에 열 때도, 다른 탭의 화면과
+/// 틀에도 같다. 페이지의 배율은 그대로다(실측). 화면이 곧 새 배율로 페이지 자리를 다시 잰다.
+fn zoomFront(s: *const Slot, method: []const u8) void {
+    const host = hostOf(s.front) orelse return;
+    defer object.release(host);
+    const command = if (std.mem.eql(u8, method, "zoomIn")) c.CEF_ZOOM_COMMAND_IN else if (std.mem.eql(u8, method, "zoomOut")) c.CEF_ZOOM_COMMAND_OUT else c.CEF_ZOOM_COMMAND_RESET;
+    host.*.zoom.?(host, @intCast(command));
 }
 
 /// 분리한 화면이 제 틀을 여는가 — 화면이 여는 팝업은 이것만 받는다.

@@ -160,6 +160,8 @@ fn image(conn: c_int, rest: []const u8) void {
 
 /// 판정자가 만든 PDF(`print_check` 의 PDF 탭).
 pub var print_pdf: []const u8 = "";
+/// 판정자가 페이지에서 녹화한 동영상(`video_frame_check`) — 다른 출처로 내보낸다.
+pub var video: []const u8 = "";
 
 const print_script = "var b=document.getElementById('b'),m=document.getElementById('m');b.onclick=function(){var r=go();document.title='done'+(r?' '+r:'')};document.title='ready'";
 
@@ -201,6 +203,19 @@ fn printPage(kind: []const u8, buf: []u8) ![]const u8 {
     return error.NotFound;
 }
 
+fn bytes(conn: c_int, kind: []const u8, body: []const u8) void {
+    var head: [200]u8 = undefined;
+    const h = std.fmt.bufPrint(&head, "HTTP/1.1 200 OK\r\nContent-Type: {s}\r\nContent-Length: {d}\r\nConnection: close\r\n\r\n", .{ kind, body.len }) catch return;
+    for ([_][]const u8{ h, body }) |part| {
+        var off: usize = 0;
+        while (off < part.len) {
+            const n = std.c.write(conn, part.ptr + off, part.len - off);
+            if (n <= 0) return;
+            off += @intCast(n);
+        }
+    }
+}
+
 fn handle(conn: c_int) void {
     var req: [4096]u8 = undefined;
     const n = std.c.read(conn, &req, req.len);
@@ -211,6 +226,7 @@ fn handle(conn: c_int) void {
     const target = parts.next() orelse return;
     const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
     const query = if (std.mem.indexOfScalar(u8, target, '=')) |eq| target[eq + 1 ..] else "";
+    if (std.mem.eql(u8, path, "/vid.webm")) return bytes(conn, "video/webm", video);
     if (std.mem.startsWith(u8, path, "/img/")) return image(conn, path["/img/".len..]);
     if (std.mem.eql(u8, path, "/dl/tone.wav")) return tone(conn);
     if (std.mem.eql(u8, path, "/pr.pdf")) {

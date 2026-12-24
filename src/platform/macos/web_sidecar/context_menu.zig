@@ -48,7 +48,7 @@ const Held = struct {
 
 /// 「이미지 복사」 하나 — 고른 차례와, 고른 때의 클립보드 변경 번호. 쓸 때 더 나중 것을 골랐거나 클립보드가 바뀌었으면(그사이 사용자가 다른 것을
 /// 복사했다) 쓰지 않는다(W6c① 적대 검증 — 받기는 비동기다).
-const ImageCopy = struct { seq: u32 = 0, change_count: isize = 0 };
+pub const ImageCopy = struct { seq: u32 = 0, change_count: isize = 0 };
 
 /// 받기마다 다른 콜백을 준다 — 답이 어느 복사의 것인지 콜백 자리로 안다(CEF 는 주소만 돌려준다). 자리는 돌려 쓴다: 한꺼번에 받는 그림이 이보다
 /// 많으면 가장 오래된 것의 답이 나중 것으로 읽힐 수 있다(사람이 메뉴로 하나씩 고르는 것이라 생기지 않는다).
@@ -238,6 +238,7 @@ pub fn onRun(
         .media_can_toggle_controls = media_state & c.CM_MEDIAFLAG_CAN_TOGGLE_CONTROLS != 0,
         .media_openable = open_media != null,
         .media_copyable = media_copy,
+        .media_frame = media_type == c.CM_MEDIATYPE_VIDEO and media_state & c.CM_MEDIAFLAG_IN_ERROR == 0 and media_menu.framesReachable(browser, frame),
     };
     const held = allocator.create(Held) catch {
         if (link) |v| allocator.free(v);
@@ -255,7 +256,7 @@ pub fn onRun(
     held.* = .{ .menu = last_menu, .callback = callback, .flags = flags, .link = link, .image = image, .open_link = open_link, .open_image = open_image, .media_src = media_src, .open_media = open_media };
     entry.context_menu = held;
     // 연속 재생·제어 기능을 바꿀 수 있으면 그 자리의 요소를 지금 찾아 둔다(W6h② — 메뉴가 떠 있는 동안 배치가 바뀌어도 그 요소를).
-    if (is_av and (flags.media_can_loop or flags.media_can_toggle_controls))
+    if (is_av and (flags.media_can_loop or flags.media_can_toggle_controls or flags.media_frame))
         media_menu.locate(browser, frame, held.menu, params.*.get_xcoord.?(params), params.*.get_ycoord.?(params), media_src);
     // 알리지 못하면(maru 가 사라졌다) 곧바로 취소로 끝낸다 — 쥔 채 두면 CEF 는 메뉴가 떠 있다고 보고 그 브라우저의 우클릭을 모두
     // 버린다(W6c① 적대 검증).
@@ -354,7 +355,7 @@ fn cefId(command: Command) ?c_int {
         .paste => c.MENU_ID_PASTE,
         .paste_and_match_style => c.MENU_ID_PASTE_MATCH_STYLE,
         .select_all => c.MENU_ID_SELECT_ALL,
-        .cancel, .copy_link_address, .copy_image_address, .copy_image, .open_link_new_tab, .open_link_new_window, .open_image_new_tab, .media_loop, .media_controls, .open_media_new_tab, .copy_media_address => null,
+        .cancel, .copy_link_address, .copy_image_address, .copy_image, .open_link_new_tab, .open_link_new_window, .open_image_new_tab, .media_loop, .media_controls, .open_media_new_tab, .copy_media_address, .copy_media_frame => null,
     };
 }
 
@@ -391,6 +392,7 @@ pub fn onCommand(value: message.ContextMenuCommand) void {
             // URL 형식은 http·https 일 때만(거대한 `data:` 주소를 URL 로 싣지 않는다 — 3 회차).
             _ = pasteboard.writeText(boardName(), src, held.open_media != null);
         },
+        .copy_media_frame => media_menu.act(@ptrCast(@alignCast(entry.handle)), held.menu, .frame, true),
         // Chrome 「새 탭에서 이미지 열기」는 뒤 탭이다(링크와 같다).
         .open_image_new_tab => if (held.open_image) |url| {
             browsers.state.writer.send(.{ .open_tab = .{ .browser = entry.id, .placement = .background, .url = url } }) catch {};
@@ -414,9 +416,9 @@ fn downloadImage(entry: *registry_mod.Entry, url: []const u8) void {
     var address = std.mem.zeroes(c.cef_string_t);
     @import("library.zig").setString(browsers.state.api, &address, url);
     defer browsers.state.api.string_utf16_clear(&address);
-    const seq = image_seq.fetchAdd(1, .acq_rel) + 1;
-    const slot = seq % image_slots;
-    image_copies[slot] = .{ .seq = seq, .change_count = pasteboard.changeCount(boardName()) };
+    const copy = beginImageCopy();
+    const slot = copy.seq % image_slots;
+    image_copies[slot] = copy;
     host.*.download_image.?(host, &address, 0, 0, 0, &image_callbacks[slot]);
 }
 
@@ -428,6 +430,39 @@ fn onImageDownloaded(self: [*c]c.cef_download_image_callback_t, _: [*c]const c.c
     _ = image_encoders.fetchAdd(1, .acq_rel);
     const thread = std.Thread.spawn(.{}, encodeImage, .{ image, copy }) catch return encodeImage(image, copy); // 스레드를 못 띄우면 여기서 — 복사는 된다
     thread.detach();
+}
+
+/// 그림 복사 하나를 시작한다(이 뒤에 고른 것이나 그사이의 다른 복사가 이긴다).
+pub fn beginImageCopy() ImageCopy {
+    return .{ .seq = image_seq.fetchAdd(1, .acq_rel) + 1, .change_count = pasteboard.changeCount(boardName()) };
+}
+
+/// 동영상 프레임(base64 로 온 PNG — `media_menu`)을 작업 스레드에서 풀어 클립보드에 쓴다 — 4K 프레임은 수십 MB 라 UI 스레드에서 풀면 모든 웹 탭이 멈춘다.
+/// `text` 는 이 부름이 가져간다.
+pub fn pasteImage(copy: ImageCopy, text: []u8) void {
+    _ = image_encoders.fetchAdd(1, .acq_rel);
+    const thread = std.Thread.spawn(.{}, decodeImage, .{ copy, text }) catch return decodeImage(copy, text);
+    thread.detach();
+}
+
+fn decodeImage(copy: ImageCopy, text: []u8) void {
+    defer _ = image_encoders.fetchSub(1, .acq_rel);
+    defer allocator.free(text);
+    const decoder = std.base64.standard.Decoder;
+    const size = decoder.calcSizeForSlice(text) catch return;
+    const bytes = allocator.alloc(u8, size) catch return;
+    defer allocator.free(bytes);
+    decoder.decode(bytes, text) catch return;
+    if (!std.mem.startsWith(u8, bytes, "\x89PNG\r\n\x1a\n")) return; // 페이지가 만든 값이다 — PNG 가 아니면 쓰지 않는다
+    writeImage(copy, bytes);
+}
+
+/// 다 만든 PNG 를 쓴다 — 더 나중에 고른 그림이 있거나 그사이 다른 것이 복사됐으면 쓰지 않는다.
+fn writeImage(copy: ImageCopy, png: []const u8) void {
+    _ = std.c.pthread_mutex_lock(&image_write_lock);
+    defer _ = std.c.pthread_mutex_unlock(&image_write_lock);
+    if (image_seq.load(.acquire) != copy.seq or pasteboard.changeCount(boardName()) != copy.change_count) return;
+    if (!pasteboard.writePng(boardName(), png)) std.debug.print("maru-web-host: copy image: pasteboard refused\n", .{});
 }
 
 /// 작업 스레드 본문 — 그림(CEF 가 콜백에 넘긴 참조 하나를 이어 쥔다)을 PNG 로 만들어 클립보드에 쓴다. `cef_image_t` 의 함수는 어느 스레드에서나
@@ -445,10 +480,7 @@ fn encodeImage(image: [*c]c.cef_image_t, copy: ImageCopy) void {
     const bytes = allocator.alloc(u8, size) catch return;
     defer allocator.free(bytes);
     const read = png.*.get_data.?(png, bytes.ptr, size, 0);
-    _ = std.c.pthread_mutex_lock(&image_write_lock);
-    defer _ = std.c.pthread_mutex_unlock(&image_write_lock);
-    if (image_seq.load(.acquire) != copy.seq or pasteboard.changeCount(boardName()) != copy.change_count) return; // 그사이 다른 것이 복사됐다
-    if (!pasteboard.writePng(boardName(), bytes[0..read])) std.debug.print("maru-web-host: copy image: pasteboard refused\n", .{});
+    writeImage(copy, bytes[0..read]);
 }
 
 /// 끝낼 때(메시지 루프가 끝난 뒤, `cef_shutdown` 앞) 만들던 PNG 를 마저 쓴다 — 작업 스레드가 CEF 안에 있는 채 CEF 를 내리지 않게, 그리고 복사하고

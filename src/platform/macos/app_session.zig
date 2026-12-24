@@ -383,7 +383,7 @@ fn navButtonAt(x_px: f64, band_x: u32, cw: u32) ?NavButton {
 // v263: P0-3 maru_macos_control_tick (browser-control clock work — wake sleeping Chromium ops, expire, reap, prune — moved out of take_browser_op).
 // v264: browser.permission — maru_macos_app_session_take_osr_agent_allow (an agent-allowed permission request; Swift answers it through the same path as the sheet's Allow button).
 // v265: site permissions window — maru_macos_site_permissions_{refresh,generation,state,count,row,reset,text,footer}.
-pub const abi_version: u32 = 269;
+pub const abi_version: u32 = 270;
 // 166: CIM4b — MaruAppHostDividerSmokeProbe 끝에 탭 드래그 관측 8필드(tab_bar_present/tab_count/tab_first_x_px/
 // tab_slot_w_px/tab_bar_y_px/tab_drag_active/tab_visible_first_id/tab_model_first_id) 추가. 기존 필드 offset과
 // export 시그니처는 불변이지만 **레코드가 40바이트 커진다** — Swift는 이 구조체를 자기 스택에 잡고 Zig가 채우므로,
@@ -103719,7 +103719,9 @@ test "Chromium 탭의 DevTools: ⌥⌘I 가 같은 탭 안에 붙이고, 누른 
     const y: f64 = @floatFromInt(body.rect.y + body.rect.h / 2);
     const in_page: f64 = @floatFromInt(left.rect.x + left.rect.w / 2);
     const in_front: f64 = @floatFromInt(body.rect.x + body.rect.w - 20);
-    try std.testing.expectEqual(Route.pass_through, web_ops.webKeyRoute(session, page, cmd_f));
+    try std.testing.expectEqual(Route.to_page, web_ops.webKeyRoute(session, page, cmd_f));
+    for ([_]terminal.KeyEvent{ .{ .key = .{ .char = '=' }, .modifiers = .{ .command = true } }, .{ .key = .{ .char = '-' }, .modifiers = .{ .command = true } }, .{ .key = .{ .char = '0' }, .modifiers = .{ .command = true } } }) |zoom| // 확대는 화면의 것이다 — maru 의 글자 크기가 아니다
+        try std.testing.expectEqual(Route.to_page, web_ops.webKeyRoute(session, page, zoom));
     try std.testing.expectEqual(Route.app_action, web_ops.webKeyRoute(session, page, cmd_t));
     try std.testing.expect(web_ops.osrMouseDown(session, 1, in_page, y, 0, 0));
     try std.testing.expect(web_ops.osrGesture(session, 3, in_page, y, 0, 0));
@@ -103812,7 +103814,7 @@ test "DevTools 의 별도 창: 페이지가 본문을 되찾고, 화면은 그 �
     try std.testing.expect(web_ops.osrMouseDown(tool, 1, 100, 100, 0, 0) and web_ops.osrGesture(tool, 3, 100, 100, 0, 0));
     try std.testing.expect(tool.osr_key_target == front and web_osr.windowFocused(page) and session.osr_key_target == page);
     const Route = config_mod.keybinding.WebKeyRoute;
-    for ([_]u21{ 'f', 't', 'd' }) |ch| try std.testing.expectEqual(Route.pass_through, web_ops.webKeyRoute(tool, front, .{ .key = .{ .char = ch }, .modifiers = .{ .command = true } }));
+    for ([_]u21{ 'f', 't', 'd', 'k', '=', '0' }) |ch| try std.testing.expectEqual(Route.to_page, web_ops.webKeyRoute(tool, front, .{ .key = .{ .char = ch }, .modifiers = .{ .command = true } }));
     for ([_][]const u8{ "new_term", "new_tab", "split_horizontal", "toggle_settings", "toggle_command_palette", "toggle_inspector" }) |name| _ = tool.runAction(name);
     try std.testing.expect(tool.tabs.items.len == 1 and pane_ops.activePane(tool).terms.items.len == 1 and !tool.anyOverlayOpen() and !inspector_ops.visible(tool));
 

@@ -37,7 +37,8 @@ uint32_t maru_macos_editor_url_drain(struct MaruAppHostSession *session, uint8_t
 /* v267: Chromium tab printing — maru_macos_app_session_take_osr_print, maru_macos_app_session_osr_context_menu_print (context menu kind 10), MARU_WEB_KEY_ROUTE_PAGE_FIRST and the print_page action. */
 /* v268: Chromium DevTools docked in the page's own tab — maru_macos_app_session_osr_context_menu_inspect (context menu kind 11) and the toggle_devtools action. */
 /* v269: DevTools in its own window — maru_macos_devtools_windows / _page / _take_raise / _close and maru_macos_app_session_attach_devtools. */
-#define MARU_MACOS_APP_HOST_ABI_VERSION 269u
+/* v270: MARU_WEB_KEY_ROUTE_TO_PAGE — keys the DevTools screen owns (zoom, find, open file …) skip the menu bar. */
+#define MARU_MACOS_APP_HOST_ABI_VERSION 270u
 
 /* A request notification carries no borrowed state and may run on a connection thread.
    Register after start; enqueue work on the main queue, never call app operations inline. */
@@ -102,6 +103,8 @@ int maru_macos_app_session_chrome_ime_substring(struct MaruAppHostSession *sessi
 #define MARU_WEB_KEY_ROUTE_WEB_EDITOR 3u
 /* v267: an app action the page may use first (Cmd+P in a Chromium tab) — offer the key with maru_macos_app_session_osr_key phase 4, dispatch as APP_ACTION when that returns 0. */
 #define MARU_WEB_KEY_ROUTE_PAGE_FIRST 4u
+/* v270: the Chromium DevTools screen owns this key: send it straight there, ahead of the menu bar. */
+#define MARU_WEB_KEY_ROUTE_TO_PAGE 5u
 #define MARU_APP_ASSET_ROLE_APP 0u
 #define MARU_APP_ASSET_ROLE_RENDER 1u
 #define MARU_FILE_TREE_TRASH_KIND_REGULAR 1u

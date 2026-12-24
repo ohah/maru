@@ -11,6 +11,10 @@
 //! 3. 다른 프로세스의 iframe(다른 사이트)이면 1 은 그 iframe 요소에서 멈춘다(실측) — 메뉴가 온 frame(그 iframe — 실측)에서 메뉴가
 //!    알린 주소와 같은 미디어가 **딱 하나**면 그것을 바꾼다(사용자 결정 2026-10-05 — 둘 이상이면 아무것도 하지 않는다).
 //!
+//! 「동영상 프레임 복사」도 같은 길로 그 요소를 찾아, 요소를 그 동영상의 크기로 canvas 에 그려 PNG 로 받는다. 다른 출처의 동영상(CORS 없음)은 페이지의 스크립트가
+//! 그림을 꺼내지 못한다(canvas 가 거절한다 — 실측) — 그때는 재생 단추를 잠깐 감추고 화면에 보이는 그 자리를 뜬다(보이는 크기·보이는 부분만, 위에 덮인 것도 찍힌다).
+//! 다른 사이트의 iframe 안 동영상은 이 길로 닿지 못해 메뉴에서 꺼 둔다(`framesReachable`).
+//!
 //! `controls` 는 속성을 바꾼다 — Chrome 은 페이지가 보지 못하는 내부 값만 바꾼다(차이 — 페이지가 `controls` 를 다시 끄면 따른다).
 //! 응답은 1 ms 안에 같은 UI 스레드로 온다(실측). 메뉴(`context_menu.Held`)는 답하면 곧 끝나므로 진행은 여기 따로 쥔다 — 브라우저마다
 //! 하나(브라우저에 메뉴는 하나다). 메시지 번호는 다른 DevTools 사용처(권한·알림 — 0·20000 부터 오른다)와 섞이지 않게 높은 대역이다.
@@ -24,12 +28,13 @@ const object = @import("object.zig");
 const library = @import("library.zig");
 const browsers = @import("browsers.zig");
 const registry_mod = @import("registry.zig");
+const context_menu = @import("context_menu.zig");
 
 const allocator = std.heap.c_allocator;
 
-pub const Prop = enum { loop, controls };
+pub const Prop = enum { loop, controls, frame };
 
-const Stage = enum { metrics, locate, resolve, call };
+const Stage = enum { metrics, locate, resolve, call, frame, capture };
 
 const Slot = struct {
     cef_id: c_int,
@@ -47,6 +52,9 @@ const Slot = struct {
     /// 고른 뒤의 값 — 메뉴에 보인 체크의 반대(Chrome 과 같다 — 뒤집지 않는다: 메뉴가 떠 있는 동안 페이지가 바꿨어도 사용자가 본 것의
     /// 반대로, W6h② 적대 검증 2 회차).
     want: bool = false,
+    /// 「프레임 복사」 — 고른 때의 복사 차례, 쥔 요소의 객체 번호(재생 단추를 되돌릴 때 쓴다 — 소유).
+    copy: context_menu.ImageCopy = .{},
+    object_id: ?[]u8 = null,
     /// 메뉴가 알린 미디어 주소(확인·보조 경로 — 소유). wire 주소 상한까지의 앞부분이고 `src_len` 이 전체 길이다 — 더 긴 주소(`data:`)는
     /// 앞부분과 길이로 확인하고 보조 경로는 쓰지 않는다(W6h② 적대 검증 1 회차).
     src: ?[]u8 = null,
@@ -66,6 +74,10 @@ var observer: c.cef_dev_tools_message_observer_t = undefined;
 var observer_ready = false;
 /// 읽는 응답 상한 — 우리가 묻는 것(배율·노드 번호·객체 번호·짧은 결과)은 이보다 훨씬 작다.
 const max_result_bytes = 64 * 1024;
+/// 프레임 하나의 답 상한 — 4K 프레임의 PNG(base64)가 수십 MB 다. 넘으면 복사하지 않는다.
+const max_frame_bytes = 128 * 1024 * 1024;
+/// 화면을 뜨는 자리의 한 변 상한(DIP).
+const max_capture = 16_384;
 /// 이 모듈의 메시지 번호 — 다른 사용처와 겹치지 않는 대역(1 << 30 부터).
 var next_id: c_int = 1 << 30;
 
@@ -84,6 +96,7 @@ fn clear(s: *?Slot) void {
     const v = s.* orelse return;
     if (v.src) |b| allocator.free(b);
     if (v.doc) |b| allocator.free(b);
+    if (v.object_id) |b| allocator.free(b);
     if (v.frame != null) object.release(v.frame);
     s.* = null;
 }
@@ -135,7 +148,7 @@ fn sendWaiting(browser: [*c]c.cef_browser_t, s: *Slot, stage: Stage, comptime fm
 pub fn locate(browser: [*c]c.cef_browser_t, frame: [*c]c.cef_frame_t, menu: u32, x: c_int, y: c_int, src: ?[]const u8) void {
     const cef_id = browser.*.get_identifier.?(browser);
     // 앞 진행이 노드를 쥐었을 수 있다(고른 뒤 답을 기다리는 사이 다시 우클릭) — 놓고 버린다(1 회차).
-    if (slotOf(cef_id)) |old| if (old.stage == .resolve or old.stage == .call) releaseObjects(browser);
+    if (slotOf(cef_id)) |old| if (@backingInt(old.stage) >= @backingInt(Stage.resolve)) releaseObjects(browser);
     clearFor(cef_id);
     const slot = for (&slots) |*s| {
         if (s.* == null) break s;
@@ -174,6 +187,7 @@ pub fn act(browser: [*c]c.cef_browser_t, menu: u32, prop: Prop, want: bool) void
     if (s.menu != menu or s.action != null) return;
     s.action = prop;
     s.want = want;
+    if (prop == .frame) s.copy = context_menu.beginImageCopy();
     if ((s.stage == .metrics or s.stage == .locate) and s.waiting != 0) return; // 결과가 오면 이어 간다
     if (s.node != 0) resolve(browser, s) else fallback(s);
 }
@@ -245,6 +259,90 @@ fn call(browser: [*c]c.cef_browser_t, s: *Slot, object_id: []const u8) void {
     }
 }
 
+/// 그 요소의 지금 프레임 — PNG 의 base64, 꺼낼 수 없으면(다른 출처) 재생 단추를 감추고 화면의 자리 `C[x,y,w,h,단추]`, 그 요소가 아니면 빈 글.
+/// 자리는 맨 위 문서의 문서 좌표이고 보이는 부분만이다. 위아래 빈 띠는 뺀다(`object-fit: contain` — 동영상의 기본).
+const frame_js =
+    \\async function(s,n,u){'use strict';var v=this;
+    \\if(!(v instanceof HTMLVideoElement)||(u&&v.ownerDocument.location.origin!==u))return '';
+    \\var c=v.currentSrc,w=v.videoWidth,h=v.videoHeight;if((n&&(c.length!==n||c.slice(0,s.length)!==s))||!w||!h)return '';
+    \\try{var o=new OffscreenCanvas(w,h);o.getContext('2d').drawImage(v,0,0);var b=await o.convertToBlob({type:'image/png'});
+    \\return await new Promise(function(k,e){var r=new FileReader();r.onload=function(){k(r.result.slice(r.result.indexOf(',')+1))};r.onerror=e;r.readAsDataURL(b)})}catch(e){}
+    \\var W=v.ownerDocument.defaultView,r=v.getBoundingClientRect(),x=r.left+v.clientLeft,y=r.top+v.clientTop,a=v.clientWidth,d=v.clientHeight;
+    \\if(W.getComputedStyle(v).objectFit==='contain'){var z=Math.min(a/w,d/h);x+=(a-w*z)/2;y+=(d-h*z)/2;a=w*z;d=h*z}
+    \\for(var q=W;q!==q.top;q=q.parent){var f=q.frameElement,g=f.getBoundingClientRect();x+=g.left+f.clientLeft;y+=g.top+f.clientTop}
+    \\var T=W.top,l=Math.max(0,x),t=Math.max(0,y);a=Math.min(T.innerWidth,x+a)-l;d=Math.min(T.innerHeight,y+d)-t;if(!(a>=1&&d>=1))return '';
+    \\var p=v.controls;v.controls=false;return 'C'+JSON.stringify([l+T.scrollX,t+T.scrollY,a,d,p?1:0])}
+;
+
+/// 그 frame 안의 동영상에 닿을 수 있는가 — 맨 위 문서이거나 그와 같은 출처다(다른 사이트의 iframe 은 다른 프로세스라 자리로 찾지 못한다).
+pub fn framesReachable(browser: [*c]c.cef_browser_t, frame: [*c]c.cef_frame_t) bool {
+    if (frame == null) return false;
+    if (frame.*.is_main.?(frame) != 0) return true;
+    const main = browser.*.get_main_frame.?(browser);
+    if (main == null) return false;
+    defer object.release(main);
+    var a: [512]u8 = undefined;
+    var b: [512]u8 = undefined;
+    const mine = originInto(frame, &a) orelse return false;
+    return std.mem.eql(u8, mine, originInto(main, &b) orelse return false);
+}
+
+fn originInto(frame: [*c]c.cef_frame_t, buf: []u8) ?[]const u8 {
+    const url = frame.*.get_url.?(frame);
+    if (url == null) return null;
+    defer browsers.state.api.string_userfree_utf16_free(url);
+    var utf8 = std.mem.zeroes(c.cef_string_utf8_t);
+    _ = browsers.state.api.string_utf16_to_utf8(url.*.str, url.*.length, &utf8);
+    defer browsers.state.api.string_utf8_clear(&utf8);
+    if (utf8.str == null) return null;
+    const origin = protocol.new_tab.originOf(utf8.str[0..utf8.length]) orelse return null;
+    if (origin.len > buf.len) return null;
+    @memcpy(buf[0..origin.len], origin);
+    return buf[0..origin.len];
+}
+
+fn callFrame(browser: [*c]c.cef_browser_t, s: *Slot, object_id: []const u8) void {
+    s.object_id = allocator.dupe(u8, object_id) catch null;
+    if (!sendWaiting(browser, s, .frame, "\"method\":\"Runtime.callFunctionOn\",\"params\":{{\"objectId\":{f},\"functionDeclaration\":{f},\"arguments\":[{{\"value\":{f}}},{{\"value\":{d}}},{{\"value\":{f}}}],\"returnByValue\":true,\"awaitPromise\":true}}", .{ std.json.fmt(object_id, .{}), std.json.fmt(@as([]const u8, frame_js), .{}), std.json.fmt(s.src orelse "", .{}), s.src_len, std.json.fmt(s.doc orelse "", .{}) })) endFrame(browser, s);
+}
+
+/// 프레임의 답 — 그림이면 작업 스레드에 넘기고, 화면의 자리면 그 자리를 뜬다.
+fn onFrame(browser: [*c]c.cef_browser_t, s: *Slot, bytes: []const u8) void {
+    if (pngText(bytes)) |text| {
+        if (allocator.dupe(u8, text) catch null) |owned| context_menu.pasteImage(s.copy, owned);
+        return endFrame(browser, s);
+    }
+    const at = std.mem.indexOf(u8, bytes, "\"C[") orelse return endFrame(browser, s);
+    const end = std.mem.indexOfScalarPos(u8, bytes, at + 3, ']') orelse return endFrame(browser, s);
+    var it = std.mem.splitScalar(u8, bytes[at + 3 .. end], ',');
+    var rect: [5]f64 = undefined;
+    for (&rect) |*r| r.* = std.fmt.parseFloat(f64, it.next() orelse "") catch return endFrame(browser, s);
+    s.want = rect[4] != 0; // 되돌릴 재생 단추
+    // 자리는 페이지가 만든 값이다 — 화면보다 클 수 없는 크기면 뜨지 않는다(단추만 되돌린다).
+    if (!(rect[2] >= 1 and rect[3] >= 1 and rect[2] <= max_capture and rect[3] <= max_capture)) return onCapture(browser, s, "");
+    if (!sendWaiting(browser, s, .capture, "\"method\":\"Page.captureScreenshot\",\"params\":{{\"format\":\"png\",\"clip\":{{\"x\":{d},\"y\":{d},\"width\":{d},\"height\":{d},\"scale\":1}}}}", .{ rect[0], rect[1], rect[2], rect[3] })) onCapture(browser, s, "");
+}
+
+fn onCapture(browser: [*c]c.cef_browser_t, s: *Slot, bytes: []const u8) void {
+    if (pngText(bytes)) |text| if (allocator.dupe(u8, text) catch null) |owned| context_menu.pasteImage(s.copy, owned);
+    if (s.want) if (s.object_id) |object_id| if (std.fmt.allocPrint(allocator, "{{\"id\":{d},\"method\":\"Runtime.callFunctionOn\",\"params\":{{\"objectId\":{f},\"functionDeclaration\":\"function(){{this.controls=true}}\"}}}}", .{ takeId(), std.json.fmt(object_id, .{}) }) catch null) |json| {
+        defer allocator.free(json);
+        _ = send(browser, json);
+    };
+    endFrame(browser, s);
+}
+
+/// 답(JSON) 안의 PNG(base64) — 수십 MB 일 수 있어 JSON 으로 풀지 않고 그 글만 집는다(base64 에는 따옴표도 이스케이프도 없다).
+fn pngText(bytes: []const u8) ?[]const u8 {
+    const start = (std.mem.indexOf(u8, bytes[0..@min(bytes.len, 256)], "\"iVBOR") orelse return null) + 1;
+    return bytes[start .. std.mem.indexOfScalarPos(u8, bytes, start, '"') orelse return null];
+}
+
+fn endFrame(browser: [*c]c.cef_browser_t, s: *Slot) void {
+    releaseObjects(browser);
+    clearFor(s.cef_id);
+}
+
 /// 쥔 객체(`maru-media`)를 놓는다 — 답은 기다리지 않는다.
 fn releaseObjects(browser: [*c]c.cef_browser_t) void {
     var buf: [128]u8 = undefined;
@@ -258,6 +356,7 @@ fn releaseObjects(browser: [*c]c.cef_browser_t) void {
 fn fallback(s: *Slot) void {
     defer clearFor(s.cef_id);
     const prop = s.action orelse return;
+    if (prop == .frame) return; // 답을 받을 길이 없다
     const src = s.src orelse return;
     if (s.frame == null or src.len == 0 or src.len != s.src_len) return; // 앞부분뿐이면 같은 주소인지 모른다
     var code: std.ArrayList(u8) = .empty;
@@ -284,6 +383,10 @@ fn onResult(_: [*c]c.cef_dev_tools_message_observer_t, browser: [*c]c.cef_browse
     const s = slotOf(browser.*.get_identifier.?(browser)) orelse return;
     if (s.waiting != id) return;
     s.waiting = 0;
+    if (s.stage == .frame or s.stage == .capture) {
+        const frame: []const u8 = if (success != 0 and result != null and size <= max_frame_bytes) @as([*]const u8, @ptrCast(result.?))[0..size] else "";
+        return if (s.stage == .frame) onFrame(browser, s, frame) else onCapture(browser, s, frame);
+    }
     // 응답 크기는 페이지가 정할 수 있다(거대한 `id` 의 노드 설명 등) — 상한을 넘으면 읽지 않고 실패로(3 회차).
     const bytes: []const u8 = if (result != null and size <= max_result_bytes) @as([*]const u8, @ptrCast(result.?))[0..size] else "";
     const parsed = if (success != 0 and bytes.len != 0) std.json.parseFromSlice(std.json.Value, allocator, bytes, .{}) catch null else null;
@@ -311,7 +414,7 @@ fn onResult(_: [*c]c.cef_dev_tools_message_observer_t, browser: [*c]c.cef_browse
             };
             // 노드를 못 얻었다(그사이 문서가 바뀌었다 — 같은 주소로 다시 불러온 새 문서의 요소를 보조 경로로 바꾸지 않게, 4 회차): 하지 않는다.
             // 보조 경로가 필요한 다른 사이트 iframe 은 iframe 요소로 얻어져 `call` 에서 갈린다.
-            if (object_id) |oid| call(browser, s, oid) else clearFor(s.cef_id);
+            if (object_id) |oid| (if (s.action.? == .frame) callFrame(browser, s, oid) else call(browser, s, oid)) else clearFor(s.cef_id);
         },
         .call => {
             const ok = blk: {
@@ -325,5 +428,6 @@ fn onResult(_: [*c]c.cef_dev_tools_message_observer_t, browser: [*c]c.cef_browse
             releaseObjects(browser);
             if (ok) clearFor(s.cef_id) else fallback(s);
         },
+        .frame, .capture => unreachable, // 위에서 돌려보냈다
     }
 }

@@ -209,6 +209,9 @@ pub const WebKeyRoute = enum(u32) {
     /// 페이지에 먼저 묻는 앱 액션(Chromium 탭의 ⌘P — Google Docs 처럼 제 인쇄를 띄우는 페이지가 있다). 페이지가 안 쓰면 sidecar 가 그 액션을 한다.
     /// 물을 수 없는 탭이면 `app_action` 과 같다. `app_session/web.zig` 만 낸다(키바인딩만으로는 알 수 없다).
     page_first = 4,
+    /// DevTools 화면의 키다 — 메뉴 막대를 거치지 않고 곧바로 화면에 보낸다(`pass_through` 는 메뉴가 먼저 본다 — ⌘= 를 「글자 크기」 항목이 가로챘다).
+    /// `app_session/web.zig` 만 낸다.
+    to_page = 5,
 };
 
 const WebResolution = union(enum) {

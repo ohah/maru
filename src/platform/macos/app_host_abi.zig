@@ -207,7 +207,7 @@ test "BI1: 못 읽어도 줄은 만든다 — 부재가 같은 혼동을 만들�
 }
 
 test "ABI v192 early app log redirect and pre-session exports match the C header" {
-    try std.testing.expectEqual(@as(u32, 269), abi_version);
+    try std.testing.expectEqual(@as(u32, 270), abi_version);
     const Location = session_mod.web_ops.LocationStatus;
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_POSITION), @backingInt(Location.position));
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_UNAVAILABLE), @backingInt(Location.unavailable));
@@ -1015,6 +1015,7 @@ test "ABI file panel mode, key route, and asset role values match the C header" 
     try std.testing.expectEqual(@as(u32, c.MARU_WEB_KEY_ROUTE_CONSUME_UNBOUND), @backingInt(maru.config.keybinding.WebKeyRoute.consume_unbound));
     try std.testing.expectEqual(@as(u32, c.MARU_WEB_KEY_ROUTE_WEB_EDITOR), @backingInt(maru.config.keybinding.WebKeyRoute.web_editor));
     try std.testing.expectEqual(@as(u32, c.MARU_WEB_KEY_ROUTE_PAGE_FIRST), @backingInt(maru.config.keybinding.WebKeyRoute.page_first));
+    try std.testing.expectEqual(@as(u32, c.MARU_WEB_KEY_ROUTE_TO_PAGE), @backingInt(maru.config.keybinding.WebKeyRoute.to_page));
     try std.testing.expectEqual(@as(u32, c.MARU_APP_ASSET_ROLE_APP), @backingInt(maru.session.app_scheme.AppAssetRole.app));
     try std.testing.expectEqual(@as(u32, c.MARU_APP_ASSET_ROLE_RENDER), @backingInt(maru.session.app_scheme.AppAssetRole.render));
 }

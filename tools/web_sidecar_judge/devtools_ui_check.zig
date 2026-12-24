@@ -28,6 +28,8 @@
 //!   duw-redock      다시 붙이면 새 자리가 오고, 또 분리하면 그 틀을 다시 쓴다
 //!   duw-reload      화면을 다시 불러도 틀은 하나뿐이다(옛 틀은 닫힌다)
 //!   duw-guard       틀은 다른 주소로 가지 못하고 팝업을 열지 못한다. 화면도 틀 밖의 것은 열지 못한다. maru 가 만들지 않은 devtools 문서는 틀을 열지 못한다
+//!   duw-zoom        ⌘=·⌘- 가 화면과 틀을 키우고 줄인다. 페이지의 배율과 자리는 한 순간도 바뀌지 않는다
+//!   duw-zoom-kept   배율은 다시 열어도 남고 ⌘0 이 되돌린다
 //!   duw-remember    닫으면 틀도 닫힌다. 다시 열면 누르지 않아도 분리한 채로 뜬다
 //!   duw-close       휴대폰 화면을 켜고 멈춘 채 대상 탭을 닫으면 화면과 틀이 모두 닫힌다. 네이티브 창 0 개
 
@@ -38,6 +40,8 @@ const os = @import("os.zig");
 const windows = @import("windows.zig");
 const Host = @import("host.zig").Host;
 const browsers_check = @import("browsers_check.zig");
+
+const zoom_js = "Math.round(devicePixelRatio*100)+' '+innerWidth";
 
 pub const Report = *const fn (ok: bool, name: []const u8, detail: []const u8) void;
 
@@ -53,9 +57,10 @@ const gpa = std.heap.c_allocator;
 /// 화면(또는 페이지)의 글 — 그림자 DOM 안까지, 빈칸과 폭 0 글자는 뺀다.
 const text_js = "(function(){var o=[];function w(n){for(var c of n.childNodes){if(c.nodeType===3){if(!/^(STYLE|SCRIPT)$/.test(n.nodeName))o.push(c.textContent)}else{w(c);if(c.shadowRoot)w(c.shadowRoot)}}}w(document.body);return o.join('').replace(/[\\u200b\\s]/g,'')})()";
 /// 이름표가 그 글로 시작하는 보이는 요소의 가운데 「x y」.
-const find_js = "(function(l){function f(n){for(var c of n.childNodes){if(c.nodeType!==1)continue;var t=c.getAttribute('aria-label')||c.getAttribute('title')||'';if(t.indexOf(l)===0){var r=c.getBoundingClientRect();if(r.width)return Math.round(r.x+r.width/2)+' '+Math.round(r.y+r.height/2)}var x=f(c)||(c.shadowRoot&&f(c.shadowRoot));if(x)return x}return ''}return f(document.body)})";
+const find_js = "(function(l){function f(n){for(var c of n.childNodes){if(c.nodeType!==1)continue;var t=c.getAttribute('aria-label')||c.getAttribute('title')||'';if(t.indexOf(l)===0){var r=c.getBoundingClientRect();var z=devicePixelRatio;if(r.width)return Math.round((r.x+r.width/2)*z)+' '+Math.round((r.y+r.height/2)*z)}var x=f(c)||(c.shadowRoot&&f(c.shadowRoot));if(x)return x}return ''}return f(document.body)})";
 
-const Seat = struct {
+/// 판정자 하나의 자리 — 온 것을 적고 그 브라우저의 CDP 로 식을 돌린다(`video_frame_check` 도 쓴다).
+pub const Seat = struct {
     host: *Host,
     port: u16,
     /// 글을 읽는 화면.
@@ -64,6 +69,8 @@ const Seat = struct {
     title_len: [2]usize = .{ 0, 0 },
     dock: ?protocol.message.DevtoolsDock = null,
     docks: usize = 0,
+    /// 붙은 채·분리한 채로 페이지 자리가 바뀐 수.
+    moved: usize = 0,
     undocked: usize = 0,
     closed: [8]u64 = undefined,
     closed_len: usize = 0,
@@ -76,9 +83,12 @@ const Seat = struct {
     frame: u64 = 0,
     frames: usize = 0,
     raised: usize = 0,
+    /// 마지막 우클릭 메뉴.
+    menu: u32 = 0,
+    menu_flags: protocol.message.ContextMenuFlags = .{},
     call: u32 = 0,
 
-    fn take(self: *Seat, m: protocol.message.Message) void {
+    pub fn take(self: *Seat, m: protocol.message.Message) void {
         self.counts[@backingInt(m)] += 1;
         switch (m) {
             .title_changed => |v| if (v.browser == page_tab or v.browser == other_tab) {
@@ -87,6 +97,9 @@ const Seat = struct {
                 @memcpy(self.title[i][0..self.title_len[i]], v.text[0..self.title_len[i]]);
             },
             .devtools_dock => |v| {
+                if (self.dock) |old| if (old.docked == v.docked and v.page.width > 1 and !std.meta.eql(old.page, v.page)) {
+                    self.moved += 1;
+                };
                 self.dock = v;
                 self.docks += 1;
                 if (!v.docked) self.undocked += 1;
@@ -94,6 +107,10 @@ const Seat = struct {
             .devtools_frame => |v| if (v.front == front_tab) {
                 self.frame = v.browser;
                 self.frames += 1;
+            },
+            .context_menu => |v| {
+                self.menu = v.menu;
+                self.menu_flags = v.flags;
             },
             .devtools_raise => |id| if (id == front_tab) {
                 self.raised += 1;
@@ -114,33 +131,33 @@ const Seat = struct {
         }
     }
 
-    fn pump(self: *Seat, ms: i64) void {
+    pub fn pump(self: *Seat, ms: i64) void {
         const deadline = os.nowMs() + ms;
         while (os.nowMs() < deadline) if (self.host.next(10) catch null) |m| self.take(m);
     }
 
-    fn wasClosed(self: *const Seat, id: u64) bool {
+    pub fn wasClosed(self: *const Seat, id: u64) bool {
         return std.mem.indexOfScalar(u64, self.closed[0..self.closed_len], id) != null;
     }
 
-    fn untilClosed(self: *Seat, id: u64) bool {
+    pub fn untilClosed(self: *Seat, id: u64) bool {
         const deadline = os.nowMs() + wait_ms;
         while (os.nowMs() < deadline and !self.wasClosed(id)) self.pump(20);
         return self.wasClosed(id);
     }
 
-    fn pageTitle(self: *const Seat, i: usize) []const u8 {
+    pub fn pageTitle(self: *const Seat, i: usize) []const u8 {
         return self.title[i][0..self.title_len[i]];
     }
 
-    fn untilTitle(self: *Seat, i: usize, want: []const u8) bool {
+    pub fn untilTitle(self: *Seat, i: usize, want: []const u8) bool {
         const deadline = os.nowMs() + wait_ms;
         while (os.nowMs() < deadline and !std.mem.startsWith(u8, self.pageTitle(i), want)) self.pump(20);
         return std.mem.startsWith(u8, self.pageTitle(i), want);
     }
 
     /// 그 브라우저의 CDP 호출 하나 — 결과 JSON(부른 쪽이 놓는다). 시한·실패면 null.
-    fn cdp(self: *Seat, browser: u64, method: []const u8, params: []const u8, ms: i64) ?[]u8 {
+    pub fn cdp(self: *Seat, browser: u64, method: []const u8, params: []const u8, ms: i64) ?[]u8 {
         self.call += 1;
         const id = self.call;
         self.host.send(.{ .devtools_call = .{ .browser = browser, .call = id, .method = method, .params_size = @intCast(params.len) } }) catch return null;
@@ -169,7 +186,7 @@ const Seat = struct {
     }
 
     /// 식의 값(글). 글이 아니거나 시한이면 null. `out` 에 담는다.
-    fn eval(self: *Seat, browser: u64, expression: []const u8, out: []u8, ms: i64) ?[]const u8 {
+    pub fn eval(self: *Seat, browser: u64, expression: []const u8, out: []u8, ms: i64) ?[]const u8 {
         const params = std.fmt.allocPrint(gpa, "{{\"expression\":{f},\"returnByValue\":true}}", .{std.json.fmt(expression, .{})}) catch return null;
         defer gpa.free(params);
         const result = self.cdp(browser, "Runtime.evaluate", params, ms) orelse return null;
@@ -184,12 +201,27 @@ const Seat = struct {
         return out[0..n];
     }
 
+    /// 약속을 기다리는 식(사람의 동작으로 친다)의 값(글).
+    pub fn run(self: *Seat, browser: u64, expression: []const u8, out: []u8, ms: i64) ?[]const u8 {
+        const params = std.fmt.allocPrint(gpa, "{{\"expression\":{f},\"returnByValue\":true,\"awaitPromise\":true,\"userGesture\":true}}", .{std.json.fmt(expression, .{})}) catch return null;
+        defer gpa.free(params);
+        const result = self.cdp(browser, "Runtime.evaluate", params, ms) orelse return null;
+        defer gpa.free(result);
+        const parsed = std.json.parseFromSlice(std.json.Value, gpa, result, .{}) catch return null;
+        defer parsed.deinit();
+        const value = (parsed.value.object.get("result") orelse return null).object.get("value") orelse return null;
+        if (value != .string) return null;
+        const n = @min(value.string.len, out.len);
+        @memcpy(out[0..n], value.string[0..n]);
+        return out[0..n];
+    }
+
     /// 화면의 글에 그 글이 보일 때까지.
-    fn shows(self: *Seat, want: []const u8) bool {
+    pub fn shows(self: *Seat, want: []const u8) bool {
         return self.showsWithin(want, wait_ms);
     }
 
-    fn showsWithin(self: *Seat, want: []const u8, ms: i64) bool {
+    pub fn showsWithin(self: *Seat, want: []const u8, ms: i64) bool {
         var e: [1024]u8 = undefined;
         var out: [8]u8 = undefined;
         const expression = std.fmt.bufPrint(&e, "String({s}.includes({f}))", .{ text_js, std.json.fmt(want, .{}) }) catch return false;
@@ -201,7 +233,7 @@ const Seat = struct {
         return false;
     }
 
-    fn at(self: *Seat, label: []const u8) ?protocol.message.Point {
+    pub fn at(self: *Seat, label: []const u8) ?protocol.message.Point {
         var e: [1024]u8 = undefined;
         var out: [32]u8 = undefined;
         const expression = std.fmt.bufPrint(&e, "{s}({f})", .{ find_js, std.json.fmt(label, .{}) }) catch return null;
@@ -210,14 +242,14 @@ const Seat = struct {
         return .{ .x = std.fmt.parseInt(i32, text[0..space], 10) catch return null, .y = std.fmt.parseInt(i32, text[space + 1 ..], 10) catch return null };
     }
 
-    fn press(self: *Seat, browser: u64, button: protocol.message.MouseButton, point: protocol.message.Point) !void {
+    pub fn press(self: *Seat, browser: u64, button: protocol.message.MouseButton, point: protocol.message.Point) !void {
         try self.host.send(.{ .mouse = .{ .browser = browser, .kind = .move, .point = point } });
         try self.host.send(.{ .mouse = .{ .browser = browser, .kind = .down, .button = button, .point = point, .click_count = 1 } });
         try self.host.send(.{ .mouse = .{ .browser = browser, .kind = .up, .button = button, .point = point, .click_count = 1 } });
     }
 
     /// 이름표로 찾아 누른다.
-    fn pressLabel(self: *Seat, label: []const u8) !bool {
+    pub fn pressLabel(self: *Seat, label: []const u8) !bool {
         const deadline = os.nowMs() + 5_000;
         while (os.nowMs() < deadline) {
             if (self.at(label)) |p| {
@@ -229,7 +261,7 @@ const Seat = struct {
         return false;
     }
 
-    fn typeText(self: *Seat, text: []const u8) !void {
+    pub fn typeText(self: *Seat, text: []const u8) !void {
         for (text) |ch| {
             const enter = ch == '\n';
             var k: protocol.message.Key = .{ .browser = front_tab, .kind = .raw_down, .native_key_code = if (enter) 36 else 0, .character = if (enter) 13 else ch, .unmodified_character = if (enter) 13 else ch };
@@ -241,14 +273,23 @@ const Seat = struct {
         }
     }
 
-    fn key(self: *Seat, browser: u64, native: u8, ch: u16) !void {
+    pub fn key(self: *Seat, browser: u64, native: u8, ch: u16) !void {
         var k: protocol.message.Key = .{ .browser = browser, .kind = .raw_down, .native_key_code = native, .character = ch, .unmodified_character = ch };
         try self.host.send(.{ .key = k });
         k.kind = .up;
         try self.host.send(.{ .key = k });
     }
 
-    fn openFront(self: *Seat) !bool {
+    /// 화면에 ⌘ 키.
+    pub fn command(self: *Seat, native: u8, ch: u16) !void {
+        var k: protocol.message.Key = .{ .browser = front_tab, .kind = .raw_down, .native_key_code = native, .character = ch, .unmodified_character = ch, .modifiers = .{ .command = true } };
+        try self.host.send(.{ .key = k });
+        k.kind = .up;
+        try self.host.send(.{ .key = k });
+        self.pump(300);
+    }
+
+    pub fn openFront(self: *Seat) !bool {
         self.dock = null;
         self.closed_len = 0;
         try self.host.send(.{ .devtools_open = .{ .browser = front_tab, .target = page_tab, .size = size } });
@@ -256,7 +297,7 @@ const Seat = struct {
     }
 
     /// Elements 를 앞에 두고 문서가 보일 때까지 — 화면은 마지막에 보던 자리(멈춘 뒤면 Sources)로 뜬다.
-    fn elements(self: *Seat) !bool {
+    pub fn elements(self: *Seat) !bool {
         const deadline = os.nowMs() + wait_ms;
         while (os.nowMs() < deadline) {
             _ = try self.pressLabel("Elements");
@@ -265,19 +306,19 @@ const Seat = struct {
         return false;
     }
 
-    fn go(self: *Seat, kind: []const u8, want: []const u8) !bool {
+    pub fn go(self: *Seat, kind: []const u8, want: []const u8) !bool {
         var u: [128]u8 = undefined;
         self.title_len[0] = 0;
         try self.host.send(.{ .navigate = .{ .browser = page_tab, .url = try self.url(&u, "127.0.0.1", kind) } });
         return self.untilTitle(0, want);
     }
 
-    fn url(self: *const Seat, buf: []u8, name: []const u8, kind: []const u8) ![]const u8 {
+    pub fn url(self: *const Seat, buf: []u8, name: []const u8, kind: []const u8) ![]const u8 {
         return std.fmt.bufPrint(buf, "http://{s}:{d}/du?k={s}", .{ name, self.port, kind });
     }
 
     /// 위치 단추를 누르고 온 자리.
-    fn dockTo(self: *Seat, label: []const u8) !?protocol.message.DevtoolsDock {
+    pub fn dockTo(self: *Seat, label: []const u8) !?protocol.message.DevtoolsDock {
         if (!try self.pressLabel("Customize and control")) return null;
         self.pump(300);
         const before = self.docks;
@@ -289,7 +330,7 @@ const Seat = struct {
     }
 
     /// 새로고침 한 번에 온 요청·본문 끝 수.
-    fn reloadCounts(self: *Seat) ![2]usize {
+    pub fn reloadCounts(self: *Seat) ![2]usize {
         self.pump(1_200);
         const begin = self.counts[@backingInt(protocol.message.Tag.net_begin)];
         const body = self.counts[@backingInt(protocol.message.Tag.net_body_data)];
@@ -676,6 +717,23 @@ pub fn runWindow(report: Report, host_path: [:0]const u8, profile_dir: []const u
     const none = s.frames == count and s.counts[@backingInt(protocol.message.Tag.popup_created)] + s.counts[@backingInt(protocol.message.Tag.open_tab)] == tabs;
     report(stayed and none, "duw-guard", std.fmt.bufPrint(&detail, "틀의 주소 그대로 {} · 새 창·새 탭 없음 {}", .{ stayed, none }) catch "");
 
+    // 확대 — 분리한 화면과 틀은 커지고 페이지는 그대로다. 배율은 다시 열어도 남는다(아래에서 되돌린다).
+    try sized(&s, front_tab, 900, 600);
+    try host.send(.{ .set_focus = .{ .browser = front_tab, .value = true } });
+    _ = try s.pressLabel("Console");
+    s.pump(300);
+    s.moved = 0;
+    try s.command(24, '=');
+    try s.command(24, '=');
+    s.pump(700);
+    const larger = std.mem.eql(u8, s.eval(front_tab, zoom_js, &t, 3_000) orelse "", "125 720");
+    const frame_larger = std.mem.eql(u8, s.eval(s.frame, zoom_js, &t2, 3_000) orelse "", "125 880");
+    const page_same = std.mem.eql(u8, s.eval(page_tab, zoom_js, &d2, 3_000) orelse "", "100 1100") and loose(s.dock, size.width, size.height);
+    try s.command(27, '-');
+    s.pump(700);
+    const smaller = std.mem.eql(u8, s.eval(front_tab, zoom_js, &d1, 3_000) orelse "", "110 818");
+    report(larger and frame_larger and page_same and smaller and s.moved == 0, "duw-zoom", std.fmt.bufPrint(&detail, "⌘= 두 번 {} · 틀도 {} · 페이지 그대로 {} · ⌘- {} · 그동안 자리가 흔들린 수 {d}", .{ larger, frame_larger, page_same, smaller, s.moved }) catch "");
+
     // 닫고 다시 연다 — 고른 위치는 프로필에 남는다.
     s.closed_len = 0;
     const last = s.frame;
@@ -689,6 +747,17 @@ pub fn runWindow(report: Report, host_path: [:0]const u8, profile_dir: []const u
     try sized(&s, s.frame, size.width, size.height);
     s.pump(400);
     report(both and reopened and remembered and loose(s.dock, size.width, size.height), "duw-remember", std.fmt.bufPrint(&detail, "틀도 닫힘 {} · 다시 열자 분리한 채 {} {s}", .{ both, remembered, dockText(s.dock, &d1) }) catch "");
+
+    // 배율은 남았고 ⌘0 으로 되돌아온다.
+    const kept = s.eval(front_tab, "String(Math.round(devicePixelRatio*100))", &t, 3_000) orelse "";
+    const kept_ok = std.mem.eql(u8, kept, "110");
+    try host.send(.{ .set_focus = .{ .browser = front_tab, .value = true } });
+    _ = try s.pressLabel("Console");
+    s.pump(300);
+    try s.command(29, '0');
+    s.pump(700);
+    const reset = std.mem.eql(u8, s.eval(front_tab, "String(Math.round(devicePixelRatio*100))", &t2, 3_000) orelse "", "100");
+    report(kept_ok and reset and loose(s.dock, size.width, size.height), "duw-zoom-kept", std.fmt.bufPrint(&detail, "다시 열어도 110 {} · ⌘0 {} · 자리 {s}", .{ kept_ok, reset, dockText(s.dock, &d1) }) catch "");
 
     // 휴대폰 화면을 켜고 멈춘 채 대상 탭을 닫는다.
     _ = try s.pressLabel("Toggle device toolbar");

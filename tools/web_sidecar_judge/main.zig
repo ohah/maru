@@ -50,6 +50,7 @@ const drag_check = @import("drag_check.zig");
 const newtab_check = @import("newtab_check.zig");
 const popupadopt_check = @import("popupadopt_check.zig");
 const media_check = @import("media_check.zig");
+const video_frame_check = @import("video_frame_check.zig");
 const close_check = @import("close_check.zig");
 const datalist_check = @import("datalist_check.zig");
 const download_check = @import("download_check.zig");
@@ -863,6 +864,9 @@ fn mediaChecks(host_path: [:0]const u8, profile_root: []const u8) void {
     var profile_buf: [1024]u8 = undefined;
     const profile = std.fmt.bufPrintSentinel(&profile_buf, "--profile-dir={s}/q", .{profile_root}, 0) catch return report(false, "media", "프로필 경로가 길다", .{});
     media_check.run(&reportText, host_path, profile, server.port) catch |err| report(false, "media", "{s}", .{@errorName(err)});
+    var frame_buf: [1024]u8 = undefined;
+    const frames = std.fmt.bufPrint(&frame_buf, "{s}/qf", .{profile_root}) catch return;
+    video_frame_check.run(&reportText, host_path, frames, server.port) catch |err| report(false, "video-frame", "{s}", .{@errorName(err)});
 }
 
 /// 물어보고 닫기 판정(W6j) — 프로필은 `<뿌리>/r`.

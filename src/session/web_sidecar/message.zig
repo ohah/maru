@@ -763,7 +763,9 @@ pub const ContextMenuFlags = packed struct(u32) {
     media_openable: bool = false,
     /// 미디어 주소를 복사할 수 있다(비지 않았고 `blob:` 이 아니다 — Chrome 154 실측: `blob:` 동영상은 꺼져 있었다).
     media_copyable: bool = false,
-    _reserved: u7 = 0,
+    /// 동영상의 지금 프레임을 복사할 수 있다(Chrome 「동영상 프레임 복사」) — 그림이 있는 동영상이고, 맨 위 문서나 그와 같은 출처의 iframe 안이다.
+    media_frame: bool = false,
+    _reserved: u6 = 0,
 };
 
 pub const ContextMenu = struct {
@@ -813,6 +815,8 @@ pub const ContextMenuCommandKind = enum(u8) {
     open_media_new_tab = 19,
     /// W6h②: 미디어 주소를 복사한다(sidecar 가 클립보드에 쓴다). `media_copyable` 일 때만.
     copy_media_address = 20,
+    /// 우클릭한 동영상의 지금 프레임을 그림으로 복사한다(sidecar 가 클립보드에 쓴다). `media_frame` 일 때만.
+    copy_media_frame = 21,
 };
 
 /// 새 탭을 앞에 둘지(그 탭으로 옮긴다) 뒤에 둘지(W6e — Chrome 과 같다: ⌘·가운데 클릭과 메뉴는 뒤, 그 밖은 앞), 새 창에 둘지
@@ -978,6 +982,7 @@ pub fn contextMenuAllows(flags: ContextMenuFlags, command: ContextMenuCommandKin
         .media_controls => flags.media_can_toggle_controls,
         .open_media_new_tab => flags.media_openable,
         .copy_media_address => flags.media_copyable,
+        .copy_media_frame => flags.media_frame,
     };
 }
 

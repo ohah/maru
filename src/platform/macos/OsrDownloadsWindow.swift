@@ -1,6 +1,14 @@
 import AppKit
 import UniformTypeIdentifiers
 
+extension NSWindow {
+    /// 옮기고 키운 자리를 macOS 가 기억하게 한다. 시험 대본에서는 하지 않는다 — HOME 을 따로 두어도 AppKit 은 사용자의 진짜 설정 저장소에 써서, 시험이 사용자의 창
+    /// 자리를 바꾸고 다음 시험의 창 크기도 달라졌다(실측 2026-12-24).
+    func rememberFrame(_ name: String) {
+        if ProcessInfo.processInfo.environment["MARU_WEB_OSR_TEST_INPUT"] == nil { setFrameAutosaveName(name) }
+    }
+}
+
 /// W10a: Chromium 탭의 다운로드 목록 창 — 앱 전역 창 하나(사용자 결정 2026-10-08 — Chrome 의 다운로드 목록처럼 진행 막대·취소·열기·
 /// Finder 에서 보기). 목록과 상태는 Zig 가 쥐고(`web_downloads.zig` — ABI `maru_macos_downloads_*`), 이 창은 세대가 바뀌면 다시 읽어
 /// 그린다. 문장은 Zig i18n 이 고른다(`maru_macos_downloads_text` — Swift 는 문장을 만들지 않는다, docs/i18n.md §7.2).
@@ -57,7 +65,7 @@ final class OsrDownloadsWindow: NSObject, NSTableViewDataSource, NSTableViewDele
         window.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         window.delegate = self
         window.center()
-        window.setFrameAutosaveName("MaruDownloads")
+        window.rememberFrame("MaruDownloads")
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("download"))
         column.resizingMask = .autoresizingMask

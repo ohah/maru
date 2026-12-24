@@ -3597,10 +3597,10 @@ pub fn webKeyRoute(self: *AppSession, surface_id: u64, event: terminal.KeyEvent)
     const resolver = self.loaded_config.keyBindingResolver();
     const route = resolver.resolveWeb(event, editable);
     // DevTools 화면이 키를 쥐었으면 찾기·파일 열기처럼 화면이 쓰는 키는 화면의 것이다(Chrome 과 같다 — 별도 창에서도).
-    if (route == .app_action and web_osr.isDevtools(web_osr.keySurface(surface_id)) and devtoolsKey(event)) return .pass_through;
+    if (route == .app_action and web_osr.isDevtools(web_osr.keySurface(surface_id)) and devtoolsKey(event)) return .to_page;
     // DevTools 의 별도 창에서 통하지 않는 maru 키(⌘K 등)는 화면에 준다. ⌥⌘I(`toggle_inspector` 에 묶인 키)는 웹 탭에서처럼 DevTools 의 것이다 — 끝낸다.
     if (route == .app_action and self.devtools_window) if (resolver.resolveWebAppAction(event, editable)) |action| {
-        if (action != .toggle_inspector and !allowedInDevtoolsWindow(action)) return .pass_through;
+        if (action != .toggle_inspector and !allowedInDevtoolsWindow(action)) return .to_page;
     };
     // Chromium 탭의 ⌘P 는 페이지가 먼저 쓴다 — 안 쓰면 sidecar 가 인쇄한다. sidecar 는 ⌘P 만 알아보므로 다른 키로 바꾼 인쇄는 곧바로 한다.
     if (route != .app_action or !web_osr.owns(surface_id) or !isPlainCommandP(event)) return route;
@@ -3608,7 +3608,7 @@ pub fn webKeyRoute(self: *AppSession, surface_id: u64, event: terminal.KeyEvent)
     return if (action == .print_page) .page_first else route;
 }
 
-/// DevTools 화면이 스스로 쓰는 ⌘ 키(찾기·다음 찾기·파일 열기·명령 실행·저장·중단점과 실행 이어 가기) — 화면에 초점이 있으면 앱 단축키보다 먼저다. 나머지
+/// DevTools 화면이 스스로 쓰는 ⌘ 키(찾기·다음 찾기·파일 열기·명령 실행·저장·중단점과 실행 이어 가기·확대와 축소) — 화면에 초점이 있으면 앱 단축키보다 먼저다. 나머지
 /// ⌘ 키(탭·pane·닫기 등)는 maru 것이다.
 fn devtoolsKey(event: terminal.KeyEvent) bool {
     const m = event.modifiers;
@@ -3618,8 +3618,8 @@ fn devtoolsKey(event: terminal.KeyEvent) bool {
         else => return false,
     };
     if (m.option) return ch == 'f' and !m.shift; // 모든 소스에서 찾기
-    if (m.shift) return ch == 'p' or ch == 'g';
-    return std.mem.indexOfScalar(u8, "fgpos\\;'/", ch) != null;
+    if (m.shift) return ch == 'p' or ch == 'g' or ch == '=' or ch == '+';
+    return std.mem.indexOfScalar(u8, "fgpos\\;'/=+-0", ch) != null;
 }
 
 fn isPlainCommandP(event: terminal.KeyEvent) bool {

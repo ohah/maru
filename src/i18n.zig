@@ -1562,6 +1562,7 @@ const Table = struct {
     web_menu_open_video_new_tab: [:0]const u8,
     web_menu_open_audio_new_tab: [:0]const u8,
     web_menu_copy_video_address: [:0]const u8,
+    web_menu_copy_video_frame: [:0]const u8,
     web_menu_copy_audio_address: [:0]const u8,
     /// W6h①: 「{0}에서 '{1}' 검색」 — {0} 은 검색 엔진 이름, {1} 은 선택한 글(줄인 것).
     web_menu_search: [:0]const u8,
@@ -2667,6 +2668,7 @@ const en: Table = .{
     .web_menu_open_video_new_tab = "Open Video in New Tab",
     .web_menu_open_audio_new_tab = "Open Audio in New Tab",
     .web_menu_copy_video_address = "Copy Video Address",
+    .web_menu_copy_video_frame = "Copy Video Frame",
     .web_menu_copy_audio_address = "Copy Audio Address",
     .web_menu_search = "Search {0} for \u{201C}{1}\u{201D}",
     .web_menu_copy_link_address = "Copy Link Address",
@@ -4026,6 +4028,7 @@ const ko: Table = .{
     .web_menu_open_video_new_tab = "새 탭에서 동영상 열기",
     .web_menu_open_audio_new_tab = "새 탭에서 오디오 열기",
     .web_menu_copy_video_address = "동영상 주소 복사",
+    .web_menu_copy_video_frame = "동영상 프레임 복사",
     .web_menu_copy_audio_address = "오디오 주소 복사",
     .web_menu_search = "{0}에서 '{1}' 검색",
     .web_menu_copy_link_address = "링크 주소 복사",

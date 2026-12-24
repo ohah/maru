@@ -158,6 +158,7 @@ fn buildPage(flags: Flags, visible_text: bool, devtools: bool) Menu {
         menu.check(flags, .media_controls, .web_menu_media_controls, flags.media_controls);
         menu.separator();
         menu.command(flags, .open_media_new_tab, if (video) .web_menu_open_video_new_tab else .web_menu_open_audio_new_tab);
+        if (video) menu.command(flags, .copy_media_frame, .web_menu_copy_video_frame);
         menu.command(flags, .copy_media_address, if (video) .web_menu_copy_video_address else .web_menu_copy_audio_address);
     } else {
         if (flags.link) {
@@ -375,26 +376,28 @@ test "a selection outside inputs is look up — copy · search — speech — se
     try std.testing.expectEqual(@as(usize, 0), buildPage(.{ .media = true, .can_go_back = true }, true, false).len);
 }
 
-test "a video is loop · show all controls (checked by state, off when they cannot change) — open in new tab · copy address; audio says audio (W6h②)" {
+test "a video is loop · show all controls (checked by state, off when they cannot change) — open in new tab · copy frame · copy address; audio says audio and has no frame" {
     var buf: [max_items]Kind = undefined;
-    const video = buildPage(.{ .media = true, .media_video = true, .media_loop = true, .media_can_loop = true, .media_can_toggle_controls = true, .media_openable = true, .media_copyable = true, .can_go_back = true }, true, false);
-    try std.testing.expectEqualSlices(Kind, &.{ .command, .command, .separator, .command, .command }, kinds(video, &buf));
+    const video = buildPage(.{ .media = true, .media_video = true, .media_loop = true, .media_can_loop = true, .media_can_toggle_controls = true, .media_openable = true, .media_copyable = true, .media_frame = true, .can_go_back = true }, true, false);
+    try std.testing.expectEqualSlices(Kind, &.{ .command, .command, .separator, .command, .command, .command }, kinds(video, &buf));
     try std.testing.expectEqual(Command.media_loop, video.items[0].command);
     try std.testing.expect(video.items[0].checked and video.items[0].enabled);
     try std.testing.expectEqual(Command.media_controls, video.items[1].command);
     try std.testing.expect(!video.items[1].checked and video.items[1].enabled);
     try std.testing.expectEqual(i18n.Key.web_menu_open_video_new_tab, video.items[3].label.?);
-    try std.testing.expectEqual(i18n.Key.web_menu_copy_video_address, video.items[4].label.?);
+    try std.testing.expect(video.items[4].command == .copy_media_frame and video.items[4].enabled and video.items[4].label.? == .web_menu_copy_video_frame);
+    try std.testing.expectEqual(i18n.Key.web_menu_copy_video_address, video.items[5].label.?);
     try std.testing.expect(find(video, .back) == null);
     // 오디오 — 제어 기능을 끌 수 없으면 꺼 둔다(켜져 있으면 체크는 남는다), `blob:` 처럼 열고 복사할 수 없으면 꺼 둔다.
     const audio = buildPage(.{ .media = true, .media_audio = true, .media_can_loop = true, .media_controls = true }, true, false);
     try std.testing.expect(audio.items[1].checked and !audio.items[1].enabled);
     try std.testing.expectEqual(i18n.Key.web_menu_open_audio_new_tab, audio.items[3].label.?);
-    try std.testing.expect(!audio.items[3].enabled and !audio.items[4].enabled);
+    try std.testing.expect(!audio.items[3].enabled and !audio.items[4].enabled and find(audio, .copy_media_frame) == null);
     for (buildPage(.{ .link = true, .selection = true, .can_copy = true }, true, false).slice()) |item| try std.testing.expect(!item.checked);
     // 링크 안의 동영상 — 링크 묶음 — 미디어 묶음.
     const linked = buildPage(.{ .link = true, .link_openable = true, .media = true, .media_video = true, .media_can_loop = true }, true, false);
-    try std.testing.expectEqualSlices(Kind, &.{ .command, .command, .separator, .command, .separator, .command, .command, .separator, .command, .command }, kinds(linked, &buf));
+    try std.testing.expectEqualSlices(Kind, &.{ .command, .command, .separator, .command, .separator, .command, .command, .separator, .command, .command, .command }, kinds(linked, &buf));
+    try std.testing.expect(!find(linked, .copy_media_frame).?.enabled); // 다른 사이트 iframe 안의 동영상 — 닿지 못한다
     try std.testing.expectEqual(Command.copy_link_address, linked.items[3].command);
     try std.testing.expectEqual(Command.media_loop, linked.items[5].command);
 }
@@ -409,14 +412,15 @@ test "no flag combination makes a leading, trailing or doubled separator or over
         if (flags.image_openable and !flags.image) continue;
         try checkMenu(flags);
     }
-    // W6h② 미디어 비트(17~24) — 미디어와 둘 중 하나와 함께만, 나머지 낮은 비트는 몇 꼴로.
+    // 미디어 비트(17~25) — 미디어와 둘 중 하나와 함께만, 나머지 낮은 비트는 몇 꼴로.
     var media: u32 = 0;
-    while (media < (1 << 8)) : (media += 1) {
+    while (media < (1 << 9)) : (media += 1) {
         for ([_]u32{ 0, 1 << 3, (1 << 3) | (1 << 13), (1 << 3) | (1 << 4) | (1 << 10) }) |low| {
             var flags: Flags = @bitCast(low | (media << 17));
             if (flags.media_video and flags.media_audio) continue;
             flags.media = true;
             if (!flags.media_video and !flags.media_audio and media >> 2 != 0) continue;
+            if (flags.media_frame and !flags.media_video) continue;
             try checkMenu(flags);
         }
     }

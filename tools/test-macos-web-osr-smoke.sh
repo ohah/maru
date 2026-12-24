@@ -454,10 +454,18 @@ leftover=$(pgrep -f "$profile" || true)
 # ── W3c: 본문을 실제로 그린다 ───────────────────────────────────────────────────────────────────────────
 # 앱을 새로 띄워(재시작 예산이 걸리지 않게) 세 가지를 잰다: 정적 페이지가 본문을 빈틈없이 채우는가(스크린샷), 애니메이션
 # 페이지를 CEF 빈도에 가깝게 다시 그리는가, 정적 페이지에서는 다시 그리지 않는가(요약의 metal_frames_drawn).
+# 시험 홈을 새로 만들되 엔진의 실행 사본은 남긴다(제품도 다시 쓴다). 새 사본이면 macOS 가 약 340 MB 를 처음부터 검사해 첫 페이지까지 4~10 초가 걸리고, 7 초
+# 뒤에 누르는 대본이 페이지가 없을 때 눌렀다(2026-12-24 실측 — 8.0·9.8 초에 뜬 둘만 실패했다). 설치·사본을 보는 단계(W4d①·W7a2)는 홈을 통째로 지운다.
+fresh_home() {
+    copies="$root/home/Library/Caches/maru/web-osr-run"
+    [ ! -d "$copies" ] || { rm -rf "$root/kept-copies" && mv "$copies" "$root/kept-copies"; }
+    rm -rf "$root/home" && mkdir -p "$root/home"
+    [ ! -d "$root/kept-copies" ] || { mkdir -p "$root/home/Library/Caches/maru" && mv "$root/kept-copies" "$copies"; }
+}
 run_app() { # $1=경로 $2=실행 ms $3=요약 파일, 나머지는 추가 환경. 우클릭 메뉴는 띄우지 않고 곧바로 취소한다(W6c② — 셸에서
             # 띄운 앱은 맨 앞이 아니라 메뉴를 쓸 수 없고, 진짜 메뉴는 아무도 닫지 못해 앱이 끝나지 않았다). W6c② 단계는 `=1` 로 덮는다.
     path=$1; ms=$2; summary=$3; shift 3
-    rm -rf "$root/home" && mkdir -p "$root/home"
+    fresh_home
     env HOME="$root/home" CFFIXED_USER_HOME="$root/home" MARU_SESSION_HOST_ROOT="$root/session-host" \
         MARU_WEB_PANEL=1 MARU_WEB_OSR_DIR="$sidecar_dir" MARU_WEB_OSR_TEST_URL="http://127.0.0.1:$port$path" \
         MARU_MACOS_APP_SMOKE_MS="$ms" MARU_APP_SUMMARY_PATH="$summary" MARU_WEB_OSR_TEST_CONTEXT_MENU=cancel "$@" "$app" > "$root/app-${path#/}.log" 2>&1
@@ -2658,7 +2666,7 @@ PY
 # 받는 중에 앱과 sidecar 가 함께 죽으면(여기서는 이 시험이 띄운 그 앱과 그 자식만 SIGKILL) 미리 만든 빈 `.maru-part` 와 Chromium 이
 # 받던 ` (1)` 형제(데이터)가 남는다 — 다음 실행에서 maru 는 그 기록(프로필의 `maru-download-parts`)의 빈 파일을, Chromium 은 자기
 # 형제를 지운다(사용자 결정 2026-10-09 — 형제는 판정 `dl-crash-restart`). 같은 HOME 으로 두 번 띄운다(`run_app` 은 HOME 을 비운다).
-rm -rf "$root/home" && mkdir -p "$root/home"
+fresh_home
 printf 'sleep 7000\nmouse 1 0 0 338 302 0\nmouse 3 0 0 338 302 0\nsleep 30000\n' > "$root/dlcrash.txt"
 : > "$root/requests.log"
 env HOME="$root/home" CFFIXED_USER_HOME="$root/home" MARU_SESSION_HOST_ROOT="$root/session-host" \
@@ -2706,7 +2714,7 @@ key 36 U+D
 sleep 50000
 SCRIPT
 : > "$root/requests.log"
-rm -rf "$root/home" && mkdir -p "$root/home"
+fresh_home
 keep_start=$(date +%s)
 env HOME="$root/home" CFFIXED_USER_HOME="$root/home" MARU_SESSION_HOST_ROOT="$root/session-host" \
     MARU_WEB_PANEL=1 MARU_WEB_OSR_DIR="$sidecar_dir" MARU_WEB_OSR_TEST_URL="http://127.0.0.1:$port/dlw-app" \
@@ -2760,7 +2768,7 @@ PY
 # 아니다). 창의 tick 이 없으니 sidecar 를 누가 돌리는가 — 다 받아 `~/Downloads` 에 놓여야 한다(시험 시간 60 초 안, 셸을 끝내고 30 초 뒤 본다).
 printf 'ui.language = ko\nwindow.quit-after-last-window-closed = false\n' > "$root/lw1.conf"
 : > "$root/requests.log"
-rm -rf "$root/home" && mkdir -p "$root/home"
+fresh_home
 env HOME="$root/home" CFFIXED_USER_HOME="$root/home" MARU_SESSION_HOST_ROOT="$root/session-host" \
     MARU_WEB_PANEL=1 MARU_WEB_OSR_DIR="$sidecar_dir" MARU_WEB_OSR_TEST_URL="http://127.0.0.1:$port/dlw-app" \
     MARU_MACOS_APP_SMOKE_MS=60000 MARU_APP_SUMMARY_PATH="$root/lw1.summary" MARU_WEB_OSR_TEST_CONTEXT_MENU=cancel \
@@ -2797,7 +2805,7 @@ echo "PASS LW1: the download finished while the app stayed with zero windows"
 printf 'ui.language = ko\n' > "$root/endedshell.conf"
 printf 'sleep 7000\nkey 13 U+77 U+77 32\nsleep 700\nkey 36 U+D\nsleep 20000\n' > "$root/endedshell-web.txt"
 printf 'sleep 20000\n' > "$root/endedshell-plain.txt"
-rm -rf "$root/home" && mkdir -p "$root/home"
+fresh_home
 ended_start=$(date +%s)
 env HOME="$root/home" CFFIXED_USER_HOME="$root/home" MARU_SESSION_HOST_ROOT="$root/session-host" \
     MARU_WEB_PANEL=1 MARU_WEB_OSR_DIR="$sidecar_dir" MARU_WEB_OSR_TEST_URL="http://127.0.0.1:$port/solid" \
@@ -2821,7 +2829,7 @@ if [ "$ended_rc" = 0 ] && [ "$ended_elapsed" -lt 25 ] && grep -aq "app: last win
 else
     fail "closing the web tab and ending the last shell did not quit cleanly ($ended_elapsed s · exit $ended_rc)"
 fi
-rm -rf "$root/home" && mkdir -p "$root/home"
+fresh_home
 env HOME="$root/home" CFFIXED_USER_HOME="$root/home" MARU_SESSION_HOST_ROOT="$root/session-host" \
     MARU_MACOS_APP_SMOKE_MS=8000 MARU_APP_SUMMARY_PATH="$root/endedshell-plain.summary" \
     MARU_WEB_OSR_TEST_INPUT="$root/endedshell-plain.txt" MARU_CONFIG="$root/endedshell.conf" \
@@ -2852,7 +2860,7 @@ fi
 cli_bin="$PWD/zig-out/bin/maru"
 # 엔진 칸을 모르는 옛 CLI 면 이 단계를 판정할 수 없다(목록 줄에 engine= 이 없다) — 건너뛴다고 알린다.
 if [ -x "$cli_bin" ] && "$cli_bin" browser --help 2>&1 | grep -q 'title, engine'; then
-    rm -rf "$root/home" && mkdir -p "$root/home"
+    fresh_home
     printf 'sleep 14000\n' > "$root/w90.txt"
     # 기본 설정(개발자 셸의 MARU_CONFIG 를 물려받지 않게 빈 설정 파일을 준다).
     printf '# W9-0 smoke: defaults\n' > "$root/w90.conf"
@@ -2902,7 +2910,7 @@ end_all_shells() { # 이 스모크의 session host 아래 시험 셸 수(앞 단
 }
 end_all_run() { # $1=이름 $2=대본 $3=웹 패널(1/0) $4=고르기 직전(7~9 초)에 떠 있어야 할 새 시험 셸 수(0 이면 하나도 없어야 한다)
     ea_before=$(end_all_shells)
-    rm -rf "$root/home" && mkdir -p "$root/home"
+    fresh_home
     printf '%b' "$2" > "$root/endall-$1.txt"
     ea_start=$(date +%s)
     if [ "$3" = 1 ]; then
@@ -2956,7 +2964,7 @@ done
 # 끄고 실패로 본다(이 단계가 멈추지 않게).
 alert_exit() { # $1=이름 $2=경로
     printf 'sleep 9000\nsheet\n' > "$root/alert-$1.txt"
-    rm -rf "$root/home" && mkdir -p "$root/home"
+    fresh_home
     env HOME="$root/home" CFFIXED_USER_HOME="$root/home" MARU_SESSION_HOST_ROOT="$root/session-host" \
         MARU_WEB_PANEL=1 MARU_WEB_OSR_DIR="$sidecar_dir" MARU_WEB_OSR_TEST_URL="http://127.0.0.1:$port$2" \
         MARU_MACOS_APP_SMOKE_MS=12000 MARU_WEB_OSR_TEST_INPUT="$root/alert-$1.txt" "$app" > "$root/app-alert-$1.log" 2>&1 &

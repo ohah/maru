@@ -664,6 +664,7 @@ fn osrNoticeKey(notice: web_osr.Notice) maru.i18n.Key {
         .start_failed => .web_osr_start_failed,
         .crashed_repeatedly => .web_osr_crashed,
         .version_mismatch => .web_osr_version_mismatch,
+        .unverified => .web_osr_unverified,
     };
 }
 

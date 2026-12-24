@@ -8,7 +8,7 @@
 //!
 //! 수명: 첫 OSR 탭이 보이면 띄우고, 마지막 브라우저가 파괴되면 내린다. 죽으면 다시 띄워 살아 있던 탭을 다시 만든다 —
 //! 60 초 안에 세 번 죽으면 멈추고 안내한다(Mermaid 와 같은 예산). 같은 프로필을 다른 maru 가 쓰면(`profile_in_use`)
-//! 다시 띄우지 않는다. **메인 스레드 전용**(창 tick 과 ABI 가 모두 메인).
+//! 다시 띄우지 않는다. **메인 스레드 전용**(창 tick 과 ABI 가 모두 메인). 띄우기 전 설치·서명 확인만 작업 스레드다(`web_osr_prepare.zig`).
 
 const array_repeat = @import("array_repeat");
 
@@ -17,6 +17,7 @@ const builtin = @import("builtin");
 const maru = @import("maru");
 const lsp_process = @import("lsp_process.zig");
 const install = @import("web_osr_install.zig");
+const web_osr_prepare = @import("web_osr_prepare.zig");
 const ring_receiver = @import("web_sidecar/ring_receiver.zig");
 const iosurface = @import("web_sidecar/iosurface.zig");
 
@@ -65,7 +66,7 @@ const FailureCode = ws.message.FailureCode;
 pub const State = enum { off, starting, running, failed };
 
 /// 창이 사용자에게 보일 안내. 표시 문구는 창이 i18n 으로 만든다(여기는 코드만).
-pub const Notice = enum { gpu_unavailable, profile_in_use, start_failed, crashed_repeatedly, version_mismatch };
+pub const Notice = enum { gpu_unavailable, profile_in_use, start_failed, crashed_repeatedly, version_mismatch, unverified };
 
 pub const NavUpdate = struct {
     surface_id: u64,
@@ -82,6 +83,10 @@ const restart_window_ms: i64 = 60_000;
 const restart_budget = 3;
 const handshake_timeout_ms: i64 = 15_000;
 const shutdown_wait_ms: i64 = 3_000;
+/// 앱이 끝날 때 띄우기 전 준비가 멈추기를 기다리는 한도 — 보통 곧바로 멈춘다(`web_osr_prepare.Handle.abandon`).
+const prepare_quit_wait_ms: u32 = 1_000;
+/// 준비가 이보다 오래 걸렸으면 기록에 남긴다(보통 수십 ms).
+const slow_prepare_ms: i64 = 2_000;
 
 const Surface = struct {
     record: plan.Record,
@@ -665,6 +670,9 @@ var retiring_since_ms: i64 = 0;
 /// 그 sidecar 들이 도는 실행 사본(W7a2) — 프로세스를 거둔 뒤에 놓는다(물러나는 sidecar 의 사본을 새 sidecar 가 지우지 않게).
 var run_copy: ?install.RunCopy = null;
 var retiring_copy: ?install.RunCopy = null;
+/// 띄우기 전 준비(설치 검사·실행 사본·서명 확인)가 작업 스레드에서 돌고 있다 — 그동안 `state` 는 `starting`, `process` 는 null 이다.
+/// 끝나면 `pump` 이 띄운다(`launch`).
+var preparing: ?web_osr_prepare.Handle = null;
 var decoder: ws.stream.StreamingDecoder = .init(.to_maru);
 var inbox: std.ArrayList(u8) = .empty;
 var outbox_pending: std.ArrayList(u8) = .empty; // handshake 전 명령(인코딩된 frame)
@@ -1599,7 +1607,7 @@ test "a rejected install shows a version notice only for a control-channel misma
     try std.testing.expectEqual(Notice.start_failed, rejectedNotice(.bad_manifest));
     try std.testing.expectEqual(Notice.start_failed, rejectedNotice(.not_owned));
     try std.testing.expectEqual(Notice.start_failed, rejectedNotice(.clone_failed));
-    try std.testing.expectEqual(Notice.start_failed, rejectedNotice(.signature_unverified)); // 사용자에게는 같은 「시작 실패」(기록만)
+    try std.testing.expectEqual(Notice.unverified, rejectedNotice(.signature_unverified)); // 깨졌다는 뜻이 아니다 — 다시 설치하라고 하지 않는다
 }
 
 /// 시험용 실행 사본 — 임시 디렉터리(빈 `src`)를 그 아래 `cache` 로 복제한다. 뿌리는 처음 한 번만 만든다(부를 때마다 만들면
@@ -1679,6 +1687,144 @@ test "a run copy lives as long as its sidecar: kept while it retires, removed on
     const third = try std.fmt.bufPrint(&third_buf, "{s}", .{run_copy.?.dir()});
     stop(gpa);
     try std.testing.expect(run_copy == null and !TestCopy.exists(third));
+}
+
+/// 시험용 — 가짜 설치(개발용 `MARU_WEB_OSR_DIR`)와 임시 홈. host 는 죽일 때까지 도는 스크립트이고, 서명 확인 도구는 시험이 고른다.
+const TestStart = struct {
+    fake: install.Fake = .{},
+    home_buf: [std.fs.max_path_bytes]u8 = undefined,
+    cache_buf: [std.fs.max_path_bytes]u8 = undefined,
+    saved_home: ?[:0]u8 = null,
+    saved_failures: @TypeOf(failures) = undefined,
+    saved_head: usize = 0,
+
+    fn begin(self: *TestStart, gpa: std.mem.Allocator, tool: [*:0]const u8, timeout_ms: u32) !void {
+        try std.testing.expectEqual(@as(usize, 0), surfaces.count());
+        try std.testing.expect(state == .off and process == null and preparing == null and install_len == 0);
+        latched = null; // 앞선 앱 시험이 남긴 멈춤(`testForget` 은 놓지 않는다) — 그대로면 띄우지 않는다
+        self.saved_failures = failures;
+        self.saved_head = failure_head;
+        if (std.c.getenv("HOME")) |h| self.saved_home = try gpa.dupeSentinel(u8, std.mem.span(h), 0);
+        try self.fake.make(ws.wire.version);
+        try self.fake.sh(&.{ "/bin/sh", "-c", "printf '#!/bin/sh\\nexec sleep 60\\n' > maru-web-host" }, self.fake.libexec);
+        const home = try std.fmt.bufPrintSentinel(&self.home_buf, "{s}/home", .{self.fake.root}, 0);
+        try std.testing.expectEqual(@as(c_int, 0), setenv("HOME", home, 1));
+        const dir = try std.fmt.bufPrintSentinel(&self.cache_buf, "{s}", .{self.fake.libexec}, 0);
+        try std.testing.expectEqual(@as(c_int, 0), setenv("MARU_WEB_OSR_DIR", dir, 1));
+        web_osr_prepare.test_limits = .{ .check = .{ .tool = tool, .timeout_ms = timeout_ms }, .gap_ms = 10 };
+    }
+
+    fn open(gpa: std.mem.Allocator, id: u64) void {
+        ensure(gpa, .{ .surface_id = id, .width_px = 10, .height_px = 10, .visible = true }, 1000, monotonicNow());
+    }
+
+    /// 준비가 끝날 때까지 tick 을 돌린다.
+    fn settle(gpa: std.mem.Allocator) !void {
+        const until = monotonicNow() + 20_000;
+        while (preparing != null) : (sleepMs(2)) {
+            if (monotonicNow() > until) return error.TimedOut;
+            pump(gpa, monotonicNow());
+        }
+    }
+
+    /// 실행 사본이 하나도 없다.
+    fn noCopies(self: *TestStart) !void {
+        try web_osr_prepare.testQuiet();
+        try self.fake.sh(&.{ "/bin/sh", "-c", "[ -z \"$(ls -A home/Library/Caches/maru/web-osr-run 2>/dev/null)\" ]" }, self.fake.root);
+    }
+
+    fn end(self: *TestStart, gpa: std.mem.Allocator) void {
+        stopWith(gpa, .start_failed);
+        dropPreparing(prepare_quit_wait_ms);
+        web_osr_prepare.testQuiet() catch {};
+        web_osr_prepare.test_limits = null;
+        _ = unsetenv("MARU_WEB_OSR_DIR");
+        if (self.saved_home) |h| {
+            _ = setenv("HOME", h, 1);
+            gpa.free(h);
+        } else _ = unsetenv("HOME");
+        self.fake.cleanup();
+        for (surfaces.values()) |*s| freeSurface(gpa, s);
+        surfaces.deinit(gpa);
+        surfaces = .empty;
+        inbox.deinit(gpa);
+        inbox = .empty;
+        outbox_pending.deinit(gpa);
+        outbox_pending = .empty;
+        if (receiver) |*r| r.close();
+        receiver = null;
+        failures = self.saved_failures;
+        failure_head = self.saved_head;
+        latched = null;
+        state = .off;
+    }
+};
+
+test "the first tab only hands the checks over: the sidecar starts on a later tick, with what was sent meanwhile kept for it" {
+    const gpa = std.testing.allocator;
+    var t: TestStart = .{};
+    defer t.end(gpa);
+    try t.begin(gpa, "/usr/bin/true", 20_000);
+    TestStart.open(gpa, 7);
+    try std.testing.expect(state == .starting and process == null and preparing != null);
+    const kept = outbox_pending.items.len;
+    try std.testing.expect(kept > 0); // 만들라는 명령
+    try TestStart.settle(gpa);
+    try std.testing.expect(state == .starting and process != null and run_copy != null); // 띄웠다 — 이제 handshake
+    try std.testing.expectEqual(kept, outbox_pending.items.len);
+    try std.testing.expect(latched == null);
+    // 죽으면 다시 뒤에서 확인하고 띄운다 — 탭도 다시 만든다.
+    const first = process.?.pid;
+    crashed(gpa, monotonicNow());
+    try std.testing.expect(state == .starting and process == null and preparing != null and outbox_pending.items.len > 0);
+    try TestStart.settle(gpa);
+    try std.testing.expect(process != null and process.?.pid != first);
+    stopWith(gpa, .start_failed);
+    try t.noCopies();
+}
+
+test "closing the last tab or quitting while the checks run starts nothing and leaves no run copy" {
+    const gpa = std.testing.allocator;
+    var t: TestStart = .{};
+    defer t.end(gpa);
+    try t.begin(gpa, "/usr/bin/yes", 60_000); // 끝나지 않는 확인
+    TestStart.open(gpa, 7);
+    try std.testing.expect(preparing != null);
+    const started = monotonicNow();
+    destroy(gpa, 7);
+    try std.testing.expect(monotonicNow() - started < 5_000);
+    try std.testing.expect(state == .off and preparing == null and process == null and outbox_pending.items.len == 0);
+    pump(gpa, monotonicNow());
+    try std.testing.expect(state == .off and process == null);
+    try t.noCopies();
+    // 다시 열면 처음부터 — 이번에는 앱을 끝낸다.
+    TestStart.open(gpa, 8);
+    try std.testing.expect(state == .starting and preparing != null and latched == null);
+    stop(gpa);
+    try std.testing.expect(state == .off and preparing == null and process == null);
+    try t.noCopies();
+}
+
+test "a refused install and one that could not be checked stop the engine with different notices" {
+    const gpa = std.testing.allocator;
+    var t: TestStart = .{};
+    defer t.end(gpa);
+    try t.begin(gpa, "/usr/bin/false", 20_000); // 서명이 깨졌다
+    TestStart.open(gpa, 7);
+    try TestStart.settle(gpa);
+    try std.testing.expect(state == .failed and process == null and outbox_pending.items.len == 0);
+    try std.testing.expectEqual(@as(?Notice, .start_failed), takeStoppedNotice(7));
+    try t.noCopies();
+    latched = null;
+    state = .off;
+    web_osr_prepare.test_limits.?.check = .{ .tool = "/usr/bin/yes", .timeout_ms = 50 }; // 기한 안에 끝나지 않는다
+    TestStart.open(gpa, 8);
+    try TestStart.settle(gpa);
+    try std.testing.expectEqual(State.failed, state);
+    try std.testing.expectEqual(@as(?Notice, .unverified), takeStoppedNotice(8));
+    TestStart.open(gpa, 9); // 멈춘 뒤 연 탭도 같은 까닭을 듣는다
+    try std.testing.expectEqual(@as(?Notice, .unverified), takeStoppedNotice(9));
+    try t.noCopies();
 }
 
 test "a sidecar whose channel ended but which is still alive is killed and reaped, not left a zombie" {
@@ -2323,6 +2469,7 @@ pub fn testForget(gpa: std.mem.Allocator) void {
     net_full = true;
     destroyed_ids = @splat(0);
     decided = null;
+    dropPreparing(prepare_quit_wait_ms);
     state = .off;
     parked.deinit(gpa); // W10c: 받는 중인 탭을 닫으면 주차한다
     parked = .empty;
@@ -2641,7 +2788,7 @@ pub fn ensure(gpa: std.mem.Allocator, layout: plan.Layout, scale_milli: u32, now
     }
     if (commands.items.len == 0) return;
     if (latched != null) return; // 멈췄다 — 새로 띄우지 않는다
-    if (state == .off) start(gpa, now_ms);
+    if (state == .off) start(now_ms);
     for (commands.items) |command| {
         // 이 크기로 그리라고 보냈다 — 다른 크기 링(크기 변경 전환 프레임)에서는 꺼내지 않는다(W3c).
         switch (command) {
@@ -3458,6 +3605,7 @@ pub fn pump(gpa: std.mem.Allocator, now_ms: i64) void {
     gpa_ref = gpa;
     defer deliverDevtools(gpa); // W9-0b: 이 tick 에 끝난 DevTools 호출을 알린다(어느 갈래로 끝나도)
     reapRetiring(gpa, now_ms);
+    pumpPreparing(gpa, now_ms); // 띄우기 전 준비가 끝났으면 띄운다
     pumpTrace(gpa, now_ms); // W9e②: 거르기가 끝난 trace·시한
     reapConditionOwners(gpa, now_ms, false); // W9e②: 주인 프로세스가 끝난 CPU·네트워크 조건
     const generation = process_generation;
@@ -3840,7 +3988,7 @@ pub fn sitePermissionReset(gpa: std.mem.Allocator, kind: ws.message.SitePermissi
 fn sitePermSend(gpa: std.mem.Allocator, reset_kind: u8, reset_origin: []const u8, now_ms: i64) void {
     gpa_ref = gpa;
     if (!enabled() or latched != null) return sitePermEngineOff();
-    if (state == .off) start(gpa, now_ms);
+    if (state == .off) start(now_ms);
     if (state == .off or state == .failed) return sitePermEngineOff();
     site_perm_request +%= 1;
     if (site_perm_request == 0) site_perm_request = 1;
@@ -6826,76 +6974,91 @@ fn mkdirs(path: []const u8) bool {
     return true;
 }
 
-fn start(gpa: std.mem.Allocator, now_ms: i64) void {
-    const log = std.log.scoped(.web_osr);
+/// sidecar 를 띄우기 시작한다 — 띄우기 전 준비(설치 검사·실행 사본·서명 확인)는 작업 스레드가 하고(`web_osr_prepare` — 메인에서 하면 바쁜 Mac 에서
+/// 앱이 멈췄다), 끝나면 `pump` 이 `launch` 로 띄운다. 그동안 보낸 명령은 handshake 전처럼 쥔다(`state` 가 이미 `starting` 이다).
+fn start(now_ms: i64) void {
+    std.debug.assert(run_copy == null and preparing == null);
     profile_held = false; // 새 sidecar — 첫 browser_created 가 세운다(W10b)
     const source = installDir() orelse return fail(.start_failed);
-    // W7a2: brew 설치는 그 prefix 의 keg 이고 믿을 만할 때만 — 검사한 keg 를 fd 로 쥐고 그 fd 에서 복제한다. 개발용
-    // `MARU_WEB_OSR_DIR` 은 빌드 디렉터리라 이 검사를 건너뛴다(릴리스 판에서는 그 환경변수 자체를 안 본다).
-    const dev = install_len == 0;
-    const hardened = install.hardenedRuntime();
-    const source_fd: c_int = if (dev) install.openDevSource(source) orelse return fail(.start_failed) else switch (install.openBrewSource(source, install_prefix_buf[0..install_prefix_len])) {
-        .ok => |fd| fd,
-        .bad => |problem| {
-            log.warn("maru-chromium install rejected before start: {s}", .{@tagName(problem)});
-            return fail(rejectedNotice(problem));
-        },
-    };
-    defer _ = std.c.close(source_fd);
-    // 실행 사본 — 도는 동안 `brew upgrade` 가 설치를 지워도 새 렌더러가 뜨게. brew 설치는 복제가 안 되면 띄우지 않는다(설치에서
-    // 바로 띄우면 CEF 가 helper 를 경로로 다시 띄워 검사가 무력해진다). 개발 디렉터리는 그 자리에서.
-    std.debug.assert(run_copy == null);
     var cache_buf: [std.fs.max_path_bytes]u8 = undefined;
-    if (install.runCacheRoot(&cache_buf, hardened)) |root| switch (install.cloneForRun(source_fd, root)) {
-        .ok => |copy| run_copy = copy,
-        .bad => |problem| {
-            log.warn("could not make the maru-chromium run copy: {s}", .{@tagName(problem)});
-            if (!dev) return fail(.start_failed);
+    // 준비를 맡기지 못했다(메모리·스레드가 없다) — 설치가 깨진 것이 아니다.
+    preparing = web_osr_prepare.start(.{
+        .source = source,
+        .prefix = install_prefix_buf[0..install_prefix_len],
+        .cache_root = install.runCacheRoot(&cache_buf, install.hardenedRuntime()) orelse "",
+        .dev = install_len == 0,
+    }) orelse return fail(.unverified);
+    state = .starting;
+    started_ms = now_ms;
+}
+
+/// 준비가 끝났는가 — 띄우거나, 거절된 까닭을 남기고 멈춘다.
+fn pumpPreparing(gpa: std.mem.Allocator, now_ms: i64) void {
+    const handle = preparing orelse return;
+    const result = handle.take() orelse return;
+    preparing = null;
+    const log = std.log.scoped(.web_osr);
+    if (now_ms - started_ms >= slow_prepare_ms) log.warn("checking maru-chromium before start took {d} ms", .{now_ms - started_ms});
+    switch (result) {
+        .ready => |copy| {
+            run_copy = copy;
+            launch(gpa, now_ms);
         },
-    } else if (!dev) return fail(.start_failed);
-    const dir = if (run_copy) |*copy| copy.dir() else source;
-    if (install.verifyRunDir(dir, !dev)) |problem| {
-        log.warn("maru-chromium install rejected before start: {s}", .{@tagName(problem)});
-        releaseRunCopy(&run_copy);
-        return fail(rejectedNotice(problem));
+        .rejected => |problem| {
+            log.warn("maru-chromium install rejected before start: {s}", .{@tagName(problem)});
+            stopWith(gpa, rejectedNotice(problem));
+        },
+        .no_copy => stopWith(gpa, .start_failed),
     }
+}
+
+/// 준비를 그만둔다(마지막 탭을 닫음·앱 종료) — 만든 사본도 지워지고, 띄우면 보내려던 명령도 버린다(다음 sidecar 가 닫은 탭을 만들지 않게).
+/// `wait_ms` 까지는 멈추기를 기다린다. `state` 는 부른 쪽이 내린다.
+fn dropPreparing(wait_ms: u32) void {
+    const handle = preparing orelse return;
+    preparing = null;
+    outbox_pending.clearRetainingCapacity();
+    handle.abandon(wait_ms);
+}
+
+/// 검사를 마친 사본(개발 판에서 사본을 못 만들었으면 설치 자리)에서 sidecar 를 띄운다. 실패하면 사본을 놓고 쥐던 명령도 버린다(`stopWith` — 사본을 두면
+/// 그 세션 내내 사본과 잠금이 남았다, W7a2 적대 검증 2 차).
+fn launch(gpa: std.mem.Allocator, now_ms: i64) void {
+    const dir = if (run_copy) |*copy| copy.dir() else installDir() orelse return stopWith(gpa, .start_failed);
     var host_buf: [std.fs.max_path_bytes]u8 = undefined;
-    // 여기부터 실패하면 만든 사본도 놓는다(W7a2 적대 검증 2 차 — 그 세션 내내 사본과 잠금이 남았다).
-    const host_path = std.fmt.bufPrint(&host_buf, "{s}/maru-web-host", .{dir}) catch return startFailedAfterCopy();
+    const host_path = std.fmt.bufPrint(&host_buf, "{s}/maru-web-host", .{dir}) catch return stopWith(gpa, .start_failed);
     var profile_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const profile = profileDir(&profile_buf) orelse return startFailedAfterCopy();
-    if (!mkdirs(profile)) return startFailedAfterCopy();
+    const profile = profileDir(&profile_buf) orelse return stopWith(gpa, .start_failed);
+    if (!mkdirs(profile)) return stopWith(gpa, .start_failed);
     var arg_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
-    const arg = std.fmt.bufPrint(&arg_buf, "--profile-dir={s}", .{profile}) catch return startFailedAfterCopy();
-    if (receiver == null) receiver = ring_receiver.Receiver.open() catch return startFailedAfterCopy();
+    const arg = std.fmt.bufPrint(&arg_buf, "--profile-dir={s}", .{profile}) catch return stopWith(gpa, .start_failed);
+    if (receiver == null) receiver = ring_receiver.Receiver.open() catch return stopWith(gpa, .start_failed);
     // W9d② 재검증 9 차(LOW-C·E1): 릴리스 판은 판정자·진단 전용 환경 변수를 sidecar 에 넘기지 않는다(`hostEnv`).
     var env_list: std.ArrayList(?[*:0]const u8) = .empty;
     defer env_list.deinit(gpa);
-    const envp = if (hardened) hostEnv(gpa, &env_list, std.c.environ) catch return startFailedAfterCopy() else null;
-    const spawned = lsp_process.spawn(gpa, host_path, &.{arg}, dir, envp) catch return startFailedAfterCopy();
+    const envp = if (install.hardenedRuntime()) hostEnv(gpa, &env_list, std.c.environ) catch return stopWith(gpa, .start_failed) else null;
+    const spawned = lsp_process.spawn(gpa, host_path, &.{arg}, dir, envp) catch return stopWith(gpa, .start_failed);
     process = spawned;
     // 새 sidecar 의 pid 만 받는다. pid 버전은 그 첫 알림에서 다시 고정한다(옛 sidecar 의 고정값은 버린다).
     receiver.?.expected_pid = spawned.pid;
     receiver.?.pinned_pid_version = null;
     decoder = .init(.to_maru);
     inbox.clearRetainingCapacity();
-    state = .starting;
     started_ms = now_ms;
     process_generation += 1;
     arc4random_buf(@ptrCast(&hello_nonce), @sizeOf(u64));
     var frame: [ws.wire.max_frame_bytes]u8 = undefined;
-    const len = ws.codec.encode(.{ .hello = .{ .instance = @intCast(std.c.getpid()), .nonce = hello_nonce } }, &frame) catch return fail(.start_failed);
+    const len = ws.codec.encode(.{ .hello = .{ .instance = @intCast(std.c.getpid()), .nonce = hello_nonce } }, &frame) catch return stopWith(gpa, .start_failed);
     if (!(lsp_process.write(&process.?, gpa, frame[0..len]) catch false)) return crashed(gpa, now_ms);
 }
 
-/// 띄우기 전 검사가 거절한 이유를 안내로 — 제어 채널 버전이 다르면 버전 불일치, 그 밖은 시작 실패.
+/// 띄우기 전 검사가 거절한 이유를 안내로 — 제어 채널 버전이 다르면 버전 불일치, 확인하지 못했을 뿐이면 그대로 말하고, 그 밖은 시작 실패(다시 설치).
 fn rejectedNotice(problem: install.Problem) Notice {
-    return if (problem == .version_mismatch) .version_mismatch else .start_failed;
-}
-
-fn startFailedAfterCopy() void {
-    releaseRunCopy(&run_copy);
-    fail(.start_failed);
+    return switch (problem) {
+        .version_mismatch => .version_mismatch,
+        .signature_unverified => .unverified,
+        else => .start_failed,
+    };
 }
 
 fn releaseRunCopy(copy: *?install.RunCopy) void {
@@ -6918,6 +7081,7 @@ fn retire(gpa: std.mem.Allocator, now_ms: i64) void {
     // 내리는 sidecar 에 맡긴 번호(W6f②) — 다음 sidecar 에 다시 맡긴다(안 잊으면 남은 칸 때문에 다시 맡기지 않아, 첫 내림 뒤로 팝업
     // 이어 받기가 앱이 끝날 때까지 꺼졌다 — W6f② 적대 검증).
     forgetReserved();
+    dropPreparing(0); // 아직 띄우지 않았다 — 준비만 그만둔다(메인은 기다리지 않는다)
     var p = process orelse {
         state = .off;
         return;
@@ -6966,6 +7130,7 @@ fn stop(gpa: std.mem.Allocator) void {
     deliverDevtools(gpa);
     devtools_done.clearAndFree(gpa);
     parked.clearRetainingCapacity(); // W10c: 주차한 브라우저도 함께 끝난다(종료 확인이 받는 중인 다운로드 수를 알렸다)
+    dropPreparing(prepare_quit_wait_ms); // 만들던 사본을 남기지 않게 잠깐 기다린다
     var p = process orelse {
         releaseRunCopy(&run_copy); // 띄우지 못한 사본이 남았더라도
         state = .off;
@@ -7483,7 +7648,7 @@ fn crashed(gpa: std.mem.Allocator, now_ms: i64) void {
     if (recent >= restart_budget) return fail(.crashed_repeatedly);
     if (surfaces.count() == 0) return;
     // 모든 브라우저를 처음부터 다시 만든다(기록을 「안 만들어짐」으로 돌리고 create 를 다시 보낸다).
-    start(gpa, now_ms);
+    start(now_ms);
     var it = surfaces.iterator();
     while (it.next()) |entry| {
         const s = entry.value_ptr;

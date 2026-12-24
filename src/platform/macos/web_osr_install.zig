@@ -39,13 +39,26 @@ const s_ifmt: u32 = 0o170000;
 const s_ifdir: u32 = 0o040000;
 const s_ifreg: u32 = 0o100000;
 const s_iflnk: u32 = 0o120000;
-/// codesign 한 번의 기한 — 보통 10~13ms, 과부하에서도 최대 약 25ms(실측)라 약 80 배 여유. 넘으면 죽이고 「확인 못 함」.
-/// 메인 스레드에서 기다리므로 짧게 둔다(처음 10 초였고 5ms 폴링을 횟수로 세 실제로는 약 13 초 — W7a2 4 차 적대 검증).
-const codesign_timeout_ms: u32 = 2_000;
+/// codesign 한 번의 기한 — 보통 10~20ms. 넘으면 죽이고 「확인 못 함」. 작업 스레드(`web_osr_prepare`)에서 기다려 아무도 멈추지 않으므로 길게 둔다:
+/// 메인 스레드에서 기다리던 때의 2 초는 아주 바쁜 Mac 에서 멀쩡한 설치를 거절했다(실측 2026-12-24).
+const codesign_timeout_ms: u32 = 30_000;
+/// 그만두라는 표시를 이 간격으로 본다(`Check.cancel`).
+const cancel_poll_ms: u64 = 50;
 /// SIGKILL 뒤 끝나기를 기다리는 기한 — 보통 즉시 끝난다(기한 초과 시험의 `sleep` 은 죽이고 1ms 안에 거둬졌다 — 실측).
-/// 이것까지 합쳐 메인 스레드 최악은 약 4.5 초다 — 첫 바이너리가 기한 직전에 통과하고 둘째가 기한을 넘겨 죽이는 경우
-/// (`verifyRunDir` 는 첫 「확인 못 함」에서 멈추므로 둘 다 죽이는 일은 없다). 상한으로는 5 초.
 const reap_after_kill_ms: u32 = 500;
+
+/// 서명 확인을 어떻게 하는가. 도구와 기한은 시험만 바꾼다.
+pub const Check = struct {
+    tool: [*:0]const u8 = "/usr/bin/codesign",
+    timeout_ms: u32 = codesign_timeout_ms,
+    /// 서면 확인을 그만두고 「확인 못 함」으로 돌아간다(탭을 닫음·앱 종료).
+    cancel: ?*const std.atomic.Value(bool) = null,
+
+    fn canceled(self: Check) bool {
+        const flag = self.cancel orelse return false;
+        return flag.load(.acquire);
+    }
+};
 
 /// 이 프로세스가 hardened runtime 으로 도는가(서명된 dmg 판). 알 수 없으면 도는 것으로 본다(닫혀 실패 — 환경변수를 안 믿는다).
 pub fn hardenedRuntime() bool {
@@ -240,13 +253,13 @@ pub fn openDevSource(dir: []const u8) ?c_int {
 
 /// 띄울 디렉터리(실행 사본이나 개발 디렉터리)의 내용 — host·helper 가 일반 파일이고 서명이 온전한가, manifest 의 제어 채널
 /// 버전이 이 maru 와 같은가(`require_manifest` 가 아니면 — 개발용 `MARU_WEB_OSR_DIR` — manifest 가 없어도 된다).
-pub fn verifyRunDir(dir: []const u8, require_manifest: bool) ?Problem {
+pub fn verifyRunDir(dir: []const u8, require_manifest: bool, check: Check) ?Problem {
     for ([_][]const u8{ "maru-web-host", "maru-web-helper" }) |name| {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const path = std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ dir, name }, 0) catch return .too_large;
         const st = statNoFollow(path) orelse return .unreadable;
         if (st.mode & s_ifmt != s_ifreg) return .not_regular;
-        if (signatureProblem(signature(path))) |p| return p;
+        if (signatureProblem(signature(path, check))) |p| return p;
     }
     return manifestProblem(dir, require_manifest);
 }
@@ -289,11 +302,12 @@ const Signature = enum { valid, invalid, unknown };
 
 /// `codesign --verify --strict <path>` — 서명이 내용과 맞는가(ad-hoc 이라 만든 이는 증명하지 않는다 — 깨짐·바꿔치기 뒤 재서명
 /// 안 한 것을 거른다). maru 의 fd 를 물려주지 않고(stdio 는 /dev/null) 기한을 둔다. 띄우지 못하거나 기한을 넘기면 「모름」.
-fn signature(path: [*:0]const u8) Signature {
-    const argv = [_:null]?[*:0]const u8{ "/usr/bin/codesign", "--verify", "--strict", path };
+fn signature(path: [*:0]const u8, check: Check) Signature {
+    if (check.canceled()) return .unknown;
+    const argv = [_:null]?[*:0]const u8{ check.tool, "--verify", "--strict", path };
     const envp = [_:null]?[*:0]const u8{};
-    const pid = maru.pty.macos_spawn.spawn("/usr/bin/codesign", &argv, &envp, .dev_null) catch return .unknown;
-    const status = waitWithin(pid, codesign_timeout_ms) orelse return .unknown;
+    const pid = maru.pty.macos_spawn.spawn(check.tool, &argv, &envp, .dev_null) catch return .unknown;
+    const status = waitWithin(pid, check) orelse return .unknown;
     return signatureFromStatus(status);
 }
 
@@ -319,37 +333,37 @@ fn signatureFromStatus(status: c_int) Signature {
     };
 }
 
-/// 자식 `pid` 가 끝나기를 `timeout_ms` 까지 기다려 거두고 종료 상태를 준다. 기한을 넘기면 죽이고(0.5 초 안에 끝나면
+/// 자식 `pid` 가 끝나기를 기한까지 기다려 거두고 종료 상태를 준다. 기한을 넘기거나 그만두라고 하면 죽이고(0.5 초 안에 끝나면
 /// 거두고, 아니면 그대로 두고) null. 이미 남이
 /// 거둔 pid(우리 자식이 아님)면 죽이지 않고 null — 종료 상태를 모르면 「확인 못 함」이다(0 을 돌려주면 서명 검사가 통과한다 —
 /// W7a2 후속 적대 검증). 끝나는 즉시 깨어나게 kqueue 의 `EVFILT_PROC`/`NOTE_EXIT` 로 기다린다(폴링은 한 번에 최대 5ms 를
 /// 더했다). 기한은 잠자는 동안 흐르지 않는 `CLOCK_UPTIME_RAW` 로 잰다 — kevent 가 시간이 다 됐다고 돌아와도 이 시계로 다시 본다.
-fn waitWithin(pid: std.c.pid_t, timeout_ms: u32) ?c_int {
-    const deadline = uptimeMs() + timeout_ms;
+fn waitWithin(pid: std.c.pid_t, check: Check) ?c_int {
+    const deadline = uptimeMs() + check.timeout_ms;
     const state: ChildState = state: {
         const kq = std.c.kqueue();
-        if (kq < 0) break :state pollChild(pid, deadline);
+        if (kq < 0) break :state pollChild(pid, deadline, check);
         defer closeFd(kq);
         var change: std.c.Kevent = .{ .ident = @intCast(pid), .filter = std.c.EVFILT.PROC, .flags = std.c.EV.ADD | std.c.EV.ONESHOT, .fflags = std.c.NOTE.EXIT, .data = 0, .udata = 0 };
         var registered = false;
         while (true) {
             const now = uptimeMs();
-            if (now >= deadline) break :state peekChild(pid);
-            const left = deadline - now;
+            if (now >= deadline or check.canceled()) break :state peekChild(pid);
+            const left = if (check.cancel == null) deadline - now else @min(deadline - now, cancel_poll_ms);
             var ts: std.c.timespec = .{ .sec = @intCast(left / 1000), .nsec = @intCast((left % 1000) * std.time.ns_per_ms) };
             var event: std.c.Kevent = undefined;
             const changes: []const std.c.Kevent = if (registered) &.{} else (&change)[0..1];
             const n = std.c.kevent(kq, changes.ptr, @intCast(changes.len), @ptrCast(&event), 1, &ts);
             if (n < 0) {
                 if (std.c._errno().* == @backingInt(std.c.E.INTR)) continue;
-                break :state pollChild(pid, deadline);
+                break :state pollChild(pid, deadline, check);
             }
             registered = true;
             if (n == 0) continue; // 기한은 위에서 UPTIME_RAW 로 다시 본다
             if (event.flags & std.c.EV.ERROR != 0) {
                 // 등록 전에 이미 끝난 자식(좀비)이면 ESRCH(실측) — 다만 남이 거둔 pid 도 ESRCH 라 엿봐서 가른다.
                 if (event.data == @backingInt(std.c.E.SRCH)) break :state peekChild(pid);
-                break :state pollChild(pid, deadline);
+                break :state pollChild(pid, deadline, check);
             }
             break :state .exited;
         }
@@ -357,11 +371,11 @@ fn waitWithin(pid: std.c.pid_t, timeout_ms: u32) ?c_int {
     switch (state) {
         .not_child => return null,
         .running => {
-            std.log.scoped(.web_osr).warn("codesign did not finish within {d} ms — killed", .{timeout_ms});
+            if (!check.canceled()) std.log.scoped(.web_osr).warn("codesign did not finish within {d} ms — killed", .{check.timeout_ms});
             _ = std.c.kill(pid, .KILL);
-            // 죽인 뒤 거두기도 기한 안에서만 — 끊을 수 없는 대기에 갇힌 자식이면 SIGKILL 이 안 먹어 막는 waitpid 가 메인
+            // 죽인 뒤 거두기도 기한 안에서만 — 끊을 수 없는 대기에 갇힌 자식이면 SIGKILL 이 안 먹어 막는 waitpid 가 부른
             // 스레드를 무한히 멈춘다(`src/pty/macos.zig` 가 겪은 22 분). 못 거두면 좀비로 두고 넘어간다.
-            switch (pollChild(pid, uptimeMs() + reap_after_kill_ms)) {
+            switch (pollChild(pid, uptimeMs() + reap_after_kill_ms, .{})) {
                 .exited => _ = reap(pid),
                 .running => std.log.scoped(.web_osr).warn("codesign did not exit after SIGKILL — left unreaped", .{}),
                 .not_child => {},
@@ -386,20 +400,21 @@ fn reap(pid: std.c.pid_t) ?c_int {
 }
 
 /// kqueue 를 못 쓸 때의 대비 — 5ms 마다 엿본다(거두지는 않는다). 기한은 부른 쪽의 것을 그대로 쓴다(새로 시작하지 않는다).
-fn pollChild(pid: std.c.pid_t, deadline: u64) ChildState {
+fn pollChild(pid: std.c.pid_t, deadline: u64, check: Check) ChildState {
     while (true) {
         const state = peekChild(pid);
-        if (state != .running or uptimeMs() >= deadline) return state;
+        if (state != .running or uptimeMs() >= deadline or check.canceled()) return state;
         sleepMs(5);
     }
 }
 
-/// 거두지 않고 엿본다(`waitid(P_PID, WEXITED|WNOHANG|WNOWAIT)`) — 끝났나, 아직 도나, 우리 자식이 아닌가(ECHILD).
+/// 거두지 않고 엿본다(`waitid(P_PID, WEXITED|WNOHANG|WNOWAIT)`) — 끝났나, 아직 도나, 우리 자식이 아닌가(ECHILD). `WEXITED` 만 물어도 macOS 는
+/// **멈춘**(SIGSTOP) 자식의 pid 를 준다(실측) — 까닭(`code`)이 끝남일 때만 끝난 것이다. 아니면 거두기가 멈춘 자식을 끝없이 기다린다.
 fn peekChild(pid: std.c.pid_t) ChildState {
     while (true) {
         var info = std.mem.zeroes(std.c.siginfo_t);
         const rc = waitid(waitid_pid, @intCast(pid), &info, waitid_exited | waitid_nohang | waitid_nowait);
-        if (rc == 0) return if (info.pid == pid) .exited else .running;
+        if (rc == 0) return if (info.pid == pid and info.code >= cld_exited and info.code <= cld_dumped) .exited else .running;
         if (std.c._errno().* == @backingInt(std.c.E.INTR)) continue;
         return .not_child;
     }
@@ -410,6 +425,8 @@ const waitid_pid: c_int = 1;
 const waitid_nohang: c_int = 0x01;
 const waitid_exited: c_int = 0x04;
 const waitid_nowait: c_int = 0x20;
+const cld_exited: c_int = 1;
+const cld_dumped: c_int = 3; // 2 는 신호로 죽음
 
 fn uptimeMs() u64 {
     var ts: std.c.timespec = undefined;
@@ -417,7 +434,7 @@ fn uptimeMs() u64 {
     return @as(u64, @intCast(ts.sec)) * 1000 + @as(u64, @intCast(ts.nsec)) / std.time.ns_per_ms;
 }
 
-fn sleepMs(ms: u32) void {
+pub fn sleepMs(ms: u32) void {
     const ts: std.c.timespec = .{ .sec = 0, .nsec = @intCast(@as(u64, ms) * std.time.ns_per_ms) };
     _ = nanosleep(&ts, null);
 }
@@ -687,7 +704,7 @@ test "waiting for a child: its exit status as soon as it ends, killed and reaped
     // 곧 끝나는 자식 — 종료 상태를 그대로 준다(`false` 는 1).
     var pid: std.c.pid_t = 0;
     pid = try maru.pty.macos_spawn.spawn("/usr/bin/false", &argv_false, &envp, .dev_null);
-    const status = waitWithin(pid, 2_000) orelse return error.TimedOut;
+    const status = waitWithin(pid, .{ .timeout_ms = 2_000 }) orelse return error.TimedOut;
     try std.testing.expectEqual(@as(u32, 1), (@as(u32, @bitCast(status)) >> 8) & 0xff);
     // 기다리기 전에 이미 끝난 자식(좀비) — kqueue 등록이 ESRCH 여도 끝난 것이고 종료 상태를 준다.
     pid = try maru.pty.macos_spawn.spawn("/usr/bin/false", &argv_false, &envp, .dev_null);
@@ -695,36 +712,63 @@ test "waiting for a child: its exit status as soon as it ends, killed and reaped
     while (peekChild(pid) != .exited and uptimeMs() < peek_deadline) sleepMs(1);
     try std.testing.expectEqual(ChildState.exited, peekChild(pid));
     try std.testing.expectEqual(ChildState.exited, peekChild(pid)); // 엿보기는 거두지 않는다
-    const zombie_status = waitWithin(pid, 2_000) orelse return error.TimedOut;
+    const zombie_status = waitWithin(pid, .{ .timeout_ms = 2_000 }) orelse return error.TimedOut;
     try std.testing.expectEqual(@as(u32, 1), (@as(u32, @bitCast(zombie_status)) >> 8) & 0xff);
     // 남이 이미 거둔 pid — 종료 상태를 모르니 null(0 이면 서명 검사가 통과한다).
     pid = try maru.pty.macos_spawn.spawn("/usr/bin/false", &argv_false, &envp, .dev_null);
     var taken: c_int = 0;
     try std.testing.expectEqual(pid, std.c.waitpid(pid, &taken, 0));
     try std.testing.expectEqual(ChildState.not_child, peekChild(pid));
-    try std.testing.expect(waitWithin(pid, 2_000) == null);
+    try std.testing.expect(waitWithin(pid, .{ .timeout_ms = 2_000 }) == null);
     try std.testing.expect(reap(pid) == null); // 거두기도 추측하지 않는다(두 겹 방어의 다른 쪽)
     // 기한을 넘는 자식 — 기한 안에 돌아오고, 죽여 거둔다(좀비를 남기지 않는다).
     pid = try maru.pty.macos_spawn.spawn("/bin/sleep", &argv_sleep, &envp, .dev_null);
     try std.testing.expectEqual(ChildState.running, peekChild(pid));
     const started = uptimeMs();
-    try std.testing.expect(waitWithin(pid, 150) == null);
+    try std.testing.expect(waitWithin(pid, .{ .timeout_ms = 150 }) == null);
     const took = uptimeMs() - started;
     try std.testing.expect(took >= 150 and took < 1_500);
     try std.testing.expectEqual(ChildState.not_child, peekChild(pid));
     // kqueue 가 없을 때의 대비 — 도는 자식은 기한에 `running`, 끝나면 `exited`(거두지 않는다).
     pid = try maru.pty.macos_spawn.spawn("/bin/sleep", &argv_sleep, &envp, .dev_null);
     const poll_started = uptimeMs();
-    try std.testing.expectEqual(ChildState.running, pollChild(pid, uptimeMs() + 60));
+    try std.testing.expectEqual(ChildState.running, pollChild(pid, uptimeMs() + 60, .{}));
     try std.testing.expect(uptimeMs() - poll_started >= 60);
     _ = std.c.kill(pid, .KILL);
-    try std.testing.expectEqual(ChildState.exited, pollChild(pid, uptimeMs() + 2_000));
+    try std.testing.expectEqual(ChildState.exited, pollChild(pid, uptimeMs() + 2_000, .{}));
     try std.testing.expect(reap(pid) != null);
 }
 
-test "the codesign wait stays short: 2 s to finish, 0.5 s to reap after the kill" {
-    try std.testing.expectEqual(@as(u32, 2_000), codesign_timeout_ms);
-    try std.testing.expectEqual(@as(u32, 500), reap_after_kill_ms);
+test "a stopped child is still running, not ended — it is killed at the deadline instead of waited for without end" {
+    const argv = [_:null]?[*:0]const u8{ "/bin/sleep", "30" };
+    const envp = [_:null]?[*:0]const u8{};
+    const pid = try maru.pty.macos_spawn.spawn("/bin/sleep", &argv, &envp, .dev_null);
+    _ = std.c.kill(pid, .STOP);
+    // 멈춤이 먹을 때까지 — 멈춘 뒤에도 「끝났다」고 하면 안 된다.
+    const until = uptimeMs() + 300;
+    while (uptimeMs() < until) : (sleepMs(5)) try std.testing.expectEqual(ChildState.running, peekChild(pid));
+    const started = uptimeMs();
+    try std.testing.expect(waitWithin(pid, .{ .timeout_ms = 100 }) == null);
+    try std.testing.expect(uptimeMs() - started < 5_000);
+    try std.testing.expectEqual(ChildState.not_child, peekChild(pid));
+}
+
+test "a check that is called off ends soon, without waiting for its deadline" {
+    const argv = [_:null]?[*:0]const u8{ "/bin/sleep", "30" };
+    const envp = [_:null]?[*:0]const u8{};
+    var cancel: std.atomic.Value(bool) = .init(false);
+    const pid = try maru.pty.macos_spawn.spawn("/bin/sleep", &argv, &envp, .dev_null);
+    const thread = try std.Thread.spawn(.{}, struct {
+        fn run(flag: *std.atomic.Value(bool)) void {
+            sleepMs(100);
+            flag.store(true, .release);
+        }
+    }.run, .{&cancel});
+    defer thread.join();
+    const started = uptimeMs();
+    try std.testing.expect(waitWithin(pid, .{ .cancel = &cancel }) == null);
+    try std.testing.expect(uptimeMs() - started < 5_000); // 기한은 30 초
+    try std.testing.expectEqual(ChildState.not_child, peekChild(pid));
 }
 
 test "a signature that could not be checked is its own rejection, not a broken signature" {
@@ -750,7 +794,7 @@ test "a codesign exit status maps to intact, broken, or could not tell — never
     const envp = [_:null]?[*:0]const u8{};
     var pid: std.c.pid_t = 0;
     pid = try maru.pty.macos_spawn.spawn("/bin/sh", &argv, &envp, .dev_null);
-    const status = waitWithin(pid, 10_000) orelse return error.TimedOut;
+    const status = waitWithin(pid, .{ .timeout_ms = 10_000 }) orelse return error.TimedOut;
     try std.testing.expect(std.c.W.IFSIGNALED(@bitCast(status))); // 판별력: 정말 신호로 죽은 상태다
     try std.testing.expectEqual(std.c.SIG.TERM, std.c.W.TERMSIG(@bitCast(status)));
     try std.testing.expectEqual(Signature.unknown, signatureFromStatus(status));
@@ -786,13 +830,13 @@ extern "c" fn umask(mask: std.c.mode_t) std.c.mode_t;
 
 /// 시험용 가짜 prefix — `<root>/Cellar/maru-chromium/9.9/libexec`(host·helper 는 `/usr/bin/true` 사본, 프레임워크 자리 하나,
 /// manifest)와 `<root>/opt/maru-chromium` 링크. 권한은 umask 와 무관하게 `go-w` 로 맞춘다.
-const Fake = struct {
+pub const Fake = struct {
     root: []const u8 = "",
     libexec: []const u8 = "",
     root_buf: [std.fs.max_path_bytes]u8 = undefined,
     libexec_buf: [std.fs.max_path_bytes]u8 = undefined,
 
-    fn make(self: *Fake, wire: u16) !void {
+    pub fn make(self: *Fake, wire: u16) !void {
         const tmp = if (std.c.getenv("TMPDIR")) |t| std.mem.trimEnd(u8, std.mem.span(t), "/") else "/tmp";
         var template_buf: [std.fs.max_path_bytes]u8 = undefined;
         const template = try std.fmt.bufPrintSentinel(&template_buf, "{s}/maru-install-{d}-XXXXXX", .{ if (tmp.len > 0 and tmp[0] == '/') tmp else "/tmp", std.c.getpid() }, 0);
@@ -823,11 +867,11 @@ const Fake = struct {
         try self.sh(&.{ "/bin/chmod", "-R", "go-w", "Cellar/maru-chromium/9.9" }, self.root);
     }
 
-    fn optLibexec(self: *const Fake, buf: []u8) ![]const u8 {
+    pub fn optLibexec(self: *const Fake, buf: []u8) ![]const u8 {
         return std.fmt.bufPrint(buf, "{s}/opt/maru-chromium/libexec", .{self.root});
     }
 
-    fn sh(self: *const Fake, argv: []const []const u8, cwd: []const u8) !void {
+    pub fn sh(self: *const Fake, argv: []const []const u8, cwd: []const u8) !void {
         _ = self;
         var store: [8][:0]u8 = undefined;
         var c_argv: [9:null]?[*:0]const u8 = @splat(null);
@@ -850,13 +894,13 @@ const Fake = struct {
         if (s != 0) return error.CommandFailed;
     }
 
-    fn exists(self: *const Fake, rel: []const u8) bool {
+    pub fn exists(self: *const Fake, rel: []const u8) bool {
         var buf: [std.fs.max_path_bytes]u8 = undefined;
         const z = std.fmt.bufPrintSentinel(&buf, "{s}/{s}", .{ self.root, rel }, 0) catch return false;
         return statNoFollow(z) != null;
     }
 
-    fn cleanup(self: *const Fake) void {
+    pub fn cleanup(self: *const Fake) void {
         removeTreePath(self.root);
     }
 };
@@ -880,7 +924,7 @@ test "a brew install is accepted only as a real, private keg with a matching man
     const opened = openBrewSource(opt, fake.root);
     try std.testing.expect(opened == .ok);
     closeFd(opened.ok);
-    try std.testing.expectEqual(@as(?Problem, null), verifyRunDir(fake.libexec, true));
+    try std.testing.expectEqual(@as(?Problem, null), verifyRunDir(fake.libexec, true, .{}));
     // prefix 는 실제 경로로 비교한다 — 링크로 가리킨 prefix 도 같은 설치다.
     try fake.sh(&.{ "/bin/ln", "-s", fake.root, "prefix-link" }, fake.root);
     var link_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -912,17 +956,17 @@ test "a brew install is accepted only as a real, private keg with a matching man
     try fake.sh(&.{ "/bin/chmod", "g-w", "libexec" }, fake.libexec[0 .. fake.libexec.len - "/libexec".len]);
     // 서명이 내용과 안 맞으면(바꿔치기 뒤 재서명 안 함) 안 된다.
     try fake.sh(&.{ "/bin/sh", "-c", "printf x >> maru-web-host" }, fake.libexec);
-    try std.testing.expectEqual(@as(?Problem, .bad_signature), verifyRunDir(fake.libexec, true));
+    try std.testing.expectEqual(@as(?Problem, .bad_signature), verifyRunDir(fake.libexec, true, .{}));
     try fake.sh(&.{ "/bin/cp", "/usr/bin/true", "maru-web-host" }, fake.libexec);
     // manifest: 없으면 brew 설치는 안 되고(개발 디렉터리는 된다), 제어 채널 버전이 다르면 버전 불일치, FIFO 면 멈추지 않고 거절.
     try fake.sh(&.{ "/bin/mv", "maru-chromium.json", "saved.json" }, fake.libexec);
-    try std.testing.expectEqual(@as(?Problem, .no_manifest), verifyRunDir(fake.libexec, true));
-    try std.testing.expectEqual(@as(?Problem, null), verifyRunDir(fake.libexec, false));
+    try std.testing.expectEqual(@as(?Problem, .no_manifest), verifyRunDir(fake.libexec, true, .{}));
+    try std.testing.expectEqual(@as(?Problem, null), verifyRunDir(fake.libexec, false, .{}));
     try fake.sh(&.{ "/usr/bin/mkfifo", "maru-chromium.json" }, fake.libexec);
-    try std.testing.expectEqual(@as(?Problem, .bad_manifest), verifyRunDir(fake.libexec, false));
+    try std.testing.expectEqual(@as(?Problem, .bad_manifest), verifyRunDir(fake.libexec, false, .{}));
     try fake.sh(&.{ "/bin/rm", "maru-chromium.json" }, fake.libexec);
     try fake.sh(&.{ "/bin/sh", "-c", "printf '{\"wire_version\":999}' > maru-chromium.json" }, fake.libexec);
-    try std.testing.expectEqual(@as(?Problem, .version_mismatch), verifyRunDir(fake.libexec, true));
+    try std.testing.expectEqual(@as(?Problem, .version_mismatch), verifyRunDir(fake.libexec, true, .{}));
 }
 
 test "a tree deeper or larger than any real install is refused" {
@@ -974,7 +1018,7 @@ test "the clone comes from the keg that was checked, even if the rack is swapped
         .bad => return error.CloneFailed,
     };
     defer copy.release();
-    try std.testing.expectEqual(@as(?Problem, null), verifyRunDir(copy.dir(), true));
+    try std.testing.expectEqual(@as(?Problem, null), verifyRunDir(copy.dir(), true, .{}));
     var evil_buf: [std.fs.max_path_bytes]u8 = undefined;
     try std.testing.expect(statNoFollow(try std.fmt.bufPrintSentinel(&evil_buf, "{s}/evil", .{copy.dir()}, 0)) == null);
 }
@@ -993,7 +1037,7 @@ test "each start runs from a fresh clone held until release; unlocked leftovers 
     };
     var first_released = false;
     defer if (!first_released) first.release();
-    try std.testing.expectEqual(@as(?Problem, null), verifyRunDir(first.dir(), true));
+    try std.testing.expectEqual(@as(?Problem, null), verifyRunDir(first.dir(), true, .{}));
     // 다른 maru 인스턴스가 쥔 사본 흉내 — 잠금을 따로 쥔다(flock 은 열린 파일마다라 같은 프로세스여도 겹친다).
     try fake.sh(&.{ "/bin/mkdir", "-p", "run-1-other" }, cache);
     try fake.sh(&.{ "/usr/bin/touch", "run-1-other.lock" }, cache);

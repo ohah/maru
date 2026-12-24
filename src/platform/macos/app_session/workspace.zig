@@ -533,6 +533,7 @@ pub fn windowBlurRadius(self: *const AppSession) u32 {
 /// 반환은 core 소유로 다음 OSC 0/2/7·RIS·destroy까지 유효하다(별도 복사 없음).
 pub fn windowTitle(self: *AppSession) []const u8 {
     if (!self.surface_initialized) return &.{};
+    if (self.devtools_window) return @import("web.zig").devtoolsWindowTitle(self);
     // 4e: 활성 Term이 web이면 sentinel core엔 OSC 제목이 없어 빈값이 나온다 — kind 파생 라벨("Browser"/
     // "Markdown", custom_name 우선)을 창 제목으로 쓴다(termLabel 단일 해석). terminal 경로는 그대로.
     if (!term_ops.activeTermIsTerminal(self)) return termLabel(pane_ops.activePane(self).activeTerm());

@@ -4520,6 +4520,8 @@ final class TerminalSurface {
     var appSessionStatus: Int32 = 0
     var lastWindowTitle = ""
     var protectedTickFaultLatch = FilePanelProtectedTickFaultLatch()
+    /// DevTools 의 별도 창이면 그것이 보는 페이지의 탭 번호.
+    var devtoolsPage: UInt64 = 0
     /// W6m②: 이 창의 Chromium 탭 제안 목록 창(처음 띄울 때 만든다).
     var osrDatalistPopup: OsrDatalistPopup?
 
@@ -4691,6 +4693,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     // 기존 세션별 메서드가 코드 변경 없이 "활성 surface"의 상태를 읽고 쓰게 하는 forwarder다(상태만 분리).
     private var windows: [TerminalSurface] = []
     private var inspectorWindows: [UInt64: MaruInspectorPresentation] = [:]
+    /// 별도 창으로 분리한 DevTools — 화면 번호마다 하나(`syncDevtoolsWindows`). 저장·복원·에이전트 목록·마지막 창 판정에 드는 `windows` 에는 넣지 않는다.
+    private var devtoolsWindows: [UInt64: TerminalSurface] = [:]
     private var inspectorCapturePaths: [UInt64: String] = [:]
     private weak var inspectorTestInputWindow: NSWindow?
     /// 아카이브 fixture 창이 **실제로 연** content 크기(pt, "WxH"). 빈 문자열이면 fixture 가 아니거나
@@ -4905,6 +4909,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             return Self.sheetRoot(key) === window
         }
         if let quick, isKey(quick.window) { return quick }
+        if let tool = devtoolsWindows.values.first(where: { isKey($0.window) }) { return tool }
         // key인 일반 창을 고르고, 없으면 첫 창(primary). 단일 창에선 둘 다 그 창이라 동작 불변, 멀티 창에선
         // 입력/draw가 자연히 key 창으로 간다(이벤트는 key 창의 first responder로 오므로).
         return windows.first(where: { isKey($0.window) }) ?? windows.first
@@ -4926,6 +4931,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         if let bound = (view as? MaruMetalTerminalView)?.inspectorOwner { return bound }
         if let owner = inspectorPresentation(for: view.window)?.owner { return owner }
         if let quick, view.window === quick.window { return quick }
+        if let tool = devtoolsSurface(view.window) { return tool }
         // 그 뷰가 속한 일반 창의 surface(멀티 창이면 정확히 그 창). 단일 창에선 그 창=primary라 동작 불변.
         return windows.first(where: { $0.window === view.window }) ?? primary
     }
@@ -4935,6 +4941,30 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     private func surfaceForWindow(_ window: NSWindow?) -> TerminalSurface? {
         guard let window else { return nil }
         return windows.first(where: { $0.window === window })
+    }
+
+    /// 그 창이 분리한 DevTools 창이면 그 surface.
+    private func devtoolsSurface(_ window: NSWindow?) -> TerminalSurface? {
+        guard let window else { return nil }
+        return devtoolsWindows.values.first { $0.window === window }
+    }
+
+    /// 그 DevTools 가 보는 페이지가 있는 창(탭이 이미 닫혔으면 nil).
+    private func devtoolsOwner(_ tool: TerminalSurface) -> TerminalSurface? {
+        (windows + (quick.map { [$0] } ?? [])).first { surface in
+            surface.appSession.map { maru_macos_app_session_has_web_surface($0, tool.devtoolsPage) == 1 } ?? false
+        }
+    }
+
+    /// 앱 전체의 일(종료 확인·마지막 저장)을 맡을 창 — DevTools 창이 키면 그 페이지의 창이다.
+    private var appWideSurface: TerminalSurface? {
+        guard let active = activeSurface, devtoolsSurface(active.window) === active else { return activeSurface }
+        return devtoolsOwner(active) ?? windows.first
+    }
+
+    /// 설정·외관을 함께 따르는 창 — 일반 창, 퀵 터미널, DevTools 창.
+    private var configuredSessions: [OpaquePointer] {
+        (windows + (quick.map { [$0] } ?? []) + devtoolsWindows.values).compactMap(\.appSession)
     }
 
     /// 주어진 알림 라우팅 토큰(makeTerminalSurface 채번)의 surface. 일반 창 컬렉션을 먼저 보고, 없으면 quick 패널을
@@ -6003,7 +6033,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             dismissOsrSheetsForQuit() // checkpoint 를 기다리는 동안은 `quitConfirmPending` 이 새 대화상자를 보류한다
             quitConfirmPending = true
             quitConfirmSurface = nil // 모달 없는 보류 — 마지막 저장이 답한다
-            beginFinalWorkspaceCheckpoint(surface: activeSurface, deferredAppKitQuit: true)
+            beginFinalWorkspaceCheckpoint(surface: appWideSurface, deferredAppKitQuit: true)
             return .terminateLater
         }
         if quitConfirmPending {
@@ -6037,7 +6067,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             beginFinalWorkspaceCheckpoint(surface: nil, deferredAppKitQuit: true)
             return .terminateLater
         }
-        guard let target = protected ?? keepAliveTarget ?? activeSurface ?? quick else { holdOsrDialogsForExit(); return finishProjectSearchBeforeTermination() }
+        guard let target = protected ?? keepAliveTarget ?? appWideSurface ?? quick else { holdOsrDialogsForExit(); return finishProjectSearchBeforeTermination() }
         guard let session = target.appSession else { holdOsrDialogsForExit(); return finishProjectSearchBeforeTermination() }
         // W6k: 종료 확인이 뜰 때만 페이지 대화상자를 치운다 — 저장 안 한 파일 패널이 있으면 Zig 가 곧바로 거절하고 확인은 뜨지
         // 않는다(그때 치우면 종료하지 않는데 대화상자만 사라진다 — 적대 검증).
@@ -6250,6 +6280,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             maru_macos_app_session_inspector_command(session, 6)
             return true
         }
+        if devtoolsSurface(sender) != nil { return true } // DevTools 창 — 닫으면 그 DevTools 가 끝난다
         // 빨간 닫기 버튼/창 단위 닫기 요청. session이 없으면(quick 창 등 delegate 미사용 경로) 평소대로 닫는다.
         guard let surface = surfaceForWindow(sender), let session = surface.appSession else { return true }
         // 마지막(유일) 일반 창의 빨간 버튼 = 앱 종료다. 창 하나 닫기(request_window_close, 실행 중 명령 게이트)가 아니라
@@ -6273,6 +6304,10 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     func windowWillClose(_ notification: Notification) {
         if let tool = inspectorPresentation(for: notification.object as? NSWindow) {
             if let owner = tool.owner { inspectorWindows.removeValue(forKey: owner.token) }
+            return
+        }
+        if let window = notification.object as? NSWindow, let id = devtoolsWindows.first(where: { $0.value.window === window })?.key {
+            closeDevtoolsWindow(id, alreadyClosing: true)
             return
         }
         // W5a: 그 창에 붙어 있던 Chromium 탭 대화상자 기록을 치운다(창 주소가 새 창에 다시 쓰여 엉뚱한 sheet 를 닫지 않게).
@@ -6307,7 +6342,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     func windowDidResize(_ notification: Notification) {
         if let tool = inspectorPresentation(for: notification.object as? NSWindow) { resizeInspector(tool); return }
         // 그 창(notification.object)의 surface를 명시 대상으로 — 멀티 창에서 다른 창/quick이 key여도 이 창을 리사이즈.
-        guard let surface = surfaceForWindow(notification.object as? NSWindow) else { return }
+        guard let surface = surfaceForWindow(notification.object as? NSWindow) ?? devtoolsSurface(notification.object as? NSWindow) else { return }
         withSurface(surface) {
             // drawableSize를 창에 맞춰 즉시 갱신한다(setFrameSize 경로에만 의존하지 않는다). 이게
             // 늦으면 CAMetalLayer가 옛 크기 drawable을 새 창에 스케일해 글자가 늘어나 보인다.
@@ -6317,7 +6352,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             // 늘어나는 좁은 폭에서 프롬프트가 중복된다. 드래그가 끝나면(windowDidEndLiveResize) 최종
             // 크기로 한 번만 resize해 zsh가 한 번 redraw하게 한다(단일 resize는 reflow가 Ghostty와 일치).
             // 비-라이브(프로그램/스모크) resize는 즉시 적용한다.
-            if metalTerminalView?.inLiveResize == true { return }
+            // DevTools 창에는 셸이 없다 — 끄는 동안에도 화면이 따라오게 곧바로 맞춘다.
+            if metalTerminalView?.inLiveResize == true, devtoolsSurface(window) == nil { return }
             resizeAppSessionFromWindow()
         }
         // green-button zoom·프로그램적 resize는 live-resize 종료 콜백이 없을 수 있다. 드래그 중만 보류하고
@@ -6331,7 +6367,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         if let tool = inspectorPresentation(for: notification.object as? NSWindow), let session = tool.owner?.appSession { maru_macos_app_session_inspector_command(session, 7); return }
         // 창 포커스 획득 → 그 창 surface에 focus reporting(DECSET 1004 켜졌으면 CSI I). 멀티 창에서 그 창만(notification.object).
         guard let window = notification.object as? NSWindow,
-              let surface = surfaceForWindow(window), surface.appSession != nil else { return }
+              let surface = surfaceForWindow(window) ?? devtoolsSurface(window), surface.appSession != nil else { return }
         if let session = surface.appSession { maru_macos_app_session_inspector_command(session, 8) }
         reportSessionFocus(surface, true)
         if workspaceCheckpointArmed && surface.workspaceCheckpointPublished {
@@ -6349,7 +6385,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             return
         }
         // 창 포커스 상실 → CSI O(focus reporting 켜졌으면). 뷰의 windowLostKey(IME 조합 커밋)와는 별개 경로/목적.
-        let resigning = surfaceForWindow(notification.object as? NSWindow)
+        let resigning = surfaceForWindow(notification.object as? NSWindow) ?? devtoolsSurface(notification.object as? NSWindow)
         // 단축키 힌트 HUD를 닫는다(KH-4 — 앱 전환 등으로 떼는 flagsChanged가 안 올 수 있음). **떠나는 창의 surface로**
         // 취소한다 — 활성 surface로 보내면 멀티 윈도우에서 이미 새 키 창(idle 머신)을 건드리고 떠나는 창 배지가 켜진 채
         // 남는다(리뷰 #1063 지적). 단일 윈도우는 resigning==활성이라 동작 불변.
@@ -6405,14 +6441,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     // 교체한다(꺼졌으면 무시). 외관 변경(viewDidChangeEffectiveAppearance)·초기 1회(tick)에 호출. 외관 판정은 OS, 색은 Zig.
     func applySystemAppearanceToAllSessions() {
         let dark: Int32 = isSystemDark ? 1 : 0
-        for surface in windows {
-            if let session = surface.appSession {
-                _ = maru_macos_app_session_set_system_appearance(session, dark)
-            }
-        }
-        if let session = quick?.appSession {
-            _ = maru_macos_app_session_set_system_appearance(session, dark)
-        }
+        for session in configuredSessions { _ = maru_macos_app_session_set_system_appearance(session, dark) }
         // follow-system이면 위 set_system_appearance가 테마 색을 바꿨을 수 있으므로 열린 소스 편집기 syntax 색도 갱신.
         refreshFilePanelSyntaxTheme()
     }
@@ -6454,7 +6483,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     func windowDidEndLiveResize(_ notification: Notification) {
         if let tool = inspectorPresentation(for: notification.object as? NSWindow) { resizeInspector(tool); return }
         // 그 창(notification.object)의 surface를 명시 대상으로(위 windowDidResize와 같은 이유).
-        guard let surface = surfaceForWindow(notification.object as? NSWindow) else { return }
+        guard let surface = surfaceForWindow(notification.object as? NSWindow) ?? devtoolsSurface(notification.object as? NSWindow) else { return }
         withSurface(surface) {
             metalTerminalView?.updateDrawableSize()
             resizeAppSessionFromWindow()
@@ -7029,6 +7058,96 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     }()
 
     private var screenshotDelayPending: Bool { Self.screenshotDelayArmed }
+
+    // ── 분리한 DevTools 의 창(사용자 결정 2026-12-24) ──
+    // DevTools 화면은 Chromium 탭의 한 겹이지만, 분리하면 제 창을 갖는다. 창 하나는 사이드바·탭 줄 없는 세션 하나(첫 셸을 띄우지 않는다)이고 그 화면이
+    // 유일한 웹 탭이다 — 그래서 한글 입력·스크롤·끌기·커서·크기 조절이 웹 탭과 같은 길을 탄다. 어느 화면에 창이 있어야 하는지는 Zig 가 안다: 다시 붙거나
+    // 끝나면 창을 거둔다.
+
+    /// tick 마다 창을 맞추고 그린다. 일반 창의 tick 뒤에 부른다 — 화면이 붙고 떨어졌다는 소식이 그 tick 에서 온다.
+    private func syncDevtoolsWindows() {
+        var ids = [UInt64](repeating: 0, count: 16)
+        let count = ids.withUnsafeMutableBufferPointer { maru_macos_devtools_windows($0.baseAddress, $0.count) }
+        guard count > 0 || !devtoolsWindows.isEmpty else { return }
+        let wanted = Set(ids.prefix(count))
+        for id in devtoolsWindows.keys where !wanted.contains(id) { closeDevtoolsWindow(id, alreadyClosing: false) }
+        for id in ids.prefix(count) where devtoolsWindows[id] == nil && !openDevtoolsWindow(id) { maru_macos_devtools_close(id) }
+        for (id, surface) in devtoolsWindows {
+            explicitSurface = surface
+            reconcileSessionFocus(surface)
+            let status = renderTick()
+            explicitSurface = nil
+            if status != Self.statusOK { closeDevtoolsWindow(id, alreadyClosing: false); continue }
+            switch maru_macos_devtools_take_raise(id) {
+            case 1: surface.window?.orderFront(nil)
+            case 2:
+                surface.window?.deminiaturize(nil)
+                surface.window?.makeKeyAndOrderFront(nil)
+            default: break
+            }
+        }
+    }
+
+    private func openDevtoolsWindow(_ id: UInt64) -> Bool {
+        let size = NSSize(width: 900, height: 640)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false // ARC 가 단독으로 쥔다(`makePlaceholderWindow` 와 같은 이유)
+        window.contentMinSize = NSSize(width: 400, height: 240)
+        window.contentView = MaruTerminalContainerView(frame: NSRect(origin: .zero, size: size), controller: self)
+        window.acceptsMouseMovedEvents = true
+        window.center()
+        // 옮기고 키운 자리를 macOS 가 기억한다(둘째 창은 이름을 쓰지 못해 가운데에서 비켜 선다). 시험 대본에서는 쓰지 않는다 — HOME 을 따로 두어도 사용자의 진짜
+        // 설정 저장소에 쓴다(실측 2026-12-24).
+        if !Self.downloadsTestMode { window.setFrameAutosaveName("MaruDevTools") }
+        let shift = CGFloat(devtoolsWindows.count * 26)
+        window.setFrameOrigin(NSPoint(x: window.frame.minX + shift, y: window.frame.minY - shift))
+        let surface = makeTerminalSurface()
+        surface.window = window
+        surface.devtoolsPage = maru_macos_devtools_page(id)
+        var attached = false
+        withSurface(surface) {
+            setupMetalRenderer()
+            metalOverlayView?.updateDrawableSize()
+            let m = spawnMetricsForCurrentWindow()
+            var config = MaruAppHostSessionConfig(
+                abi_version: MARU_MACOS_APP_HOST_ABI_VERSION, cols: 80, rows: 24, queue_capacity: 16,
+                command_kind: UInt32(MaruAppHostCommandQuickInteractiveShell.rawValue), // 세션 host 와 저장에 들지 않는 종류
+                chrome_minimal: 1, minimal_tabs: 0, width_px: m.widthPx, height_px: m.heightPx, scale_milli: m.scaleMilli,
+                defer_initial_surface: 1)
+            publishUiLocale()
+            var session: OpaquePointer?
+            guard maru_macos_app_session_create(&config, &session) == Self.statusOK, let created = session else { return }
+            appSession = created
+            maru_macos_app_session_inspector_set_window_id(created, surface.token)
+            guard maru_macos_app_session_attach_devtools(created, id) == 1 else { return }
+            resizeAppSessionFromWindow()
+            attached = true
+        }
+        guard attached else {
+            teardownWindowSurface(surface)
+            surface.window = nil
+            return false
+        }
+        devtoolsWindows[id] = surface
+        window.delegate = self
+        applySystemAppearanceToAllSessions()
+        window.makeKeyAndOrderFront(nil)
+        focusTerminalView(window)
+        return true
+    }
+
+    /// 창과 그 세션을 거둔다. 사람이 닫는 것이면(아직 분리된 채) 세션이 끝나며 DevTools 도 끝나고, 다시 붙었거나 이미 끝난 것이면 창만 사라진다.
+    private func closeDevtoolsWindow(_ id: UInt64, alreadyClosing: Bool) {
+        guard let surface = devtoolsWindows.removeValue(forKey: id) else { return }
+        let window = surface.window
+        let wasKey = window?.isKeyWindow == true
+        window?.delegate = nil
+        teardownWindowSurface(surface)
+        if !alreadyClosing { window?.close() }
+        surface.window = nil
+        // 초점은 그 페이지의 창으로 돌아간다(Chrome 과 같다) — 맡기면 AppKit 이 아무 창이나 고른다. 창이 닫히는 콜백 안일 수 있어 뒤로 미룬다.
+        if wasKey, let owner = devtoolsOwner(surface)?.window { DispatchQueue.main.async { owner.makeKeyAndOrderFront(nil) } }
+    }
 
     private func inspectorPresentation(for window: NSWindow?) -> MaruInspectorPresentation? {
         guard let window else { return nil }
@@ -8124,6 +8243,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         maybeRunTabDragSmokeEntry()
         maybeRunSessionHostRecoverySmoke()
         maybeRunSessionHostInputContinuitySmoke()
+        syncDevtoolsWindows()
         // Hidden quick sessions still need to drain PTY notifications and observe shell exit.
         // Only Metal presentation waits for the panel to become visible.
         if let quick {
@@ -10356,6 +10476,23 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
                     windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: next))
                     testSurface = surface
                 }
+            case "mainwindow", "devtoolswindow":
+                // 첫 창 ↔ DevTools 의 별도 창. 진짜 키 창도 옮기고(앱이 활성이면 tick 이 키 창에 맞춰 초점을 바로잡는다) 비활성 앱을 위해 delegate 도 부른다(위
+                // `newwindow` 와 같은 까닭). DevTools 창의 수와 제목을 알린다.
+                let tool = devtoolsWindows.values.first, main = windows.first
+                let next = line[0] == "mainwindow" ? main : tool, previous = line[0] == "mainwindow" ? tool : main
+                Self.testReport(line[0] == "mainwindow" ? "window main count=\(devtoolsWindows.count)"
+                    : "window devtools count=\(devtoolsWindows.count) title=\(tool?.window?.title ?? "-")")
+                if let next, let window = next.window {
+                    window.makeKeyAndOrderFront(nil)
+                    if let old = previous?.window { windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: old)) }
+                    windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: window))
+                    testSurface = next
+                }
+            case "windowsize" where line.count >= 3:
+                window?.setContentSize(NSSize(width: Double(line[1]) ?? 900, height: Double(line[2]) ?? 600))
+            case "windowclose":
+                window?.performClose(nil)
             case "closewindow":
                 // W6i: 창이 둘 이상일 때 맨 뒤(`windows.last`) 창을 닫는다(빨간 단추와 같은 길 — windowShouldClose). 1 초 뒤 창 수를
                 // 알린다. 대본은 첫 창으로 잇는다. 하나뿐이면 닫지 않는다(닫으면 앱 종료 확인으로 가 대본이 멈춘다).
@@ -10585,7 +10722,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     private func surfaceOwning(_ window: NSWindow?) -> TerminalSurface? {
         guard let window else { return nil }
         if let quick, quick.window === window { return quick }
-        return surfaceForWindow(window)
+        return surfaceForWindow(window) ?? devtoolsSurface(window)
     }
 
     private static func osrDialogString(_ which: UInt32, _ number: Int64 = 0) -> String {
@@ -10784,6 +10921,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         guard !quitConfirmPending, !osrDialogsHeldForExit, !osrQuitRequested else { return }
         var dialog = MaruAppHostOsrDialog()
         guard maru_macos_app_session_take_osr_dialog(session, &dialog) != 0 else { return }
+        // DevTools 의 별도 창에서 친 `alert()` — 대화상자는 페이지의 창에 뜬다. 그 창이 뒤에 있으면 DevTools 가 멈춘 것처럼 보이므로 앞으로 가져온다.
+        if devtoolsSurface(NSApp.keyWindow) != nil, NSApp.keyWindow !== window { window.makeKeyAndOrderFront(nil) }
         let sid = dialog.surface_id
         let token = dialog.token
         Self.testNote("dialog-taken kind=\(dialog.kind) suppress=\(dialog.offer_suppress)")
@@ -11680,7 +11819,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         }
         if downloadsShowPending, NSApp.isActive || Self.downloadsTestMode,
            let key = NSApp.keyWindow ?? (Self.downloadsTestMode ? window : nil),
-           windows.contains(where: { $0.window === key }) || quick?.window === key {
+           windows.contains(where: { $0.window === key }) || quick?.window === key || devtoolsSurface(key) != nil {
             downloadsShowPending = false
             ensureDownloadsWindow().showFront(makeKey: false)
         }
@@ -13908,10 +14047,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     private func drainConfigResetPropagation() {
         guard let session = appSession else { return }
         guard maru_macos_app_session_take_config_reset_propagate(session) != 0 else { return }
-        var sessions = windows.compactMap(\.appSession)
-        if let quickSession = quick?.appSession { sessions.append(quickSession) }
         var reloaded = false
-        for other in sessions where other != session {
+        for other in configuredSessions where other != session {
             if maru_macos_app_session_reload_config_following_menu(other) != 0 { reloaded = true }
         }
         if reloaded { refreshFilePanelSyntaxTheme() }
@@ -14425,10 +14562,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     /// 창마다 판정한다(behavior.auto-reload·내용 digest). 하나라도 다시 읽었으면 Reload Config 메뉴와 같은 platform 쪽
     /// 재적용(열린 편집기 syntax 색)을 한다. 메뉴바·전역 단축키·frame 주기는 다음 tick 의 drain 이 따라간다.
     private func configFileChanged() {
-        var sessions = windows.compactMap(\.appSession)
-        if let quickSession = quick?.appSession { sessions.append(quickSession) }
         var reloaded = false
-        for session in sessions where maru_macos_app_session_config_file_changed(session) != 0 { reloaded = true }
+        for session in configuredSessions where maru_macos_app_session_config_file_changed(session) != 0 { reloaded = true }
         if reloaded { refreshFilePanelSyntaxTheme() }
     }
 
@@ -14441,9 +14576,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         // config 는 앱 전체의 것이다 — 나머지 창과 퀵 터미널도 따라온다(창마다 폰트·키바인딩이 갈리지 않게). 활성 창은
         // 위에서 강제로 읽었고, 나머지는 Zig 가 판정한다(쓰지 않은 세팅 편집은 미루고 같은 내용은 무동작 — auto-reload 와
         // 무관). 2026-10-05 전에는 활성 창만 읽어, 자동 reload 를 끈 사용자의 다른 창은 옛 설정에 남았다.
-        var sessions = windows.compactMap(\.appSession)
-        if let quickSession = quick?.appSession { sessions.append(quickSession) }
-        for other in sessions where other != session {
+        for other in configuredSessions where other != session {
             _ = maru_macos_app_session_reload_config_following_menu(other)
         }
         // reload가 keybind를 바꾸면 Zig가 rebuildCommandCatalog로 command_catalog_dirty를 세운다 → 다음 tick의 drainMenuDirty가
@@ -18110,6 +18243,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         unregisterGlobalHotkeys()
         // quick terminal(있으면)도 함께 정리한다.
         tearDownQuickTerminalAfterGlobalPreflight()
+        for id in Array(devtoolsWindows.keys) { closeDevtoolsWindow(id, alreadyClosing: false) }
 
         // 남은 모든 일반 창 세션·렌더러를 닫고 파괴한다(앱 종료 경로). 보통 비-마지막 창은 이미 닫혔고 마지막
         // 창/앱 종료에서 여기로 온다 — 멀티 창이면 한 번에 전부 정리한다(leak 방지). teardownWindowSurface가

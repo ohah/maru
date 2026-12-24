@@ -535,12 +535,12 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         tooltipChecks(host, std.mem.span(argv[3]));
         return if (failures == 0) 0 else 1;
     }
-    if (argv.len == 4 and std.mem.eql(u8, std.mem.span(argv[1]), "--devtools-ui")) {
+    if (argv.len == 4 and (std.mem.eql(u8, std.mem.span(argv[1]), "--devtools-ui") or std.mem.eql(u8, std.mem.span(argv[1]), "--devtools-window"))) {
         _ = signal(13, 1);
         var host_buf: [1024]u8 = undefined;
         const host = std.fmt.bufPrintSentinel(&host_buf, "{s}/maru-web-host", .{std.mem.span(argv[2])}, 0) catch return 2;
         warmUp(host, std.mem.span(argv[3]));
-        devtoolsUiChecks(host, std.mem.span(argv[3]));
+        if (std.mem.eql(u8, std.mem.span(argv[1]), "--devtools-ui")) devtoolsUiChecks(host, std.mem.span(argv[3])) else devtoolsWindowChecks(host, std.mem.span(argv[3]));
         return if (failures == 0) 0 else 1;
     }
     if (argv.len == 4 and std.mem.eql(u8, std.mem.span(argv[1]), "--print")) {
@@ -625,6 +625,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     findChecks(host_path, profile_root);
     printChecks(host_path, profile_root);
     devtoolsUiChecks(host_path, profile_root);
+    devtoolsWindowChecks(host_path, profile_root);
     addrFailedChecks(host_path, profile_root);
     contextMenuChecks(host_path, profile_root);
     dragChecks(host_path, profile_root);
@@ -944,6 +945,14 @@ fn devtoolsUiChecks(host_path: [:0]const u8, profile_root: []const u8) void {
     var profile_buf: [1024]u8 = undefined;
     const profile = std.fmt.bufPrint(&profile_buf, "{s}/du", .{profile_root}) catch return report(false, "devtools-ui", "프로필 경로가 길다", .{});
     devtools_ui_check.run(&reportText, host_path, profile, server.port) catch |err| report(false, "devtools-ui", "{s}", .{@errorName(err)});
+}
+
+/// DevTools 의 별도 창 판정 — 프로필은 `<뿌리>/dw`.
+fn devtoolsWindowChecks(host_path: [:0]const u8, profile_root: []const u8) void {
+    const server = http.Server.start() catch |err| return report(false, "devtools-window", "HTTP 서버: {s}", .{@errorName(err)});
+    var profile_buf: [1024]u8 = undefined;
+    const profile = std.fmt.bufPrint(&profile_buf, "{s}/dw", .{profile_root}) catch return report(false, "devtools-window", "프로필 경로가 길다", .{});
+    devtools_ui_check.runWindow(&reportText, host_path, profile, server.port) catch |err| report(false, "devtools-window", "{s}", .{@errorName(err)});
 }
 
 fn printChecks(host_path: [:0]const u8, profile_root: []const u8) void {

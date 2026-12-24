@@ -5,7 +5,8 @@
 //! 저장·기능 목록·소스맵 받기를 한다 — 실측 CEF 154) — 그것은 그대로 쓰고(`N` 의 것만), 페이지의 CDP 와 창에 관한 것만 가로챈다. Chromium 은 우리
 //! 스크립트보다 **뒤에** 그 전역을 쓰므로 접근자로 받아 둔다. 새 창을 여는 원래 길(`openInNewTab` 등)로는 하나도 보내지 않는다.
 //!
-//! 「별도 창으로 분리」는 아직 없다 — 골랐다고 알리고(maru 가 안내한다) 화면을 직전 위치로 되돌린다(화면 자신의 `toggleDockSide`).
+//! 「별도 창으로 분리」하면 화면이 둘째 창(`frame_url` — 틀)을 연다. 휴대폰 화면의 크기 도구가 그리로 옮겨 가고, 페이지 자리도 틀 안의 자리로 온다
+//! (Chrome 은 그 창을 페이지 탭 밑에 깐다 — sidecar 가 이어 받아 maru 가 깐다). 붙이고 떼는 순간의 옛 자리는 뜻이 없어 0 으로 비운다 — 화면이 곧 새로 잰다.
 //!
 //! 화면이 답을 기다리는 말(`id`)에는 모두 답한다 — 답이 없으면 화면이 그 자리에서 멈춘다.
 
@@ -16,10 +17,13 @@ pub const open_tab = 4;
 pub const copy = 5;
 pub const ready = 6;
 pub const hello = 7;
+pub const raise = 8;
 
 pub const url = "devtools://devtools/bundled/devtools_app.html?can_dock=true";
 /// DevTools 탭이 갈 수 있는 곳(주 프레임) — 화면의 「다시 불러오기」도 이 안이다.
 pub const url_prefix = "devtools://devtools/bundled/";
+/// 분리한 화면이 여는 틀(`window.open`).
+pub const frame_url = "devtools://devtools/bundled/device_mode_emulation_frame.html";
 
 /// `(send)` — `send(종류, 글)`.
 pub const script =
@@ -36,9 +40,10 @@ pub const script =
     \\if(N[o.method]&&native){native.sendMessageToEmbedder(m);if(o.method==='loadCompleted')soon(function(){InspectorFrontendAPI.setUseSoftMenu(true)});return}
     \\switch(o.method){
     \\case 'dispatchProtocolMessage':send(1,u);return;
-    \\case 'setIsDocked':docked=!!u;dock();if(!docked)import('devtools://devtools/bundled/ui/legacy/legacy.js').then(function(m){m.DockController.DockController.instance().toggleDockSide()});break;
+    \\case 'setIsDocked':docked=!!u;rect=[0,0,0,0];dock();break;
     \\case 'setInspectedPageBounds':rect=[u.x,u.y,u.width,u.height].map(Math.round);dock();break;
     \\case 'closeWindow':send(3,'');break;
+    \\case 'bringToFront':send(8,'');break;
     \\case 'openInNewTab':send(4,String(u));break;
     \\case 'readyForTest':send(6,'');break;
     \\case 'requestFileSystems':soon(function(){DevToolsAPI.fileSystemsLoaded([])});break;
@@ -55,5 +60,5 @@ pub const script =
 
 comptime {
     const assert = @import("std").debug.assert;
-    assert(protocol == 1 and dock == 2 and close == 3 and open_tab == 4 and copy == 5 and ready == 6 and hello == 7); // 위 글 속의 수
+    assert(protocol == 1 and dock == 2 and close == 3 and open_tab == 4 and copy == 5 and ready == 6 and hello == 7 and raise == 8); // 위 글 속의 수
 }

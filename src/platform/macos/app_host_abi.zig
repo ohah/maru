@@ -207,7 +207,7 @@ test "BI1: 못 읽어도 줄은 만든다 — 부재가 같은 혼동을 만들�
 }
 
 test "ABI v192 early app log redirect and pre-session exports match the C header" {
-    try std.testing.expectEqual(@as(u32, 268), abi_version);
+    try std.testing.expectEqual(@as(u32, 269), abi_version);
     const Location = session_mod.web_ops.LocationStatus;
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_POSITION), @backingInt(Location.position));
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_UNAVAILABLE), @backingInt(Location.unavailable));
@@ -417,6 +417,12 @@ fn swiftFunctionBody(source: []const u8, start_marker: []const u8) ![]const u8 {
     return error.MissingSwiftFunction;
 }
 
+/// 설정을 함께 따르는 창의 목록은 한 곳에서 만든다 — 일반 창·퀵 터미널·DevTools 의 별도 창. 하나라도 빠지면 그 창만 옛 설정에 남는다.
+fn expectEveryWindowIsConfigured(source: []const u8) !void {
+    const all = try swiftFunctionBody(source, "    private var configuredSessions: [OpaquePointer] {");
+    try std.testing.expect(std.mem.indexOf(u8, all, "(windows + (quick.map { [$0] } ?? []) + devtoolsWindows.values).compactMap(\\.appSession)") != null);
+}
+
 /// Swift 원문에서 `//` 주석을 걷어낸 사본(줄 수는 유지). 구조 판정자가 주석까지 세면 주석만 바꾼 PR 이 판정을 깨고
 /// (그런 PR 은 CI 영역 게이팅에서 macOS 잡이 건너뛰어 main 에서야 빨개진다), 코드를 주석 처리해도 판정이 통과한다
 /// (적대적 검증). 문자열 리터럴 안의 `//`(URL 등)는 남긴다 — 큰따옴표 안팎만 센다.
@@ -517,7 +523,7 @@ test "LW1 마지막 창 정책: 앱을 끝내는 갈래 셋이 설정을 보고,
     const should_terminate = try swiftFunctionBody(source, "    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {");
     const zq = std.mem.indexOf(u8, should_terminate, "if keepAliveTarget == nil, openWithoutWindows, windows.isEmpty, quick?.window?.isVisible != true, protected == nil {") orelse return error.MissingZeroWindowQuit;
     const zq_final = std.mem.indexOf(u8, should_terminate, "beginFinalWorkspaceCheckpoint(surface: nil, deferredAppKitQuit: true)") orelse return error.MissingZeroWindowQuit;
-    const zq_target = std.mem.indexOf(u8, should_terminate, "guard let target = protected ?? keepAliveTarget ?? activeSurface ?? quick else") orelse return error.MissingQuitTarget;
+    const zq_target = std.mem.indexOf(u8, should_terminate, "guard let target = protected ?? keepAliveTarget ?? appWideSurface ?? quick else") orelse return error.MissingQuitTarget;
     try std.testing.expect(zq < zq_final and zq_final < zq_target);
     const final_begin = try swiftFunctionBody(source, "    private func beginFinalWorkspaceCheckpoint(surface: TerminalSurface?, deferredAppKitQuit: Bool) {");
     try std.testing.expect(std.mem.indexOf(u8, final_begin, "guard workspaceCheckpointArmed, !windows.isEmpty || openWithoutWindows else {") != null);
@@ -679,8 +685,8 @@ test "AR1 config 자동 reload 감시: 폴링 없이 FSEvents 와 앱 활성화�
     try std.testing.expect(name_gate < touched and touched < gate and gate < notify and notify < rearm);
     // 판정은 창마다 Zig — 일반 창과 quick 모두에 알리고, 다시 읽은 창이 있을 때만 platform 쪽 재적용.
     const changed = try swiftFunctionBody(source, "    private func configFileChanged() {");
-    try std.testing.expect(std.mem.indexOf(u8, changed, "var sessions = windows.compactMap(\\.appSession)") != null);
-    try std.testing.expect(std.mem.indexOf(u8, changed, "if let quickSession = quick?.appSession { sessions.append(quickSession) }") != null);
+    try expectEveryWindowIsConfigured(source);
+    try std.testing.expect(std.mem.indexOf(u8, changed, "for session in configuredSessions where maru_macos_app_session_config_file_changed(session) != 0 { reloaded = true }") != null);
     try std.testing.expect(std.mem.indexOf(u8, changed, "maru_macos_app_session_config_file_changed(session) != 0") != null);
     try std.testing.expect(std.mem.indexOf(u8, changed, "if reloaded { refreshFilePanelSyntaxTheme() }") != null);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, source, "maru_macos_app_session_config_file_changed("));
@@ -711,11 +717,11 @@ test "전체 리셋 전파: 리셋한 세션의 tick 이 1회성 신호를 거�
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, source, "            drainConfigResetPropagation()"));
     const drain = try swiftFunctionBody(source, "    private func drainConfigResetPropagation() {");
     const take = std.mem.indexOf(u8, drain, "guard maru_macos_app_session_take_config_reset_propagate(session) != 0 else { return }") orelse return error.MissingTake;
-    const quick_add = std.mem.indexOf(u8, drain, "if let quickSession = quick?.appSession { sessions.append(quickSession) }") orelse return error.MissingQuick;
-    const loop = std.mem.indexOf(u8, drain, "for other in sessions where other != session {") orelse return error.MissingLoop;
+    try expectEveryWindowIsConfigured(source);
+    const loop = std.mem.indexOf(u8, drain, "for other in configuredSessions where other != session {") orelse return error.MissingLoop;
     const follow = std.mem.indexOf(u8, drain, "maru_macos_app_session_reload_config_following_menu(other) != 0") orelse return error.MissingFollow;
     const refresh = std.mem.indexOf(u8, drain, "if reloaded { refreshFilePanelSyntaxTheme() }") orelse return error.MissingRefresh;
-    try std.testing.expect(take < quick_add and quick_add < loop and loop < follow and follow < refresh);
+    try std.testing.expect(take < loop and loop < follow and follow < refresh);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, source, "maru_macos_app_session_take_config_reset_propagate("));
 }
 
@@ -729,12 +735,11 @@ test "메뉴 Reload Config: 활성 창은 강제로 읽고, 나머지 창과 퀵
     defer std.testing.allocator.free(source);
     const menu = try swiftFunctionBody(source, "    @objc private func menuReloadConfig(_ sender: Any?) {");
     const forced = std.mem.indexOf(u8, menu, "_ = maru_macos_app_session_reload_config(session)") orelse return error.MissingForcedReload;
-    const all = std.mem.indexOf(u8, menu, "var sessions = windows.compactMap(\\.appSession)") orelse return error.MissingSessions;
-    const quick_add = std.mem.indexOf(u8, menu, "if let quickSession = quick?.appSession { sessions.append(quickSession) }") orelse return error.MissingQuick;
-    const loop = std.mem.indexOf(u8, menu, "for other in sessions where other != session {") orelse return error.MissingLoop;
+    try expectEveryWindowIsConfigured(source);
+    const loop = std.mem.indexOf(u8, menu, "for other in configuredSessions where other != session {") orelse return error.MissingLoop;
     const follow = std.mem.indexOf(u8, menu, "maru_macos_app_session_reload_config_following_menu(other)") orelse return error.MissingFollow;
     const refresh = std.mem.indexOf(u8, menu, "refreshFilePanelSyntaxTheme()") orelse return error.MissingRefresh;
-    try std.testing.expect(forced < all and all < quick_add and quick_add < loop and loop < follow and follow < refresh);
+    try std.testing.expect(forced < loop and loop < follow and follow < refresh);
     // 메뉴 Reload·전체 리셋 전파·자동화 설정 저장 세 경로이며 자동 reload와 섞이지 않는다.
     try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, source, "maru_macos_app_session_reload_config_following_menu("));
 }
@@ -5683,6 +5688,34 @@ pub export fn maru_macos_app_session_osr_context_menu_view_source(session: ?*App
 pub export fn maru_macos_app_session_osr_context_menu_print(session: ?*AppSession, menu: u32) i32 {
     const app = session orelse return 0;
     return @intFromBool(session_mod.web_ops.osrContextMenuPrint(app, menu));
+}
+
+/// v269: 별도 창에 있어야 하는 DevTools 화면들의 번호를 채운다(Swift 가 tick 마다 창을 만들고 거둔다). 채운 수.
+pub export fn maru_macos_devtools_windows(out: ?[*]u64, cap: usize) usize {
+    const p = out orelse return 0;
+    return session_mod.web_osr.detachedAll(p[0..cap]);
+}
+
+/// v269: 첫 탭을 미뤄 만든 줄인 세션에 그 화면 하나를 담는다. 담지 못하면 0 — 그 DevTools 를 끝낸다.
+pub export fn maru_macos_app_session_attach_devtools(session: ?*AppSession, id: u64) i32 {
+    const app = session orelse return 0;
+    session_mod.web_ops.attachDevtools(app, id) catch return 0;
+    return 1;
+}
+
+/// v269: 그 화면이 보는 페이지의 탭 번호(그 탭이 있는 창으로 초점을 돌려준다).
+pub export fn maru_macos_devtools_page(id: u64) u64 {
+    return session_mod.web_osr.tabOf(id);
+}
+
+/// v269: 별도 창을 만들지 못했다 — 그 DevTools 를 끝낸다(그릴 곳이 없는 화면을 남기지 않는다).
+pub export fn maru_macos_devtools_close(id: u64) void {
+    session_mod.web_osr.closeDevtools(allocator, session_mod.web_osr.tabOf(id));
+}
+
+/// v269: 화면이 앞으로 나오려 했는가(한 번) — 0 아니다, 1 창만 앞으로, 2 키까지.
+pub export fn maru_macos_devtools_take_raise(id: u64) i32 {
+    return session_mod.web_osr.takeRaise(id);
 }
 
 /// v268: 띄운 메뉴에서 「검사」(종류 11)를 골랐다 — 그 탭에 DevTools 를 붙이고 누른 요소를 고른다. Swift 는 이것을 부른 **뒤** 평소처럼 취소(0)로 답한다.

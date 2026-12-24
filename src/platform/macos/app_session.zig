@@ -383,7 +383,7 @@ fn navButtonAt(x_px: f64, band_x: u32, cw: u32) ?NavButton {
 // v263: P0-3 maru_macos_control_tick (browser-control clock work — wake sleeping Chromium ops, expire, reap, prune — moved out of take_browser_op).
 // v264: browser.permission — maru_macos_app_session_take_osr_agent_allow (an agent-allowed permission request; Swift answers it through the same path as the sheet's Allow button).
 // v265: site permissions window — maru_macos_site_permissions_{refresh,generation,state,count,row,reset,text,footer}.
-pub const abi_version: u32 = 268;
+pub const abi_version: u32 = 269;
 // 166: CIM4b — MaruAppHostDividerSmokeProbe 끝에 탭 드래그 관측 8필드(tab_bar_present/tab_count/tab_first_x_px/
 // tab_slot_w_px/tab_bar_y_px/tab_drag_active/tab_visible_first_id/tab_model_first_id) 추가. 기존 필드 offset과
 // export 시그니처는 불변이지만 **레코드가 40바이트 커진다** — Swift는 이 구조체를 자기 스택에 잡고 Zig가 채우므로,
@@ -6457,6 +6457,8 @@ pub const AppSession = struct {
     // new_tab/new_term을 무동작으로 막는다(사이드바·탭 바가 없어 안 보이는 탭 생성 차단). true면 허용(파워유저).
     // chrome_minimal=false면 tabsBlocked()가 항상 false라 full 모드 탭은 이 값과 무관하게 동작한다.
     minimal_tabs: bool = false,
+    /// DevTools 의 별도 창이다(`web_ops.attachDevtools`) — 그 화면 하나뿐이고, maru 동작은 `allowedInDevtoolsWindow` 만 통한다.
+    devtools_window: bool = false,
     // 세로 사이드바의 현재 논리 폭(pt). 사용자가 우측 경계를 드래그하면 [sidebar_ops.sidebar_min_pt, sidebar_ops.sidebar_max_pt]로
     // 갱신된다. backing 픽셀 폭은 scale을 곱해 구하므로 pt로 들면 DPI가 바뀌어도(refreshCellMetrics) 유지된다.
     sidebar_width_pt: u32 = default_sidebar_width_pt,
@@ -9071,6 +9073,7 @@ pub const AppSession = struct {
     /// FocusOwner에서 정확히 한 content rect만 파생한다. confirm/notice/settings/rename/search/find/palette/address
     /// 같은 non-content InputFocus가 선점하면 underlying border를 0개로 만들어 모달 뒤 포커스 오인을 막는다.
     fn appendFocusOwnerBorder(self: *AppSession, out: *std.ArrayList(metal_frame.NativeMetalCell), active_workspace_body: ?maru.session.SplitRect) void {
+        if (self.devtools_window) return; // 창 하나에 화면 하나다 — 어디가 초점인지 가를 것이 없다
         // FocusOwner는 재시작/창 전환 뒤 복원할 구조 intent라 비-key 창에도 남는다. 실제 키를 받을 수 없는 창에서
         // border까지 남기면 거짓 cue가 되므로 window focus를 별도 상태로 복제하지 않고 기존 단일 bool로 fail-close한다.
         if (!self.window_focused) return;
@@ -10474,6 +10477,10 @@ pub const AppSession = struct {
     /// 닫기 진입점 게이트(in-app 경로). 닫힐 대상에 실행 중 명령이 있으면 확인 모달을 띄우고 보류, 없으면 즉시 실행.
     /// 창 닫기(빨간 버튼)는 Swift 핸드셰이크가 달라 requestWindowClose가 따로 맡는다.
     pub fn requestClose(self: *AppSession, target: PendingClose) void {
+        if (self.devtools_window) { // 닫기는 확인 없이 그 DevTools 를 끝낸다 — 창은 다음 tick 에 거둔다
+            _ = web_ops.osrToggleDevtools(self);
+            return;
+        }
         const agent_view = @import("app_session/agent_view.zig");
         if (agent_view.active(self) != null and (target == .active_term or target == .term_or_pane or target == .pane_or_tab)) {
             _ = agent_view.hide(self) catch false;
@@ -11635,6 +11642,7 @@ pub const AppSession = struct {
     }
 
     pub fn dispatchAppAction(self: *AppSession, action: config_mod.Action) void {
+        if (self.devtools_window and !web_ops.allowedInDevtoolsWindow(action)) return;
         find_ops.syncDiffFind(self);
         // User workspace commands must not add ordinary content to an internally
         // classified agent view. Explicit automation targets retain their own routing.
@@ -103742,11 +103750,6 @@ test "Chromium 탭의 DevTools: ⌥⌘I 가 같은 탭 안에 붙이고, 누른 
     var path_buf: [4096]u8 = undefined;
     try std.testing.expect(std.mem.endsWith(u8, web_ops.takeOsrPrint(session, &path_buf).?, "/print/1.pdf"));
 
-    // 「별도 창으로 분리」는 아직 없다 — 자리는 그대로 두고 한 번 알린다.
-    web_osr.testApply(allocator, .{ .devtools_dock = .{ .browser = front, .docked = false, .page = .{ .x = 0, .y = 0, .width = 0, .height = 0 } } });
-    try std.testing.expectEqual(half, web_osr.devtoolsPage(page).?.width);
-    try std.testing.expect(web_osr.takeDevtoolsUndock(page) and !web_osr.takeDevtoolsUndock(page));
-
     // 화면의 ✕ — 페이지가 본문과 키를 되찾는다. 다시 열고 탭을 닫으면 화면을 먼저 닫는다.
     web_osr.testApply(allocator, .{ .browser_closed = front });
     try std.testing.expectEqual(@as(u64, 0), web_osr.devtoolsOf(page));
@@ -103760,6 +103763,148 @@ test "Chromium 탭의 DevTools: ⌥⌘I 가 같은 탭 안에 붙이고, 누른 
     web_osr.destroy(allocator, page);
     const closed = web_osr.testSent(&sent);
     try std.testing.expect(closed == 2 and sent[0].destroy_browser == second and sent[1].destroy_browser == page);
+}
+
+test "DevTools 의 별도 창: 페이지가 본문을 되찾고, 화면은 그 창의 하나뿐인 탭이고, 다시 붙이면 살아서 돌아오고 창을 닫으면 끝난다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const page = try w9c2R5Web(session, allocator);
+    web_osr.testRecordSends(allocator, true);
+    defer web_osr.testRecordSends(allocator, false);
+    web_osr.testApply(allocator, .{ .url_changed = .{ .browser = page, .url = "https://app.test/path" } });
+    web_ops.computeWebSurfaceTransitions(session);
+    const body = session.osr_layouts.items[0].rect;
+    try std.testing.expect(session.runAction("toggle_devtools"));
+    const front = web_osr.devtoolsOf(page);
+    web_osr.testRunning(front);
+    const none: maru.session.web_sidecar.message.Rect = .{ .x = 0, .y = 0, .width = 0, .height = 0 };
+    const right: maru.session.web_sidecar.message.Rect = .{ .x = 0, .y = 0, .width = 100, .height = 200 };
+    web_osr.testApply(allocator, .{ .devtools_dock = .{ .browser = front, .docked = true, .page = right } });
+    web_ops.computeWebSurfaceTransitions(session);
+    web_ops.syncOsrKeyTarget(session);
+    try std.testing.expect(session.osr_layouts.items.len == 2 and session.osr_key_target == front);
+    var ids: [4]u64 = undefined;
+    try std.testing.expectEqual(@as(usize, 0), web_osr.detachedAll(&ids));
+
+    // 분리 — 옛 자리는 버린다. 화면은 이 탭에서 빠지고 키는 페이지로 온다.
+    web_osr.testApply(allocator, .{ .devtools_dock = .{ .browser = front, .docked = false, .page = none } });
+    web_ops.computeWebSurfaceTransitions(session);
+    web_ops.syncOsrKeyTarget(session);
+    try std.testing.expect(session.osr_layouts.items.len == 1 and std.meta.eql(session.osr_layouts.items[0].rect, body) and session.osr_key_target == page);
+    try std.testing.expect(web_osr.detachedAll(&ids) == 1 and ids[0] == front);
+
+    var tool = try devtoolsWindowSession(allocator);
+    try std.testing.expectError(error.NotDetached, web_ops.attachDevtools(tool, page));
+    try web_ops.attachDevtools(tool, front);
+    try std.testing.expectError(error.NotDetached, web_ops.attachDevtools(tool, front)); // 이미 담았다
+    _ = try tool.resize(640, 480, tool.scale_milli);
+    web_ops.computeWebSurfaceTransitions(tool);
+    try std.testing.expect(tool.osr_layouts.items.len == 1 and tool.osr_layouts.items[0].surface_id == front);
+    try std.testing.expect(tool.osr_layouts.items[0].rect.w >= 630 and tool.osr_layouts.items[0].rect.h >= 470); // 주소 줄·탭 줄·사이드바가 없다
+    try std.testing.expectEqualStrings("DevTools - app.test/path", tool.windowTitle());
+
+    // 누름과 키는 화면으로 간다. 화면의 키는 화면이 먼저이고, 이 창에 자리가 없는 maru 동작은 하지 않는다.
+    web_osr.testClearSent();
+    try std.testing.expect(web_ops.osrMouseDown(tool, 1, 100, 100, 0, 0) and web_ops.osrGesture(tool, 3, 100, 100, 0, 0));
+    try std.testing.expect(tool.osr_key_target == front and web_osr.windowFocused(page) and session.osr_key_target == page);
+    const Route = config_mod.keybinding.WebKeyRoute;
+    for ([_]u21{ 'f', 't', 'd' }) |ch| try std.testing.expectEqual(Route.pass_through, web_ops.webKeyRoute(tool, front, .{ .key = .{ .char = ch }, .modifiers = .{ .command = true } }));
+    for ([_][]const u8{ "new_term", "new_tab", "split_horizontal", "toggle_settings", "toggle_command_palette", "toggle_inspector" }) |name| _ = tool.runAction(name);
+    try std.testing.expect(tool.tabs.items.len == 1 and pane_ops.activePane(tool).terms.items.len == 1 and !tool.anyOverlayOpen() and !inspector_ops.visible(tool));
+
+    // 콘솔에 친 `alert(1)` — 키가 이 창에 있어도 대화상자는 그 탭의 창에 곧바로 뜬다.
+    session.window_focused = false;
+    web_ops.syncOsrKeyTarget(session);
+    web_osr.testApply(allocator, .{ .js_dialog = .{ .browser = page, .request = 1, .kind = .alert, .origin = "https://app.test", .message = "1" } });
+    web_ops.tickWebOsr(session);
+    const shown = web_ops.takeOsrDialog(session).?;
+    try std.testing.expectEqual(page, shown.surface_id);
+    web_ops.osrDialogReply(session, page, shown.token, true, "", false);
+
+    // 앞으로 나오기 — 사람이 그 페이지를 쓰는 중이면 키까지, 아니면 창만.
+    try std.testing.expectEqual(@as(u8, 0), web_osr.takeRaise(front));
+    web_osr.testApply(allocator, .{ .devtools_raise = front });
+    try std.testing.expect(web_osr.takeRaise(front) == 1 and web_osr.takeRaise(front) == 0);
+    session.window_focused = true;
+    web_ops.syncOsrKeyTarget(session);
+    web_osr.testApply(allocator, .{ .devtools_raise = front });
+    try std.testing.expectEqual(@as(u8, 2), web_osr.takeRaise(front));
+
+    // 페이지에서 ⌥⌘I — 끄지 않고 그 창을 부른다.
+    try std.testing.expect(session.runAction("toggle_devtools") and web_osr.devtoolsOf(page) == front and web_osr.takeRaise(front) == 2);
+
+    // 다시 붙인다 — 창의 세션이 사라져도 화면은 산다.
+    web_osr.testApply(allocator, .{ .devtools_dock = .{ .browser = front, .docked = true, .page = none } });
+    try std.testing.expectEqual(@as(usize, 0), web_osr.detachedAll(&ids));
+    web_osr.testClearSent();
+    web_ops.computeWebSurfaceTransitions(tool); // 창을 거두기 전의 tick — 탭으로 돌아간 화면의 크기를 이 창의 것으로 바꾸지 않는다
+    try std.testing.expectEqual(@as(usize, 0), tool.osr_layouts.items.len);
+    tool.deinit();
+    allocator.destroy(tool);
+    var sent: [16]maru.session.web_sidecar.message.Message = undefined;
+    for (sent[0..web_osr.testSent(&sent)]) |m| try std.testing.expect(m != .destroy_browser and m != .resize);
+    try std.testing.expectEqual(front, web_osr.devtoolsOf(page));
+    web_osr.testApply(allocator, .{ .devtools_dock = .{ .browser = front, .docked = true, .page = right } });
+    web_ops.computeWebSurfaceTransitions(session);
+    try std.testing.expect(session.osr_layouts.items.len == 2 and session.osr_layouts.items[1].surface_id == front and web_ops.osrKeyTarget(session).? == front);
+
+    // 다시 분리하고 창에서 ⌘W — 확인 없이 DevTools 만 끝난다. 페이지는 산다.
+    web_osr.testApply(allocator, .{ .devtools_dock = .{ .browser = front, .docked = false, .page = none } });
+    tool = try devtoolsWindowSession(allocator);
+    try web_ops.attachDevtools(tool, front);
+    web_osr.testClearSent();
+    try std.testing.expect(web_ops.dispatchWebAppAction(tool, front, .{ .key = .{ .char = 'w' }, .modifiers = .{ .command = true } }));
+    try std.testing.expect(!tool.anyOverlayOpen() and web_osr.devtoolsOf(page) == 0 and web_osr.detachedAll(&ids) == 0 and web_osr.owns(page));
+    try std.testing.expect(web_osr.testSent(&sent) == 1 and sent[0].destroy_browser == front);
+    web_ops.computeWebSurfaceTransitions(tool); // 끝난 화면의 번호로 새 브라우저를 만들지 않는다
+    try std.testing.expect(web_osr.testSent(&sent) == 1 and !web_osr.owns(front));
+    tool.deinit();
+    allocator.destroy(tool);
+
+    // 그 창의 ⌥⌘I 도 같다.
+    try std.testing.expect(session.runAction("toggle_devtools"));
+    const by_key = web_osr.devtoolsOf(page);
+    web_osr.testRunning(by_key);
+    web_osr.testApply(allocator, .{ .devtools_dock = .{ .browser = by_key, .docked = false, .page = none } });
+    tool = try devtoolsWindowSession(allocator);
+    try web_ops.attachDevtools(tool, by_key);
+    const opt_cmd_i: terminal.KeyEvent = .{ .key = .{ .char = 'i' }, .modifiers = .{ .command = true, .option = true } };
+    try std.testing.expectEqual(Route.app_action, web_ops.webKeyRoute(tool, by_key, opt_cmd_i));
+    try std.testing.expect(web_ops.dispatchWebAppAction(tool, by_key, opt_cmd_i) and web_osr.devtoolsOf(page) == 0 and !inspector_ops.visible(tool));
+    tool.deinit();
+    allocator.destroy(tool);
+
+    // 빨간 단추(세션이 분리된 채 사라진다)도 같다.
+    try std.testing.expect(session.runAction("toggle_devtools"));
+    const second = web_osr.devtoolsOf(page);
+    web_osr.testRunning(second);
+    web_osr.testApply(allocator, .{ .devtools_dock = .{ .browser = second, .docked = false, .page = none } });
+    tool = try devtoolsWindowSession(allocator);
+    try web_ops.attachDevtools(tool, second);
+    web_osr.testClearSent();
+    tool.deinit();
+    allocator.destroy(tool);
+    try std.testing.expect(web_osr.testSent(&sent) == 1 and sent[0].destroy_browser == second and web_osr.devtoolsOf(page) == 0);
+}
+
+/// 별도 창의 세션 — Swift 가 만드는 것과 같다(줄인 창, 첫 탭 없음).
+fn devtoolsWindowSession(allocator: std.mem.Allocator) !*AppSession {
+    const session = try allocator.create(AppSession);
+    errdefer allocator.destroy(session);
+    try session.init(std.Io.Threaded.global_single_threaded.io(), allocator, .{
+        .abi_version = abi_version,
+        .cols = 80,
+        .rows = 24,
+        .queue_capacity = 16,
+        .command_kind = @backingInt(CommandKind.quick_interactive_shell),
+        .chrome_minimal = 1,
+        .defer_initial_surface = 1,
+    });
+    return session;
 }
 
 test "Chromium 탭 인쇄: ⌘P 는 페이지가 먼저이고, 인쇄 창은 키보드 초점을 가진 탭의 것만 띄운다" {

@@ -28,6 +28,9 @@ METHODS = [
     "    func applicationShouldHandleReopen(",
     "    private func openWindowIfNoneOpen() -> Bool {",
     "    private func enterOpenWithoutWindows() {",
+    "    private func devtoolsSurface(_ window: NSWindow?) -> TerminalSurface? {",
+    "    private func devtoolsOwner(_ tool: TerminalSurface) -> TerminalSurface? {",
+    "    private var appWideSurface: TerminalSurface? {",
 ]
 
 
@@ -61,7 +64,9 @@ final class Window {
     func close() { closed += 1 }
     func orderOut(_ sender: Any?) { ordered += 1 }
 }
+typealias NSWindow = Window
 final class TerminalSurface {
+    var devtoolsPage: UInt64 = 0
     var window: Window? = Window()
     var appSession: UnsafeMutableRawPointer? = UnsafeMutableRawPointer(bitPattern: 8)
     var token = 1
@@ -71,6 +76,9 @@ var downloadsMoving: UInt32 = 0
 var quitRequests = 0
 var quitCancels = 0
 func maru_macos_downloads_keep_alive() -> UInt32 { downloadsMoving }
+/// 그 탭이 있는 세션(탭 번호 → 세션).
+var pageSessions: [UInt64: UnsafeMutableRawPointer] = [:]
+func maru_macos_app_session_has_web_surface(_ session: UnsafeMutableRawPointer, _ surface: UInt64) -> UInt32 { pageSessions[surface] == session ? 1 : 0 }
 func maru_macos_app_session_request_app_quit(_ session: UnsafeMutableRawPointer) { quitRequests += 1 }
 func maru_macos_app_session_cancel_app_quit(_ session: UnsafeMutableRawPointer) { quitCancels += 1 }
 
@@ -93,7 +101,9 @@ final class Host {
     var keepAliveZeroSince: Double? = 1
     var openWithoutWindows = false
     var quick: TerminalSurface?
-    var activeSurface: TerminalSurface? { windows.first }
+    var devtoolsWindows: [UInt64: TerminalSurface] = [:]
+    var keyed: TerminalSurface? // 키 창(없으면 첫 창)
+    var activeSurface: TerminalSurface? { keyed ?? windows.first }
     var tickTimer: Timer? = Timer()
     var smokeTimer: Timer?
     var quitsAfterLast = true
@@ -198,6 +208,28 @@ do {
     check(g.openWindowIfNoneOpen() && g.created.count == 1, "kept alive for downloads: the global hotkey path opens a window")
     let w = Host(); w.windows = [TerminalSurface()]
     check(w.applicationShouldHandleReopen(NSApp, hasVisibleWindows: true) == true && w.created.isEmpty, "with a window: AppKit default")
+}
+// ⑤ DevTools 의 별도 창이 키일 때의 ⌘Q — 그 창은 저장에 들지 않고 좁다. 확인도 마지막 저장도 페이지가 있는 창이 맡는다.
+do {
+    reset()
+    func devtoolsHost() -> (Host, TerminalSurface, TerminalSurface) {
+        let h = Host(); let other = TerminalSurface(); let page = TerminalSurface(); let tool = TerminalSurface()
+        page.appSession = UnsafeMutableRawPointer(bitPattern: 16); tool.appSession = UnsafeMutableRawPointer(bitPattern: 24)
+        tool.devtoolsPage = 7; pageSessions = [7: page.appSession!]
+        h.windows = [other, page]; h.devtoolsWindows = [20: tool]; h.keyed = tool
+        return (h, other, page)
+    }
+    let (h, _, page) = devtoolsHost()
+    check(h.applicationShouldTerminate(NSApp) == .terminateLater && h.quitConfirmSurface === page && quitRequests == 1, "Cmd+Q in the DevTools window asks in the page's window")
+    let (accepted, _, saved) = devtoolsHost()
+    accepted.bypassQuitConfirm = true
+    check(accepted.applicationShouldTerminate(NSApp) == .terminateLater && accepted.finalBegins.count == 1 && accepted.finalBegins[0] === saved, "the final save runs for the page's window, not the DevTools window")
+    let (gone, first, _) = devtoolsHost()
+    pageSessions = [:]
+    check(gone.applicationShouldTerminate(NSApp) == .terminateLater && gone.quitConfirmSurface === first, "the page is already gone: the first window asks")
+    let (plain, _, second) = devtoolsHost()
+    plain.keyed = second
+    check(plain.applicationShouldTerminate(NSApp) == .terminateLater && plain.quitConfirmSurface === second, "a normal key window asks itself")
 }
 print("quit_host_checks=\(checks) passed")
 '''

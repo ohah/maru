@@ -292,6 +292,11 @@ pub const Tag = enum(u8) {
     /// DevTools 화면이 페이지를 그릴 자리를 정했다(위치 단추·경계 끌기·휴대폰 화면 — `setInspectedPageBounds`·`setIsDocked`). maru 는 그 탭의 페이지를
     /// 그 사각형에, 나머지를 DevTools 로 그린다.
     devtools_dock = 90,
+    /// 분리한 DevTools 가 페이지 탭 밑에 깔 틀(휴대폰 화면의 크기 도구 — Chromium 의 `device_mode_emulation_frame.html`)을 열었다. maru 가 맡긴 번호
+    /// (`popup_reserve`)로 만들었다. 닫는 것은 sidecar 가 한다(화면이 닫히거나 다시 불리면).
+    devtools_frame = 91,
+    /// DevTools 화면이 앞으로 나오려 한다(요소를 골랐다·`debugger` 에서 멈췄다) — 분리한 창이면 그 창을 앞으로 가져온다.
+    devtools_raise = 92,
 
     /// `devtools_call` 결과의 한 조각(W9-0b) — `devtools_result` 앞에 온다. 결과는 CDP 가 준 JSON(`result` 또는 `error` 객체)이다.
     devtools_result_data = 64,
@@ -1050,10 +1055,17 @@ pub const DevtoolsInspect = struct {
 pub const DevtoolsDock = struct {
     /// DevTools 화면의 번호.
     browser: BrowserId,
-    /// 거짓이면 「별도 창으로 분리」를 골랐다(`page` 는 뜻이 없다).
+    /// 거짓이면 「별도 창으로 분리」를 골랐다.
     docked: bool,
-    /// 페이지 자리 — DevTools 화면의 왼쪽 위에서 잰 DIP.
+    /// 페이지 자리 — DevTools 화면의(분리했으면 틀의) 왼쪽 위에서 잰 DIP. 아직 모르면 0×0.
     page: Rect,
+};
+
+pub const DevtoolsFrame = struct {
+    /// DevTools 화면의 번호.
+    front: BrowserId,
+    /// 틀의 번호.
+    browser: BrowserId,
 };
 
 /// `print_ready` — `job` 은 sidecar 가 매긴 번호로 파일 이름이다(경로를 싣지 않는다 — maru 가 아는 폴더 안의 그 이름만 연다). 못 만들었으면 0.
@@ -2256,6 +2268,8 @@ pub const Message = union(Tag) {
     history_key: BrowserFlag,
     print_ready: PrintReady,
     devtools_dock: DevtoolsDock,
+    devtools_frame: DevtoolsFrame,
+    devtools_raise: BrowserId,
 
     devtools_result_data: DevtoolsData,
     devtools_result: DevtoolsResult,

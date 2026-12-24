@@ -5,6 +5,8 @@
 //! - **누가 다리를 쓰나**: maru 가 `devtools_open` 으로 만든 브라우저의 주 프레임만. 다른 탭이 `devtools://` 문서를 열어도(웹페이지는 갈 수 없다 — 실측)
 //!   그 말은 버린다. 화면의 탭은 `devtools://devtools/bundled/` 밖으로 가지 못하고 팝업을 열지 못한다.
 //! - **자리**: 화면은 탭 전체를 덮고, 페이지가 들어갈 사각형을 알려 준다(`devtools_dock`) — 위치 단추·경계 끌기·휴대폰 화면이 모두 화면 안의 일이다.
+//! - **별도 창**: 분리한 화면은 maru 가 제 창에 그린다. 화면이 연 틀(`page.frame_url`)은 이어 받아(`new_tab.zig`) 페이지 탭 밑에 깔게 한다 — 막으면 분리한 채
+//!   휴대폰 화면이 되지 않는다(실측). 틀은 스스로 닫히지 않는다 — 화면이 닫히거나 다시 불리면 여기서 닫는다.
 //! - **닫기**: 세션을 **먼저 뗀다** — 떼지 않으면 `debugger` 로 멈춘 페이지가 계속 멈춰 있고 바꾼 흉내가 남는다(실측). 대상 탭이 닫히면 화면도 닫는다.
 //! - 관찰자 콜백 안에서는 보내지 않는다(CEF 의 재진입 검사 — `devtools.zig` 와 같다): 다음 단계는 UI task 가 보낸다.
 
@@ -30,6 +32,8 @@ const Slot = struct {
     target_cef: c_int,
     reg: [*c]c.cef_registration_t,
     link: link_mod.Link = .{},
+    /// 분리한 화면이 연 틀(없으면 0).
+    frame: BrowserId = 0,
     /// 세션이 설 때까지 화면이 보낸 것.
     queue: std.ArrayList([]u8) = .empty,
     /// 화면이 준비되면 고를 자리(우클릭 「검사」).
@@ -150,6 +154,7 @@ pub fn onMessage(browser: [*c]c.cef_browser_t, frame: [*c]c.cef_frame_t, msg: [*
             .page = .{ .x = d.x, .y = d.y, .width = d.w, .height = d.h },
         } }) catch {},
         page.close => browsers.destroyOwn(s.front),
+        page.raise => browsers.state.writer.send(.{ .devtools_raise = s.front }) catch {},
         page.open_tab => @import("new_tab.zig").openFromDevtools(s.front, text),
         page.copy => _ = pasteboard.writeText(@import("context_menu.zig").boardName(), text, false),
         page.ready => {
@@ -163,6 +168,7 @@ pub fn onMessage(browser: [*c]c.cef_browser_t, frame: [*c]c.cef_frame_t, msg: [*
 /// 새 화면 문서 — 옛 세션을 떼고 처음부터 붙는다(화면의 「다시 불러오기」).
 fn restart(s: *Slot) void {
     s.front_ready = false;
+    dropFrame(s);
     dropQueue(s);
     if (s.link.restart()) |old| detach(s, old);
     step(s);
@@ -296,6 +302,26 @@ fn run(s: *const Slot, code: []const u8) void {
     frame.*.execute_java_script.?(frame, &script, &url, 0);
 }
 
+/// 분리한 화면이 제 틀을 여는가 — 화면이 여는 팝업은 이것만 받는다.
+pub fn opensFrame(browser: [*c]c.cef_browser_t, url: []const u8) bool {
+    return slotOfCef(browser, true) != null and std.mem.startsWith(u8, url, page.frame_url);
+}
+
+/// 틀의 브라우저가 만들어졌다(번호로 등록한 뒤). 그 사이 화면이 닫혔으면 틀도 닫는다.
+pub fn frameCreated(front: BrowserId, id: BrowserId) void {
+    const s = slotOf(front, 0) orelse return browsers.destroyOwn(id);
+    if (browsers.state.registry.byId(id)) |entry| entry.devtools = true; // 화면처럼 — 밖으로 가지 못하고 팝업·인쇄가 없다
+    dropFrame(s);
+    s.frame = id;
+    browsers.state.writer.send(.{ .devtools_frame = .{ .front = front, .browser = id } }) catch {};
+}
+
+fn dropFrame(s: *Slot) void {
+    const id = s.frame;
+    s.frame = 0;
+    if (id != 0) browsers.destroyOwn(id);
+}
+
 /// 화면의 주 프레임이 그 주소로 가도 되는가.
 pub fn mayNavigate(url: []const u8) bool {
     return std.mem.startsWith(u8, url, page.url_prefix);
@@ -308,7 +334,11 @@ fn dropQueue(s: *Slot) void {
 
 /// 그 브라우저가 닫힌다(닫기를 청할 때와 닫힌 뒤 — 둘 다 불러도 된다). 화면이면 세션을 떼고, 대상 탭이면 화면을 닫는다.
 pub fn closing(id: BrowserId) void {
+    for (&slots) |*slot| if (slot.*) |*v| if (v.frame == id) {
+        v.frame = 0;
+    };
     if (slotOf(id, 0)) |s| {
+        dropFrame(s);
         if (s.link.restart()) |sid| detach(s, sid);
         object.release(s.reg);
         dropQueue(s);

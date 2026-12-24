@@ -42,6 +42,8 @@ const PendingPopup = struct {
     placement: protocol.message.NewTabPlacement,
     size: protocol.message.ViewSize,
     url: []u8,
+    /// 분리한 DevTools 의 틀이다(`devtools_ui`) — maru 에는 새 탭이 아니라 그 화면의 틀로 알린다.
+    frame: bool,
     /// 기다리기 시작한 시각 — CEF 가 끝을 알리지 않은 낡은 항목을 거둔다(`purgeStale`).
     since_ms: i64,
 };
@@ -129,15 +131,17 @@ pub fn beforePopup(
         return 1;
     }
     const entry = browsers.state.registry.byCefId(browser.*.get_identifier.?(browser)) orelse return 1;
-    if (entry.closing or entry.devtools) return 1;
+    if (entry.closing) return 1;
     const placement = rules.placement(@intCast(disposition)) orelse return 1;
-    if (user_gesture == 0 or !rules.creditLive(entry.new_tab_credit_ms, nowMs())) return 1;
     var buf: [protocol.wire.max_url_bytes + 4]u8 = undefined;
+    // DevTools 화면은 제 틀만 연다 — 저장된 「분리」로 뜰 때는 제스처가 없다(실측).
+    const frame = entry.devtools and @import("devtools_ui.zig").opensFrame(browser, readUrl(url, &buf) orelse "");
+    if (!frame and (entry.devtools or user_gesture == 0 or !rules.creditLive(entry.new_tab_credit_ms, nowMs()))) return 1;
     // 빈 주소만 `about:blank` 다(CEF 는 보통 그렇게 준다). 상한을 넘는 주소는 거절한다 — 잘린 주소로 규칙을 보면 안 된다(W6f① 적대
     // 검증 — 「없음」으로 접어 `about:blank` 로 통과시키고 CEF 는 원래의 긴 주소로 열었다).
     const empty = url == null or url.*.str == null or url.*.length == 0;
     const address = if (empty) "about:blank" else readUrl(url, &buf) orelse return 1;
-    if (!rules.popupUrlAllowed(address)) return 1;
+    if (!frame and !rules.popupUrlAllowed(address)) return 1;
     const owned = allocator.dupe(u8, address) catch return 1;
     entry.new_tab_credit_ms = 0;
     // 맡긴 차례대로 쓴다.
@@ -153,6 +157,7 @@ pub fn beforePopup(
         .placement = placement,
         .size = entry.size,
         .url = owned,
+        .frame = frame,
         .since_ms = nowMs(),
     };
     pending_len += 1;
@@ -219,6 +224,7 @@ pub fn onAfterCreated(_: [*c]c.cef_life_span_handler_t, browser: [*c]c.cef_brows
         host.*.notify_screen_info_changed.?(host);
         host.*.was_resized.?(host);
     }
+    if (p.frame) return @import("devtools_ui.zig").frameCreated(p.opener, p.browser);
     browsers.state.writer.send(.{ .popup_created = .{ .opener = p.opener, .browser = p.browser, .placement = p.placement, .url = p.url } }) catch {};
 }
 

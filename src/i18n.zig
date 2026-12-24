@@ -1535,7 +1535,6 @@ const Table = struct {
     // 몰 때(가짜 문서는 주소창에 진짜 주소를 보인다).
     web_osr_mock_notice: [:0]const u8,
     web_osr_print_failed: [:0]const u8,
-    web_devtools_undock_unavailable: [:0]const u8,
     // W9e①: 사용자가 흉내 중인 에이전트 탭을 처음 몰 때의 알림(탭·세대마다 한 번 — 계획 §9).
     web_osr_emulation_notice: [:0]const u8,
     web_osr_conditions_released: [:0]const u8,
@@ -2645,7 +2644,6 @@ const en: Table = .{
     .web_osr_block_notice = "Agent rules (⊘) are blocking requests in this tab — manage them in Browser Grants.",
     .web_osr_mock_notice = "Agent mock responses (▣) are changing this tab — the page you see may not be real. Manage them in Browser Grants.",
     .web_osr_print_failed = "This page could not be prepared for printing.",
-    .web_devtools_undock_unavailable = "Developer Tools can't open in a separate window yet.",
     .web_osr_emulation_notice = "The agent made this tab look like another device (◫) — screen size, language, time zone or location may differ from yours. Turn it off in Browser Grants.",
     .web_osr_conditions_released = "You used this tab, so the agent's slowed CPU and network conditions on it were turned off.",
     .web_osr_gpu_unavailable = "The Chromium engine can't draw on this Mac (no GPU path). Use the built-in engine for this page.",
@@ -4005,7 +4003,6 @@ const ko: Table = .{
     .web_osr_block_notice = "에이전트 규칙(⊘)이 이 탭의 요청을 막고 있습니다 — Browser Grants 에서 관리하세요.",
     .web_osr_mock_notice = "에이전트의 가짜 응답(▣)이 이 탭의 내용을 바꾸고 있습니다 — 보이는 페이지가 진짜가 아닐 수 있습니다. Browser Grants 에서 관리하세요.",
     .web_osr_print_failed = "이 페이지를 인쇄할 수 있게 만들지 못했습니다.",
-    .web_devtools_undock_unavailable = "개발자 도구는 아직 별도 창으로 열 수 없습니다.",
     .web_osr_emulation_notice = "에이전트가 이 탭을 다른 기기처럼 보이게 했습니다(◫) — 화면 크기·언어·시간대·위치가 실제와 다를 수 있습니다. Browser Grants 에서 끕니다.",
     .web_osr_conditions_released = "이 탭을 직접 써서 에이전트가 건 느린 CPU·네트워크 조건을 껐습니다.",
     .web_osr_gpu_unavailable = "이 Mac 에서는 Chromium 엔진으로 그릴 수 없습니다(GPU 경로 없음). 이 페이지는 내장 엔진을 쓰세요.",

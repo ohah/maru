@@ -116,13 +116,17 @@ const Surface = struct {
     history_key: ?bool = null,
     /// 이 탭에 붙은 DevTools 화면의 번호(0 = 없음). 화면도 이 표에 제 기록을 둔다(`devtools_of` 가 이 탭) — 탭이 아니라 이 탭 본문의 한 겹이다.
     devtools: u64 = 0,
+    /// 화면을 별도 창으로 분리했다 — 화면은 그 창(줄인 세션)의 유일한 웹 Term 이고, 이 탭에는 틀(`devtools_frame` — 휴대폰 화면의 크기 도구)이 깔린다.
+    /// 틀은 화면이 처음 분리될 때 열려 다시 붙여도 남는다(다시 분리하면 화면이 그것을 또 쓴다).
+    devtools_detached: bool = false,
+    devtools_frame: u64 = 0,
+    /// 화면이 앞으로 나오려 한다(요소를 골랐다·멈췄다) — 그 창이 한 번 꺼내 간다.
+    devtools_raise: bool = false,
     devtools_of: u64 = 0,
-    /// 화면이 정한 페이지 자리(본문 왼쪽 위에서 잰 DIP). 화면이 알리기 전에는 null — 페이지가 본문을 다 쓰고 화면은 그리지 않는다.
+    /// 화면이 정한 페이지 자리(본문 왼쪽 위에서 잰 DIP). 화면이 알리기 전에는 null — 페이지가 본문을 다 쓰고 밑에 깔 겹은 그리지 않는다.
     devtools_page: ?ws.message.Rect = null,
-    /// 키가 페이지가 아니라 화면으로 간다(대상 탭의 기록에 둔다 — 마지막으로 누른 쪽, 열면 화면).
+    /// 키가 페이지가 아니라 밑에 깔린 겹으로 간다(대상 탭의 기록에 둔다 — 마지막으로 누른 쪽, 열면 화면).
     devtools_focus: bool = false,
-    /// 「별도 창으로 분리」를 골랐다 — 아직 없다고 창이 한 번 알린다.
-    devtools_undock_notice: bool = false,
     /// 인쇄 창을 기다리는 PDF 의 번호(`print_ready`) — 창이 하나씩 가져간다. 페이지가 되풀이해 불러도 이만큼만 쌓고 나머지는 버린다.
     prints: [max_prints]u32 = undefined,
     prints_len: usize = 0,
@@ -2935,21 +2939,82 @@ pub fn openDevtools(gpa: std.mem.Allocator, page: u64, id: u64) bool {
 pub fn closeDevtools(gpa: std.mem.Allocator, page: u64) void {
     const id = devtoolsOf(page);
     if (id == 0) return;
+    const frame = surfaces.getPtr(page).?.devtools_frame;
     forgetDevtools(page);
+    if (frame != 0) destroy(gpa, frame);
     destroy(gpa, id);
 }
 
 fn forgetDevtools(page: u64) void {
     const s = surfaces.getPtr(page) orelse return;
     s.devtools = 0;
+    s.devtools_detached = false;
+    s.devtools_frame = 0;
+    s.devtools_raise = false;
     s.devtools_page = null;
     s.devtools_focus = false;
 }
 
-/// 화면이 스스로 사라졌다(화면의 ✕·만들지 못함) — sidecar 에는 이미 없다.
+/// 화면이나 틀이 스스로 사라졌다(화면의 ✕·만들지 못함·화면을 다시 불렀다) — sidecar 에는 이미 없다. 화면이면 틀도 함께 끝난다(sidecar 가 닫는다).
 fn devtoolsGone(gpa: std.mem.Allocator, id: u64) void {
+    const of = (surfaces.getPtr(id) orelse return).devtools_of;
+    if (surfaces.getPtr(of)) |s| {
+        if (s.devtools == id) {
+            const frame = s.devtools_frame;
+            forgetDevtools(of);
+            if (frame != 0) dropLayer(gpa, frame);
+        } else if (s.devtools_frame == id) {
+            s.devtools_frame = 0;
+            if (s.devtools_detached) {
+                s.devtools_page = null; // 틀 안의 자리였다
+                s.devtools_focus = false;
+            }
+        }
+    }
+    dropLayer(gpa, id);
+}
+
+/// 화면이 붙었거나 분리됐다 — 옛 자리는 뜻이 없다(화면 안의 자리와 틀 안의 자리는 다르다). 분리하면 키는 탭에서는 페이지로, 다시 붙으면 화면으로 간다.
+fn placeDevtools(s: *Surface, v: ws.message.DevtoolsDock) void {
+    if (s.devtools_detached == v.docked) {
+        s.devtools_detached = !v.docked;
+        s.devtools_page = null;
+        s.devtools_focus = v.docked;
+    }
+    // 화면이 자리를 다시 재는 사이의 0×0·1×1 은 버린다(페이지가 깜박인다).
+    if (v.page.width > 1 and v.page.height > 1) s.devtools_page = v.page;
+}
+
+/// 분리한 화면이 연 틀 — 맡긴 번호로 만들었다. 그 탭의 화면이 아니면(그 사이 닫혔다) 닫는다. 크기는 다음 배치가 준다.
+fn adoptFrame(gpa: std.mem.Allocator, v: ws.message.DevtoolsFrame) void {
+    const reserved = takeReserved(v.browser) orelse {
+        if (!surfaces.contains(v.browser)) send(gpa, .{ .destroy_browser = v.browser });
+        return;
+    };
+    const page = tabOf(v.front);
+    const size = if (surfaces.getPtr(v.front)) |f| f.record.size else null;
+    const known = page != v.front and devtoolsOf(page) == v.front;
+    if (known) if (surfaces.put(gpa, v.browser, .{
+        .record = .{ .surface_id = v.browser, .size = size.?, .hidden = false },
+        .created = true,
+        .devtools_of = page,
+    })) {
+        const s = surfaces.getPtr(page).?;
+        const old = s.devtools_frame;
+        s.devtools_frame = v.browser;
+        if (old != 0) destroy(gpa, old);
+        const frame = surfaces.getPtr(v.browser).?;
+        frame.view.expect(pixels(size.?.width, size.?.scale), pixels(size.?.height, size.?.scale));
+        if (reserved.ring) |ring| if (frame.view.adopt(ring)) |never_drawn| never_drawn.release();
+        return;
+    } else |_| {};
+    if (reserved.ring) |ring| ring.release();
+    send(gpa, .{ .destroy_browser = v.browser });
+}
+
+/// 그 겹의 기록만 놓는다.
+fn dropLayer(gpa: std.mem.Allocator, id: u64) void {
     var kv = surfaces.fetchSwapRemove(id) orelse return;
-    forgetDevtools(kv.value.devtools_of);
     for (kv.value.view.clear()) |ring| if (ring) |r| r.release();
     for (kv.value.popup_view.clear()) |ring| if (ring) |r| r.release();
     failDevtools(gpa, id, .closed, false);
@@ -2961,7 +3026,69 @@ pub fn devtoolsOf(page: u64) u64 {
     return if (surfaces.getPtr(page)) |s| s.devtools else 0;
 }
 
-/// 화면이면 그것이 붙은 탭, 아니면 그 번호 그대로 — 탭을 찾는 자리(활성으로 올리기·새 탭)가 쓴다.
+/// 그 탭 본문 밑에 까는 겹(없으면 0) — 붙었으면 화면, 분리했으면 틀.
+pub fn layerOf(page: u64) u64 {
+    const s = surfaces.getPtr(page) orelse return 0;
+    return if (s.devtools_detached) s.devtools_frame else s.devtools;
+}
+
+/// 붙은 화면에 가려 쉬는 틀(없으면 0) — 숨겨 둔다.
+pub fn restingFrame(page: u64) u64 {
+    const s = surfaces.getPtr(page) orelse return 0;
+    return if (s.devtools_detached) 0 else s.devtools_frame;
+}
+
+/// 별도 창에 있는 그 탭의 화면(없으면 0).
+pub fn detachedDevtools(page: u64) u64 {
+    const s = surfaces.getPtr(page) orelse return 0;
+    return if (s.devtools_detached) s.devtools else 0;
+}
+
+/// 별도 창이 있어야 하는 화면들을 `out` 에 채운다(창을 만들고 거두는 쪽이 tick 마다 맞춘다).
+pub fn detachedAll(out: []u64) usize {
+    var n: usize = 0;
+    for (surfaces.values()) |s| if (s.devtools_detached and s.devtools != 0 and n < out.len) {
+        out[n] = s.devtools;
+        n += 1;
+    };
+    return n;
+}
+
+/// 그 번호가 별도 창에 있는 화면인가.
+pub fn inOwnWindow(id: u64) bool {
+    return id != 0 and detachedDevtools(tabOf(id)) == id;
+}
+
+/// 별도 창의 화면이 지금 키를 쥐었는가 — 그 탭의 대화상자는 키가 그 창에 있어도 탭에 뜬다.
+pub fn windowFocused(page: u64) bool {
+    const s = surfaces.getPtr(detachedDevtools(page)) orelse return false;
+    return s.focused;
+}
+
+/// 그 탭의 화면이 별도 창에 있으면 그 창을 앞으로 부른다(없으면 false).
+pub fn raiseDetached(page: u64) bool {
+    if (detachedDevtools(page) == 0) return false;
+    surfaces.getPtr(page).?.devtools_raise = true;
+    return true;
+}
+
+/// 별도 창이 앞으로 나와야 하는가(한 번) — 0 아니다, 1 앞으로만, 2 키까지(그 탭의 페이지나 틀이 키를 쥐고 있었다 — 사람이 그 페이지를 쓰는 중이다. 터미널에
+/// 치는 동안 페이지가 스스로 멈췄으면 키는 그대로 둔다).
+pub fn takeRaise(id: u64) u8 {
+    const page = tabOf(id);
+    const s = surfaces.getPtr(page) orelse return 0;
+    if (!inOwnWindow(id) or !s.devtools_raise) return 0;
+    s.devtools_raise = false;
+    const on_frame = if (surfaces.getPtr(s.devtools_frame)) |f| f.focused else false;
+    return if (s.focused or on_frame) 2 else 1;
+}
+
+/// 그 번호를 담은 Term — 별도 창의 화면은 제 Term 이고, 탭 안에 깔린 겹은 그 탭이다.
+pub fn termOf(id: u64) u64 {
+    return if (inOwnWindow(id)) id else tabOf(id);
+}
+
+/// 화면·틀이면 그것이 붙은 탭, 아니면 그 번호 그대로 — 탭을 찾는 자리(새 탭·인쇄)가 쓴다.
 pub fn tabOf(id: u64) u64 {
     const s = surfaces.getPtr(id) orelse return id;
     return if (s.devtools_of != 0) s.devtools_of else id;
@@ -2976,14 +3103,16 @@ pub fn devtoolsPage(page: u64) ?ws.message.Rect {
     return if (surfaces.getPtr(page)) |s| s.devtools_page else null;
 }
 
-/// 그 탭의 키를 받을 곳 — 화면이 붙었고 마지막으로 화면을 눌렀으면(또는 방금 열었으면) 화면.
+/// 그 탭의 키를 받을 곳 — 밑에 깔린 겹이 있고 마지막으로 그것을 눌렀으면(또는 방금 열었으면) 그 겹.
 pub fn keySurface(page: u64) u64 {
     const s = surfaces.getPtr(page) orelse return page;
-    return if (s.devtools != 0 and s.devtools_focus) s.devtools else page;
+    const layer = layerOf(page);
+    return if (layer != 0 and s.devtools_focus) layer else page;
 }
 
 /// 사람이 그 겹을 눌렀다 — 키가 그리로 간다.
 pub fn focusLayer(id: u64) void {
+    if (inOwnWindow(id)) return;
     const page = tabOf(id);
     if (surfaces.getPtr(page)) |s| s.devtools_focus = page != id;
 }
@@ -2991,13 +3120,6 @@ pub fn focusLayer(id: u64) void {
 /// 그 탭의 그 자리(페이지 DIP) 요소를 Elements 에서 고른다. 화면이 아직 뜨는 중이면 sidecar 가 뜬 뒤에 고른다.
 pub fn inspectDevtools(gpa: std.mem.Allocator, page: u64, point: ws.message.Point) void {
     if (devtoolsOf(page) != 0) send(gpa, .{ .devtools_inspect = .{ .browser = page, .point = point } });
-}
-
-/// 「별도 창으로 분리」를 골랐는가(한 번).
-pub fn takeDevtoolsUndock(page: u64) bool {
-    const s = surfaces.getPtr(page) orelse return false;
-    defer s.devtools_undock_notice = false;
-    return s.devtools_undock_notice;
 }
 
 /// 주차하는 탭의 쌓인 요청에 답한다 — 떠나기 확인은 떠나기(사용자가 닫았다), JS 대화상자·파일 선택은 취소, 권한은 「못 물음」,
@@ -7134,7 +7256,7 @@ fn forgetSidecar(gpa: std.mem.Allocator) void {
     var i: usize = surfaces.count();
     while (i > 0) {
         i -= 1;
-        if (surfaces.values()[i].devtools_of != 0) devtoolsGone(gpa, surfaces.keys()[i]);
+        if (i < surfaces.count() and surfaces.values()[i].devtools_of != 0) devtoolsGone(gpa, surfaces.keys()[i]); // 화면을 놓으면 그 틀도 빠진다
     }
     for (surfaces.values()) |*s| {
         s.nav_uncommitted = false; // 그 이동은 새 sidecar 에서 다시 시작한다(그때 다시 알린다)
@@ -7717,11 +7839,11 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
         .history_key => |v| if (surfaces.getPtr(v.browser)) |s| {
             s.history_key = v.value;
         },
-        // 화면이 페이지 자리를 정했다 — 다음 배치(tick)가 그 크기로 페이지를 맞춘다. 화면이 자리를 다시 재는 사이의 1×1 은 버린다(페이지가 깜박인다).
-        .devtools_dock => |v| if (surfaces.getPtr(tabOf(v.browser))) |s| if (s.devtools == v.browser) {
-            if (!v.docked) {
-                s.devtools_undock_notice = true;
-            } else if (v.page.width > 1 and v.page.height > 1) s.devtools_page = v.page;
+        // 화면이 페이지 자리를 정했다 — 다음 배치(tick)가 그 크기로 페이지를 맞춘다.
+        .devtools_dock => |v| if (surfaces.getPtr(tabOf(v.browser))) |s| if (s.devtools == v.browser) placeDevtools(s, v),
+        .devtools_frame => |v| adoptFrame(gpa, v),
+        .devtools_raise => |id| if (surfaces.getPtr(tabOf(id))) |s| if (s.devtools == id) {
+            s.devtools_raise = true;
         },
         .print_ready => |v| if (surfaces.getPtr(v.browser)) |s| {
             if (v.job == 0) {
@@ -8863,6 +8985,68 @@ test "DevTools: opens once on a live tab, its links open beside the page, and a 
     try std.testing.expect(openDevtools(gpa, 8, 25));
     forgetSidecar(gpa);
     try std.testing.expect(devtoolsOf(8) == 0 and !owns(25) and owns(7) and owns(8));
+}
+
+test "DevTools in its own window: the frame it opens sits under the page, rests while docked and never outlives the front end" {
+    const gpa = std.testing.allocator;
+    state = .running;
+    defer testTeardown(gpa);
+    try testSurfaces(gpa, &.{ 7, 8 });
+    test_record_sends = true;
+    defer test_record_sends = false;
+    const none: ws.message.Rect = .{ .x = 0, .y = 0, .width = 0, .height = 0 };
+    const phone: ws.message.Rect = .{ .x = 350, .y = 67, .width = 400, .height = 613 };
+    var sent: [8]Message = undefined;
+    try std.testing.expect(openDevtools(gpa, 7, 20));
+    for ([_]u64{ 30, 31, 32, 33 }) |id| reservePopupId(gpa, id);
+
+    // 남의 화면의 틀·맡기지 않은 번호는 닫는다.
+    outbox_pending.clearRetainingCapacity();
+    apply(gpa, .{ .devtools_frame = .{ .front = 8, .browser = 30 } }, 0);
+    apply(gpa, .{ .devtools_frame = .{ .front = 20, .browser = 99 } }, 0);
+    try std.testing.expect(sentFrames(&sent) == 2 and sent[0].destroy_browser == 30 and sent[1].destroy_browser == 99 and !owns(30) and !owns(99));
+
+    // 분리하면 밑에 깔리는 겹은 틀이다 — 화면은 제 창의 것이다.
+    apply(gpa, .{ .devtools_dock = .{ .browser = 20, .docked = false, .page = none } }, 0);
+    try std.testing.expect(layerOf(7) == 0 and detachedDevtools(7) == 20 and inOwnWindow(20) and termOf(20) == 20 and tabOf(20) == 7);
+    apply(gpa, .{ .devtools_frame = .{ .front = 20, .browser = 31 } }, 0);
+    apply(gpa, .{ .devtools_dock = .{ .browser = 20, .docked = false, .page = phone } }, 0);
+    try std.testing.expect(layerOf(7) == 31 and termOf(31) == 7 and !inOwnWindow(31) and std.meta.eql(devtoolsPage(7).?, phone));
+    try std.testing.expectEqual(@as(u64, 7), keySurface(7));
+    focusLayer(31); // 크기 칸을 눌렀다
+    try std.testing.expectEqual(@as(u64, 31), keySurface(7));
+    focusLayer(20); // 별도 창의 누름은 이 탭의 키를 옮기지 않는다
+    try std.testing.expectEqual(@as(u64, 31), keySurface(7));
+
+    // 다시 붙이면 틀은 쉬고, 자리는 새로 받는다.
+    apply(gpa, .{ .devtools_dock = .{ .browser = 20, .docked = true, .page = none } }, 0);
+    try std.testing.expect(layerOf(7) == 20 and restingFrame(7) == 31 and devtoolsPage(7) == null and keySurface(7) == 20 and !inOwnWindow(20));
+
+    // 화면을 다시 부르면 sidecar 가 옛 틀을 닫는다 — 기록만 지우고 화면은 산다. 새 틀이 그 자리를 잇는다.
+    apply(gpa, .{ .devtools_dock = .{ .browser = 20, .docked = false, .page = phone } }, 0);
+    outbox_pending.clearRetainingCapacity();
+    apply(gpa, .{ .browser_closed = 31 }, 0);
+    try std.testing.expect(sentFrames(&sent) == 0 and !owns(31) and devtoolsOf(7) == 20 and layerOf(7) == 0 and devtoolsPage(7) == null);
+    apply(gpa, .{ .devtools_frame = .{ .front = 20, .browser = 32 } }, 0);
+    try std.testing.expectEqual(@as(u64, 32), layerOf(7));
+
+    // DevTools 가 끝나면 틀도 끝난다 — maru 가 닫든, 화면이 스스로 닫혔든.
+    outbox_pending.clearRetainingCapacity();
+    closeDevtools(gpa, 7);
+    try std.testing.expect(sentFrames(&sent) == 2 and sent[0].destroy_browser == 32 and sent[1].destroy_browser == 20 and !owns(20) and !owns(32) and owns(7));
+    try std.testing.expect(openDevtools(gpa, 7, 21));
+    apply(gpa, .{ .devtools_dock = .{ .browser = 21, .docked = false, .page = none } }, 0);
+    apply(gpa, .{ .devtools_frame = .{ .front = 21, .browser = 33 } }, 0);
+    apply(gpa, .{ .browser_closed = 21 }, 0);
+    try std.testing.expect(!owns(21) and !owns(33) and devtoolsOf(7) == 0 and detachedDevtools(7) == 0 and layerOf(7) == 0);
+
+    // sidecar 가 죽으면 화면과 틀이 함께 사라진다(표를 돌며 둘을 지워도 넘치지 않는다).
+    try std.testing.expect(openDevtools(gpa, 8, 22));
+    reservePopupId(gpa, 34);
+    apply(gpa, .{ .devtools_dock = .{ .browser = 22, .docked = false, .page = none } }, 0);
+    apply(gpa, .{ .devtools_frame = .{ .front = 22, .browser = 34 } }, 0);
+    forgetSidecar(gpa);
+    try std.testing.expect(!owns(22) and !owns(34) and owns(7) and owns(8));
 }
 
 test "printing: finished jobs wait in order up to a cap, and every one not taken is discarded" {

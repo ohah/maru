@@ -2,7 +2,7 @@
 //! 글을 그 화면의 CDP 로 읽는다. 페이지는 `http.zig` 의 `/du?k=…`.
 //!
 //!   dui-open        화면이 뜨고 실제 문서가 보인다(다른 사이트 iframe·worker 의 콘솔까지), 페이지 자리는 왼쪽(처음 위치는 오른쪽 붙이기)
-//!   dui-dock        화면의 위치 단추(아래·왼쪽·오른쪽)를 누르면 페이지 자리가 그대로 온다. 「분리」는 알리고 직전 위치로 돌아온다
+//!   dui-dock        화면의 위치 단추(아래·왼쪽·오른쪽)를 누르면 페이지 자리가 그대로 온다. 「분리」도 알리고, 다시 붙이면 새 자리가 온다
 //!   dui-resize      화면의 크기를 바꾸면 페이지 자리가 따라온다
 //!   dui-device      휴대폰 화면 흉내 — 페이지 자리가 그 기기 크기가 되고 페이지가 그 폭을 안다. 끄면 돌아온다
 //!   dui-large       16 MiB 를 넘는 답은 조각으로 가고 화면이 센 크기와 맞는다(글자가 ASCII 가 아니어도)
@@ -20,6 +20,16 @@
 //!   dui-guard       화면은 다른 주소로 가지 못하고, maru 가 만들지 않은 `devtools://` 문서는 다리를 쓰지 못하고, 한 탭에 둘은 열리지 않는다
 //!   dui-close       화면의 ✕ 는 화면만 닫고, 대상 탭이 닫히면(멈춘 채로도) 화면도 닫힌다
 //!   dui-quiet       그동안 host 의 창 0 개, 재진입 0 번, 붙은 채 끝내도 종료 0
+//!
+//! 별도 창(wire 34 — `runWindow`, `--devtools-window` 로 이것만):
+//!   duw-undock      「분리」하면 틀이 온다. 화면은 제 창의 크기로 돌고, 페이지는 틀을 다 쓴다. 페이지가 숨은 동안에도 콘솔이 돈다
+//!   duw-phone       분리한 채 휴대폰 화면 — 자리는 틀 안이고, 틀의 손잡이를 끌면 바뀌고, 기기 목록은 틀이 스스로 그린다. 끄면 돌아온다
+//!   duw-raise       요소를 고르거나 `debugger` 에서 멈추면 앞으로 나오려 한다
+//!   duw-redock      다시 붙이면 새 자리가 오고, 또 분리하면 그 틀을 다시 쓴다
+//!   duw-reload      화면을 다시 불러도 틀은 하나뿐이다(옛 틀은 닫힌다)
+//!   duw-guard       틀은 다른 주소로 가지 못하고 팝업을 열지 못한다. 화면도 틀 밖의 것은 열지 못한다. maru 가 만들지 않은 devtools 문서는 틀을 열지 못한다
+//!   duw-remember    닫으면 틀도 닫힌다. 다시 열면 누르지 않아도 분리한 채로 뜬다
+//!   duw-close       휴대폰 화면을 켜고 멈춘 채 대상 탭을 닫으면 화면과 틀이 모두 닫힌다. 네이티브 창 0 개
 
 const std = @import("std");
 const protocol = @import("web_sidecar_protocol");
@@ -62,6 +72,10 @@ const Seat = struct {
     opened_len: usize = 0,
     opened_by: u64 = 0,
     counts: [256]usize = @splat(0),
+    /// 분리한 화면의 틀(마지막)과 온 수.
+    frame: u64 = 0,
+    frames: usize = 0,
+    raised: usize = 0,
     call: u32 = 0,
 
     fn take(self: *Seat, m: protocol.message.Message) void {
@@ -76,6 +90,13 @@ const Seat = struct {
                 self.dock = v;
                 self.docks += 1;
                 if (!v.docked) self.undocked += 1;
+            },
+            .devtools_frame => |v| if (v.front == front_tab) {
+                self.frame = v.browser;
+                self.frames += 1;
+            },
+            .devtools_raise => |id| if (id == front_tab) {
+                self.raised += 1;
             },
             .browser_closed => |id| if (self.closed_len < self.closed.len) {
                 self.closed[self.closed_len] = id;
@@ -327,11 +348,13 @@ pub fn run(report: Report, host_path: [:0]const u8, profile_dir: []const u8, por
     const left = try s.dockTo("Dock to left");
     const right = try s.dockTo("Dock to right");
     s.undocked = 0;
-    const undock = try s.dockTo("Undock"); // 아직 없다 — 알리고 직전 위치로 돌아온다
+    _ = try s.dockTo("Undock");
+    const undocked = s.undocked;
+    const back_right = try s.dockTo("Dock to right");
     var d2: [64]u8 = undefined;
     var d3: [64]u8 = undefined;
     var d4: [64]u8 = undefined;
-    report(rectIs(bottom, 0, 1100, 400) and rectIs(left, 555, 545, 700) and rectIs(right, 0, 545, 700) and s.undocked == 1 and rectIs(undock, 0, 545, 700), "dui-dock", std.fmt.bufPrint(&detail, "아래 {s} · 왼쪽 {s} · 오른쪽 {s} · 분리 {d} 번 뒤 {s}", .{ dockText(bottom, &d1), dockText(left, &d2), dockText(right, &d3), s.undocked, dockText(undock, &d4) }) catch "");
+    report(rectIs(bottom, 0, 1100, 400) and rectIs(left, 555, 545, 700) and rectIs(right, 0, 545, 700) and undocked > 0 and rectIs(back_right, 0, 545, 700), "dui-dock", std.fmt.bufPrint(&detail, "아래 {s} · 왼쪽 {s} · 오른쪽 {s} · 분리 알림 {d}, 다시 오른쪽 {s}", .{ dockText(bottom, &d1), dockText(left, &d2), dockText(right, &d3), undocked, dockText(back_right, &d4) }) catch "");
 
     try host.send(.{ .resize = .{ .browser = front_tab, .size = .{ .width = 900, .height = 600, .scale = 1 } } });
     s.pump(700);
@@ -503,4 +526,183 @@ pub fn run(report: Report, host_path: [:0]const u8, profile_dir: []const u8, por
     const log = @import("print_check.zig").readAll(log_path) orelse "";
     const reentrant = std.mem.count(u8, log, "eentran") + std.mem.count(u8, log, "eentered");
     report(native == 0 and last and code != null and code.? == 0 and reentrant == 0, "dui-quiet", std.fmt.bufPrint(&detail, "창 {d} · 붙은 채 {} 종료 {?d} · 재진입 {d}", .{ native, last, code, reentrant }) catch "");
+}
+
+/// 틀이 하나 더 올 때까지.
+fn untilFrame(s: *Seat, before: usize) bool {
+    const deadline = os.nowMs() + 5_000;
+    while (os.nowMs() < deadline and s.frames == before) s.pump(20);
+    return s.frames > before;
+}
+
+fn loose(d: ?protocol.message.DevtoolsDock, w: u32, h: u32) bool {
+    const v = d orelse return false;
+    return !v.docked and v.page.x == 0 and v.page.y == 0 and v.page.width == w and v.page.height == h;
+}
+
+fn sized(s: *Seat, browser: u64, width: u32, height: u32) !void {
+    try s.host.send(.{ .resize = .{ .browser = browser, .size = .{ .width = width, .height = height, .scale = 1 } } });
+}
+
+fn innerSize(s: *Seat, browser: u64, out: []u8) []const u8 {
+    return s.eval(browser, "innerWidth+'x'+innerHeight", out, 3_000) orelse "";
+}
+
+/// 분리한 DevTools — maru 처럼 틀을 탭 크기로, 화면을 제 창 크기로 맞춘다.
+pub fn runWindow(report: Report, host_path: [:0]const u8, profile_dir: []const u8, port: u16) !void {
+    var detail: [700]u8 = undefined;
+    var u: [128]u8 = undefined;
+    var t: [256]u8 = undefined;
+    var t2: [256]u8 = undefined;
+    var d1: [64]u8 = undefined;
+    var d2: [64]u8 = undefined;
+    var arg_buf: [1100]u8 = undefined;
+    var log_buf: [1100]u8 = undefined;
+    const log_path = try std.fmt.bufPrintSentinel(&log_buf, "{s}.log", .{profile_dir}, 0);
+    const own_board = board ++ ".window";
+    defer pasteboard.dispose(own_board);
+    var host = try Host.spawnWith(host_path, try std.fmt.bufPrintSentinel(&arg_buf, "--profile-dir={s}", .{profile_dir}, 0), log_path, &.{"MARU_WEB_TEST_PASTEBOARD=" ++ own_board});
+    var stopped = false;
+    defer if (!stopped) {
+        host.send(.shutdown) catch {};
+        _ = host.wait(wait_ms);
+    };
+    try browsers_check.handshake(&host);
+    var s: Seat = .{ .host = &host, .port = port };
+    for ([_]u64{ 81, 82, 83, 84 }) |id| try host.send(.{ .popup_reserve = .{ .browser = id } });
+    try host.send(.{ .create_browser = .{ .browser = page_tab, .size = size, .hidden = false, .url = try s.url(&u, "127.0.0.1", "main") } });
+    try host.send(.{ .create_browser = .{ .browser = other_tab, .size = size, .hidden = false, .url = try s.url(&u, "127.0.0.1", "second") } });
+    if (!s.untilTitle(0, "du main") or !s.untilTitle(1, "du second")) return error.PageNotReady;
+    if (!try s.openFront()) return error.DevtoolsNotReady;
+
+    // 분리.
+    _ = try s.dockTo("Undock");
+    const framed = s.frames == 1 and s.frame == 81;
+    if (!framed) report(false, "duw-undock", "틀이 오지 않았다");
+    if (!framed) return error.NoFrame;
+    try sized(&s, front_tab, 900, 600);
+    try sized(&s, s.frame, size.width, size.height);
+    s.pump(700);
+    const whole = loose(s.dock, size.width, size.height);
+    const own_size = std.mem.eql(u8, innerSize(&s, front_tab, &t), "900x600");
+    const live = try s.elements() and s.shows("HelloDevTools");
+    for ([_]u64{ page_tab, s.frame }) |id| try host.send(.{ .set_hidden = .{ .browser = id, .value = true } });
+    try host.send(.{ .set_focus = .{ .browser = front_tab, .value = true } });
+    _ = try s.pressLabel("Console");
+    s.pump(300);
+    try s.typeText("6*7+'hidden'\n");
+    const hidden = s.shows("42hidden");
+    for ([_]u64{ page_tab, s.frame }) |id| try host.send(.{ .set_hidden = .{ .browser = id, .value = false } });
+    report(whole and own_size and live and hidden, "duw-undock", std.fmt.bufPrint(&detail, "페이지 자리 {s} · 화면 900×600 {} · 문서 {} · 숨은 동안 콘솔 {}", .{ dockText(s.dock, &d1), own_size, live, hidden }) catch "");
+
+    // 휴대폰 화면 — 도구는 틀에 있다.
+    const on = try s.pressLabel("Toggle device toolbar");
+    s.pump(1_200);
+    const phone = s.dock;
+    if (phone) |p| try sized(&s, page_tab, p.page.width, p.page.height);
+    s.pump(400);
+    const phone_width = std.fmt.parseInt(u32, s.eval(page_tab, "String(innerWidth)", &t, 3_000) orelse "0", 10) catch 0;
+    const menus = s.counts[@backingInt(protocol.message.Tag.context_menu)];
+    try s.press(s.frame, .left, .{ .x = 316, .y = 13 });
+    const front_was = s.front;
+    s.front = s.frame;
+    const list = s.showsWithin("iPhone", 3_000) and s.counts[@backingInt(protocol.message.Tag.context_menu)] == menus;
+    s.front = front_was;
+    try s.key(s.frame, 53, 27);
+    s.pump(300);
+    if (phone) |p| {
+        const x = p.page.x + @as(i32, @intCast(p.page.width)) + 9;
+        const held: protocol.message.Modifiers = .{ .left_button = true };
+        try host.send(.{ .mouse = .{ .browser = s.frame, .kind = .move, .point = .{ .x = x, .y = 373 } } });
+        try host.send(.{ .mouse = .{ .browser = s.frame, .kind = .down, .point = .{ .x = x, .y = 373 }, .click_count = 1 } });
+        for ([_]i32{ 20, 40, 60 }) |dx| {
+            try host.send(.{ .mouse = .{ .browser = s.frame, .kind = .move, .point = .{ .x = x + dx, .y = 373 }, .modifiers = held } });
+            s.pump(60);
+        }
+        try host.send(.{ .mouse = .{ .browser = s.frame, .kind = .up, .point = .{ .x = x + 60, .y = 373 }, .click_count = 1 } });
+    }
+    s.pump(500);
+    const dragged = s.dock;
+    const off = try s.pressLabel("Toggle device toolbar");
+    s.pump(900);
+    try sized(&s, page_tab, size.width, size.height);
+    s.pump(400);
+    const plain = std.mem.eql(u8, innerSize(&s, page_tab, &t), "1100x700");
+    report(on and off and phone != null and !phone.?.docked and phone.?.page.y > 0 and phone.?.page.width < size.width and phone_width > 200 and phone_width != size.width and list and
+        dragged.?.page.width > phone.?.page.width and plain and loose(s.dock, size.width, size.height), "duw-phone", std.fmt.bufPrint(&detail, "틀 안 {s} · 페이지 폭 {d} · 기기 목록 {} · 끌면 {s} · 끄면 {}", .{ dockText(phone, &d1), phone_width, list, dockText(dragged, &d2), plain }) catch "");
+
+    // 앞으로 나오기.
+    s.raised = 0;
+    try host.send(.{ .devtools_inspect = .{ .browser = page_tab, .point = .{ .x = 60, .y = 120 } } });
+    const inspected = s.shows("h1#hello.big");
+    s.pump(200);
+    const by_inspect = s.raised;
+    try s.press(page_tab, .left, .{ .x = 60, .y = 30 });
+    const paused = s.shows("Debuggerpaused");
+    s.pump(200);
+    const by_pause = s.raised - by_inspect;
+    try s.key(front_tab, 100, 0xF70B);
+    const resumed = s.untilTitle(0, "resumed 1");
+    report(inspected and by_inspect > 0 and paused and by_pause > 0 and resumed, "duw-raise", std.fmt.bufPrint(&detail, "검사 {d} 번 · 멈춤 {d} 번 · F8 로 이음 {}", .{ by_inspect, by_pause, resumed }) catch "");
+
+    // 다시 붙이고 또 분리한다.
+    try sized(&s, front_tab, size.width, size.height);
+    const right = try s.dockTo("Dock to right");
+    const frames = s.frames;
+    const again = try s.dockTo("Undock");
+    s.pump(400);
+    const reused = s.frames == frames and !s.wasClosed(s.frame);
+    report(rectIs(right, 0, 545, 700) and again != null and reused and loose(s.dock, size.width, size.height), "duw-redock", std.fmt.bufPrint(&detail, "붙임 {s} · 또 분리 {s} · 같은 틀 {}", .{ dockText(right, &d1), dockText(s.dock, &d2), reused }) catch "");
+
+    // 화면을 다시 부른다.
+    const old = s.frame;
+    if (s.cdp(front_tab, "Page.reload", "{}", 3_000)) |r| gpa.free(r);
+    const fresh = untilFrame(&s, frames);
+    const old_closed = s.untilClosed(old);
+    try sized(&s, s.frame, size.width, size.height);
+    const reloaded = try s.elements() and s.shows("HelloDevTools");
+    report(fresh and s.frame != old and old_closed and !s.wasClosed(s.frame) and reloaded, "duw-reload", std.fmt.bufPrint(&detail, "틀 {d} → {d} · 옛 틀 닫힘 {} · 문서 {}", .{ old, s.frame, old_closed, reloaded }) catch "");
+
+    // 막을 것.
+    const count = s.frames;
+    const tabs = s.counts[@backingInt(protocol.message.Tag.popup_created)] + s.counts[@backingInt(protocol.message.Tag.open_tab)];
+    try host.send(.{ .navigate = .{ .browser = s.frame, .url = try s.url(&u, "127.0.0.1", "second") } });
+    _ = s.eval(s.frame, "(window.open('devtools://devtools/bundled/device_mode_emulation_frame.html'),window.open('about:blank'),'')", &t, 3_000);
+    _ = s.eval(front_tab, "(window.open('devtools://devtools/bundled/inspector.html'),window.open('about:blank'),window.open('http://127.0.0.1/'),'')", &t, 3_000);
+    try host.send(.{ .navigate = .{ .browser = other_tab, .url = "devtools://devtools/bundled/devtools_app.html?can_dock=true" } });
+    s.pump(2_500);
+    const href = s.eval(s.frame, "location.href", &t, 3_000) orelse "";
+    const stayed = std.mem.startsWith(u8, href, "devtools://devtools/bundled/device_mode_emulation_frame.html");
+    const none = s.frames == count and s.counts[@backingInt(protocol.message.Tag.popup_created)] + s.counts[@backingInt(protocol.message.Tag.open_tab)] == tabs;
+    report(stayed and none, "duw-guard", std.fmt.bufPrint(&detail, "틀의 주소 그대로 {} · 새 창·새 탭 없음 {}", .{ stayed, none }) catch "");
+
+    // 닫고 다시 연다 — 고른 위치는 프로필에 남는다.
+    s.closed_len = 0;
+    const last = s.frame;
+    try host.send(.{ .destroy_browser = front_tab });
+    const both = s.untilClosed(front_tab) and s.untilClosed(last);
+    for ([_]u64{ 85, 86 }) |id| try host.send(.{ .popup_reserve = .{ .browser = id } });
+    s.undocked = 0;
+    const seen = s.frames;
+    const reopened = try s.openFront();
+    const remembered = untilFrame(&s, seen) and s.undocked > 0;
+    try sized(&s, s.frame, size.width, size.height);
+    s.pump(400);
+    report(both and reopened and remembered and loose(s.dock, size.width, size.height), "duw-remember", std.fmt.bufPrint(&detail, "틀도 닫힘 {} · 다시 열자 분리한 채 {} {s}", .{ both, remembered, dockText(s.dock, &d1) }) catch "");
+
+    // 휴대폰 화면을 켜고 멈춘 채 대상 탭을 닫는다.
+    _ = try s.pressLabel("Toggle device toolbar");
+    s.pump(800);
+    _ = s.eval(front_tab, "(InspectorFrontendHost.sendMessageToBackend(JSON.stringify({id:99999991,method:'Runtime.evaluate',params:{expression:'setTimeout(function(){debugger},0)'}})),'')", &t2, 3_000);
+    const stuck = s.shows("Debuggerpaused");
+    const native = windows.ownedBy(host.pid);
+    s.closed_len = 0;
+    try host.send(.{ .destroy_browser = page_tab });
+    const all = s.untilClosed(page_tab) and s.untilClosed(front_tab) and s.untilClosed(s.frame);
+    try host.send(.shutdown);
+    stopped = true;
+    const code = host.wait(wait_ms);
+    const log = @import("print_check.zig").readAll(log_path) orelse "";
+    const reentrant = std.mem.count(u8, log, "eentran") + std.mem.count(u8, log, "eentered");
+    report(stuck and all and native == 0 and code != null and code.? == 0 and reentrant == 0, "duw-close", std.fmt.bufPrint(&detail, "멈춤 {} · 화면·틀 닫힘 {} · 창 {d} · 종료 {?d} · 재진입 {d}", .{ stuck, all, native, code, reentrant }) catch "");
 }

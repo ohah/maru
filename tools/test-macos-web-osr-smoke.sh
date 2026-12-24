@@ -1394,7 +1394,11 @@ action toggle_devtools
 sleep 3000
 mark again
 key 13 U+77 U+77 32
+sleep 700
+key 36 U+0D
 sleep 1500
+inspect-main-capture $root/du-closed.ppm
+sleep 300
 mark end
 SCRIPT
 : > "$root/requests.log"
@@ -1439,9 +1443,192 @@ check(not any('e=click' in e for e in between('typed')) and sum('e=typed' in e f
 check(width(between('closed')) == full, f'the same keys close it and the page gets the whole body back ({width(between("closed"))})')
 check('menu pick-missing' not in ' '.join(report) and width(between('inspect')) == docked, f'Inspect in the right-click menu docks it again ({width(between("inspect"))})')
 check(width(between('menu')) == full and width(between('again')) == docked, f'the Developer Tools menu item closes it and the action opens it ({width(between("menu"))}, {width(between("again"))})')
-check(any(m[0] == 'end' for m in marks), 'closing the tab with DevTools open leaves the app running')
+_, dims, _, px = open(sys.argv[1].replace('du.report', 'du-closed.ppm'), 'rb').read().split(b'\n', 3)
+check(any(m[0] == 'end' for m in marks) and px.count(bytes.fromhex('20a060')) < 100, 'the tab closes with DevTools open and the app keeps running')
 sys.exit(0 if ok else 1)
 PY
+# ── 개발자 도구의 별도 창 — 「분리」하면 DevTools 가 제 창으로 가고 페이지는 탭을 되찾는다 ─────────────────────────────────────────────
+# 분리·붙이기는 DevTools 자신의 명령 창(⌘⇧P)으로 고른다 — 그 키가 별도 창에서도 화면으로 가는지까지 본다. 휴대폰 화면의 틀은 탭에 그려지고 단추는 별도 창에
+# 있다. 콘솔에 한글을 조합해 넣는다. 창을 닫으면 DevTools 가 끝나고, 다시 열면 곧바로 창으로 뜨고, 탭을 닫으면 창도 닫힌다.
+cat > "$root/dw.txt" <<SCRIPT
+sleep 7000
+key 34 U+69 U+69 40
+sleep 4000
+key 35 U+50 U+50 36
+sleep 1000
+key 32 U+75
+key 45 U+6E
+key 2 U+64
+key 31 U+6F
+key 8 U+63
+key 40 U+6B
+sleep 700
+mark undock
+key 36 U+0D
+sleep 2000
+mainwindow
+inspect-main-capture $root/dw-main.ppm
+sleep 300
+devtoolswindow
+inspect-main-capture $root/dw-tool.ppm
+sleep 300
+mark click
+mouse 1 0.191 0.0219 0 0 0
+mouse 3 0.191 0.0219 0 0 0
+sleep 1200
+key 6 U+7A
+key 6 U+7A
+key 25 U+28 U+28 4
+key 29 U+29 U+29 4
+sleep 300
+key 36 U+0D
+sleep 900
+mark hangul
+key 1 U+73
+key 0 U+61
+key 16 U+79
+key 25 U+28 U+28 4
+key 39 U+27
+ime 5 k:U+314E m:U+314E
+ime 40 k:U+314F m:U+D558
+ime 45 k:U+3134 m:U+D55C
+ime 49 k:U+20 i:U+D55C
+sleep 300
+key 39 U+27
+key 29 U+29 U+29 4
+sleep 300
+key 36 U+0D
+sleep 900
+windowsize 1200 700
+sleep 900
+inspect-main-capture $root/dw-large.ppm
+sleep 300
+mark phone
+mouse 1 0 0 44 14 0
+mouse 3 0 0 44 14 0
+sleep 1800
+mainwindow
+inspect-main-capture $root/dw-phone.ppm
+sleep 300
+devtoolswindow
+mark plain
+mouse 1 0 0 44 14 0
+mouse 3 0 0 44 14 0
+sleep 1300
+key 35 U+50 U+50 36
+sleep 1000
+key 2 U+64
+key 31 U+6F
+key 8 U+63
+key 40 U+6B
+key 49 U+20
+key 15 U+72
+key 34 U+69
+key 5 U+67
+sleep 700
+mark redock
+key 36 U+0D
+sleep 1500
+mainwindow
+inspect-main-capture $root/dw-docked.ppm
+sleep 300
+key 35 U+50 U+50 36
+sleep 1000
+key 32 U+75
+key 45 U+6E
+key 2 U+64
+key 31 U+6F
+key 8 U+63
+key 40 U+6B
+sleep 700
+mark undock2
+key 36 U+0D
+sleep 1500
+devtoolswindow
+mark close
+windowclose
+sleep 1000
+mainwindow
+key 34 U+69 U+69 40
+sleep 2500
+mark reopened
+mainwindow
+key 34 U+69 U+69 40
+sleep 700
+devtoolswindow
+key 34 U+69 U+69 40
+sleep 700
+mainwindow
+key 34 U+69 U+69 40
+sleep 2000
+mainwindow
+key 13 U+77 U+77 32
+sleep 700
+key 36 U+0D
+sleep 1500
+mark end
+mainwindow
+SCRIPT
+: > "$root/requests.log"
+run_app /du-app 53000 "$root/dw.summary" MARU_WEB_OSR_TEST_INPUT="$root/dw.txt" MARU_WEB_OSR_TEST_REPORT="$root/dw.report" MARU_WEB_OSR_TEST_CONTEXT_MENU=1 MARU_INSPECTOR_APP_TEST=1 MARU_CONFIG="$root/du.conf"
+cat "$root/dw.report"
+grep '^/ev' "$root/requests.log" || true
+python3 - "$root" "$port" <<'PY' || fail "DevTools did not live in its own window as expected"
+import re, sys
+from urllib.parse import unquote
+root, port = sys.argv[1], sys.argv[2]
+report = [l.strip() for l in open(root + '/dw.report', encoding='utf-8')]
+marks = [(m[1], int(m[2])) for m in (re.match(r'mark (\S+) (\d+)$', l) for l in report) if m]
+events = [(int(re.search(r't=(\d+)', l)[1]), unquote(l.strip())) for l in open(root + '/requests.log') if l.startswith('/ev')]
+def between(name):
+    at = next((i for i, m in enumerate(marks) if m[0] == name), None)
+    if at is None: return []
+    until = marks[at + 1][1] if at + 1 < len(marks) else 1 << 62
+    return [e for t, e in events if marks[at][1] <= t < until]
+def widths(es): return [int(re.search(r'w=(\d+)', e)[1]) for e in es if 'e=size' in e]
+def ppm(name):
+    d = open(root + '/' + name, 'rb').read()
+    _, dims, _, px = d.split(b'\n', 3)
+    w, h = map(int, dims.split())
+    return w, h, px
+def green_columns(name):  # 가운데 높이에서 페이지(초록)인 열
+    w, h, px = ppm(name)
+    row = h * 6 // 10
+    return w, [x for x in range(w) if px[(row * w + x) * 3:(row * w + x) * 3 + 3] == bytes.fromhex('20a060')]
+def colours(name, y0, y1):
+    w, h, px = ppm(name)
+    return len({px[(y * w + x) * 3:(y * w + x) * 3 + 3] for y in range(int(h * y0), int(h * y1), 2) for x in range(0, w, 2)})
+ok = True
+def check(good, text):
+    global ok
+    ok = ok and good
+    print(('ok   ' if good else 'FAIL ') + text)
+full = next((int(re.search(r'w=(\d+)', e)[1]) for _, e in events if 'e=load' in e), 0)
+windows = [l for l in report if l.startswith('window ')]
+check(widths(between('undock'))[-1:] == [full], f'undocking gives the page its whole tab back (width {widths(between("undock"))}, was {full})')
+w, g = green_columns('dw-main.ppm')
+check(len(g) > full * 0.95 and g[-1] - g[0] + 1 == len(g), f'the tab shows only the page ({len(g)} of {w} columns)')
+tw, th, _ = ppm('dw-tool.ppm')
+check(windows[1:2] == [f'window devtools count=1 title=DevTools - 127.0.0.1:{port}/du-app'] and tw == 900 and th == 640 and not green_columns('dw-tool.ppm')[1] and colours('dw-tool.ppm', 0, 1) > 60, f'DevTools is drawn alone in its own titled window ({tw}x{th}, {colours("dw-tool.ppm", 0, 1)} colours, {windows[1:2]})')
+check(sum('e=typed' in e for e in between('click')) == 1, f'zz() typed in that window ran in the page ({between("click")})')
+check(sum('e=한&' in e for e in between('hangul')) == 1, f'Hangul composed in its console arrives whole ({between("hangul")})')
+lw, lh, _ = ppm('dw-large.ppm')
+check((lw, lh) == (1200, 700) and colours('dw-large.ppm', 0.0, 0.05) > 20, f'DevTools follows the window size ({lw}x{lh})')
+w, g = green_columns('dw-phone.ppm')
+check(widths(between('phone'))[-1:] == [980] and 100 < len(g) < full * 0.8 and g[-1] - g[0] + 1 == len(g) and colours('dw-phone.ppm', 0.15, 0.3) > 20, f'the phone screen sits in the tab inside its frame while DevTools stays in its window (page width {widths(between("phone"))}, {len(g)} green columns)')
+check(widths(between('plain'))[-1:] == [full], f'turning it off gives the page back ({widths(between("plain"))})')
+docked = widths(between('redock'))
+check(bool(docked) and 150 < docked[-1] < full * 0.75, f'docking again from that window puts DevTools back beside the page ({docked})')
+w, g = green_columns('dw-docked.ppm')
+check(100 < len(g) < full * 0.75, f'and the page shares its tab ({len(g)} green columns)')
+check(widths(between('undock2'))[-1:] == [full] and not widths(between('close')) and not widths(between('reopened')), f'undocked again, closed and reopened in its window, the page keeps its whole tab ({widths(between("undock2"))}, {widths(between("close"))}, {widths(between("reopened"))})')
+# 창 수: 분리(1·1) → 휴대폰(1·1) → 다시 붙임(0) → 또 분리(1) → 그 창을 닫음(0) → 다시 엶(1), 페이지에서 ⌥⌘I 는 끄지 않는다(1) → 그 창에서 ⌥⌘I 는 끝낸다(0) → 또 엶(1) → 탭을 닫음(0)
+counts = ''.join(re.search(r'count=(\d+)', l)[1] for l in windows)
+check(counts == '111101011010', f'the window comes and goes with DevTools ({counts})')
+check(any(m[0] == 'end' for m in marks), 'the app keeps running')
+sys.exit(0 if ok else 1)
+PY
+
 # ── W6h①: 우클릭 메뉴 빈칸 — 새 창에서 링크 열기·새 탭에서 이미지 열기·선택한 글 검색 ─────────────────────────────
 # 링크 메뉴의 「새 창에서 링크 열기」는 새 maru 창을 만들어 그 창에 웹 탭으로 연다(사용자 결정 2026-10-05). 이미지 메뉴의 「새 탭에서
 # 이미지 열기」는 뒤 탭으로 그 이미지를, 선택한 글 메뉴의 「…에서 '…' 검색」은 설정 `browser.search-url`(여기서는 이 시험 서버)로

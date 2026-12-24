@@ -503,7 +503,7 @@ pub fn takeDownloadAsk(self: *AppSession) ?*const web_osr.downloads.Entry {
     // 에이전트가 보이며 키를 막아 둔 탭 — 저장 창은 이름 칸이 사람이 치던 키를 받는다. 사람이 그 페이지를 누를 때까지 맡지 않는다(1 초 뒤 목록 창).
     if (term.surfaceId() == self.osr_key_hold) return null;
     if (web_osr.downloads.claimAskFor(term.surfaceId())) |entry| return entry;
-    const devtools = web_osr.devtoolsOf(term.surfaceId()); // DevTools 가 저장하는 것(HAR 등)도 이 탭에서 묻는다
+    const devtools = web_osr.layerOf(term.surfaceId()); // 붙은 DevTools 가 저장하는 것(HAR 등)도 이 탭에서 묻는다(별도 창이면 그 창이)
     return if (devtools != 0) web_osr.downloads.claimAskFor(devtools) else null;
 }
 
@@ -572,9 +572,8 @@ pub fn tickWebOsr(self: *AppSession) void {
                 // 숨은 탭도 front 는 갱신한다(다시 보일 때 옛 장이 한 프레임 비치지 않게) — CEF 가 숨은 탭은 거의
                 // 안 그린다.
                 if (web_osr.pollFrame(sid, self.osr_completed_generation, @intFromPtr(self))) self.metal_buffer.generation += 1;
-                const devtools = web_osr.devtoolsOf(sid);
-                if (devtools != 0 and web_osr.pollFrame(devtools, self.osr_completed_generation, @intFromPtr(self))) self.metal_buffer.generation += 1;
-                if (web_osr.takeDevtoolsUndock(sid)) self.showNoticeKey(.web_devtools_undock_unavailable);
+                const layer = web_osr.layerOf(sid);
+                if (layer != 0 and web_osr.pollFrame(layer, self.osr_completed_generation, @intFromPtr(self))) self.metal_buffer.generation += 1;
             }
         }
     }
@@ -679,7 +678,7 @@ fn tickOsrDialog(self: *AppSession) void {
             self.osr_dialog_ready = false; // Swift 가 아직 띄우지 않았다 — 키는 옮겨 가지 않았다
         } else {
             self.osr_dialog_dismiss = true;
-            markFocusByApp(self, 0, web_osr.keySurface(web_osr.tabOf(shown.surface_id))); // sheet 가 거두어지면 창이 키를 되찾는다 — maru 가 옮긴 것
+            markFocusByApp(self, 0, web_osr.keySurface(web_osr.termOf(shown.surface_id))); // sheet 가 거두어지면 창이 키를 되찾는다 — maru 가 옮긴 것
         }
         return;
     }
@@ -688,18 +687,20 @@ fn tickOsrDialog(self: *AppSession) void {
     for (self.osr_layouts.items) |layout| {
         const d = web_osr.nextDialog(layout.surface_id) orelse continue;
         // DevTools 가 붙은 탭은 두 겹이 한 탭이다 — 콘솔에 친 `alert(1)` 은 키가 DevTools 에 있어도 곧바로 뜬다.
-        if (self.osr_key_target == 0 or web_osr.tabOf(layout.surface_id) != web_osr.tabOf(self.osr_key_target)) {
+        // 별도 창의 콘솔에 친 것도 같다 — 대화상자는 그 탭의 창에 뜬다.
+        const mine = self.osr_key_target != 0 and web_osr.tabOf(layout.surface_id) == web_osr.tabOf(self.osr_key_target);
+        if (!mine and !web_osr.windowFocused(layout.surface_id)) {
             // 보이는데 초점이 없는 pane 이 답을 기다린다 — 표시 없이 얼어 있지 않게 알림 목록에 한 번 남긴다(안 읽음 배지 —
             // 적대 검증). 토스트는 쓰지 않는다: 「다음 입력이 닫는다」라 그 pane 으로 옮기는 첫 키·클릭을 먹었다(시험기 실측).
             // 그 pane 을 누르면 읽음이 된다(웹 클릭이 `markNotificationsReadBySurface`).
             if (self.osr_dialog_hinted != d.token) {
                 self.osr_dialog_hinted = d.token;
-                _ = notification_ops.pushNotificationHistory(self, maru.i18n.t(.web_dialog_waiting), d.origin, web_osr.tabOf(layout.surface_id));
+                _ = notification_ops.pushNotificationHistory(self, maru.i18n.t(.web_dialog_waiting), d.origin, web_osr.termOf(layout.surface_id));
             }
             continue;
         }
         web_osr.markDialogShown(layout.surface_id, d.token, @intFromPtr(self));
-        self.markNotificationsReadBySurface(web_osr.tabOf(layout.surface_id)); // 기다린다는 알림은 이제 읽었다
+        self.markNotificationsReadBySurface(web_osr.termOf(layout.surface_id)); // 기다린다는 알림은 이제 읽었다
         self.osr_dialog = .{ .surface_id = layout.surface_id, .token = d.token };
         self.osr_dialog_ready = true;
         markFocusByApp(self, self.osr_key_target, 0); // sheet 가 키를 가져간다 — maru 가 옮긴 것
@@ -990,6 +991,12 @@ fn routeOsrLayouts(self: *AppSession) void {
             i += 1;
             continue;
         }
+        // DevTools 의 별도 창 — 이 tick 에 그 화면이 끝났거나 다시 붙었으면 배치하지 않는다(창은 곧 거둔다). 배치하면 없어진 번호로 빈 브라우저를 새로
+        // 만들거나, 탭 안의 화면을 이 창의 크기로 되돌린다.
+        if (self.devtools_window and !web_osr.inOwnWindow(layout.surface_id)) {
+            _ = self.web_cur_scratch.orderedRemove(i);
+            continue;
+        }
         // W4b: divider 잡는 띠(pt → backing px) — 그 안의 클릭·hover 는 divider 것이다(WKWebView 의 hitTest 통과와 같은 자리).
         const scale: f64 = @as(f64, @floatFromInt(@max(self.scale_milli, 1))) / 1000.0;
         const body: app_session_mod.OsrLayout = .{
@@ -1001,8 +1008,9 @@ fn routeOsrLayouts(self: *AppSession) void {
             .bottom_band_px = layout.divider_grab_bands_pt.bottom * scale,
         };
         const shown = layout.visible and layout.content_rect.w > 0 and layout.content_rect.h > 0;
-        // DevTools 가 붙은 탭 — 화면은 본문 전체, 페이지는 화면이 정한 자리다. 화면이 자리를 알리기 전에는 페이지가 본문을 다 쓴다.
-        const devtools = web_osr.devtoolsOf(layout.surface_id);
+        // DevTools 가 붙은 탭 — 밑에 깔리는 겹(화면, 분리했으면 틀)은 본문 전체, 페이지는 화면이 정한 자리다. 화면이 자리를 알리기 전에는 페이지가 본문을
+        // 다 쓴다.
+        const devtools = web_osr.layerOf(layout.surface_id);
         const placed = if (devtools != 0) web_osr.devtoolsPage(layout.surface_id) else null;
         const page: ?app_session_mod.OsrLayout = if (placed) |p| osr_input.pageLayer(body, p, self.scale_milli) else body;
         web_osr.ensure(self.allocator, .{
@@ -1022,6 +1030,8 @@ fn routeOsrLayouts(self: *AppSession) void {
                 self.osr_layouts.append(self.allocator, under) catch {};
             }
         }
+        const resting = web_osr.restingFrame(layout.surface_id);
+        if (resting != 0) web_osr.ensure(self.allocator, .{ .surface_id = resting, .width_px = 0, .height_px = 0, .visible = false }, self.scale_milli, now);
         _ = self.web_cur_scratch.orderedRemove(i);
     }
 }
@@ -1036,7 +1046,7 @@ pub fn osrQuads(self: *AppSession, frame_generation: u64, out: []OsrQuad) usize 
     // DevTools 화면을 먼저 깔고 그 위에 페이지를 그린다.
     for ([_]bool{ true, false }) |under| for (self.osr_layouts.items) |layout| {
         if (n == out.len) break;
-        if (web_osr.isDevtools(layout.surface_id) != under) continue;
+        if ((web_osr.termOf(layout.surface_id) != layout.surface_id) != under) continue;
         const f = web_osr.front(layout.surface_id) orelse continue;
         if (f.width == 0 or f.height == 0) continue;
         const w = @min(layout.rect.w, f.width);
@@ -1187,14 +1197,14 @@ pub fn osrMouseDown(self: *AppSession, kind: i32, x_px: f64, y_px: f64, xterm_bu
     const owned: ?app_session_mod.OsrLayout = if (self.pointer_gesture_owner == .web_osr) osr_input.find(self.osr_layouts.items, self.pointer_gesture_owner.web_osr.surface_id) else null;
     const layout = owned orelse osr_input.hit(self.osr_layouts.items, x_px, y_px) orelse return false;
     // 사람이 그 페이지를 눌렀다(어느 단추든) — 에이전트가 보이며 막아 둔 키를 이제 그 페이지에 준다(`browser.show`).
-    if (owned == null) releaseKeyHold(self, web_osr.tabOf(layout.surface_id));
+    if (owned == null) releaseKeyHold(self, web_osr.termOf(layout.surface_id));
     const button = osr_input.button(xterm_button) orelse return true; // 모르는 버튼 — 본문 것이니 삼킨다
     var held = osr_input.Held.one(button);
     if (owned != null) {
         held = self.pointer_gesture_owner.web_osr.held.with(button, true);
         self.pointer_gesture_owner.web_osr.held = held;
     } else {
-        const tab = web_osr.tabOf(layout.surface_id);
+        const tab = web_osr.termOf(layout.surface_id);
         if (button == .left) web_osr.focusLayer(layout.surface_id); // DevTools 가 붙은 탭 — 키는 누른 겹으로 간다
         if (button == .left and self.activateSurfaceById(tab)) {
             self.markNotificationsReadBySurface(tab);
@@ -2195,18 +2205,60 @@ pub fn osrViewActiveSource(self: *AppSession) bool {
     return opened;
 }
 
-/// `toggle_devtools` 동작(메뉴 「보기 > 개발자 도구」·커맨드 팝업, 그리고 Chromium 탭의 ⌥⌘I) — 활성 탭에 붙이거나 거둔다. WebKit 탭·터미널이면
+/// `toggle_devtools` 동작(메뉴 「보기 > 개발자 도구」·커맨드 팝업, 그리고 Chromium 탭의 ⌥⌘I) — 활성 탭에 붙이거나 거둔다. 별도 창에 있으면
+/// 페이지에서는 그 창을 앞으로 부르고, 그 창에서는 끝낸다(Chrome 과 같다). WebKit 탭·터미널이면
 /// 아무 일도 하지 않는다. 바뀌었으면 true.
 pub fn osrToggleDevtools(self: *AppSession) bool {
     const term = pane_ops.activePane(self).activeTerm();
     if (!isOsrTerm(term)) return false;
-    const sid = term.surfaceId();
+    const sid = web_osr.tabOf(term.surfaceId());
+    if (sid == term.surfaceId() and web_osr.raiseDetached(sid)) return true;
     if (web_osr.devtoolsOf(sid) != 0) {
         web_osr.closeDevtools(self.allocator, sid);
     } else if (!web_osr.openDevtools(self.allocator, sid, self.surface_ids.next())) return false;
     releaseKeyHold(self, sid);
     self.metal_dirty = true;
     return true;
+}
+
+/// DevTools 의 별도 창(첫 탭을 미룬 채 만든 줄인 세션)에 그 화면 하나를 담는다 — 셸도 다른 탭도 없다. 담지 못하면 그 DevTools 는 끝난다(그릴 곳이 없다).
+pub fn attachDevtools(self: *AppSession, id: u64) !void {
+    if (self.tabs.items.len != 0 or !web_osr.inOwnWindow(id)) return error.NotDetached;
+    const term = try createWebTermWithId(self, .browser, id);
+    errdefer term_ops.destroyTerm(self, term);
+    const pane = try self.allocator.create(Pane);
+    errdefer self.allocator.destroy(pane);
+    pane.* = .{};
+    errdefer pane.terms.deinit(self.allocator);
+    try pane.terms.append(self.allocator, term);
+    const tab = try self.allocator.create(app_session_mod.Tab);
+    errdefer self.allocator.destroy(tab);
+    tab.* = .{ .tree = .{ .leaf = pane } };
+    errdefer tab.panes.deinit(self.allocator);
+    try tab.panes.append(self.allocator, pane);
+    self.debug_web_term_opened = true; // 시험용 웹 탭 훅(`maybeDebugOpenWebPanel`)이 이 창에 탭을 더하지 않게
+    try tab_ops.adoptTab(self, tab, false);
+    self.devtools_window = true;
+    term_ops.finishInitialSurface(self);
+}
+
+/// DevTools 의 별도 창에서 통하는 maru 동작 — 닫기와 편집뿐이다. 탭·분할·설정 같은 것은 이 창에 자리가 없다(앱 전체의 단축키는 이 길로 오지 않는다).
+pub fn allowedInDevtoolsWindow(action: config_mod.Action) bool {
+    return switch (action) {
+        .close_tab, .close_focused, .close_term, .toggle_devtools => true,
+        .select_all, .editor_undo, .editor_redo => true,
+        else => false,
+    };
+}
+
+var devtools_title: [256]u8 = undefined;
+
+/// DevTools 별도 창의 제목 — 「DevTools - 호스트/경로」(Chrome 과 같다).
+pub fn devtoolsWindowTitle(self: *AppSession) []const u8 {
+    const url = web_osr.docUrl(web_osr.tabOf(pane_ops.activePane(self).activeTerm().surfaceId())) orelse "";
+    const from = if (std.mem.indexOf(u8, url, "://")) |i| i + 3 else 0;
+    const shown = maru.session.web_sidecar.text.clampUtf8(url[from..], 200);
+    return std.fmt.bufPrint(&devtools_title, "DevTools{s}{s}", .{ if (shown.len == 0) "" else " - ", shown }) catch "DevTools";
 }
 
 /// 띄운 메뉴에서 「검사」를 골랐다 — 그 탭에 DevTools 를 붙이고(붙어 있으면 그대로) 누른 요소를 고른다. 그 pane 을 활성으로 올린다(우클릭은 초점을
@@ -2325,7 +2377,7 @@ pub fn osrContextMenuAnswer(self: *AppSession, menu: u32, command: ws.message.Co
         if (g.surface_id == m.surface and g.held.has(b.button) and pressed & b.bit == 0) _ = osrGesture(self, 3, x_px, y_px, 0, b.xterm);
     }
     web_osr.answerContextMenu(self.allocator, m.surface, m.menu, command);
-    if (activate and self.activateSurfaceById(web_osr.tabOf(m.surface))) {
+    if (activate and self.activateSurfaceById(web_osr.termOf(m.surface))) {
         self.focusWorkspaceInput();
         syncOsrKeyTarget(self);
     }
@@ -3056,6 +3108,11 @@ pub const OsrQuad = extern struct {
 /// Term 이 사라졌다 — OSR 브라우저면 sidecar 에서 파괴한다(`destroyTerm`).
 pub fn dropOsrSurface(self: *AppSession, surface_id: u64) void {
     if (!web_osr.enabled()) return;
+    if (web_osr.isDevtools(surface_id)) {
+        // DevTools 별도 창의 Term 이다. 창을 닫았으면 DevTools 도 끝난다 — 다시 탭 안에 붙어 창만 사라지는 것이면 화면은 산다.
+        if (web_osr.inOwnWindow(surface_id)) web_osr.closeDevtools(self.allocator, web_osr.tabOf(surface_id));
+        return;
+    }
     web_osr.destroy(self.allocator, surface_id);
 }
 
@@ -3539,8 +3596,12 @@ pub fn webKeyRoute(self: *AppSession, surface_id: u64, event: terminal.KeyEvent)
     const editable = webContextIsEditable(self, surface_id);
     const resolver = self.loaded_config.keyBindingResolver();
     const route = resolver.resolveWeb(event, editable);
-    // DevTools 화면이 키를 쥐었으면 찾기·파일 열기처럼 화면이 쓰는 키는 화면의 것이다(Chrome 과 같다).
-    if (route == .app_action and web_osr.keySurface(surface_id) != surface_id and devtoolsKey(event)) return .pass_through;
+    // DevTools 화면이 키를 쥐었으면 찾기·파일 열기처럼 화면이 쓰는 키는 화면의 것이다(Chrome 과 같다 — 별도 창에서도).
+    if (route == .app_action and web_osr.isDevtools(web_osr.keySurface(surface_id)) and devtoolsKey(event)) return .pass_through;
+    // DevTools 의 별도 창에서 통하지 않는 maru 키(⌘K 등)는 화면에 준다. ⌥⌘I(`toggle_inspector` 에 묶인 키)는 웹 탭에서처럼 DevTools 의 것이다 — 끝낸다.
+    if (route == .app_action and self.devtools_window) if (resolver.resolveWebAppAction(event, editable)) |action| {
+        if (action != .toggle_inspector and !allowedInDevtoolsWindow(action)) return .pass_through;
+    };
     // Chromium 탭의 ⌘P 는 페이지가 먼저 쓴다 — 안 쓰면 sidecar 가 인쇄한다. sidecar 는 ⌘P 만 알아보므로 다른 키로 바꾼 인쇄는 곧바로 한다.
     if (route != .app_action or !web_osr.owns(surface_id) or !isPlainCommandP(event)) return route;
     const action = resolver.resolveWebAppAction(event, editable) orelse return route;

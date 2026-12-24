@@ -51,6 +51,8 @@ pub const FieldRow = struct {
     // false(=override됨)면 view가 폼 행 **맨 오른쪽**(값 오른쪽 reset_gutter, resetGlyphX)에 ↺(되돌리기) 어포던스를
     // 그리고, 그 셀 클릭/행 Backspace로 항목 리셋.
     is_default: bool = true,
+    /// 이 행을 골랐을 때 제목 아래 힌트 줄에 보일 한 줄(값만으로 모자란 지금 상태 — 예: 어느 브라우저 엔진으로 도는지와 까닭). 비면 평소 힌트.
+    note: []const u8 = "",
 
     pub const Kind = union(enum) {
         toggle: bool, // 현재 on/off
@@ -944,8 +946,9 @@ pub fn view(
         const shown = try overlay_input.truncateToCols(arena, banner, box.inner_cols);
         try modal_box.text(box, box.inner_x, hint_row, shown, .accent_bar, arena, out); // 배너가 힌트 줄을 대체(같은 행)
     } else {
-        // 내비 힌트 — 제목 바로 아래 중앙에 한 줄(muted). 방향키 영역 모델: ← 네비 · → 설정으로 포커스, ↑↓로 그 영역 이동.
-        const nav_hint = i18n.t(.set_nav_hint);
+        // 내비 힌트 — 제목 바로 아래 중앙에 한 줄(muted). 방향키 영역 모델: ← 네비 · → 설정으로 포커스, ↑↓로 그 영역 이동. 고른 행에 `note` 가 있으면 그것.
+        const note = if (!state.nav_focused and state.selected < rows.len) rows[state.selected].note else "";
+        const nav_hint = if (note.len > 0) try overlay_input.truncateToCols(arena, note, box.inner_cols) else i18n.t(.set_nav_hint);
         const hint_w = overlay_input.displayCols(nav_hint);
         const hx = box.inner_x + @as(i32, @intCast((box.inner_cols -| hint_w) / 2 * box.cw)); // 중앙 정렬
         try modal_box.text(box, hx, hint_row, nav_hint, .muted_fg, arena, out);
@@ -1727,6 +1730,30 @@ test "settings view: 닫힘=0 ops, 열림=frame+제목+toggle 행(pill+knob quad
     try std.testing.expect(hint == .text);
     try std.testing.expectEqual(tokens.ColorRole.muted_fg, hint.text.role);
     try std.testing.expectEqualStrings(i18n.t(.set_nav_hint), hint.text.runs[0].text);
+}
+
+test "settings: 고른 행의 note 가 힌트 줄을 대신하고, 다른 행·네비 포커스에서는 평소 힌트다" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const tk = testTokens();
+    const rows = [_]FieldRow{
+        .{ .label = "Engine", .kind = .{ .dropdown = "auto" }, .note = "Now WebKit" },
+        .{ .label = "A", .kind = .{ .toggle = false } },
+    };
+    for ([_]struct { selected: usize, nav: bool, want: []const u8 }{
+        .{ .selected = 0, .nav = false, .want = "Now WebKit" },
+        .{ .selected = 1, .nav = false, .want = i18n.t(.set_nav_hint) },
+        .{ .selected = 0, .nav = true, .want = i18n.t(.set_nav_hint) },
+    }) |case| {
+        var s = State{};
+        s.show();
+        s.selected = case.selected;
+        s.nav_focused = case.nav;
+        var out: std.ArrayList(draw.Op) = .empty;
+        try view(&s, no_sections, &rows, &.{}, test_props, &tk, arena, &out);
+        try std.testing.expectEqualStrings(case.want, out.items[out.items.len - 1].text.runs[0].text);
+    }
 }
 
 test "settings handlePointer: 박스 밖=닫기, toggle 클릭=.toggle, number(입력박스) 클릭=.toggle(편집 진입), 라벨=.selection_changed" {

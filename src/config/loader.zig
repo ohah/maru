@@ -1296,18 +1296,22 @@ test "parse: file panel external link target defaults in-app and accepts system"
     try std.testing.expectEqual(@as(usize, 1), invalid.diagnostics.len);
 }
 
-test "parse: browser.engine defaults to webkit and accepts chromium" {
+test "parse: browser.engine defaults to auto and accepts webkit and chromium" {
     var defaults = try parse(std.testing.allocator, "font.size = 14");
     defer defaults.deinit();
-    try std.testing.expectEqual(theme.BrowserEngine.webkit, defaults.config.browser.engine);
+    try std.testing.expectEqual(theme.BrowserEngine.auto, defaults.config.browser.engine);
 
     var chromium = try parse(std.testing.allocator, "browser.engine = chromium");
     defer chromium.deinit();
     try std.testing.expectEqual(theme.BrowserEngine.chromium, chromium.config.browser.engine);
 
+    var webkit = try parse(std.testing.allocator, "browser.engine = webkit");
+    defer webkit.deinit();
+    try std.testing.expectEqual(theme.BrowserEngine.webkit, webkit.config.browser.engine);
+
     var invalid = try parse(std.testing.allocator, "browser.engine = blink");
     defer invalid.deinit();
-    try std.testing.expectEqual(theme.BrowserEngine.webkit, invalid.config.browser.engine);
+    try std.testing.expectEqual(theme.BrowserEngine.auto, invalid.config.browser.engine);
     try std.testing.expectEqual(@as(usize, 1), invalid.diagnostics.len);
 }
 

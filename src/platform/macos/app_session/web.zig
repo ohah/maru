@@ -510,11 +510,20 @@ pub fn takeDownloadAsk(self: *AppSession) ?*const web_osr.downloads.Entry {
 /// 창 tick 마다(W3b): sidecar 파이프를 비우고, 이 창 OSR 탭의 새 주소·탐색 상태를 주소창에 넣고, 안내를 띄운다.
 pub fn tickWebOsr(self: *AppSession) void {
     // W4d: 설정은 chromium 을 청했는데 설치가 없다·이 macOS 에서는 돌지 않는다 — 한 번 안내(엔진은 WebKit).
-    switch (web_osr.takeInstallNotice()) {
+    // 「자동」의 안내는 브라우저 탭을 처음 볼 때다. 주소를 치는 중이거나 다른 것이 떠 있으면 기다린다 — 토스트는 다음 키 하나를 먹는다.
+    const calm = self.window_focused and self.addr_edit == null and !self.anyOverlayOpen();
+    const on_tab = calm and self.surface_initialized and self.tabs.items.len != 0 and isBrowserTerm(pane_ops.activePane(self).activeTerm());
+    switch (web_osr.takeInstallNotice(on_tab)) {
         .none => {},
         .not_installed => self.showNoticeKey(.web_osr_not_installed),
         .os_too_old => self.showNoticeKey(.web_osr_needs_macos13),
+        .mismatch => self.showNoticeKey(.web_engine_mismatch),
+        .hint => {
+            std.log.scoped(.web_osr).info("browser engine: suggested installing maru-chromium", .{});
+            self.showNoticeKey(.web_engine_hint);
+        },
     }
+    if (calm and web_osr.takeAssistiveNotice()) self.showNoticeKey(.web_engine_assistive);
     if (!web_osr.enabled()) return;
     web_osr.pump(self.allocator, @intCast(app_session_mod.monotonicMs()));
     // W6f②: sidecar 에 팝업 번호를 맡겨 둔다(앱 전역 발급기 — 쓰이지 않으면 버려진다).
@@ -3944,12 +3953,44 @@ pub fn takeWebNavAction(self: *AppSession) ?WebNavAction {
     return null;
 }
 
-/// W4d: 설정의 브라우저 엔진이 바뀌었으면(파일 reload·설정 화면) 「재시작하면 적용」을 한 번 알린다.
+/// W4d: 설정의 브라우저 엔진이 바뀌었으면(파일 reload·설정 화면) 한 번 알린다 — 다시 시작하면 바뀐다, 또는 골라도 쓸 수 없는 까닭. 다시 시작해도
+/// 그대로면(webkit → auto 인데 설치가 없다) 알리지 않는다.
 pub fn noteBrowserEngineConfig(self: *AppSession) void {
-    // 낮은 macOS 에서 chromium 으로 바꾸면 「다시 시작하면 적용」 대신 「macOS 13 이상」 — 다시 시작해도 WebKit 이다.
-    const wants_chromium = self.loaded_config.config.browser.engine == .chromium;
-    if (web_osr.engineChangeNeedsNotice(wants_chromium))
-        self.showNoticeKey(if (wants_chromium and !web_osr.chromiumOsSupported()) .web_osr_needs_macos13 else .set_browser_engine_restart);
+    switch (web_osr.engineChangeNotice(self.loaded_config.config.browser.engine)) {
+        .none => {},
+        .restart => self.showNoticeKey(.set_browser_engine_restart),
+        .not_installed => self.showNoticeKey(.web_osr_not_installed),
+        .os_too_old => self.showNoticeKey(.web_osr_needs_macos13),
+    }
+}
+
+/// 설정 화면의 브라우저 엔진 값 이름.
+pub fn engineLabel(engine: config_mod.theme.BrowserEngine) []const u8 {
+    return switch (engine) {
+        .auto => maru.i18n.t(.set_browser_engine_auto),
+        .webkit => "WebKit",
+        .chromium => "Chromium",
+    };
+}
+
+/// 설정 화면의 값 칸 — 「자동」이면 지금 도는 엔진을 괄호로 붙인다(「자동 (WebKit)」).
+pub fn engineValueLabel(arena: std.mem.Allocator, engine: config_mod.theme.BrowserEngine) ![]const u8 {
+    const status = web_osr.engineStatus();
+    if (engine != .auto or status == null) return engineLabel(engine);
+    return std.fmt.allocPrint(arena, "{s} ({s})", .{ engineLabel(.auto), engineLabel(if (status.?.chromium) .chromium else .webkit) });
+}
+
+/// 설정 화면의 브라우저 엔진 줄을 고르면 보이는 「지금은 …」 — 어느 엔진으로 도는지와 까닭(아직 정하지 않았으면 null).
+pub fn engineStatusLabel() ?[]const u8 {
+    const status = web_osr.engineStatus() orelse return null;
+    if (status.chromium) return maru.i18n.t(.web_engine_now_chromium);
+    return maru.i18n.t(switch (status.reason) {
+        .not_installed => .web_engine_now_not_installed,
+        .os_too_old => .web_engine_now_os,
+        .assistive => .web_engine_now_assistive,
+        .mismatch => .web_engine_now_mismatch,
+        .chosen, .installed, .dev_build => .web_engine_now_webkit,
+    });
 }
 
 test "W9e② v20c N3: sheet 진입(대화상자·파일·권한·위치)은 답을 사람의 것으로 싣는다 — 기억된 위치 요청은 maru 가 답한다" {

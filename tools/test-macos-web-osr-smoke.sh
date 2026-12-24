@@ -3635,6 +3635,52 @@ grep -q 'the Chromium engine needs macOS 13 or later' "$root/engine-oldos.log" |
 grep -Eq '^web_panel_count=[1-9]' "$root/engine-oldos.log" || fail "below macOS 13 the browser tab did not open in WebKit"
 echo "browser.engine: below macOS 13 → WebKit with a macOS 13 notice"
 
+# 「자동」(기본 — 설정 파일이 비어 있다): 쓸 수 있으면 Chromium, 아니면 까닭만 기록에 남기고 조용히 WebKit. 다섯 앱을 함께 돌린다(홈·세션 host 자리를
+# 따로 준다). 보조 기능은 시험 훅으로 켠 것처럼 본다 — 이 Mac 의 VoiceOver 를 켜지 않는다.
+: > "$root/auto.conf"
+auto_app() { # $1=이름 $2=HOMEBREW_PREFIX, 나머지는 추가 환경. 홈은 이름마다 따로이고 지우지 않는다(둘째 실행을 보게)
+    name=$1; prefix=$2; shift 2
+    mkdir -p "$root/auto-$name"
+    env -u MARU_WEB_OSR_DIR HOME="$root/auto-$name" CFFIXED_USER_HOME="$root/auto-$name" MARU_SESSION_HOST_ROOT="$root/auto-$name/session-host" \
+        MARU_WEB_PANEL=1 MARU_CONFIG="$root/auto.conf" HOMEBREW_PREFIX="$prefix" MARU_WEB_OSR_TEST_URL="http://127.0.0.1:$port/osr-smoke?auto=$name" \
+        MARU_MACOS_APP_SMOKE_MS=9000 "$@" "$app" > "$root/auto-$name.log" 2>&1
+}
+quiet_webkit() { # $1=이름 $2=까닭 — 그 까닭으로 WebKit 을 골랐고, 탭이 WebKit 으로 열렸고, sidecar 도 설치 안내도 없다
+    grep -q "browser engine: webkit (auto: $2)" "$root/auto-$1.log" || fail "auto ($1) did not pick WebKit because of $2"
+    grep -Eq '^web_panel_count=[1-9]' "$root/auto-$1.log" || fail "auto ($1) did not open the tab in WebKit"
+    ! grep -q "auto=$1" "$root/requests.log" || fail "auto ($1) opened the page in Chromium"
+    ! grep -q 'maru-chromium is not installed' "$root/auto-$1.log" || fail "auto ($1) warned about a missing install nobody asked for"
+}
+mkdir -p "$root/empty-prefix" "$root/old-prefix/opt" "$root/old-prefix/Cellar/maru-chromium"
+cp -Rc "$root/prefix/Cellar/maru-chromium/0.0.0" "$root/old-prefix/Cellar/maru-chromium/0.0.0"
+ln -s ../Cellar/maru-chromium/0.0.0 "$root/old-prefix/opt/maru-chromium"
+sed -i '' -E 's/("wire_version": *)[0-9]+/\11/' "$root/old-prefix/opt/maru-chromium/libexec/maru-chromium.json"
+: > "$root/requests.log"
+auto_pids=
+auto_app installed "$root/prefix" & auto_pids="$auto_pids $!"
+auto_app assistive "$root/prefix" MARU_WEB_OSR_TEST_ASSISTIVE=1 & auto_pids="$auto_pids $!"
+auto_app mismatch "$root/old-prefix" & auto_pids="$auto_pids $!"
+auto_app oldos "$root/prefix" MARU_WEB_OSR_TEST_OS_VERSION=12.7.6 & auto_pids="$auto_pids $!"
+[ "$real_install" = 1 ] || { auto_app missing "$root/empty-prefix" & auto_pids="$auto_pids $!"; }
+for p in $auto_pids; do wait "$p" || true; done
+grep -q 'browser engine: chromium' "$root/auto-installed.log" || fail "auto did not pick the installed Chromium"
+grep -q 'auto=installed' "$root/requests.log" || fail "auto with maru-chromium installed did not open the page in Chromium"
+grep -q '^web_panel_count=0$' "$root/auto-installed.log" || fail "auto on Chromium still made a WKWebView for the browser tab"
+quiet_webkit assistive assistive
+quiet_webkit mismatch mismatch
+quiet_webkit oldos os_too_old
+if [ "$real_install" = 0 ]; then
+    quiet_webkit missing not_installed
+    ! grep -q 'suggested installing maru-chromium' "$root/auto-missing.log" || fail "auto suggested an install before maru-chromium can be downloaded"
+    # 설치 권유(첫 출시 뒤에 켠다)는 브라우저 탭을 볼 때 한 번 — 같은 홈으로 다시 켜면 나오지 않는다.
+    auto_app hint "$root/empty-prefix" MARU_WEB_OSR_TEST_HINT=1 || true
+    grep -q 'suggested installing maru-chromium' "$root/auto-hint.log" || fail "auto did not suggest the install on the first browser tab"
+    auto_app hint "$root/empty-prefix" MARU_WEB_OSR_TEST_HINT=1 || true
+    ! grep -q 'suggested installing maru-chromium' "$root/auto-hint.log" || fail "auto suggested the install a second time"
+    quiet_webkit hint not_installed
+fi
+echo "browser.engine auto: installed → Chromium; assistive feature, mismatched version, old macOS, missing → WebKit; the install is suggested once"
+
 # W7a2: 설치 안이 믿을 수 없으면(그룹이 쓸 수 있는 파일) 띄우지 않고 이유를 남긴다.
 chmod g+w "$root/prefix/Cellar/maru-chromium/0.0.0/libexec/maru-web-helper"
 : > "$root/requests.log"

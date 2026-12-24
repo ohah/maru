@@ -207,7 +207,7 @@ test "BI1: 못 읽어도 줄은 만든다 — 부재가 같은 혼동을 만들�
 }
 
 test "ABI v192 early app log redirect and pre-session exports match the C header" {
-    try std.testing.expectEqual(@as(u32, 270), abi_version);
+    try std.testing.expectEqual(@as(u32, 271), abi_version);
     const Location = session_mod.web_ops.LocationStatus;
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_POSITION), @backingInt(Location.position));
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_UNAVAILABLE), @backingInt(Location.unavailable));
@@ -1207,6 +1207,11 @@ pub export fn maru_macos_app_set_ui_locale(tag_ptr: ?[*]const u8, tag_len: usize
     const ptr = tag_ptr orelse return;
     if (tag_len == 0 or tag_len > 128) return;
     maru.i18n.setOsLocale(ptr[0..tag_len]);
+}
+
+/// v271: VoiceOver·스위치 제어·음성 명령 가운데 하나가 켜져 있는가 — 세션을 만들기 전과 바뀔 때 부른다. `browser.engine = auto` 가 이것을 보고 엔진을 정한다.
+pub export fn maru_macos_app_set_assistive_technology(on: i32) void {
+    session_mod.web_osr.setAssistive(on != 0);
 }
 
 pub export fn maru_macos_app_instance_lease_acquire(path_ptr: ?[*]const u8, path_len: usize) u32 {

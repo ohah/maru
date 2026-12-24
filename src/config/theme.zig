@@ -1609,11 +1609,12 @@ pub const ExternalLinkTarget = enum { in_app, system };
 
 /// 웹 브라우저 탭의 엔진(W4d — docs/plans/web-osr-backend.md). 마크다운·파일 패널은 어느 쪽이든 WKWebView 다(분업).
 /// `chromium` 은 따로 설치하는 `maru-chromium`(Homebrew)이 있을 때만 켜지고, maru 를 다시 시작해야 적용된다 — 열린
-/// 브라우저 탭이 엔진을 옮기며 로그인·입력을 잃지 않게(사용자 결정 2026-09-25).
-pub const BrowserEngine = enum { webkit, chromium };
+/// 브라우저 탭이 엔진을 옮기며 로그인·입력을 잃지 않게(사용자 결정 2026-09-25). `auto`(기본 — 사용자 결정 2026-12-24)는 쓸 수 있으면 Chromium,
+/// 아니면 조용히 WebKit 이다(규칙은 `web_osr.decideFrom`).
+pub const BrowserEngine = enum { auto, webkit, chromium };
 
 pub const BrowserConfig = struct {
-    engine: BrowserEngine = .webkit,
+    engine: BrowserEngine = .auto,
     /// Chromium 탭 우클릭 메뉴 「…에서 '…' 검색」의 주소 틀(W6h① — 사용자 결정 2026-10-05, 기본 Google). `%s` 자리에 선택한 글을
     /// 퍼센트 인코딩해 넣는다. http·https 이고 `%s` 가 꼭 하나여야 쓰고, 아니면 기본 틀을 쓴다(`web_search.validTemplate`).
     search_url: []const u8 = "https://www.google.com/search?q=%s",

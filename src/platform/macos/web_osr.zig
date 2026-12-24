@@ -3,7 +3,7 @@
 //! **Zig 가 직접 띄운다**(사용자 결정 2026-09-24 — `lsp_process.zig` 선례): fork·execve 로 띄우고, 비차단 파이프를 창
 //! tick 에서 비운다. Mermaid helper 는 Swift 가 띄우는데 그 이유(Security.framework 서명 검증)는 배포(W7) 때 필요하다.
 //!
-//! **켜는 법**: 설정 `browser.engine = chromium`(W4d — `maru-chromium` 설치가 있어야 한다, 앱을 다시 시작해야 적용)
+//! **켜는 법**: 설정 `browser.engine = auto`(기본)·`chromium`(W4d — `maru-chromium` 설치가 있어야 한다, 앱을 다시 시작해야 적용)
 //! 또는 개발용 `MARU_WEB_OSR_DIR=<설치 디렉터리>`(`zig build web-sidecar` 의 `zig-out/web-sidecar` — 환경변수가 먼저).
 //!
 //! 수명: 첫 OSR 탭이 보이면 띄우고, 마지막 브라우저가 파괴되면 내린다. 죽으면 다시 띄워 살아 있던 탭을 다시 만든다 —
@@ -727,14 +727,23 @@ var rejected_rings: u64 = 0;
 var latched: ?Notice = null;
 
 /// 엔진 결정(W4d — 프로세스에 한 번, 재시작 후 적용). 첫 창이 설정을 읽은 뒤 `decide` 로 정한다. 개발용 환경변수
-/// `MARU_WEB_OSR_DIR` 가 먼저고, 아니면 설정 `browser.engine = chromium` 이고 `maru-chromium` 이 설치돼 있을 때 켠다.
+/// 엔진 — 첫 창의 설정으로 프로세스에 한 번 정한다(`decide`). 개발용 `MARU_WEB_OSR_DIR` 가 먼저다.
 var decided: ?bool = null;
-/// 결정할 때 설정이 청한 값(chromium 이면 true) — 설정이 바뀌면 「재시작하면 적용」을 한 번 알린다.
-var requested_chromium: bool = false;
-var last_change_notice: ?bool = null;
-/// 첫 결정이 남긴 안내(한 번) — 청했는데 설치가 없다, 또는 이 macOS 에서는 돌지 않는다.
-pub const InstallNotice = enum { none, not_installed, os_too_old };
+const Engine = maru.config.theme.BrowserEngine;
+/// 정할 때 설정이 청한 값과 그렇게 정한 까닭 — 설정 화면이 「지금은 …」 으로 보인다.
+var requested: Engine = .auto;
+var decided_reason: Reason = .chosen;
+/// 마지막으로 본 설정 값 — 같은 값을 다시 알리지 않는다(`engineChangeNotice`).
+var last_seen: ?Engine = null;
+/// 첫 결정이 남긴 안내(한 번). `chromium` 을 직접 고른 사람에게는 곧바로, 「자동」의 것(`mismatch`·`hint`)은 브라우저 탭을 처음 볼 때 띄운다.
+pub const InstallNotice = enum { none, not_installed, os_too_old, mismatch, hint };
 var install_notice_pending: InstallNotice = .none;
+/// VoiceOver·스위치 제어·음성 명령 가운데 하나가 켜져 있다(Swift 가 알린다 — `setAssistive`).
+var assistive_on: bool = false;
+var assistive_notice: enum { quiet, pending, told } = .quiet;
+/// `maru-chromium` 을 받을 수 있게 됐는가 — tap 에 올린 뒤(첫 출시 — docs/distribution.md) 참으로 바꾼다. 그 전에는 「자동」이 설치를 권하지 않는다: 안내한
+/// 명령이 되지 않는다.
+const install_hint_ready = false;
 var install_buf: [512]u8 = undefined;
 var install_len: usize = 0;
 /// `findInstall` 이 찾은 설치의 brew prefix.
@@ -749,20 +758,34 @@ const install_candidates = [_][]const u8{
     "/usr/local",
 };
 
-/// 엔진 결정 규칙(순수 — 시험한다): 개발용 환경변수가 먼저, 설정이 chromium 을 청했어도 이 macOS 가 `min_macos_major` 보다 낮으면
-/// WebKit + 「macOS 13 이상」 안내(설치를 찾지 않는다 — formula 가 설치를 거절하니 「설치하세요」는 따라 할 수 없다), 설치가 있으면 그 설치,
-/// 없으면 WebKit + 설치 안내.
-pub const Decision = struct { chromium: bool, dir: ?[]const u8 = null, not_installed: bool = false, os_too_old: bool = false };
+/// 왜 그 엔진인가.
+pub const Reason = enum { dev_build, chosen, installed, not_installed, os_too_old, assistive, mismatch };
+pub const Decision = struct { chromium: bool, reason: Reason, dir: ?[]const u8 = null };
+/// 정할 때 본 이 Mac 의 사정.
+pub const Facts = struct {
+    env_dir: ?[]const u8 = null,
+    installed_dir: ?[]const u8 = null,
+    os_supported: bool = true,
+    assistive: bool = false,
+    /// 설치가 이 maru 와 말이 통하는가(`install.fitsThisMaru`).
+    fits: bool = true,
+};
 
 /// `maru-chromium` 이 도는 가장 낮은 macOS — formula 의 `depends_on macos: :ventura`(CEF 154)와 같다.
 pub const min_macos_major: u32 = 13;
 
-pub fn decideFrom(config_wants_chromium: bool, env_dir: ?[]const u8, installed_dir: ?[]const u8, os_supported: bool) Decision {
-    if (env_dir) |dir| return .{ .chromium = true, .dir = dir };
-    if (!config_wants_chromium) return .{ .chromium = false };
-    if (!os_supported) return .{ .chromium = false, .os_too_old = true };
-    if (installed_dir) |dir| return .{ .chromium = true, .dir = dir };
-    return .{ .chromium = false, .not_installed = true };
+/// 엔진 결정 규칙(순수 — 시험한다). 개발용 환경변수가 먼저다. `webkit`·`chromium` 은 사람이 고른 것이라 그대로 따른다 — `chromium` 을 청했어도 이
+/// macOS 가 `min_macos_major` 보다 낮거나 설치가 없으면 WebKit + 안내다(낮은 macOS 에서는 설치를 권하지 않는다 — formula 가 거절한다).
+/// `auto`(기본 — 사용자 결정 2026-12-24)는 쓸 수 있으면 Chromium 이고, 아니면 조용히 WebKit 이다: Chromium 탭은 아직 VoiceOver 에 읽히지 않으므로
+/// (W8) 보조 기능을 켠 사람은 WebKit 을 쓰고, 이 maru 와 버전이 맞지 않는 설치로 정해 탭이 비는 일도 없다.
+pub fn decideFrom(want: Engine, facts: Facts) Decision {
+    if (facts.env_dir) |dir| return .{ .chromium = true, .reason = .dev_build, .dir = dir };
+    if (want == .webkit) return .{ .chromium = false, .reason = .chosen };
+    if (!facts.os_supported) return .{ .chromium = false, .reason = .os_too_old };
+    if (want == .auto and facts.assistive) return .{ .chromium = false, .reason = .assistive };
+    const dir = facts.installed_dir orelse return .{ .chromium = false, .reason = .not_installed };
+    if (want == .auto and !facts.fits) return .{ .chromium = false, .reason = .mismatch };
+    return .{ .chromium = true, .reason = if (want == .auto) .installed else .chosen, .dir = dir };
 }
 
 /// 판 글(`kern.osproductversion` — `"12.7.6"`)의 주 번호가 `min_macos_major` 이상인가. 못 읽으면 true(막지 않는다 — 띄워 보고
@@ -792,22 +815,43 @@ pub fn setDecidedForTest(value: ?bool) ?bool {
     return old;
 }
 
+/// 지금 이 Mac 에서 그 설정이면 어느 엔진인가.
+fn evaluate(want: Engine) Decision {
+    var facts: Facts = .{ .env_dir = envDir(), .assistive = assistiveOn() };
+    if (facts.env_dir == null and want != .webkit) {
+        facts.os_supported = chromiumOsSupported();
+        if (facts.os_supported) facts.installed_dir = findInstall();
+        if (facts.installed_dir) |dir| facts.fits = install.fitsThisMaru(dir);
+    }
+    return decideFrom(want, facts);
+}
+
 /// 첫 창이 설정을 읽은 뒤 부른다(두 번째부터는 무동작).
-pub fn decide(config_wants_chromium: bool) void {
+pub fn decide(want: Engine) void {
     if (decided != null) return;
-    requested_chromium = config_wants_chromium;
-    const env = envDir();
-    const os_supported = !config_wants_chromium or env != null or chromiumOsSupported();
-    const d = decideFrom(config_wants_chromium, env, if (config_wants_chromium and os_supported) findInstall() else null, os_supported);
+    requested = want;
+    last_seen = want;
+    const d = evaluate(want);
     // 환경변수 경로는 복사하지 않는다(`installDir` 가 그대로 읽는다 — 길이 제한 없이). 설치 경로는 findInstall 이 상한 안에서 만든다.
-    if (env == null) if (d.dir) |dir| setInstall(dir);
+    if (d.reason != .dev_build) if (d.dir) |dir| setInstall(dir);
     decided = d.chromium;
-    // 청했는데 설치가 없다·이 macOS 에서는 돌지 않는다 — 한 번 안내하고 WebKit 으로.
-    install_notice_pending = if (d.os_too_old) .os_too_old else if (d.not_installed) .not_installed else .none;
+    decided_reason = d.reason;
     const log = std.log.scoped(.web_osr);
-    if (d.not_installed) log.warn("browser.engine = chromium but maru-chromium is not installed — using WebKit", .{});
-    if (d.os_too_old) log.warn("browser.engine = chromium but the Chromium engine needs macOS {d} or later — using WebKit", .{min_macos_major});
-    if (d.chromium) log.info("browser engine: chromium ({s})", .{installDir() orelse "?"});
+    if (d.chromium) log.info("browser engine: chromium ({s})", .{installDir() orelse "?"}) else log.info("browser engine: webkit ({s}: {s})", .{ @tagName(want), @tagName(d.reason) });
+    if (want == .chromium) {
+        // 청했는데 설치가 없다·이 macOS 에서는 돌지 않는다 — 한 번 안내하고 WebKit 으로.
+        install_notice_pending = switch (d.reason) {
+            .not_installed => .not_installed,
+            .os_too_old => .os_too_old,
+            else => .none,
+        };
+        if (d.reason == .not_installed) log.warn("browser.engine = chromium but maru-chromium is not installed — using WebKit", .{});
+        if (d.reason == .os_too_old) log.warn("browser.engine = chromium but the Chromium engine needs macOS {d} or later — using WebKit", .{min_macos_major});
+    } else install_notice_pending = switch (d.reason) {
+        .mismatch => .mismatch,
+        .not_installed => if (hintReady()) .hint else .none,
+        else => .none,
+    };
     // 지난 실행이 남긴 사본을 지운다 — WebKit 으로 돌아갔어도(W7a2 적대 검증 1 차: 청소할 기회가 영영 없었다).
     if (!builtin.is_test) {
         var cache_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -1397,21 +1441,36 @@ test "tooltip text is owned per surface, cleared by an empty text, and each chan
     if (s.tooltip_text) |t| gpa.free(t); // 테스트 할당자가 새는 것을 잡는다(freeSurface 의 해제와 같은 몫)
 }
 
-test "engine decision: env first, then an installed maru-chromium, else WebKit with a notice" {
-    try std.testing.expectEqual(Decision{ .chromium = true, .dir = "/dev/build" }, decideFrom(false, "/dev/build", null, true));
-    try std.testing.expectEqual(Decision{ .chromium = false }, decideFrom(false, null, "/opt/homebrew/opt/maru-chromium/libexec", true));
-    const installed = decideFrom(true, null, "/opt/homebrew/opt/maru-chromium/libexec", true);
-    try std.testing.expect(installed.chromium and !installed.not_installed);
-    try std.testing.expectEqualStrings("/opt/homebrew/opt/maru-chromium/libexec", installed.dir.?);
-    try std.testing.expectEqual(Decision{ .chromium = false, .not_installed = true }, decideFrom(true, null, null, true));
+test "engine decision: what a person picks is kept; auto takes Chromium when it can work here and WebKit quietly when it cannot" {
+    const dir = "/opt/homebrew/opt/maru-chromium/libexec";
+    // 개발용 환경변수는 무엇보다 먼저다.
+    for ([_]Engine{ .auto, .webkit, .chromium }) |want| {
+        const d = decideFrom(want, .{ .env_dir = "/dev/build", .os_supported = false, .assistive = true, .fits = false });
+        try std.testing.expect(d.chromium and d.reason == .dev_build);
+        try std.testing.expectEqualStrings("/dev/build", d.dir.?);
+    }
+    const Row = struct { want: Engine, facts: Facts, reason: Reason, chromium: bool = false };
+    for ([_]Row{
+        .{ .want = .webkit, .facts = .{ .installed_dir = dir }, .reason = .chosen },
+        .{ .want = .chromium, .facts = .{ .installed_dir = dir }, .reason = .chosen, .chromium = true },
+        .{ .want = .chromium, .facts = .{ .installed_dir = dir, .assistive = true }, .reason = .chosen, .chromium = true }, // 고른 것은 보조 기능보다 먼저다
+        .{ .want = .chromium, .facts = .{ .installed_dir = dir, .fits = false }, .reason = .chosen, .chromium = true }, // 띄울 때 버전 안내가 뜬다
+        .{ .want = .chromium, .facts = .{}, .reason = .not_installed },
+        // 설치가 있어도(손으로 옮긴 것) 낮은 macOS 면 쓰지 않는다 — formula 와 같은 경계.
+        .{ .want = .chromium, .facts = .{ .installed_dir = dir, .os_supported = false }, .reason = .os_too_old },
+        .{ .want = .auto, .facts = .{ .installed_dir = dir }, .reason = .installed, .chromium = true },
+        .{ .want = .auto, .facts = .{}, .reason = .not_installed },
+        .{ .want = .auto, .facts = .{ .installed_dir = dir, .os_supported = false }, .reason = .os_too_old },
+        .{ .want = .auto, .facts = .{ .installed_dir = dir, .assistive = true }, .reason = .assistive },
+        .{ .want = .auto, .facts = .{ .assistive = true }, .reason = .assistive }, // 설치가 없어도 까닭은 보조 기능이다 — 설치를 권하지 않는다
+        .{ .want = .auto, .facts = .{ .installed_dir = dir, .fits = false }, .reason = .mismatch },
+    }) |row| {
+        const d = decideFrom(row.want, row.facts);
+        try std.testing.expect(d.chromium == row.chromium and d.reason == row.reason and (d.dir != null) == row.chromium);
+    }
 }
 
-test "engine decision: below macOS 13 the setting falls back to WebKit with a macOS notice, not an install notice" {
-    // 설치가 있어도(손으로 옮긴 것) 낮은 macOS 면 쓰지 않는다 — formula 와 같은 경계. 개발용 환경변수는 그래도 먼저다.
-    try std.testing.expectEqual(Decision{ .chromium = false, .os_too_old = true }, decideFrom(true, null, null, false));
-    try std.testing.expectEqual(Decision{ .chromium = false, .os_too_old = true }, decideFrom(true, null, "/usr/local/opt/maru-chromium/libexec", false));
-    try std.testing.expectEqual(Decision{ .chromium = false }, decideFrom(false, null, null, false));
-    try std.testing.expectEqual(Decision{ .chromium = true, .dir = "/dev/build" }, decideFrom(true, "/dev/build", null, false));
+test "engine decision: below macOS 13 is told by the version alone" {
     for ([_][]const u8{ "11.7.10", "12.7.6", "12", "10.15.7" }) |old| try std.testing.expect(!osVersionSupported(old));
     for ([_][]const u8{ "13.0", "13.7.8", "14.6.1", "15.5", "26.1", "", "x.y", "999999999999.1" }) |ok| try std.testing.expect(osVersionSupported(ok));
 }
@@ -1668,20 +1727,65 @@ extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int
 extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 extern "c" fn mkdtemp(template: [*:0]u8) ?[*:0]u8;
 
+fn saveEngineForTest() struct { ?bool, Engine, Reason, ?Engine, InstallNotice, bool, @TypeOf(assistive_notice) } {
+    return .{ decided, requested, decided_reason, last_seen, install_notice_pending, assistive_on, assistive_notice };
+}
+
+fn restoreEngineForTest(v: anytype) void {
+    decided, requested, decided_reason, last_seen, install_notice_pending, assistive_on, assistive_notice = v;
+}
+
 test "the engine is latched by the first decision (restart-only)" {
-    const saved = .{ decided, requested_chromium, install_notice_pending };
-    defer {
-        decided = saved[0];
-        requested_chromium = saved[1];
-        install_notice_pending = saved[2];
-    }
+    const saved = saveEngineForTest();
+    defer restoreEngineForTest(saved);
     if (envDir() != null) return error.SkipZigTest; // 개발용 환경변수가 걸린 셸이면 결정이 달라진다
     decided = null;
-    decide(false);
-    try std.testing.expect(!enabled());
-    decide(true); // 두 번째 창 — 무동작
-    try std.testing.expect(!enabled());
-    try std.testing.expect(!requested_chromium);
+    decide(.webkit);
+    try std.testing.expect(!enabled() and engineStatus().?.reason == .chosen);
+    decide(.chromium); // 두 번째 창 — 무동작
+    try std.testing.expect(!enabled() and requested == .webkit);
+}
+
+test "auto's notices wait for a browser tab, and the install hint shows once ever" {
+    const saved = saveEngineForTest();
+    defer restoreEngineForTest(saved);
+    install_notice_pending = .not_installed; // 직접 고른 사람에게는 곧바로
+    try std.testing.expect(takeInstallNotice(false) == .not_installed and takeInstallNotice(true) == .none);
+    install_notice_pending = .mismatch;
+    try std.testing.expect(takeInstallNotice(false) == .none and takeInstallNotice(true) == .mismatch and takeInstallNotice(true) == .none);
+    var template = "/tmp/maru-hint-XXXXXX".*;
+    const dir = std.mem.span(mkdtemp(@ptrCast(&template)) orelse return error.NoTempDir);
+    hint_dir_for_test = dir;
+    defer {
+        hint_dir_for_test = null;
+        var b: [64]u8 = undefined;
+        _ = std.c.unlink(std.fmt.bufPrintSentinel(&b, "{s}/chromium-hint", .{dir}, 0) catch unreachable);
+        _ = std.c.rmdir(@ptrCast(&template));
+    }
+    install_notice_pending = .hint;
+    try std.testing.expect(takeInstallNotice(false) == .none and takeInstallNotice(true) == .hint);
+    install_notice_pending = .hint; // 다음 실행
+    try std.testing.expect(takeInstallNotice(true) == .none and install_notice_pending == .none);
+}
+
+test "turning an assistive feature on after auto chose Chromium asks once for a restart" {
+    const saved = saveEngineForTest();
+    defer restoreEngineForTest(saved);
+    assistive_on = false;
+    assistive_notice = .quiet;
+    decided = true;
+    for ([_]Reason{ .chosen, .dev_build }) |reason| { // 직접 고른 Chromium·개발 판에는 묻지 않는다
+        decided_reason = reason;
+        setAssistive(true);
+        try std.testing.expect(!takeAssistiveNotice());
+        setAssistive(false);
+    }
+    decided_reason = .installed;
+    setAssistive(true);
+    try std.testing.expect(takeAssistiveNotice() and !takeAssistiveNotice());
+    setAssistive(false);
+    setAssistive(true);
+    try std.testing.expect(!takeAssistiveNotice());
 }
 
 test "a sidecar of another control-channel version stops with a version notice instead of a restart loop" {
@@ -1845,48 +1949,108 @@ test "an exit seen before the last frame is read still reads it, so a version mi
     try std.testing.expectEqual(saved_failures[1], failure_head); // 크래시로 세지 않았다
 }
 
-test "engine change notice fires once per new value and resets when the setting returns" {
-    const saved_decided = decided;
-    const saved_requested = requested_chromium;
-    const saved_last = last_change_notice;
-    defer {
-        decided = saved_decided;
-        requested_chromium = saved_requested;
-        last_change_notice = saved_last;
-    }
-    decided = false;
-    requested_chromium = false;
-    last_change_notice = null;
-    try std.testing.expect(!engineChangeNeedsNotice(false));
-    try std.testing.expect(engineChangeNeedsNotice(true));
-    try std.testing.expect(!engineChangeNeedsNotice(true)); // 같은 값 — 다시 안 알린다
-    try std.testing.expect(!engineChangeNeedsNotice(false)); // 되돌림 — 적용 중인 값과 같다
-    try std.testing.expect(engineChangeNeedsNotice(true)); // 다시 바꾸면 다시 알린다
-    // 청했지만 설치가 없어 WebKit 인 상태에서 webkit 으로 되돌림 — 바뀌는 것이 없다.
-    decided = false;
-    requested_chromium = true;
-    last_change_notice = null;
-    try std.testing.expect(!engineChangeNeedsNotice(false));
+test "engine change notice: only when a restart changes the engine or the pick cannot work, once per new value" {
+    const chromium: Decision = .{ .chromium = true, .reason = .installed };
+    try std.testing.expectEqual(ChangeNotice.restart, changeNotice(.webkit, true, .{ .chromium = false, .reason = .chosen }));
+    try std.testing.expectEqual(ChangeNotice.restart, changeNotice(.auto, false, chromium));
+    try std.testing.expectEqual(ChangeNotice.none, changeNotice(.auto, true, chromium)); // chromium → auto, 둘 다 Chromium
+    try std.testing.expectEqual(ChangeNotice.none, changeNotice(.auto, false, .{ .chromium = false, .reason = .not_installed })); // webkit → auto, 설치가 없다
+    try std.testing.expectEqual(ChangeNotice.not_installed, changeNotice(.chromium, false, .{ .chromium = false, .reason = .not_installed }));
+    try std.testing.expectEqual(ChangeNotice.os_too_old, changeNotice(.chromium, false, .{ .chromium = false, .reason = .os_too_old }));
+
+    const saved = saveEngineForTest();
+    defer restoreEngineForTest(saved);
+    decided = true; // 개발 판 — 설정만 견준다
+    decided_reason = .dev_build;
+    requested = .auto;
+    last_seen = .auto;
+    try std.testing.expectEqual(ChangeNotice.none, engineChangeNotice(.auto));
+    try std.testing.expectEqual(ChangeNotice.restart, engineChangeNotice(.webkit));
+    try std.testing.expectEqual(ChangeNotice.none, engineChangeNotice(.webkit)); // 같은 값 — 다시 안 알린다
+    try std.testing.expectEqual(ChangeNotice.none, engineChangeNotice(.auto)); // 되돌림 — 적용 중인 값과 같다
+    try std.testing.expectEqual(ChangeNotice.restart, engineChangeNotice(.webkit)); // 다시 바꾸면 다시 알린다
 }
 
-/// 설정의 엔진이 바뀌었다(파일 reload·설정 화면). 적용 중인 결정과 다르면 한 번 true — 「재시작하면 적용」 안내.
-pub fn engineChangeNeedsNotice(config_wants_chromium: bool) bool {
-    const effective = decided orelse return false;
-    // 청했지만 설치가 없어 이미 WebKit 인데 webkit 으로 되돌렸다 — 바뀌는 것이 없다.
-    if (config_wants_chromium == requested_chromium or (!effective and !config_wants_chromium)) {
-        last_change_notice = null;
-        return false;
-    }
-    if (last_change_notice == config_wants_chromium) return false;
-    last_change_notice = config_wants_chromium;
+/// 설정의 엔진이 바뀌었을 때 알릴 것 — 다시 시작하면 엔진이 바뀐다, 골라도 쓸 수 없다(설치가 없다·이 macOS 에서는 돌지 않는다), 바뀌는 것이 없다.
+pub const ChangeNotice = enum { none, restart, not_installed, os_too_old };
+
+/// 설정의 엔진이 바뀌었다(파일 reload·설정 화면). 값이 바뀐 때에만 한 번 답한다. 개발용 환경변수로 도는 판은 설정만 견준다(엔진은 늘 그 빌드다).
+pub fn engineChangeNotice(want: Engine) ChangeNotice {
+    const now = decided orelse return .none;
+    if (last_seen == want) return .none;
+    last_seen = want;
+    if (want == requested) return .none;
+    if (decided_reason == .dev_build) return if ((want == .webkit) != (requested == .webkit)) .restart else .none;
+    return changeNotice(want, now, evaluate(want));
+}
+
+fn changeNotice(want: Engine, now: bool, next: Decision) ChangeNotice {
+    if (want == .chromium) switch (next.reason) {
+        .not_installed => return .not_installed,
+        .os_too_old => return .os_too_old,
+        else => {},
+    };
+    return if (next.chromium != now) .restart else .none;
+}
+
+/// 지금 도는 엔진과 그 까닭(아직 정하지 않았으면 null).
+pub fn engineStatus() ?struct { chromium: bool, reason: Reason } {
+    return .{ .chromium = decided orelse return null, .reason = decided_reason };
+}
+
+/// 첫 결정의 안내를 꺼낸다(한 번). `on_tab` 은 지금 브라우저 탭을 보고 있는가 — 「자동」의 안내는 그때만 준다(앱을 켤 때 띄우지 않는다).
+pub fn takeInstallNotice(on_tab: bool) InstallNotice {
+    const v = install_notice_pending;
+    if (!on_tab and (v == .mismatch or v == .hint)) return .none;
+    install_notice_pending = .none;
+    return if (v == .hint and !claimHint()) .none else v;
+}
+
+/// 설치를 권한 적이 있는가를 적는 파일 — `~/Library/Application Support/maru/web/chromium-hint`. 있으면 다시 권하지 않는다.
+var hint_dir_for_test: ?[]const u8 = null;
+fn hintDir(buf: []u8) ?[]const u8 {
+    if (hint_dir_for_test) |dir| return dir;
+    if (builtin.is_test) return null;
+    var home_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const home = install.homeDir(&home_buf, install.hardenedRuntime()) orelse return null;
+    return std.fmt.bufPrint(buf, "{s}/Library/Application Support/maru/web", .{home}) catch null;
+}
+
+/// 처음이면 적고 true. 적을 수 없으면 true — 이번 실행에 한 번은 보인다.
+fn claimHint() bool {
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = hintDir(&dir_buf) orelse return true;
+    _ = mkdirs(dir);
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrintSentinel(&path_buf, "{s}/chromium-hint", .{dir}, 0) catch return true;
+    const fd = std.c.open(path, .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true, .CLOEXEC = true }, @as(std.c.mode_t, 0o600));
+    if (fd < 0) return std.c._errno().* != @backingInt(std.c.E.EXIST);
+    _ = std.c.close(fd);
     return true;
 }
 
-/// 설정은 chromium 을 청했는데 설치가 없거나 이 macOS 에서는 돌지 않아 WebKit 으로 열었다 — 한 번.
-pub fn takeInstallNotice() InstallNotice {
-    const v = install_notice_pending;
-    install_notice_pending = .none;
-    return v;
+/// 설치를 권해도 되는가 — 개발 판은 `MARU_WEB_OSR_TEST_HINT` 로 미리 본다(스모크).
+fn hintReady() bool {
+    return install_hint_ready or (!install.hardenedRuntime() and std.c.getenv("MARU_WEB_OSR_TEST_HINT") != null);
+}
+
+/// 보조 기능이 켜졌는가를 Swift 가 알린다(세션을 만들기 전과 바뀔 때). 「자동」이 Chromium 으로 정한 뒤 켜졌으면 다시 시작하라고 한 번 알린다 — 다시
+/// 시작하면 VoiceOver 가 읽을 수 있는 WebKit 으로 연다.
+pub fn setAssistive(on: bool) void {
+    const turned_on = on and !assistive_on;
+    assistive_on = on;
+    if (turned_on and assistive_notice == .quiet and (decided orelse false) and decided_reason == .installed) assistive_notice = .pending;
+}
+
+/// 개발 판은 `MARU_WEB_OSR_TEST_ASSISTIVE` 로 켠 것처럼 본다(스모크 — 사용자의 VoiceOver 를 켜지 않는다).
+fn assistiveOn() bool {
+    return assistive_on or (!install.hardenedRuntime() and std.c.getenv("MARU_WEB_OSR_TEST_ASSISTIVE") != null);
+}
+
+pub fn takeAssistiveNotice() bool {
+    if (assistive_notice != .pending) return false;
+    assistive_notice = .told;
+    return true;
 }
 
 /// 이 모듈이 쓰는 할당자(첫 `pump` 이후) — 다른 모듈이 `devtoolsCall` 을 부를 때 같은 할당자를 넘기게(W9b①: 알림 줄과

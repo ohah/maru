@@ -4633,6 +4633,14 @@ private func publishUiLocale() {
     }
 }
 
+/// VoiceOver·스위치 제어·음성 명령 가운데 하나가 켜져 있는지 Zig 에 넘긴다 — Chromium 탭은 아직 이것들로 쓸 수 없어 「자동」 엔진이 WebKit 을 고른다.
+/// 음성 명령은 공개 API 가 없어 macOS 가 적어 두는 설정 값을 읽는다(값이 없으면 꺼진 것으로 본다).
+private func publishAssistiveTechnology() {
+    let voiceControl = (CFPreferencesCopyAppValue("CommandAndControlEnabled" as CFString, "com.apple.Accessibility" as CFString) as? NSNumber)?.boolValue ?? false
+    let on = NSWorkspace.shared.isVoiceOverEnabled || NSWorkspace.shared.isSwitchControlEnabled || voiceControl
+    maru_macos_app_set_assistive_technology(on ? 1 : 0)
+}
+
 private func appInstanceLeaseFailureReason(_ status: UInt32) -> (code: Int32, reason: String) {
     switch status {
     case UInt32(MARU_APP_INSTANCE_LEASE_HELD):
@@ -5879,6 +5887,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             registerGlobalHotkeys()
             // config 파일 자동 reload(behavior.auto-reload) 감시를 건다. smoke 는 사용자 config 를 안 본다.
             startConfigFileWatcher()
+            observeAssistiveTechnology()
         }
 
         // The first frame can already expose the cold dock launcher.  Install the fixture driver
@@ -7391,6 +7400,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         )
         // 세션이 config를 읽으며 UI 언어를 정하므로(`ui.language = auto` → 로케일 판정) **그 전에** 넘긴다.
         publishUiLocale()
+        publishAssistiveTechnology()
 
         var session: OpaquePointer?
         let status = maru_macos_app_session_create(&config, &session)
@@ -9983,6 +9993,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     }
 
     // 대본이 `newwindow` 로 만든 창 — 그 뒤의 줄은 이 창을 대상으로 한다(키 창이 없는 비활성 앱에서 활성 surface 는 첫 창이다).
+    private var assistiveObservers: [NSKeyValueObservation] = []
     private var testSurface: TerminalSurface?
 
     private func runOsrTestInput(_ lines: [[String]], _ index: Int) {
@@ -14548,6 +14559,14 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         }
     }
 
+    /// 켜고 끄는 것을 바로 안다 — 「자동」으로 Chromium 을 쓰는 중에 VoiceOver 를 켜면 다시 시작하라고 알린다. 음성 명령은 알림이 없어 창을 열 때만 본다.
+    private func observeAssistiveTechnology() {
+        assistiveObservers = [
+            NSWorkspace.shared.observe(\.isVoiceOverEnabled) { _, _ in DispatchQueue.main.async { publishAssistiveTechnology() } },
+            NSWorkspace.shared.observe(\.isSwitchControlEnabled) { _, _ in DispatchQueue.main.async { publishAssistiveTechnology() } },
+        ]
+    }
+
     /// config 파일 자동 reload 감시를 건다(앱 전역 하나). 경로는 Zig 가 단일 출처(MARU_CONFIG·$HOME/.config/maru/config).
     private func startConfigFileWatcher() {
         guard let session = appSession else { return }
@@ -17582,6 +17601,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         // 메인 창 경로와 **같은 이유**로 여기서도 넘긴다 — quick 패널만 먼저 뜨면 그 창이 로케일 없이
         // 언어를 정하게 되어 `auto` 가 영어로 떨어진다(세션 생성 경로가 둘이라는 것이 함정이다).
         publishUiLocale()
+        publishAssistiveTechnology()
 
         var session: OpaquePointer?
         guard maru_macos_app_session_create(&config, &session) == Self.statusOK, let created = session else {

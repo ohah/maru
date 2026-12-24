@@ -383,7 +383,7 @@ fn navButtonAt(x_px: f64, band_x: u32, cw: u32) ?NavButton {
 // v263: P0-3 maru_macos_control_tick (browser-control clock work — wake sleeping Chromium ops, expire, reap, prune — moved out of take_browser_op).
 // v264: browser.permission — maru_macos_app_session_take_osr_agent_allow (an agent-allowed permission request; Swift answers it through the same path as the sheet's Allow button).
 // v265: site permissions window — maru_macos_site_permissions_{refresh,generation,state,count,row,reset,text,footer}.
-pub const abi_version: u32 = 270;
+pub const abi_version: u32 = 271;
 // 166: CIM4b — MaruAppHostDividerSmokeProbe 끝에 탭 드래그 관측 8필드(tab_bar_present/tab_count/tab_first_x_px/
 // tab_slot_w_px/tab_bar_y_px/tab_drag_active/tab_visible_first_id/tab_model_first_id) 추가. 기존 필드 offset과
 // export 시그니처는 불변이지만 **레코드가 40바이트 커진다** — Swift는 이 구조체를 자기 스택에 잡고 Zig가 채우므로,
@@ -8483,7 +8483,7 @@ pub const AppSession = struct {
         // 대입한 `loaded_config` 뿐이다.
         maru.i18n.applyPreference(self.loaded_config.config.ui_language);
         // W4d: 브라우저 탭 엔진은 첫 창의 설정으로 프로세스에 한 번 정한다(재시작 후 적용 — 사용자 결정 2026-09-25).
-        if (!builtin.is_test) web_osr.decide(self.loaded_config.config.browser.engine == .chromium);
+        if (!builtin.is_test) web_osr.decide(self.loaded_config.config.browser.engine);
         if (!builtin.is_test) {
             web_osr.downloads.setAsk(self.loaded_config.config.browser.download_ask); // W10b(새 창의 설정)
             web_osr.setNetworkFull(self.loaded_config.config.browser.agent_network_full); // W9d①(새 창의 설정)

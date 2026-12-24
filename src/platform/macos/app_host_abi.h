@@ -38,7 +38,8 @@ uint32_t maru_macos_editor_url_drain(struct MaruAppHostSession *session, uint8_t
 /* v268: Chromium DevTools docked in the page's own tab — maru_macos_app_session_osr_context_menu_inspect (context menu kind 11) and the toggle_devtools action. */
 /* v269: DevTools in its own window — maru_macos_devtools_windows / _page / _take_raise / _close and maru_macos_app_session_attach_devtools. */
 /* v270: MARU_WEB_KEY_ROUTE_TO_PAGE — keys the DevTools screen owns (zoom, find, open file …) skip the menu bar. */
-#define MARU_MACOS_APP_HOST_ABI_VERSION 270u
+/* v271: maru_macos_app_set_assistive_technology — browser.engine = auto. */
+#define MARU_MACOS_APP_HOST_ABI_VERSION 271u
 
 /* A request notification carries no borrowed state and may run on a connection thread.
    Register after start; enqueue work on the main queue, never call app operations inline. */
@@ -648,6 +649,9 @@ uint32_t maru_macos_session_default_false_observation(void);
    스레드에서 호출한다(같은 값이면 무해). NULL·빈 값·128 바이트 초과는 무동작이며, 그때 `ui.language = auto`
    는 영어로 떨어진다. */
 void maru_macos_app_set_ui_locale(const uint8_t *tag, size_t tag_len);
+/* v271: 1 while VoiceOver, Switch Control or Voice Control is on. Call before creating a session and whenever it changes: `browser.engine = auto` opens
+   browser tabs in WebKit then, because Chromium tabs are not readable by them yet. */
+void maru_macos_app_set_assistive_technology(int32_t on);
 /* ABI v191: 시작 시 저장된 작업공간을 복원하고 종료 시 저장할지(config `workspace.restore`, 기본 1). 첫 AppSession 전에
    부르므로 세션 없이 기본 config 를 읽는다. 1=복원·저장, 0=둘 다 끔. 읽기 실패는 1. */
 uint32_t maru_macos_workspace_restore_enabled(void);

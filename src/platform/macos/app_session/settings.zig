@@ -403,6 +403,18 @@ fn uiLanguageVariants(arena: std.mem.Allocator) ![]const []const u8 {
     return out;
 }
 
+pub fn isBrowserEngineKey(key: []const u8) bool {
+    return std.mem.eql(u8, key, "browser.engine");
+}
+
+/// 브라우저 엔진 드롭다운의 표시 목록 — 선언 순서 그대로(위 `uiLanguageVariants` 와 같은 까닭).
+fn browserEngineVariants(arena: std.mem.Allocator) ![]const []const u8 {
+    const engines = std.enums.values(config_mod.theme.BrowserEngine);
+    const out = try arena.alloc([]const u8, engines.len);
+    for (engines, out) |engine, *label| label.* = @import("web.zig").engineLabel(engine);
+    return out;
+}
+
 /// 섹션 표시 라벨. null=스키마 섹션 미지정 그룹("기타"). 표시 문자열은 `i18n` 이 소유하므로
 /// **현재 UI 언어를 따른다** — 예전에는 여기서 한국어 리터럴을 직접 돌려줬다.
 pub fn settingsSectionLabel(sec: ?config_mod.Section) []const u8 {
@@ -517,9 +529,13 @@ pub fn buildSettingsFields(self: *AppSession, arena: std.mem.Allocator) ![]chrom
         // 그것이고, 여기서 표시와 비교가 갈라져 있어 표시만 바꾸면 된다.
         const shown: []const u8 = if (std.mem.eql(u8, e.key, "ui.language"))
             maru.i18n.preferenceLabel(std.meta.stringToEnum(maru.i18n.Preference, e.current) orelse .auto)
+        else if (isBrowserEngineKey(e.key))
+            try @import("web.zig").engineValueLabel(arena, std.meta.stringToEnum(config_mod.theme.BrowserEngine, e.current) orelse .auto)
         else
             e.current;
-        rows[i] = .{ .label = try settingsRowLabel(arena, cross, e.section, if (e.doc.len > 0) e.doc else e.key), .kind = .{ .dropdown = shown }, .is_default = is_def };
+        // 브라우저 엔진은 고른 값과 지금 도는 것이 다를 수 있다(「자동」·재시작 전) — 고르면 지금의 엔진과 까닭이 힌트 줄에 나온다.
+        const note: []const u8 = if (isBrowserEngineKey(e.key)) @import("web.zig").engineStatusLabel() orelse "" else "";
+        rows[i] = .{ .note = note, .label = try settingsRowLabel(arena, cross, e.section, if (e.doc.len > 0) e.doc else e.key), .kind = .{ .dropdown = shown }, .is_default = is_def };
         i += 1;
     }
     for (cf.texts) |t| {
@@ -647,6 +663,7 @@ pub fn buildSettingsDropdownItems(self: *AppSession, arena: std.mem.Allocator) !
         const e = cf.enums[sel - after_nums];
         if (std.mem.eql(u8, e.key, "theme.preset")) return themePresetVariants(self, arena);
         if (std.mem.eql(u8, e.key, "ui.language")) return uiLanguageVariants(arena);
+        if (isBrowserEngineKey(e.key)) return browserEngineVariants(arena);
         return (try config_mod.schema.enumVariants(arena, self.loaded_config.config, e.key)) orelse &.{};
     }
     if (sel >= after_enums and sel < after_texts) {
@@ -3927,6 +3944,22 @@ test "언어 드롭다운: 표시 목록이 저장 변형과 같은 순서다" {
     for (stored, 0..) |token, i| {
         const pref = std.meta.stringToEnum(maru.i18n.Preference, token) orelse return error.UnknownVariant;
         try std.testing.expectEqualStrings(maru.i18n.preferenceLabel(pref), shown[i]);
+    }
+}
+
+test "브라우저 엔진 드롭다운: 표시 목록이 저장 변형과 같은 순서이고, 「자동」만 읽는 사람의 언어를 따른다" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const lang_before = maru.i18n.lang();
+    defer maru.i18n.setLang(lang_before);
+    maru.i18n.setLang(.ko);
+    const shown = try browserEngineVariants(arena);
+    const stored = (try config_mod.schema.enumVariants(arena, config_mod.theme.Config{}, "browser.engine")) orelse return error.KeyHasNoVariants;
+    try std.testing.expectEqual(stored.len, shown.len);
+    for (stored, shown, [_][]const u8{ "auto", "webkit", "chromium" }, [_][]const u8{ "자동", "WebKit", "Chromium" }) |token, label, want_token, want_label| {
+        try std.testing.expectEqualStrings(want_token, token);
+        try std.testing.expectEqualStrings(want_label, label);
     }
 }
 

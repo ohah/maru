@@ -251,6 +251,11 @@ pub fn verifyRunDir(dir: []const u8, require_manifest: bool) ?Problem {
     return manifestProblem(dir, require_manifest);
 }
 
+/// 그 설치가 이 maru 와 말이 통하는가(manifest 만 읽는다 — 서명·소유는 띄울 때 본다). 「자동」이 엔진을 정할 때 쓴다: 맞지 않는 설치로 정하면 웹 탭이 비었다.
+pub fn fitsThisMaru(dir: []const u8) bool {
+    return manifestProblem(dir, true) == null;
+}
+
 fn manifestProblem(dir: []const u8, require_manifest: bool) ?Problem {
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
     const path = std.fmt.bufPrintSentinel(&path_buf, "{s}/maru-chromium.json", .{dir}, 0) catch return .too_large;

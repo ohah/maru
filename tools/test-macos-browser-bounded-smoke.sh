@@ -14,6 +14,9 @@ export HOME="$test_root"
 export CFFIXED_USER_HOME="$test_root"
 export MARU_SESSION_HOST_ROOT="$test_root/session-host-root"
 mkdir -p "$MARU_SESSION_HOST_ROOT"
+# 이 시험은 WKWebView 의 것이다 — 기본(「자동」)은 maru-chromium 을 설치한 Mac 에서 Chromium 을 고른다.
+export MARU_CONFIG="$test_root/maru.conf"
+printf 'browser.engine = webkit\n' > "$MARU_CONFIG"
 
 rm -f zig-out/maru-macos-app/app.summary.txt
 ./zig-out/bin/maru-macos-app >/tmp/maru-browser-bounded-smoke.log

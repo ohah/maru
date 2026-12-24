@@ -195,7 +195,7 @@ pub fn run(report: Report, host_path: [:0]const u8, profile_arg: [:0]const u8, p
     const again = try f.findFinal(13, "apple", true);
     report(before_stop != null and after_stop == count_before and is(again, 1, 7), "find-stop", std.fmt.bufPrint(&detail, "멈추기 전 {s} · 멈춘 뒤 1.5 초 답 {d} → {d}(그대로여야) · 다시 찾기 {s}", .{ fmtResult(&a, before_stop), count_before, after_stop, fmtResult(&b, again) }) catch "");
 
-    // 둘째 브라우저 — identifier 는 host 마다 센다(실측으로 정한 규칙). 전역으로 세면 둘째 탭의 첫 답이 버려진다.
+    // 둘째 브라우저 — CEF 156 은 identifier 를 브라우저마다 0 부터 센다(154 는 프로세스에 하나였다). 셈을 함께 두면 두 탭의 답이 모두 버려진다.
     const second_id: u64 = browser_id + 1;
     try host.send(.{ .create_browser = .{ .browser = second_id, .size = .{ .width = 800, .height = 600, .scale = 2 }, .hidden = false, .url = browsers_check.url(&u, port, "/find") } });
     f.pump(3_000); // 둘째 페이지가 뜰 때까지(제목은 첫 탭의 것만 본다)

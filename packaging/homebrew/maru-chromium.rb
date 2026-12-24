@@ -29,20 +29,20 @@ class MaruChromium < Formula
   # zig 는 minor 마다 빌드 API 가 깨진다 — maru 가 쓰는 판에 고정한다. 지금은
   # `zig` 의 별칭이다 — `brew audit` 의 별칭 검사는 homebrew/core 에만 걸려 이 tap 에서는 조용하다(`--strict` 실측).
   depends_on "zig@0.17" => :build
-  # CEF 154 프레임워크의 최소 macOS 가 13.0 이다(Mach-O minos 실측) — 더 낮으면 설치는 돼도 엔진이 뜨지 않는다.
+  # CEF 156 프레임워크의 최소 macOS 가 13.0 이다(Mach-O minos 실측) — 더 낮으면 설치는 돼도 엔진이 뜨지 않는다.
   depends_on macos: :ventura
 
   preserve_rpath
 
-  # CEF 154 minimal 배포본(tools/cef-sdk-fetch.sh 와 같은 버전·해시).
+  # CEF 156 minimal 배포본(tools/cef-sdk-fetch.sh 와 같은 버전·해시).
   resource "cef" do
     on_arm do
-      url "https://cef-builds.spotifycdn.com/cef_binary_154.0.23%2Bg062ebe4%2Bchromium-154.0.8037.17_macosarm64_minimal.tar.bz2"
-      sha256 "5b9c248b30db8d41dd2cf5c6f920ef4991c60e514f863413db542d0448ddf777"
+      url "https://cef-builds.spotifycdn.com/cef_binary_156.0.35%2Bgee5e2fa%2Bchromium-156.0.8078.149_macosarm64_minimal.tar.xz"
+      sha256 "0e5581353f2afa0dcc514a11e64a69e3b168da04d5e85d92b8c820b69847d6fd"
     end
     on_intel do
-      url "https://cef-builds.spotifycdn.com/cef_binary_154.0.23%2Bg062ebe4%2Bchromium-154.0.8037.17_macosx64_minimal.tar.bz2"
-      sha256 "021d769edaccf9b216316d763e39a7f879aa3d6cce5addcbcfab066ec2f3cc1f"
+      url "https://cef-builds.spotifycdn.com/cef_binary_156.0.35%2Bgee5e2fa%2Bchromium-156.0.8078.149_macosx64_minimal.tar.xz"
+      sha256 "a07feffbbd3ad136cdb3e088868ee222d852898b7d1c6c8165f4bb432fd0cc35"
     end
   end
 

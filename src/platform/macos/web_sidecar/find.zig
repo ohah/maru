@@ -21,6 +21,6 @@ pub fn onFindResult(
     if (browser == null) return;
     const entry = browsers.state.registry.byCefId(browser.*.get_identifier.?(browser)) orelse return;
     if (entry.closing) return;
-    const reply = entry.find.accept(&browsers.state.find_counter, identifier, count, active, final != 0) orelse return;
+    const reply = entry.find.accept(identifier, count, active, final != 0) orelse return;
     browsers.state.writer.send(.{ .find_result = protocol.find.resultMessage(entry.id, reply) }) catch {};
 }

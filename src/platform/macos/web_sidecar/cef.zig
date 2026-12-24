@@ -3,4 +3,4 @@
 
 pub const c = @import("cef_c");
 
-pub const api_version: c_int = 15400;
+pub const api_version: c_int = 15600;

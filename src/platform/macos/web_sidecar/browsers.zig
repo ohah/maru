@@ -44,8 +44,6 @@ pub const State = struct {
     /// maru 의 받는 port(W2). 오기 전의 그리기는 링에 쥐어 두었다가 오면 알린다(`ring_producer` 의 `pending`).
     channel: ?ring_producer.Channel = null,
     ring_retry_posted: bool = false,
-    /// CEF 찾기 identifier 의 셈(P0-2) — CEF 는 모든 브라우저의 찾기를 한 수로 센다(실측 — `protocol.find`).
-    find_counter: protocol.find.Counter = .{},
 };
 
 pub var state: State = undefined;
@@ -307,7 +305,7 @@ fn find(value: protocol.message.Find, writer: *events.Writer) void {
     var text = std.mem.zeroes(c.cef_string_t);
     library.setString(state.api, &text, value.text);
     defer state.api.string_utf16_clear(&text);
-    entry.find.begin(&state.find_counter, value.request);
+    entry.find.begin(value.request);
     host.*.find.?(host, &text, @intFromBool(value.forward), 0, 1);
 }
 

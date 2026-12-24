@@ -419,7 +419,7 @@ Maru.app (190MB, Chromium 0 바이트)
 - **기본 앱은 190MB 그대로**, 웹 백엔드를 켠 사용자만 ~258MB(154 기준, 146 은 ~235MB)를 받는다. §13.2 가 *"기본 앱에 CEF 를 넣지 않고 필요할 때 받는 선택 백엔드"* 라고 적고도 plugin ABI 로 표현 못 해 막혔던 그 형태가, 프로세스 경계로는 그냥 성립한다.
 - ~~배포는 **GitHub Releases + 매니페스트 한 겹**~~ — **결정은 별도 Homebrew formula**([구현 계획](plans/web-osr-backend.md) 「배포·배치」). 아래는 초안이었다 — D8 은 「dmg·Intel 도 formula 를 설치하게 안내」로 정했고(2026-09-28) manifest 는 `maru-chromium.json`(`wire_version`·`cef_version`·`chromium_version`·`arch` 등 — 구현 계획 C9)이 됐다. 초안의 필드는 `cef_version`·`chromium_version`·`maru_backend_abi`·`platform`·`arch`·`sha256` 이었다. maru 는 이미 거기서 dmg 를 주므로 새 인프라가 0 이고, 나중에 R2 로 옮겨도 앱 업데이트가 필요 없다. CEF 조달 파이프라인(Spotify CDN → 빌드)은 suji `release.yml` 에 검증된 선례가 있다.
 - **Homebrew 는 formula 로**(cask 아님). 앱이 찾는 자리는 brew prefix 다 — 앱이 내려받는 후보(`~/Library/Application Support/Maru/backends/…`)는 D8 에서 택하지 않았다.
-- 최신 CEF 는 **154.0.23 / Chromium 154** (공식 빌드 인덱스 stable 채널 기준, 2026-09-23 재확인). suji 가 받아둔 것은 146 이고, **제품은 최신 안정판으로 간다** — ⑧ 이 버전에 따라 갈렸다.
+- 이때의 최신 CEF 는 **154.0.23 / Chromium 154** 였다(공식 빌드 인덱스 stable 채널 기준, 2026-09-23 재확인 — 지금 고정한 판은 [구현 계획](plans/web-osr-backend.md) 「CEF 버전」 줄). suji 가 받아둔 것은 146 이고, **제품은 최신 안정판으로 간다** — ⑧ 이 버전에 따라 갈렸다.
 
 #### 분업 — WKWebView 는 남는다
 

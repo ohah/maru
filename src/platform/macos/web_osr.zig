@@ -779,7 +779,7 @@ pub const Facts = struct {
     fits: bool = true,
 };
 
-/// `maru-chromium` 이 도는 가장 낮은 macOS — formula 의 `depends_on macos: :ventura`(CEF 154)와 같다.
+/// `maru-chromium` 이 도는 가장 낮은 macOS — formula 의 `depends_on macos: :ventura`(CEF 156)와 같다.
 pub const min_macos_major: u32 = 13;
 
 /// 엔진 결정 규칙(순수 — 시험한다). 개발용 환경변수가 먼저다. `webkit`·`chromium` 은 사람이 고른 것이라 그대로 따른다 — `chromium` 을 청했어도 이

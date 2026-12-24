@@ -3658,7 +3658,7 @@ auto_app() { # $1=이름 $2=HOMEBREW_PREFIX, 나머지는 추가 환경. 홈은 
         MARU_WEB_PANEL=1 MARU_CONFIG="$root/auto.conf" HOMEBREW_PREFIX="$prefix" MARU_WEB_OSR_TEST_URL="http://127.0.0.1:$port/osr-smoke?auto=$name" \
         MARU_MACOS_APP_SMOKE_MS=9000 "$@" "$app" > "$root/auto-$name.log" 2>&1
 }
-quiet_webkit() { # $1=이름 $2=까닭 — 그 까닭으로 WebKit 을 골랐고, 탭이 WebKit 으로 열렸고, sidecar 도 설치 안내도 없다
+quiet_webkit() { # $1=이름 $2=까닭 — 그 까닭으로 WebKit 을 골랐고, 탭이 WebKit 으로 열렸고, sidecar 도 「설치되어 있지 않다」 경고도 없다
     grep -q "browser engine: webkit (auto: $2)" "$root/auto-$1.log" || fail "auto ($1) did not pick WebKit because of $2"
     grep -Eq '^web_panel_count=[1-9]' "$root/auto-$1.log" || fail "auto ($1) did not open the tab in WebKit"
     ! grep -q "auto=$1" "$root/requests.log" || fail "auto ($1) opened the page in Chromium"
@@ -3684,13 +3684,11 @@ quiet_webkit mismatch mismatch
 quiet_webkit oldos os_too_old
 if [ "$real_install" = 0 ]; then
     quiet_webkit missing not_installed
-    ! grep -q 'suggested installing maru-chromium' "$root/auto-missing.log" || fail "auto suggested an install before maru-chromium can be downloaded"
-    # 설치 권유(첫 출시 뒤에 켠다)는 브라우저 탭을 볼 때 한 번 — 같은 홈으로 다시 켜면 나오지 않는다.
-    auto_app hint "$root/empty-prefix" MARU_WEB_OSR_TEST_HINT=1 || true
-    grep -q 'suggested installing maru-chromium' "$root/auto-hint.log" || fail "auto did not suggest the install on the first browser tab"
-    auto_app hint "$root/empty-prefix" MARU_WEB_OSR_TEST_HINT=1 || true
-    ! grep -q 'suggested installing maru-chromium' "$root/auto-hint.log" || fail "auto suggested the install a second time"
-    quiet_webkit hint not_installed
+    # 설치 권유는 브라우저 탭을 볼 때 한 번 — 같은 홈으로 다시 켜면 나오지 않는다.
+    grep -q 'suggested installing maru-chromium' "$root/auto-missing.log" || fail "auto did not suggest the install on the first browser tab"
+    auto_app missing "$root/empty-prefix" || true
+    ! grep -q 'suggested installing maru-chromium' "$root/auto-missing.log" || fail "auto suggested the install a second time"
+    quiet_webkit missing not_installed
 fi
 echo "browser.engine auto: installed → Chromium; assistive feature, mismatched version, old macOS, missing → WebKit; the install is suggested once"
 

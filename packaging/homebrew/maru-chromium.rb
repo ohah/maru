@@ -1,8 +1,9 @@
 # maru 의 Chromium 브라우저 엔진(웹 OSR sidecar) — `brew install ohah/maru/maru-chromium`.
 #
-# 이 파일은 tap(`ohah/homebrew-maru`)에 올릴 formula 의 원본이다. 게시와 자동 갱신은 maru 첫 출시 때 한다(사용자 결정
-# 2026-09-28). 출시 때 바꿀 것: `url`·`sha256`(태그 v<버전> 소스 묶음). CEF 를 올리면 `resource "cef"` 의 url·sha256 을
-# `tools/cef-sdk-fetch.sh` 와 함께 바꾼다. 설계: docs/plans/web-osr-backend.md W7 행 「W7b」, docs/distribution.md.
+# 원본은 maru 저장소의 `packaging/homebrew/maru-chromium.rb` 이고, tap(`ohah/homebrew-maru`)의 것은 거기에 `url`·`sha256` 을 채운
+# 사본이다 — 고칠 것은 원본에서 고친다. 원본의 `url`·`sha256` 은 0 으로 둔 자리표시다. 릴리스 태그가 아직 없어 main 커밋의 소스 묶음을
+# 가리킨다(사용자 결정 2026-12-24). 올리는 차례와 언제 올려야 하는지는 maru 의 docs/distribution.md 「`maru-chromium` 올리기」. CEF 를
+# 올리면 `resource "cef"` 의 url·sha256 을 `tools/cef-sdk-fetch.sh` 와 함께 바꾼다. 설계: docs/plans/web-osr-backend.md W7 행 「W7b」.
 # 설치 안내는 전체 이름으로 한다 — Homebrew 7 은 신뢰하지 않은 tap 의 formula 를 짧은 이름으로 불러오지 않는다.
 # **tap 으로만 설치한다** — Homebrew 는 relocation 때 formula 를 짧은 이름으로 다시 불러와 `preserve_rpath` 를 읽는다. 이
 # 파일을 경로로 설치하면(`HOMEBREW_DEVELOPER=1 brew install ….rb`) 못 불러와 `preserve_rpath` 가 조용히 꺼지고, 같은 이름의
@@ -21,7 +22,8 @@
 class MaruChromium < Formula
   desc "Chromium engine (CEF offscreen rendering) for maru terminal browser tabs"
   homepage "https://github.com/ohah/maru"
-  url "https://github.com/ohah/maru/archive/refs/tags/v0.0.0.tar.gz"
+  url "https://github.com/ohah/maru/archive/0000000000000000000000000000000000000000.tar.gz"
+  version "0.1.1"
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
   # maru(MIT)·CEF(BSD-3-Clause)·Chromium 안 FFmpeg 등(LGPL) — 구성요소별 전문은 libexec/licenses(docs/third-party-licenses.md).
   license all_of: ["MIT", "BSD-3-Clause", "LGPL-2.1-or-later"]

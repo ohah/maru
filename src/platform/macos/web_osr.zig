@@ -749,9 +749,6 @@ var install_notice_pending: InstallNotice = .none;
 /// VoiceOver·스위치 제어·음성 명령 가운데 하나가 켜져 있다(Swift 가 알린다 — `setAssistive`).
 var assistive_on: bool = false;
 var assistive_notice: enum { quiet, pending, told } = .quiet;
-/// `maru-chromium` 을 받을 수 있게 됐는가 — tap 에 올린 뒤(첫 출시 — docs/distribution.md) 참으로 바꾼다. 그 전에는 「자동」이 설치를 권하지 않는다: 안내한
-/// 명령이 되지 않는다.
-const install_hint_ready = false;
 var install_buf: [512]u8 = undefined;
 var install_len: usize = 0;
 /// `findInstall` 이 찾은 설치의 brew prefix.
@@ -857,7 +854,7 @@ pub fn decide(want: Engine) void {
         if (d.reason == .os_too_old) log.warn("browser.engine = chromium but the Chromium engine needs macOS {d} or later — using WebKit", .{min_macos_major});
     } else install_notice_pending = switch (d.reason) {
         .mismatch => .mismatch,
-        .not_installed => if (hintReady()) .hint else .none,
+        .not_installed => .hint,
         else => .none,
     };
     // WebKit 으로 정했다 — 남겨 둔 실행 사본을 지운다(W7a2 적대 검증 1 차: 청소할 기회가 영영 없었다). Chromium 이면 띄울 때 작업 스레드가 옛것만 지운다.
@@ -2182,11 +2179,6 @@ fn claimHint() bool {
     if (fd < 0) return std.c._errno().* != @backingInt(std.c.E.EXIST);
     _ = std.c.close(fd);
     return true;
-}
-
-/// 설치를 권해도 되는가 — 개발 판은 `MARU_WEB_OSR_TEST_HINT` 로 미리 본다(스모크).
-fn hintReady() bool {
-    return install_hint_ready or (!install.hardenedRuntime() and std.c.getenv("MARU_WEB_OSR_TEST_HINT") != null);
 }
 
 /// 보조 기능이 켜졌는가를 Swift 가 알린다(세션을 만들기 전과 바뀔 때). 「자동」이 Chromium 으로 정한 뒤 켜졌으면 다시 시작하라고 한 번 알린다 — 다시

@@ -32,7 +32,27 @@ Maru를 어떤 채널로 배포하고 어떻게 업데이트하는지의 단일 
 - CLI 진입은 이미 있는 `maru install-cli`(self-exe를 `~/.local/bin/maru`에 symlink)와 같은 위치에
   brew가 심볼릭 링크를 건다(`macos-app-host-boundary.md` 참고).
 - 의존: zig 0.17.0(빌드 시). 빌드 시간(수 분)을 사용자가 감수한다.
-- **Chromium 엔진 `maru-chromium`(W7b)**: 별도 formula(원본 `packaging/homebrew/maru-chromium.rb`, tap 게시는 첫 출시 때 — 게시한 뒤 `src/platform/macos/web_osr.zig` 의 `install_hint_ready` 를 참으로 바꿔야 「자동」 엔진이 설치를 권한다). 설치는 `brew install ohah/maru/maru-chromium`(전체 이름 — Homebrew 7 은 신뢰하지 않은 tap 의 formula 를 짧은 이름으로 불러오지 않는다), macOS 13 이상(CEF 156). CEF SDK 를 `resource` 로 받아 `zig build web-sidecar-dist` 로 만든 설치물을 `libexec` 에 둔다. 설치물의 dylib·프레임워크 ID 는 `@rpath/…` 로 미리 바꿔 재서명돼 있고 formula 는 `preserve_rpath` 로 이를 지킨다(Homebrew 가 formula 를 이름으로 다시 불러와야 읽히므로 **tap 으로만** 설치한다 — 파일 경로 설치는 이것이 꺼진다, `--debug-symbols` 설치는 `.dSYM` 이 프레임워크 봉인을 깨뜨린다) — Homebrew 의 소스 설치 relocation 이 CEF dylib 을 고쳐 쓰다 중간에 멈춰 프레임워크 서명을 깨뜨리기 때문이다([web-osr-backend.md](plans/web-osr-backend.md) W7 행). 설치 뒤 `libexec` 권한을 `go-w` 로 정리한다(umask 002 사용자도 maru 의 실행 전 검사를 통과하게). 이 맥에서 실제 설치로 확인했다(Homebrew 가 아무 파일도 고치지 않음·판정자 92/92·hardened 앱이 설치를 찾아 띄움).
+- **Chromium 엔진 `maru-chromium`(W7b)**: 별도 formula(원본 `packaging/homebrew/maru-chromium.rb`, 2026-12-25 부터 tap 에 있다 — 「자동」 엔진이 없는 사람에게 브라우저 탭에서 한 번 설치를 권한다). 설치는 `brew install ohah/maru/maru-chromium`(전체 이름 — Homebrew 7 은 신뢰하지 않은 tap 의 formula 를 짧은 이름으로 불러오지 않는다), macOS 13 이상(CEF 156). CEF SDK 를 `resource` 로 받아 `zig build web-sidecar-dist` 로 만든 설치물을 `libexec` 에 둔다. 설치물의 dylib·프레임워크 ID 는 `@rpath/…` 로 미리 바꿔 재서명돼 있고 formula 는 `preserve_rpath` 로 이를 지킨다(Homebrew 가 formula 를 이름으로 다시 불러와야 읽히므로 **tap 으로만** 설치한다 — 파일 경로 설치는 이것이 꺼진다, `--debug-symbols` 설치는 `.dSYM` 이 프레임워크 봉인을 깨뜨린다) — Homebrew 의 소스 설치 relocation 이 CEF dylib 을 고쳐 쓰다 중간에 멈춰 프레임워크 서명을 깨뜨리기 때문이다([web-osr-backend.md](plans/web-osr-backend.md) W7 행). 설치 뒤 `libexec` 권한을 `go-w` 로 정리한다(umask 002 사용자도 maru 의 실행 전 검사를 통과하게). 이 맥에서 실제 설치로 확인했다(Homebrew 가 아무 파일도 고치지 않음·판정자 92/92·hardened 앱이 설치를 찾아 띄움).
+
+#### `maru-chromium` 올리기
+
+tap 은 [`ohah/homebrew-maru`](https://github.com/ohah/homebrew-maru)의 `Formula/maru-chromium.rb` 다. 릴리스 태그가 아직 없으므로 formula 는 태그
+대신 **main 커밋**의 소스 묶음을 가리킨다(사용자 결정 2026-12-24). maru 앱의 formula·cask 는 아직 없다 — 지금은 maru 를 소스에서 빌드해 쓰는 사람만
+이 엔진을 쓴다.
+
+**언제**: main 에서 다음 가운데 하나가 바뀌면 tap 도 올린다.
+
+- 제어 채널 버전(`src/session/web_sidecar/wire.zig` 의 `version`). 올리지 않으면 새 maru 와 설치된 엔진이 말이 통하지 않아 「자동」이 WebKit 으로 열고
+  버전이 다르다고 알린다.
+- CEF 버전(보안 수정 포함), `src/platform/macos/web_sidecar/` 의 고침, 원본 formula.
+
+**차례**:
+
+1. 고친 커밋이 main 에 있고 CI 가 통과했는지 본다.
+2. `curl -fL -o maru.tar.gz https://github.com/ohah/maru/archive/<커밋 40 자>.tar.gz` 로 받아 `shasum -a 256` 을 잰다.
+3. 원본 formula 를 복사해 `url`·`sha256` 을 채운다. `version` 은 `build.zig.zon` 의 `.version` 이다. 버전이 그대로면 `license` 줄 아래에
+   `revision <앞의 것 + 1>` 을 둔다 — 없으면 이미 설치한 사람의 `brew upgrade` 가 새 판을 알지 못한다. 버전이 오르면 `revision` 을 뺀다.
+4. tap 에 올리고 `brew update && brew install ohah/maru/maru-chromium`(이미 있으면 `brew upgrade`), `brew test ohah/maru/maru-chromium` 으로 확인한다.
 
 ### 2) universal `.dmg` — 서명+공증, 직접 다운로드용
 

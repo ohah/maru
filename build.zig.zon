@@ -2,7 +2,7 @@
     .name = .maru,
     .version = "0.1.1",
     .fingerprint = 0x9c7bcf1233561811, // Changing this has security and trust implications.
-    .minimum_zig_version = "0.17.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // **코어는 crates.io 소스 배포본을 쓴다 — GitHub 태그 tarball이 아니다.** 상류 저장소의
         // `build.zig`가 0.16에서 제거된 API(`Compile.addCSourceFile`)를 부르는데, `lazyDependency`는

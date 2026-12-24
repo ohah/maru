@@ -87,7 +87,7 @@ jobs:
           test "$(/usr/bin/stat -f '%HT' "$canonical")" = 'Regular File'
           test -x "$canonical"
           version=$("$canonical" version)
-          test "$version" = '0.17.0'
+          test "$version" = '0.17.1'
           size=$(/usr/bin/stat -f '%z' "$canonical")
           case "$size" in
             ''|0|*[!0-9]*) exit 1 ;;

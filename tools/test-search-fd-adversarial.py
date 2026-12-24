@@ -14,7 +14,7 @@ args = parser.parse_args()
 repo = Path(__file__).resolve().parents[1]
 args.output.mkdir(parents=True, exist_ok=False)
 zig = subprocess.check_output(['mise', 'which', 'zig'], cwd=repo, text=True).strip()
-assert subprocess.check_output([zig, 'version'], text=True).strip() == '0.17.0'
+assert subprocess.check_output([zig, 'version'], text=True).strip() == '0.17.1'
 results = []
 with tempfile.TemporaryDirectory(prefix='maru-search-fd-mutants-') as temporary:
     private = Path(temporary)

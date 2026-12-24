@@ -2263,7 +2263,7 @@ flowchart TD
   아니라 candidate identity의 첫 revalidation view에서 유도하며, app·DMG·frozen executable·HOME·leaf pathname은 각 authority가
   봉인한 경로만 argv에 들어간다. cwd는 caller가 held directory fd로 보존한 source root이다. Zig executable은 raw pathname이
   아니라 trusted tag workflow가 mise 설치 직후 만든 final-address `ZigToolchainAuthority`에서만 온다. workflow는 canonical absolute
-  pathname, regular/executable mode, size, SHA-256과 exact version `0.17.0`을 먼저 고정하고, adapter는 같은 pathname object와 held
+  pathname, regular/executable mode, size, SHA-256과 exact version `0.17.1`을 먼저 고정하고, adapter는 같은 pathname object와 held
   file identity·size·mode·digest를 child 실행 직전과 직후 다시 검증한다. child environment는
   `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `HOME=/var/empty`,
   `ZIG_GLOBAL_CACHE_DIR=.zig-cache`의 closed 목록이며 cache 상대경로는 held source cwd 안에서만 해석된다. adapter는 하나의 남은

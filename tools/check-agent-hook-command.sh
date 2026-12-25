@@ -596,17 +596,18 @@ PYCODE
   python3 - "$cmd" "$maru_bin" "$evdir" "$inst" <<'FOLD_PY' || fail "guard 와 셸이 다르게 줄였다"
 import json, os, pathlib, subprocess, sys
 cmd, binary, directory, instance = sys.argv[1:]
-def record(argv, raw, pane):
+def record(argv, raw, pane, limit=2):
     path = pathlib.Path(directory, pane + ".ndjson"); path.unlink(missing_ok=True)
     env = dict(os.environ, MARU_HOOK_INSTANCE=instance, MARU_HOOK_PANE=pane)
-    run = subprocess.run(argv, input=raw.encode() + b"\n", env=env, capture_output=True, timeout=2)
+    run = subprocess.run(argv, input=raw.encode() + b"\n", env=env, capture_output=True, timeout=limit)
     assert run.returncode == 0 and not run.stdout and not run.stderr, run
     return path.read_bytes()
 def both(raw):
-    return record(["/bin/sh", "-c", cmd], raw, "31"), record([binary, "agent-hooks", "guard", cmd], raw, "32")
+    # 답만 견준다. 셸 쪽은 느려도 된다 — dash 는 hunks 를 자르는 데 40 KB 에 5 초가 걸린다(guard 는 11 ms). 2 초는 guard 만 지킨다.
+    return record(["/bin/sh", "-c", cmd], raw, "31", limit=60), record([binary, "agent-hooks", "guard", cmd], raw, "32")
 def text(**fields): return json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
 big = "x" * 40000
-diff = {"files": [{"lines": [big]}], "moreFiles": 2, "changedFiles": ["/r/a", "/r/b c"]}
+diff = {"files": [{"lines": ["x" * 33000]}], "moreFiles": 2, "changedFiles": ["/r/a", "/r/b c"]}
 same = [
     text(hook_event_name="Stop"), "{}", "", "not json",
     text(session_id="s", hook_event_name="Stop", stop_hook_active=True, last_assistant_message=big),

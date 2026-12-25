@@ -399,7 +399,8 @@ check(!interpreted && beginCalls==begins,"nil session cannot interpret")
 MOUSE_TEMPLATE = r'''import Foundation
 import CoreGraphics
 import Darwin
-class NSEvent { var locationInWindow=CGPoint.zero; var buttonNumber=0 }
+enum EventType { case leftMouseDown, rightMouseDown, rightMouseUp, rightMouseDragged, otherMouseDown, otherMouseUp, otherMouseDragged }
+class NSEvent { var locationInWindow=CGPoint.zero; var buttonNumber=0; var type=EventType.leftMouseDown }
 class NSView { func convert(_ p: CGPoint, from: NSView?) -> CGPoint { p } }
 class MaruMetalTerminalView: NSView { var inputContext:Int?; var inspectorOwner:Int?=nil; var attempts=0; var admitted=false; func commitMarkedTextIfComposing() -> Bool { attempts+=1; return admitted } }
 var dispatches=0

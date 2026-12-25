@@ -6620,6 +6620,8 @@ pub const AppSession = struct {
     /// 여기서는 더 필요하다: 헬퍼는 뜬 채로 사용자가 다른 pane 을 만질 수 있고 그 사이 이 Term 이
     /// 닫힐 수 있다. 못 찾으면 그냥 안 보낸다.
     send_helper_source: u64 = 0,
+    /// 비교에서 마지막으로 본 선택(`review_pane.zig` — 바뀔 때만 상자를 띄운다).
+    review_offer: @import("app_session/review_pane.zig").Offer = .{},
     /// 헬퍼 한 줄의 라벨. **열 때 굳힌다** — 매 프레임 다시 만들면 대상 열거(cwd·브랜치 조회)가
     /// 프레임마다 돌고, 그 값이 프레임 사이에 바뀌면 상자 폭이 흔들린다.
     send_helper_label_buf: [160]u8 = undefined,
@@ -15021,7 +15023,8 @@ pub const AppSession = struct {
         // 상자 **위**면 보내기가 돌고 클릭은 여기서 끝난다. 상자 **밖**이면 상자를 내리고 `false` 라
         // 아래 pane 라우팅으로 그대로 흘러간다 — 옆을 눌렀는데 캐럿이 안 옮겨지면, 상자를 없애려고
         // 두 번 눌러야 한다.
-        if (kind == 1 and button == 0 and editor_ops.sendHelperClick(self, x_px, y_px)) return;
+        const review_pane = @import("app_session/review_pane.zig");
+        if (kind == 1 and button == 0 and (review_pane.clickOffer(self, x_px, y_px) or editor_ops.sendHelperClick(self, x_px, y_px))) return;
         // **Chromium(OSR) 탭 본문**(W4b — C5). 모달·오버레이 게이트를 모두 지난 자리라 여기 온 누름은 본문 것이다. divider
         // 잡는 띠는 hit 에서 빠져 아래 divider 라우팅으로 흐른다. 왼쪽 누름은 그 탭을 활성으로(WKWebView 의
         // `webPanelPrimaryDown` 과 같은 길), 누름은 제스처 주인이 되어 끌기·뗌을 받는다.
@@ -24047,7 +24050,8 @@ pub const AppSession = struct {
         // **그렸는지를 남긴다**(2026-10-15) — 안 그린 프레임에 남은 상태로 클릭을 받으면 보이지 않는 상자 자리를 누른 클릭이 선택을 보냈다
         // (`sendHelperClick` 이 이 값을 본다 — 아래 자동완성·호버와 같은 규율).
         self.send_helper_hidden = true;
-        if (draws.items.len == 0 and editor_ops.refreshSendHelper(self)) {
+        const review_pane = @import("app_session/review_pane.zig");
+        if (draws.items.len == 0 and if (review_pane.owns(self)) review_pane.refreshOffer(self) else editor_ops.refreshSendHelper(self)) {
             self.send_helper_hidden = false;
             try self.chrome_host.collectSendHelperDraws(editor_ops.sendHelperItems(self), props, &tokens, arena, &draws);
         }
@@ -98269,6 +98273,37 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
     try taskLaunchTickUntil(session, session, Dock.compared);
     try std.testing.expectEqualStrings("one\ntwo\n", shown.diff_original);
     try std.testing.expectEqualStrings("one\n2\nthree\n", shown.diff_modified);
+    // 비교에서 줄을 고르면 상자가 뜨고, 보낼 글은 지금 파일의 그 줄이다. 끝까지 끌어 다음 줄 앞에 선 것은 그 줄을 고른 것이 아니다.
+    {
+        const review = @import("app_session/review_pane.zig");
+        const beside = for (tab.panes.items) |pane| {
+            if (pane.activeTerm().kind == .editor) break pane;
+        } else unreachable;
+        try std.testing.expect(pane_ops.focusPaneByPtr(session, beside));
+        const compared = beside.activeTerm();
+        const was = .{ term.agent_kind, term.agent_state };
+        fakeAgent(term, .claude, .idle, "일", "");
+        defer term.agent_kind, term.agent_state = was;
+        session.metal_dirty = true;
+        _ = try session.tick();
+        const row = for (compared.rt.editor_diff.?.right_texts, 0..) |line, i| {
+            if (std.mem.eql(u8, line, "2")) break i;
+        } else return error.NotCompared;
+        compared.rt.editor_diff_selection = .{ .side = .right, .sel = .{ .anchor_start = .{ .row = row, .byte = 0 }, .anchor_end = .{ .row = row, .byte = 0 }, .focus = .{ .row = row + 1, .byte = 0 } } };
+        review.pumpOffer(session);
+        try std.testing.expect(review.owns(session) and session.chrome_host.send_helper.open);
+        var quoted: [1024]u8 = undefined;
+        try std.testing.expectEqualStrings("@a.txt:2\n> 2\n", review.quoteForTest(session, &quoted).?);
+        // 고치기 전의 줄은 지금 파일의 줄로 적지 않는다.
+        compared.rt.editor_diff_selection.?.side = .left;
+        try std.testing.expectEqualStrings("@a.txt (before the change, line 2)\n> two\n", review.quoteForTest(session, &quoted).?);
+        // 승인을 기다리는 AI 에게는 권하지 않는다.
+        term.agent_state = .blocked;
+        review.pumpOffer(session);
+        try std.testing.expect(!session.chrome_host.send_helper.open and review.quoteForTest(session, &quoted) == null);
+        compared.rt.editor_diff_selection = null;
+        try std.testing.expect(session.activateSurfaceById(key));
+    }
     scm_dock_ops.applyScmDockIntent(session, .{ .select_turn = 0 }); // 접는다
     try std.testing.expectEqual(@as(usize, 1), task_merge_ops.dockItems(session, arena.allocator()).len);
 

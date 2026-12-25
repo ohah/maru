@@ -20,6 +20,8 @@ pub const Selection = struct {
     end_line: u32,
     /// 사용자가 고른 원문. 이스케이프하지 않는다 — 셸이 해석할 자리가 아니라 에이전트 프롬프트에 놓기 때문이다.
     text: []const u8,
+    /// 비교의 왼쪽(고치기 전) 줄인가. 지금 파일에는 없는 줄이라 `@경로:줄` 로 적으면 다른 줄을 가리킨다.
+    before: bool = false,
 };
 
 pub const Options = struct {
@@ -29,6 +31,11 @@ pub const Options = struct {
 
 /// `@경로:시작-끝` 한 줄을 쓴다. 한 줄 선택이면 범위를 접는다.
 fn writeReference(writer: *std.Io.Writer, sel: Selection) !void {
+    if (sel.before) {
+        try writer.print("@{s} (before the change, line {d}", .{ sel.path, sel.start_line });
+        if (sel.end_line != sel.start_line) try writer.print("-{d}", .{sel.end_line});
+        return writer.writeAll(")");
+    }
     if (sel.start_line == sel.end_line) {
         try writer.print("@{s}:{d}", .{ sel.path, sel.start_line });
     } else {

@@ -11,6 +11,10 @@ const pane_ops = @import("pane.zig");
 const tab_ops = @import("tab.zig");
 const term_ops = @import("term.zig");
 const task_merge = @import("task_merge.zig");
+const editor_ops = @import("editor/mod.zig");
+const git_ops = @import("git.zig");
+const agent_selection = maru.session.agent_selection;
+const context_menu = maru.chrome.components.context_menu;
 
 const AppSession = app_session_mod.AppSession;
 const Pane = app_session_mod.Pane;
@@ -106,6 +110,7 @@ pub fn pump(self: *AppSession) void {
         i -= 1;
         if (self.tabs.items.len > 1 and i < self.tabs.items.len) closeWith(self, i, null);
     }
+    pumpOffer(self);
 }
 
 fn drop(self: *AppSession, tab_index: usize) void {
@@ -134,4 +139,167 @@ fn zoneOf(self: *AppSession, pane: *Pane) ?layout_math.PaneDropZone {
         return zoneFor(grid.cols, grid.rows);
     }
     return null;
+}
+
+// ── 고른 줄을 대화에 넣기 ──
+//
+// 비교에서 줄을 고르면 그 아래에 「대화에 넣기」 상자가 뜬다. 상자는 편집기의 보내기 상자(`send_helper`)를 빌리고, 무엇을 어디로 보내는지만
+// 여기서 정한다(docs/send-selection-to-agent.md 「비교 뷰」). 보내기만 하고 Enter 는 사용자가 친다.
+
+/// 마지막으로 본 선택. 바뀔 때만 상자를 새로 띄운다 — 내린 상자가 다시 뜨지 않게.
+pub const Offer = struct { surface: u64 = 0, side: editor_ops.DiffSide = .right, from: usize = 0, to: usize = 0 };
+
+const Picked = struct {
+    offer: Offer,
+    term: *Term,
+    talk: *Term,
+    first_line: u32,
+    last_line: u32,
+};
+
+/// 보낼 수 있는 선택 — 지금 누르고 있는 비교에서 고른 줄이 있고, 같은 탭의 AI 가 글을 받을 수 있다.
+fn picked(self: *AppSession) ?Picked {
+    if (self.tabs.items.len == 0) return null;
+    const tab = tab_ops.activeTab(self);
+    const term = tab.activePane().activeTerm();
+    if (term.kind != .editor) return null;
+    const st = term.rt.editor_diff orelse return null;
+    const sel = term.rt.editor_diff_selection orelse return null;
+    if (st.view != .compare or sel.sel.isEmpty()) return null;
+    // 승인을 기다리는 AI 에게 넣으면 글자가 그 답이 된다.
+    const talk = outer: for (tab.panes.items) |pane| {
+        for (pane.terms.items) |other| if (other.agent_kind != .none and other.agent_state != .blocked) break :outer other;
+    } else return null;
+    const lo = sel.sel.start();
+    const hi = sel.sel.end();
+    // 줄 끝까지 끌면 다음 줄 맨 앞에 선다 — 그 줄은 고른 것이 아니다.
+    const to = if (hi.byte == 0 and hi.row > lo.row) hi.row - 1 else hi.row;
+    const numbers = if (sel.side == .right) st.right_numbers else st.left_numbers;
+    if (to >= numbers.len) return null;
+    var first: ?u32 = null;
+    var last: u32 = 0;
+    for (numbers[lo.row .. to + 1]) |number| if (number) |n| { // 짝을 맞추려고 넣은 빈 줄은 번호가 없다
+        if (first == null) first = n;
+        last = n;
+    };
+    return .{
+        .offer = .{ .surface = term.surface.id, .side = sel.side, .from = lo.row, .to = to },
+        .term = term,
+        .talk = talk,
+        .first_line = first orelse return null,
+        .last_line = last,
+    };
+}
+
+/// tick 이 부른다. 고르기를 마치면 상자를 띄운다(끄는 동안에는 기다린다).
+pub fn pumpOffer(self: *AppSession) void {
+    if (self.pointerGestureIs(.editor_diff_selection_drag)) return;
+    const found = picked(self);
+    const now: Offer = if (found) |p| p.offer else .{};
+    if (std.meta.eql(now, self.review_offer)) return;
+    self.review_offer = now;
+    if (owns(self)) editor_ops.hideSendHelper(self);
+    const pick = found orelse return;
+    const spot = anchorOf(self, pick) orelse return;
+    self.send_helper_items[0] = maru.i18n.t(.task_review_add);
+    self.send_helper_source = pick.term.surface.id;
+    self.chrome_host.send_helper.show(spot.x, spot.y, 1);
+    self.metal_dirty = true;
+}
+
+/// 지금 떠 있는 상자가 비교의 것인가. 아니면 편집기가 돌본다.
+pub fn owns(self: *AppSession) bool {
+    if (!self.chrome_host.send_helper.open) return false;
+    const term = term_ops.termBySurfaceId(self, self.send_helper_source) orelse return false;
+    return term.kind == .editor and term.rt.editor_diff != null;
+}
+
+/// 프레임마다 다시 묻는다 — 그 선택이 아직 있고 그 줄이 아직 보이나. 아니면 내린다.
+pub fn refreshOffer(self: *AppSession) bool {
+    const spot = if (picked(self)) |pick| (if (std.meta.eql(pick.offer, self.review_offer)) anchorOf(self, pick) else null) else null;
+    const at = spot orelse {
+        editor_ops.hideSendHelper(self);
+        return false;
+    };
+    self.chrome_host.send_helper.anchor_x = at.x;
+    self.chrome_host.send_helper.anchor_y = at.y;
+    return true;
+}
+
+/// 상자 위의 누름이면 보내고 true. 밖이면 상자를 내리고 false — 그 누름은 하려던 일을 그대로 한다.
+pub fn clickOffer(self: *AppSession, x: f64, y: f64) bool {
+    if (!owns(self)) return false;
+    const items = self.send_helper_items[0..1];
+    const props = self.buildChromeProps();
+    const shown = self.editorHelperTakesPointer(.send_helper);
+    if (shown and context_menu.itemAt(&self.chrome_host.send_helper, items, props, x, y) != null) {
+        send(self);
+        return true;
+    }
+    if (shown and context_menu.contains(&self.chrome_host.send_helper, items, props, x, y)) return true; // 보이는 테두리도 상자의 것이다
+    editor_ops.hideSendHelper(self);
+    return false;
+}
+
+/// 고른 마지막 줄 바로 아래. 그 줄이 화면에 없으면 null.
+fn anchorOf(self: *AppSession, pick: Picked) ?struct { x: i32, y: i32 } {
+    const rt = &pick.term.rt;
+    const right = pick.offer.side == .right;
+    const g = rt.editor_diff_hit_geom;
+    const rows = if (right) rt.editor_diff_hit_rows_right[0..rt.editor_diff_hit_len_right] else rt.editor_diff_hit_rows_left[0..rt.editor_diff_hit_len_left];
+    var at: ?usize = null;
+    for (rows, 0..) |row, i| if (row.line + g.first_line == pick.offer.to) {
+        at = i;
+    };
+    const below: i32 = @intCast(((at orelse return null) + 1) * g.cell_h_px);
+    return .{
+        .x = (if (right) g.right_x else g.left_x) + @as(i32, @intCast(g.content_left_px)),
+        .y = g.body_y + below + @as(i32, @intCast(self.buildChromeProps().shape.modal_padding_px)),
+    };
+}
+
+/// 보낼 글 — `@경로:줄` 과 그 줄들.
+fn quote(self: *AppSession, pick: Picked, bracketed: bool, buf: []u8) ?[]const u8 {
+    const entry = pick.term.file_entry orelse return null;
+    const st = pick.term.rt.editor_diff.?;
+    const right = pick.offer.side == .right;
+    const texts = if (right) st.right_texts else st.left_texts;
+    const numbers = if (right) st.right_numbers else st.left_numbers;
+    var lines: std.ArrayList(u8) = .empty;
+    defer lines.deinit(self.allocator);
+    for (texts[pick.offer.from .. pick.offer.to + 1], numbers[pick.offer.from .. pick.offer.to + 1]) |line, number| {
+        if (number == null) continue;
+        if (number.? != pick.first_line) lines.append(self.allocator, '\n') catch return null;
+        lines.appendSlice(self.allocator, line) catch return null;
+    }
+    var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const cwd = git_ops.termCwdForDisplay(self, pick.talk, &cwd_buf) orelse "";
+    const made = agent_selection.build(.{
+        .path = agent_selection.relativePath(cwd, entry.path),
+        .start_line = pick.first_line,
+        .end_line = pick.last_line,
+        .text = lines.items,
+        .before = !right,
+    }, .{ .bracketed_paste = bracketed }, buf[0 .. buf.len - 1]) orelse return null;
+    // 이어서 칠 말이 인용의 마지막 줄에 붙지 않게 줄을 바꾼다. 감싸서 붙여 넣는 AI 에게만 — 그때의 줄바꿈은 보내기가 아니다.
+    if (!bracketed) return made;
+    buf[made.len] = '\n';
+    return buf[0 .. made.len + 1];
+}
+
+fn send(self: *AppSession) void {
+    editor_ops.hideSendHelper(self);
+    const pick = picked(self) orelse return;
+    const key = pick.talk.surface.id;
+    const bracketed = term_ops.bracketedPasteFor(self, key) orelse return;
+    var buf: [agent_selection.max_quote_bytes + 1024]u8 = undefined;
+    const text = quote(self, pick, bracketed, &buf) orelse return;
+    term_ops.submitPasteShaped(self, text, false, key, bracketed);
+    _ = self.activateSurfaceById(key); // 바로 이어서 말하게
+}
+
+/// 시험이 보낼 글을 읽는다.
+pub fn quoteForTest(self: *AppSession, buf: []u8) ?[]const u8 {
+    comptime std.debug.assert(@import("builtin").is_test);
+    return quote(self, picked(self) orelse return null, true, buf);
 }

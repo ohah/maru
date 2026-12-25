@@ -580,6 +580,7 @@ pub fn closeTab(self: *AppSession, index: usize) void {
     // 항상 일어나므로 반환값(재확립 여부)은 무시한다 — 제자리 revert가 필요 없다(그 처리는 no-op move 가능한 togglePin 몫).
     _ = self.reestablishTopLevelBoundaryOnMove(index);
 
+    const closes_shown = index == self.app_window.active_tab;
     const tab = self.tabs.orderedRemove(index);
     _ = self.surface_ptrs.orderedRemove(index);
     // 길이가 줄었으니(realloc은 안 해도) app_window.tabs를 새 items로 재바인딩(stale 슬라이스 방지).
@@ -591,6 +592,7 @@ pub fn closeTab(self: *AppSession, index: usize) void {
     destroyTabStandalone(self, tab);
 
     self.app_window.active_tab = reselectAfterClose(index, self.app_window.active_tab, self.tabs.items.len);
+    if (closes_shown) @import("agent_view.zig").settleAfterClose(self, index);
     pane_ops.recomputeActivePaneRect(self); // 새 활성 탭의 활성 panel rect로 좌표 origin 갱신
     // 이 탭의 Pane/split 노드가 해제됐으니 stale 호버·divider 포인터를 비워야 하는데, 위 destroyTabStandalone의
     // destroyPane 루프가 invalidateForFreedPane(S1 chokepoint)으로 이미 처리했다(다음 이동이 재설정).

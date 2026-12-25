@@ -1292,6 +1292,34 @@ fn sourceInstance(source: u64) ?*Instance {
     return null;
 }
 
+/// 화면 표시가 가리키는 허브(시험용 — 제품은 표시로 권한이나 대상을 얻지 않는다).
+pub fn testInstance(id: []const u8) ?*Instance {
+    comptime std.debug.assert(@import("builtin").is_test);
+    for (instances.items) |instance| if (std.mem.eql(u8, &instance.id, id)) return instance;
+    return null;
+}
+
+/// 허브가 이 터미널의 실행을 **지금도** 붙들고 있는가. `hub_id` 는 그 터미널이 든 전용 화면의 표시다.
+///
+/// 화면 표시(`Tab.agent_view`)로 답하지 않는다 — 표시는 실행이 끝나도 남는다. `managed` 도 아니다 — 끝난 실행을 빼지
+/// 않는 장부다. 실행이 끝나면 비는 것은 slot 의 `binding` 하나다(`Hub.agentStopped`).
+///
+/// 복원 중인 허브는 모른다고 보고 참이다: 저장된 `binding` 은 **앞 실행의** surface 번호라 짝을 찾기 전에는 어느
+/// 터미널인지 말하지 못한다. 번호로 견주면 남의 터미널을 가리킬 수도 있어 그 허브의 화면이면 통째로 참이다.
+pub fn holdsTerminal(hub_id: []const u8, surface: u64) bool {
+    for (instances.items) |instance| {
+        if (instance.recovering) {
+            if (std.mem.eql(u8, &instance.id, hub_id)) return true;
+            continue;
+        }
+        for (0..model.max_workers + 1) |index| {
+            const bound = instance.slotAt(index).binding orelse continue;
+            if (bound.surface == surface) return true;
+        }
+    }
+    return false;
+}
+
 fn replaceable(instance: *const Instance) bool {
     // An empty-looking queue may still own archived tasks or saved preferences.
     // Never silently discard another window's independent agent session.

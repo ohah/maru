@@ -10477,12 +10477,14 @@ pub const AppSession = struct {
             _ = web_ops.osrToggleDevtools(self);
             return;
         }
+        const scope = self.resolveCloseScope(target); // cascade 단일 출처(판정·실행 공유). 아래 분기들이 이 범위를 함께 쓴다.
+        // 허브가 붙들고 있는 실행은 전용 화면에서 숨기기만 한다(사용자 결정 2026-12-25). 끝난 실행의 화면은 사용자가
+        // 이어 쓰는 보통 터미널이라 아래의 평소 닫기(도는 명령이 있으면 확인)로 내려간다.
         const agent_view = @import("app_session/agent_view.zig");
-        if (agent_view.active(self) != null and (target == .active_term or target == .term_or_pane or target == .pane_or_tab)) {
+        if ((target == .active_term or target == .term_or_pane or target == .pane_or_tab) and agent_view.closeHides(self, scope)) {
             _ = agent_view.hide(self) catch false;
             return;
         }
-        const scope = self.resolveCloseScope(target); // cascade 단일 출처(판정·실행 공유). 아래 두 분기가 이 범위를 함께 쓴다.
         if (scope == .term and target != .agent_term and @import("app_session/editor/save/as.zig").deferClose(self, pane_ops.activePane(self).activeTerm(), target)) return;
         if (scope == .session and file_panel_ops.blockSessionExitForFilePanels(self)) return;
         // FP16: 파일이 pane 탭이 되면서 term/pane/tab scope도 파일 Term을 파괴할 수 있다. 보호 상태 파일이 있으면
@@ -10678,6 +10680,9 @@ pub const AppSession = struct {
             } else editor_backup_ops.dropName(self, drop_names[i][0..drop_lens[i]]);
         };
 
+        const agent_view = @import("app_session/agent_view.zig");
+        const shown_view = agent_view.shown(self);
+        defer agent_view.leaveClosed(self, shown_view);
         // 에이전트 행 ✕는 **활성과 무관한 Term**이라 활성 기준 closeActiveTerm/closeActivePane을 쓸 수 없다 —
         // 인덱스 경로로 직접 닫고, 캐스케이드(마지막 Term→pane→탭)는 closeTermAt이 처리한다.
         if (target == .agent_term) {
@@ -107544,9 +107549,23 @@ test "agent hub native automation close does not accept an unrelated pending con
     try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
 }
 
+/// 허브가 붙들고 있는 전용 화면 하나 — 제품의 `Instance.spawn` 처럼 탭을 만들고 slot 에 묶는다. 허브는 `session.deinit`
+/// 이 거둔다. 실행을 끝내려면 `endDedicatedAgentTestRun`.
 fn dedicatedAgentTestTab(session: *AppSession) !*Tab {
     const cfg = session.new_tab_config;
-    return tab_ops.createAgentTab(session, .{ .command = "/bin/sh" }, .{ .cols = 80, .rows = 24 }, cfg.queue_capacity, "Agent", "sh", .{ .hub = "11111111-2222-4333-8444-555555555555".*, .role = .controller });
+    const hub = try @import("control_agent_hub.zig").createHub(session);
+    const tab = try tab_ops.createAgentTab(session, .{ .command = "/bin/sh" }, .{ .cols = 80, .rows = 24 }, cfg.queue_capacity, "Agent", "sh", .{ .hub = hub.id, .role = .controller });
+    const term = tab.activePane().activeTerm();
+    term.agent_hub_role = .controller;
+    _ = try hub.hub.bind(try hub.hub.beginStart(.controller, .codex), term.surface.id);
+    return tab;
+}
+
+/// 그 화면의 실행이 끝났다 — 허브가 프로세스의 끝을 확인했을 때 하는 일(`agentStopped`)이다. 화면 표시는 남는다.
+fn endDedicatedAgentTestRun(session: *AppSession, tab: *Tab) !void {
+    const hub = @import("control_agent_hub.zig").testInstance(&tab.agent_view.?.hub).?;
+    try std.testing.expect(hub.owner == session);
+    try std.testing.expect(hub.hub.agentStopped(.controller, hub.hub.slot(.controller).binding.?));
 }
 
 test "agent hub native dedicated view hides without ending its terminal or changing workspaces" {
@@ -107867,6 +107886,139 @@ test "agent hub native dedicated view shows the pane bar and its buttons follow 
     session.mouse(1, bar.x, bar.y, 0, 0);
     try std.testing.expect(session.pointerGestureIs(.terminal_tab));
     session.mouse(3, bar.x, bar.y, 0, 0);
+
+    // 실행이 끝나면 같은 ✕ 가 진짜로 닫는다.
+    try endDedicatedAgentTestRun(session, view);
+    agent_term.surface.core.semantic_state = .input;
+    try std.testing.expect(session.activateSurfaceById(agent_term.surface.id));
+    bar = try Bar.read(session);
+    session.mouse(1, bar.close, bar.y, 0, 0);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+    try std.testing.expect(session.tabs.items[0] == workspace);
+}
+
+test "agent hub native finished run closes for real from every close gesture" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    // 실행이 끝난 화면은 사용자가 이어 쓰는 보통 터미널이다 — 표시만 보고 숨기면 탭이 영영 남는다(탭바 ✕ 는 위 탭바 시험이 본다).
+    for ([_]config_mod.Action{ .close_focused, .close_term, .close_tab }) |action| {
+        const session = try initSmokeSessionSized(a);
+        defer a.destroy(session);
+        defer session.deinit();
+        const workspace = try tab_ops.newTab(session);
+        const other = try dedicatedAgentTestTab(session); // 뒤에 남는 숨은 화면
+        const view = try dedicatedAgentTestTab(session);
+        view.activePane().activeTerm().surface.core.semantic_state = .input;
+        try endDedicatedAgentTestRun(session, view);
+        try std.testing.expect(session.tabs.items[session.app_window.active_tab] == view);
+        session.dispatchAppAction(action);
+        try std.testing.expectEqual(@as(usize, 3), session.tabs.items.len);
+        for (session.tabs.items) |tab| try std.testing.expect(tab != view);
+        // 숨은 이웃이 아니라 직전에 보던 일반 워크스페이스로 간다.
+        try std.testing.expect(session.tabs.items[session.app_window.active_tab] == workspace);
+        try std.testing.expect(other.activePane().activeTerm().surface.process_state != .exited);
+        try std.testing.expect(!session.anyOverlayOpen());
+    }
+}
+
+test "agent hub native finished run still asks before ending a running command" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const view = try dedicatedAgentTestTab(session);
+    view.activePane().activeTerm().surface.core.semantic_state = .command;
+    try endDedicatedAgentTestRun(session, view);
+    session.requestClose(.term_or_pane);
+    try std.testing.expect(session.chrome_host.confirm.open);
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == view);
+    session.dispatchChromeAction(.confirm_accept);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+    try std.testing.expect(session.tabs.items[0].agent_view == null);
+}
+
+test "agent hub native close hides while any terminal it would end is held by a hub" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const broker = @import("control_agent_hub.zig");
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const workspace = session.tabs.items[0];
+    const view = try dedicatedAgentTestTab(session);
+    const pane = view.activePane();
+    const held = pane.activeTerm();
+    // 전용 화면에 사용자가 더한 터미널(제보된 탭의 모양): 그것만 닫으면 닫히고, 허브가 붙든 쪽은 숨기기다.
+    try pane_ops.newTermInActivePane(session);
+    try std.testing.expectEqual(@as(usize, 2), pane.terms.items.len);
+    pane.activeTerm().surface.core.semantic_state = .input;
+    session.requestClose(.term_or_pane);
+    try std.testing.expectEqual(@as(usize, 1), pane.terms.items.len);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == view); // 남은 터미널이 있으면 그 화면에 머문다
+    try pane_ops.newTermInActivePane(session);
+    pane.activeTerm().surface.core.semantic_state = .input;
+    session.requestClose(.pane_or_tab); // 탭째 닫기 — 붙들린 터미널이 함께 끝나므로 숨긴다
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == workspace);
+    try std.testing.expectEqual(@as(usize, 2), pane.terms.items.len);
+
+    // 복원 중인 허브는 어느 터미널을 붙들었는지 아직 모른다 — 끝난 것으로 확인될 때까지 숨기기만 한다.
+    try endDedicatedAgentTestRun(session, view);
+    const hub = broker.testInstance(&view.agent_view.?.hub).?;
+    hub.recovering = true;
+    try std.testing.expect(session.activateSurfaceById(held.surface.id));
+    session.requestClose(.term_or_pane);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == workspace);
+    try std.testing.expectEqual(@as(usize, 2), pane.terms.items.len);
+    // 복원 중인 허브에 저장된 옛 번호가 우연히 같아도 **다른** 허브의 화면은 막지 않는다.
+    const stranger = try broker.createHub(session);
+    _ = try stranger.hub.bind(try stranger.hub.beginStart(.controller, .codex), held.surface.id);
+    stranger.recovering = true;
+    hub.recovering = false;
+    try std.testing.expect(session.activateSurfaceById(held.surface.id));
+    held.surface.core.semantic_state = .input;
+    session.requestClose(.term_or_pane);
+    try std.testing.expectEqual(@as(usize, 1), pane.terms.items.len);
+}
+
+test "agent hub native closing never lands on another hidden view" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const first = session.tabs.items[0];
+    const last = try tab_ops.newTab(session);
+    const hidden = try dedicatedAgentTestTab(session);
+    // 맨 뒤 일반 워크스페이스를 닫으면 바로 뒤가 숨은 화면이다 — 앞의 일반 워크스페이스로 간다. 그 탭이 안 보이는 동안
+    // 바뀐 창 크기도 따라잡는다(resize 는 보이는 탭만 맞춘다).
+    try std.testing.expect(session.activateSurfaceById(last.activePane().activeTerm().surface.id));
+    const stale = first.activePane().activeTerm().surface.core.size;
+    _ = try session.resize(session.sidebar_width_px + 900, 700, session.scale_milli);
+    const fitted = last.activePane().activeTerm().surface.core.size;
+    try std.testing.expect(stale.cols != fitted.cols and stale.rows != fitted.rows);
+    tab_ops.closeTab(session, session.app_window.active_tab);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == first);
+    try std.testing.expectEqual(fitted, first.activePane().activeTerm().surface.core.size);
+    // 보고 있지 않은 탭을 닫는 것은 보던 화면을 바꾸지 않는다.
+    _ = try tab_ops.newTab(session);
+    try std.testing.expect(session.activateSurfaceById(hidden.activePane().activeTerm().surface.id));
+    session.requestClose(.{ .tab_index = 0 });
+    if (session.chrome_host.confirm.open) session.dispatchChromeAction(.confirm_accept);
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == hidden);
+
+    // 일반 워크스페이스가 하나도 없으면 숨기기처럼 새로 준비한다.
+    const finished = try dedicatedAgentTestTab(session);
+    finished.activePane().activeTerm().surface.core.semantic_state = .input;
+    try endDedicatedAgentTestRun(session, finished);
+    tab_ops.closeTab(session, 0);
+    for (session.tabs.items) |tab| try std.testing.expect(tab.agent_view != null);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == finished);
+    session.requestClose(.term_or_pane);
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab].agent_view == null);
 }
 
 test "agent hub native workspace shortcuts and search exclude dedicated views" {

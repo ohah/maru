@@ -17,10 +17,13 @@ pub const layer = modal_box.layer;
 pub const State = struct {
     open: bool = false,
     message: []const u8 = "",
+    /// 사용자가 부르지 않은 알림이라 글자를 삼키지 않는다 — host 가 띄운 뒤 세운다(macOS `quiet_notice.zig`). 다음 알림은 다시 보통이다.
+    quiet: bool = false,
 
     pub fn show(self: *State, message: []const u8) void {
         self.message = message;
         self.open = true;
+        self.quiet = false;
     }
 
     pub fn dismiss(self: *State) void {

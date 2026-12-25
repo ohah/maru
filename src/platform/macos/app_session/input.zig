@@ -23,6 +23,7 @@ const status_bar_ops = @import("status_bar.zig");
 const AppSession = app_session_mod.AppSession;
 const input_ops = app_session_mod.input_ops;
 const web_ops = app_session_mod.web_ops;
+const quiet_notice_ops = @import("quiet_notice.zig");
 const chrome_ime = @import("chrome_ime.zig");
 const scm_dock_ops = app_session_mod.scm_dock_ops;
 const placeholder_cell_height_px = app_session_mod.placeholder_cell_height_px;
@@ -418,6 +419,7 @@ pub fn imeComposingActive(self: *AppSession) bool {
 /// 텍스트/조합 변화를 모으기 시작한다.
 pub fn imeBegin(self: *AppSession) void {
     if (!self.surface_initialized) return;
+    self.quiet_notice.typed_ms = self.awakeMs();
     // W4c: 키 대상이 Chromium 탭이면 그 탭 몫의 트랜잭션 — 터미널 core·preedit 를 건드리지 않는다.
     if (web_ops.osrImeBegin(self)) return;
     // 입력 대상 고정과 스크롤 준비도 지난 비교 상자를 참조하면 안 된다.
@@ -483,6 +485,7 @@ pub fn imeBegin(self: *AppSession) void {
 /// 커밋 — 포커스 전환 등)이면 그대로 확정 전송한다.
 pub fn imeInsert(self: *AppSession, bytes: []const u8) void {
     if (!self.surface_initialized) return;
+    quiet_notice_ops.yield(self, bytes);
     if (web_ops.osrImeInsert(self, bytes)) return; // W4c
     if (chrome_ime.insert(self, bytes, null)) return;
     if (self.ime_editor_commit_pending) return;
@@ -502,6 +505,7 @@ pub fn imeInsert(self: *AppSession, bytes: []const u8) void {
 /// find/palette 열림이면 그 입력에, 아니면 터미널 core. 조합 상태가 그 자리에 즉시 보이고 뒤로 새지 않는다.
 pub fn imeMarked(self: *AppSession, bytes: []const u8) void {
     if (!self.surface_initialized) return;
+    quiet_notice_ops.yield(self, bytes);
     if (web_ops.osrImeMarked(self, bytes)) return; // W4c
     if (chrome_ime.marked(self, bytes, .{ .location = maru.inline_text_input.ranges.utf16Length(bytes) orelse 0, .length = 0 }, null)) return;
     if (self.ime_editor_commit_pending) return;

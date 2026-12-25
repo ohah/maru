@@ -250,6 +250,11 @@ Material snackbar — 포커스도 키도 뺏지 않는다) 이 notice 에는 **
 비대칭도 함께 사라진다. 다만 *어떤 notice 는 사용자가 반드시 읽어야 하는가*는 [알림 전략](notifications.md)
 의 결정이라 여기서 정하지 않는다.
 
+**조용한 알림**(2026-12-26, `app_session/quiet_notice.zig`) — 사용자가 부르지 않았는데 뜨는 알림(접속한 컴퓨터의 maru 가 오래됨 · 원격 채널
+끊김)은 치던 글자를 먹지 않는다. 친 지 2초가 지나고 조합 중이 아니며 다른 창이 없을 때 뜬다. **입력기가 낸 글자**(한글 조합의 첫 키 포함)는
+알림을 닫고 원래 갈 곳으로 간다. Esc·Enter·단축키와 클릭은 보통 알림처럼 닫기만 한다 — 닫으려고 누른 키가 에이전트를 멈추거나 쓰다 만 글을
+보내면 안 된다. 사용자가 방금 한 일의 답으로 뜨는 알림은 그대로다.
+
 ### 파일 도크·트리 키 소유권과 우선순위
 
 Zig의 `FocusOwner` tagged union은 구조 입력 축인 `.workspace`(terminal·browser·파일 Term 공통), `.dock_pending { EntryId }`(파일 WebView publish를 기다리는 짧은 fail-closed barrier), `.file_tree { restore_surface }` 셋이다. FP16(2026-07-28)에서 `.dock_surface { surface_id }`와 `.dock_group { runtime_id }`는 사라졌다 — 파일이 워크스페이스 pane 탭이 되면서 "어느 파일 WebView가 native focus인가"는 별도 축이 아니라 **활성 pane의 활성 Term**에서 파생된다(docs/file-panel-dock-ui.md §3.4).

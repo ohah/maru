@@ -24,12 +24,13 @@ const agent_ops = @import("agent.zig");
 const term_ops = @import("term.zig");
 const dock_ops = @import("dock.zig");
 const tab_ops = @import("tab.zig");
+const quiet_notice_ops = @import("quiet_notice.zig");
 
 /// 오래된 원격 maru 를 이미 알린 목적지(해시). 앱에 하나다 — 창을 더 열거나 다시 접속해도 되풀이하지 않는다. 메인 스레드만 쓴다.
 var outdated_told: [16]u64 = @splat(0);
 
 /// 「그 컴퓨터의 maru 가 오래됐다」를 앱을 켠 동안 목적지마다 한 번 알린다(`agent_hooks.hook_revision`). 접속은 사용자가 치던 중에 끝나므로
-/// 열어 둔 창을 밀어내지 않는 길로 띄운다. maru 가 **없는** 서버는 알리지 않는다 — 거기서 에이전트를 쓰지 않는 사람이 대부분이다.
+/// 조용한 알림으로 띄운다. maru 가 **없는** 서버는 알리지 않는다 — 거기서 에이전트를 쓰지 않는 사람이 대부분이다.
 pub fn tellOutdated(self: *AppSession, dest: []const u8) void {
     const key = std.hash.Wyhash.hash(0, dest) | 1;
     for (&outdated_told) |*slot| {
@@ -37,7 +38,7 @@ pub fn tellOutdated(self: *AppSession, dest: []const u8) void {
         if (slot.* != 0) continue;
         slot.* = key;
         std.log.scoped(.agent).warn("remote maru is older than this app's hooks dest={s}", .{dest});
-        return self.showResponseNotice(.agent_remote_outdated, &.{.{ .s = dest }});
+        return quiet_notice_ops.show(self, .agent_remote_outdated, &.{.{ .s = dest }});
     }
 }
 

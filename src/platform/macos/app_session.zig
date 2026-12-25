@@ -13,6 +13,7 @@ const remote_agent_ops = @import("app_session/remote_agent.zig");
 const status_bar_ops = @import("app_session/status_bar.zig");
 const agent_ops = @import("app_session/agent.zig");
 const notification_ops = @import("app_session/notification.zig");
+const quiet_notice_ops = @import("app_session/quiet_notice.zig");
 pub const input_ops = @import("app_session/input.zig");
 pub const web_ops = @import("app_session/web.zig");
 pub const web_osr = @import("web_osr.zig");
@@ -6049,6 +6050,8 @@ pub const AppSession = struct {
     /// 늦게 온 LSP 응답의 알림 중 사용자가 그사이 연 오버레이 때문에 미룬 것(`showResponseNotice`) — 하나만 든다(새것이 이긴다).
     deferred_response_notice_buf: [deferred_response_notice_cap]u8 = undefined,
     deferred_response_notice_len: usize = 0,
+    /// 부르지 않았는데 뜨는 알림 — 손이 멈출 때까지 기다린다(`app_session/quiet_notice.zig`).
+    quiet_notice: quiet_notice_ops.State = .{},
     /// 판정자 관측: 미룬 수 · 미뤘다가 띄운 수.
     response_notices_deferred: u64 = 0,
     response_notices_flushed: u64 = 0,
@@ -13663,6 +13666,7 @@ pub const AppSession = struct {
         // Swift/AppKit는 normalized key event만 전달한다. app-vs-terminal 판정과 PTY
         // write는 기존 FrameLoop 경계를 통과해야 smoke와 제품 app이 같은 shortcut 정책을 쓴다.
         self.total_key_events += 1;
+        self.quiet_notice.typed_ms = self.awakeMs();
         // 셸이 이미 종료/close된 뒤 도착한 입력은 라우팅할 live surface가 없다. FrameLoop로
         // 내려보내면 UnknownSurface/SessionClosed로 실패하는데, 그건 치명적 세션 fault가
         // 아니라 닫힌 pane의 late input이므로 ignored로 회계만 하고 정상으로 닫는다.
@@ -17456,7 +17460,7 @@ pub const AppSession = struct {
         if (host.retries >= RemoteAgentHost.retry_max) {
             std.log.scoped(.agent).warn("{s} — 계속 실패해 관측 모드로 내린다 dest={s}", .{ why, dest });
             host.stopped = true;
-            self.showNoticeKey(.agent_remote_channel_gave_up);
+            quiet_notice_ops.show(self, .agent_remote_channel_gave_up, &.{});
             return;
         }
         const backoff = RemoteAgentHost.retry_base_ms << @intCast(@min(host.retries, 5));
@@ -20892,6 +20896,7 @@ pub const AppSession = struct {
         web_ops.tickWebOsr(self); // W3b: Chromium sidecar 파이프·주소창 상태·안내(개발용 환경변수가 없으면 즉시 돌아온다)
         editor_ops.lsp_client.pump(self); // §8.2a: 서버 읽기·문서 동기화 — 스레드 없이 tick 에서
         self.flushDeferredResponseNotice(); // §8.2a: 사용자가 그사이 연 오버레이 뒤로 미룬 응답 알림
+        quiet_notice_ops.tick(self);
         editor_ops.rename_client.closeIfDocHidden(self); // §8.2f: 상자가 붙은 문서가 화면에서 사라졌으면 취소(오버레이를 짓기 전)
         self.closeEditorHelpersBehindOverlay(); // §8.2g: 입력을 받는 오버레이 아래 숨은 자동완성·시그니처·호버를 닫는다(오버레이를 짓기 전)
         editor_ops.hover_client.tick(self); // §8.2b: 포인터 정지 → 호버 요청/열기
@@ -26186,11 +26191,82 @@ test "원격 maru 가 오래됐으면 그 컴퓨터 이름과 함께 한 번만 
         var host: AppSession.RemoteAgentHost = .{ .install = .{ .pid = 0, .out_fd = fds[0] }, .stream_started = true };
         defer host.install_out.deinit(a);
         session.pumpRemoteHookInstall(case.dest, &host, 100);
+        quiet_notice_ops.tick(&session);
         try std.testing.expect(host.install_done and !host.stopped);
         try std.testing.expectEqual(case.told, session.chrome_host.notice.open);
         if (case.told) try std.testing.expect(std.mem.indexOf(u8, session.chrome_host.notice.message, case.dest) != null);
         session.chrome_host.notice.dismiss();
     }
+}
+
+test "agent hub native: 부르지 않은 알림은 치던 글을 삼키지 않는다 — 손이 멈추면 뜨고, 글자는 터미널로, Esc 는 닫기만" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const a = std.testing.allocator;
+    var session: AppSession = .{ .allocator = a, .io = std.testing.io };
+    try session.init(io, a, .{
+        .abi_version = abi_version,
+        .cols = 40,
+        .rows = 5,
+        .queue_capacity = 16,
+        .command_kind = @backingInt(CommandKind.controlled_smoke),
+    });
+    defer session.deinit();
+    const notice = &session.chrome_host.notice;
+    const Do = struct {
+        fn raise(s: *AppSession) !void {
+            quiet_notice_ops.show(s, .agent_remote_outdated, &.{.{ .s = "me@box" }});
+            s.quiet_notice.typed_ms = 0;
+            quiet_notice_ops.tick(s);
+            try std.testing.expect(s.chrome_host.notice.open);
+        }
+        fn letter(s: *AppSession, text: []const u8) void {
+            s.imeBegin();
+            s.imeInsert(text);
+            s.imeEnd(null);
+        }
+    };
+
+    // 치는 중에는 뜨지 않고, 열어 둔 창도 밀어내지 않는다.
+    Do.letter(&session, "l");
+    quiet_notice_ops.show(&session, .agent_remote_outdated, &.{.{ .s = "me@box" }});
+    quiet_notice_ops.tick(&session);
+    try std.testing.expect(!notice.open);
+    session.quiet_notice.typed_ms = 0;
+    session.togglePalette();
+    quiet_notice_ops.tick(&session);
+    try std.testing.expect(!notice.open and session.chrome_host.palette.open);
+    session.togglePalette();
+    quiet_notice_ops.tick(&session);
+    try std.testing.expect(notice.open);
+
+    // 글자는 알림을 닫고 그대로 들어간다. 한글은 조합이 시작되는 그 키부터다.
+    var sent = session.total_terminal_input_bytes;
+    Do.letter(&session, "s");
+    try std.testing.expect(!notice.open);
+    try std.testing.expectEqual(sent + 1, session.total_terminal_input_bytes);
+    try Do.raise(&session);
+    session.imeBegin();
+    session.imeMarked("ㅎ");
+    session.imeEnd(null);
+    try std.testing.expect(!notice.open and input_ops.imeComposingActive(&session));
+    session.imeBegin();
+    session.imeMarked("");
+    session.imeInsert("하");
+    session.imeEnd(null);
+    try std.testing.expectEqual(sent + 1 + "하".len, session.total_terminal_input_bytes);
+
+    // Esc 와 Enter 는 닫기만 한다. 사용자가 한 일의 답으로 뜬 알림은 전처럼 글자도 먹는다.
+    sent = session.total_terminal_input_bytes;
+    for ([_]terminal.input.Key{ .escape, .enter }) |k| {
+        try Do.raise(&session);
+        _ = try session.handleKeyEvent(.{ .key = k });
+        try std.testing.expect(!notice.open);
+    }
+    session.showNoticeKey(.agent_remote_channel_gave_up);
+    Do.letter(&session, "x");
+    try std.testing.expect(!notice.open);
+    try std.testing.expectEqual(sent, session.total_terminal_input_bytes);
 }
 
 test "stdout 을 안 닫는 원격은 시한으로 끝낸다 — 안 그러면 축이 영영 «설치 중» 이고 자식이 남는다" {

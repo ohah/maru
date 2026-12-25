@@ -346,6 +346,19 @@ pub fn closeQuestion(self: *AppSession, term: *Term, buf: []u8) ?[]const u8 {
     return i18n.format(buf, i18n.t(key), &.{.{ .s = title[0..board.clampLen(title, 120)] }});
 }
 
+/// 포인터가 올라간 누를 자리(설명 띄우기 — `hint.zig`).
+pub fn hoveredControl(self: *const AppSession) ?struct { intent: c.Intent, rect: maru.session.SplitRect } {
+    const id = self.task_list.hovered orelse return null;
+    const frame = if (self.task_list.frame) |*f| f else return null;
+    if (frame.epoch == null or self.sidebar_collapsed) return null;
+    for (frame.actions) |entry| if (entry.id == id) {
+        const r = frame.tree.entries[frame.tree.find(id) orelse return null].rect;
+        if (r.x < 0 or r.y < 0) return null;
+        return .{ .intent = entry.intent, .rect = .{ .x = @intFromFloat(r.x), .y = @intFromFloat(r.y), .w = @intFromFloat(r.width), .h = @intFromFloat(r.height) } };
+    };
+    return null;
+}
+
 /// 이 자리의 작업 줄(단추 위는 아니다) — 더블클릭과 우클릭 「이름 바꾸기」가 함께 쓴다.
 pub fn rowAt(self: *const AppSession, x: f64, y: f64) ?u64 {
     const found = hitAt(self, x, y) orelse return null;

@@ -53,6 +53,7 @@ const file_panel_bridge = app_session_mod.file_panel_bridge;
 const file_panel_ops = @import("file_panel.zig");
 const pane_ops = @import("pane.zig");
 const tab_ops = @import("tab.zig");
+const hint_ops = @import("hint.zig");
 const terminal = app_session_mod.terminal;
 const web_panel_layout = app_session_mod.web_panel_layout;
 const workspace_ops = @import("workspace.zig");
@@ -1534,6 +1535,11 @@ fn popupKeyHasChar(key: OsrKey) bool {
 /// 배치가 바뀌면(분할·크기) hover 탭이 그대로여도 포인터가 본문 밖일 수 있다 — 그때 옛 글이 터미널 위에 뜨지 않게(W6b 적대 검증 3 차).
 pub fn osrTooltip(self: *AppSession) struct { serial: u64, text: []const u8, rect: ?osr_input.Rect } {
     const sid = self.osr_hover_surface;
+    // 웹 탭 위가 아니면 maru 의 단추 설명이다. 번호는 탭 번호와 겹치지 않게 맨 위 비트를 세운다.
+    if (sid == 0) if (hint_ops.at(self)) |hint| {
+        const serial = self.osr_tooltip_seen.observe(1 << 63 | @as(u64, hint.rect.x) << 32 | hint.rect.y, @backingInt(hint.key));
+        return .{ .serial = serial, .text = hint_ops.text(self, hint, &self.hint_buf), .rect = hint.rect };
+    };
     const t = if (sid != 0) web_osr.tooltip(sid) else null;
     const serial = self.osr_tooltip_seen.observe(sid, if (t) |x| x.generation else 0);
     const layout = if (sid != 0) osr_input.find(self.osr_layouts.items, sid) else null;

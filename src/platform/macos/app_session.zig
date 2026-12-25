@@ -6312,6 +6312,8 @@ pub const AppSession = struct {
     osr_hover_surface: u64 = 0,
     /// W6b: Swift 에 알린 툴팁의 (hover 중인 탭, 그 탭의 툴팁 세대)와 그것이 바뀔 때마다 오르는 일련번호.
     osr_tooltip_seen: maru.session.web_osr_input.TooltipSeen = .{},
+    /// 단추 설명에 단축키를 붙인 글(`hint.zig`).
+    hint_buf: [256]u8 = undefined,
     /// 이 창이 띄운 Chromium 탭 우클릭 메뉴(W6c② — 창마다 하나). Swift 가 답하면(`osrContextMenuAnswer`) 비운다.
     osr_context_menu: ?web_ops.OsrContextMenu = null,
     /// 한 탭이 이어 연 새 탭들(W6e — Chrome 처럼 차례대로 놓는다). 연 탭이 그 pane 의 활성 탭으로 남아 있는 동안만 따른다.
@@ -63674,6 +63676,50 @@ test "agent hub native task list shows the tasks of every window and calls the o
     here.metal_dirty = false;
     task_list.pump(here);
     try std.testing.expect(here.metal_dirty and Row.of(here, key) == null and !task_list.openTask(here, key));
+}
+
+test "agent hub native hint: 글자 없는 단추에 올리면 설명이 뜨고, 옮기거나 떠나면 바뀐다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const task_list = @import("app_session/task_list.zig");
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    _ = try session.resize(1400, 900, 1000);
+    task_list.setMode(session, .tasks);
+    const term = pane_ops.activePane(session).activeTerm();
+    fakeAgent(term, .claude, .idle, "일", "");
+    _ = try session.tick();
+    try std.testing.expectEqualStrings("", web_ops.osrTooltip(session).text);
+    const Point = struct {
+        fn of(s: *AppSession, want: chrome.components.task_list.Intent) !struct { x: f64, y: f64 } {
+            const frame = &s.task_list.frame.?;
+            for (frame.actions) |entry| if (std.meta.eql(entry.intent, want)) {
+                const r = frame.tree.entries[frame.tree.find(entry.id).?].rect;
+                return .{ .x = r.x + r.width / 2, .y = r.y + r.height / 2 };
+            };
+            return error.NotShown;
+        }
+    };
+    const close = try Point.of(session, .{ .close = term.surface.id });
+    task_list.hover(session, close.x, close.y);
+    const shown = web_ops.osrTooltip(session);
+    try std.testing.expectEqualStrings(maru.i18n.t(.hint_task_close), shown.text);
+    try std.testing.expect(layout_math.pointInRect(close.x, close.y, shown.rect.?));
+    try std.testing.expectEqual(shown.serial, web_ops.osrTooltip(session).serial); // 가만히 있으면 다시 달지 않는다
+    // 글자가 이미 말하는 자리에는 없다.
+    const add = try Point.of(session, .new_task);
+    task_list.hover(session, add.x, add.y);
+    try std.testing.expect(web_ops.osrTooltip(session).text.len == 0 and web_ops.osrTooltip(session).serial != shown.serial);
+    // 단축키가 있는 것은 함께 적는다.
+    task_list.hover(session, 1000, 500);
+    session.hovered_header_region = .new_workspace;
+    const said = web_ops.osrTooltip(session).text;
+    try std.testing.expect(std.mem.startsWith(u8, said, maru.i18n.t(.hint_new_workspace)) and said.len > maru.i18n.t(.hint_new_workspace).len);
+    session.hovered_header_region = null;
+    dock_ops.openDockTo(session, .source_control);
+    dock_ops.setHoveredDockViewSlot(session, 1);
+    try std.testing.expectEqualStrings(maru.i18n.t(.hint_dock_changes), web_ops.osrTooltip(session).text);
 }
 
 test "agent hub native task list covers the cards and opens, sets aside and finds the waiting task" {

@@ -545,11 +545,12 @@ fn scan(state: *State, home: []const u8, generation: u64) bool {
             result.partial = true;
             break;
         }
-        if (cachedRecord(state, candidate)) |record| {
-            result.records.append(allocator, record) catch {
-                var owned = record;
-                owned.deinit(allocator);
-            };
+        if (cachedRecord(state, candidate)) |cached| {
+            var record = cached;
+            // 기록은 그대로여도 폴더는 그 사이 사라졌거나 돌아왔을 수 있다(닫은 작업의 폴더) — 그것만 다시 본다.
+            record.parsed.cwd_canonical = false;
+            canonicalizeParsedCwd(state, &record.parsed);
+            result.records.append(allocator, record) catch record.deinit(allocator);
         } else appendCandidateFile(state, candidate, generation, &result);
 
         if (!wants_progress) continue;
@@ -1221,4 +1222,32 @@ test "archive scanner refuses a symlinked history directory" {
     var history = try tmp.dir.openDir(io, "history", .{ .iterate = true, .follow_symlinks = false });
     defer history.close(io);
     try std.testing.expect(openChildDirectoryNoFollow(io, history, "project-link") == null);
+}
+
+test "archive scan: 이미 읽은 기록도 그 폴더가 사라졌거나 돌아왔는지는 다시 본다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const home = buf[0..try tmp.dir.realPath(io, &buf)];
+    try tmp.dir.createDirPath(io, ".claude/projects/-x");
+    const line = try std.fmt.allocPrint(a, "{{\"sessionId\":\"s-1\",\"cwd\":\"{s}/work\",\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"요청\"}}}}\n", .{home});
+    defer a.free(line);
+    try tmp.dir.writeFile(io, .{ .sub_path = ".claude/projects/-x/s-1.jsonl", .data = line });
+    var state: State = .{ .allocator = a, .io = io };
+    defer {
+        for (state.cache.items) |*entry| entry.deinit(a);
+        state.cache.deinit(a);
+        state.results.deinit(a);
+    }
+    for ([_]bool{ true, false, true }, 1..) |standing, generation| {
+        if (standing) try tmp.dir.createDir(io, "work", .default_dir) else try tmp.dir.deleteDir(io, "work");
+        try std.testing.expect(scan(&state, home, generation));
+        var result = state.results.pop().?;
+        defer result.deinit(a);
+        try std.testing.expectEqual(@as(usize, 1), state.cache.items.len); // 둘째부터는 다시 읽지 않는다
+        try std.testing.expectEqual(standing, result.records.items[0].parsed.cwd_canonical);
+    }
 }

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """「이전 대화」 창(docs/agent-session-list.md)을 진짜 앱으로 잰다 — 가짜 기록과 가짜 claude·codex, 격리 HOME.
 
-연다 → 줄이 선다 → 글자로 거른다 → Enter 로 잇는다. 닫으면서 지운 작업 폴더의 대화는 폴더를 되살린 뒤 잇는다. 이미 열려 있는
-대화는 새로 띄우지 않고 그 터미널로 간다. 모델 API 는 부르지 않는다. 화면은 앱이 그린 것을 그대로 저장한다(<output>/*.png).
+연다 → 줄이 선다 → 글자로 거른다 → Enter 로 잇는다. 닫으면서 지운 작업 폴더의 대화는 폴더를 되살린 뒤 잇는다. 이은 탭은 그 대화의
+제목으로 선다. 모델 API 는 부르지 않는다. 화면은 앱이 그린 것을 그대로 저장한다(<output>/*.png — `last` 는 맨 아래 대화를 고른 모습,
+`narrow`·`small` 은 창 폭 480·320).
 """
 import argparse
 import importlib.util
 import json
 from pathlib import Path
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -20,7 +22,7 @@ if not path.exists():
 spec = importlib.util.spec_from_file_location('past_base', path)
 base = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
-IDS = {name: f'{n:08d}-1111-4111-8111-111111111111' for n, name in enumerate(['login', 'docs', 'pay', 'gone'], 1)}
+IDS = {name: f'{n:08d}-1111-4111-8111-111111111111' for n, name in enumerate(['login', 'docs', 'pay', 'gone', 'lost'], 1)}
 
 
 def provider(root, kind, argv):
@@ -79,6 +81,7 @@ def seed(runtime):
     claude('docs', home / 'work/shop.tasks/docs', home / 'work/shop.tasks/docs', '문서 정리하기', '목차도 만들어 주세요', 30, 'acceptEdits')
     claude('pay', shop, shop / 'web', '결제 버그 찾기', '영수증 화면도 봐 주세요', 180)
     codex('gone', '/nowhere/old', '오래된 저장소 옮기기', '이제 지워도 되나요', 60 * 24 * 5)
+    claude('lost', '/nowhere/site', '/nowhere/site', '소개 화면 다듬기', '글자 크기도 키워 주세요', 60 * 24 * 9)
     return shop
 
 
@@ -99,18 +102,22 @@ def exercise(root, runtime, d, panes, args, app, launch):
         found = list(root.glob(f'resumed-{IDS[name]}-*.json'))
         return json.loads(found[0].read_text()) if found else None
 
-    def open_and_pick(name):
+    def titles():
+        return re.findall(r'terminal "(.*?)" win', d.ask('sessions', 'list', ok=False)['stdout'])
+
+    def open_and_pick(name, more=()):
         """앱 대본이 창을 열고 글자를 친다(`input.txt`). 그다음 화면을 찍고 Enter."""
         (root / f'open-{name}').touch()
         base.wait(lambda: focus() == 'past_sessions', 10)
         time.sleep(1.2)
-        shot(name)
+        for each in (name, *more):
+            shot(each)
         d.ask('app', 'send-keys', window, 'Enter', ok=False)
 
     d.ask('session', 'send-text', surface, f'--text=cd {shlex.quote(str(shop))}; clear\r')
     time.sleep(1.5)
     # 이 프로젝트의 대화가 먼저다. 맨 위는 폴더를 지운 작업 — 되살려 잇는다.
-    open_and_pick('list')
+    open_and_pick('list', ['last', 'narrow', 'small'])
     docs = base.wait(lambda: resumed('docs'), 40)
     folder = shop.parent / 'shop.tasks/docs'
     assert docs['known'] and docs['cwd'] == str(folder), docs
@@ -121,11 +128,14 @@ def exercise(root, runtime, d, panes, args, app, launch):
     time.sleep(1)
     # 이은 대화는 곧 작업이다 — 목록에 선다.
     assert any(c['intent'] == 'open' and c['label'].startswith('문서 정리하기') for c in base.task_controls(d, window)['controls'])
+    assert '문서 정리하기' in titles(), titles()
     shot('resumed')
     # 글자로 거른다. 도중에 하위 폴더로 옮겼어도 시작한 폴더에서 잇는다.
     open_and_pick('filter')
     pay = base.wait(lambda: resumed('pay'), 20)
     assert pay['known'] and pay['cwd'] == str(shop), pay
+    base.wait(lambda: focus() == 'terminal', 8)
+    assert {'문서 정리하기', '결제 버그 찾기'} <= set(titles()), titles()
     # 빈 결과에서는 Enter 가 아무 일도 하지 않고, Esc 로 닫힌다.
     before = len(list(root.glob('resumed-*.json')))
     open_and_pick('nothing')
@@ -157,7 +167,11 @@ def main():
                 lines += [f'key 0 U+{ord(ch):04X}' for ch in text]
                 lines += [f'waitfile {root}/go-{name}', f'inspect-main-capture {root}/{name}.ppm']
                 if name == 'list':
-                    lines += [f'waitfile {root}/go-resumed', f'inspect-main-capture {root}/resumed.ppm']
+                    down, up = 'key 125 U+F701', 'key 126 U+F700'
+                    lines += [f'waitfile {root}/go-last', *[down] * 4, 'sleep 400', f'inspect-main-capture {root}/last.ppm', *[up] * 4]
+                    for shot, width in [('narrow', 480), ('small', 320)]:
+                        lines += [f'waitfile {root}/go-{shot}', f'windowsize {width} 600', 'sleep 900', f'inspect-main-capture {root}/{shot}.ppm']
+                    lines += ['windowsize 960 600', f'waitfile {root}/go-resumed', f'inspect-main-capture {root}/resumed.ppm']
             (root / 'input.txt').write_text('\n'.join(lines) + '\n')
             kw['env'].update(MARU_WEB_OSR_TEST_INPUT=str(root / 'input.txt'), MARU_AGENT_HUB_APP_TEST='1',
                              MARU_WEB_OSR_TEST_REPORT=str(root / 'capture-report.txt'))

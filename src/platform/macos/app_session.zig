@@ -1744,8 +1744,21 @@ pub fn termLabel(term: *const Term) []const u8 {
             maru.i18n.t(.app_editor);
         return app.pickLabel(term.surface.custom_name, auto_name);
     }
-    const auto = if (term.auto_title.items.len > 0) term.auto_title.items else term.surface.title;
+    const auto = resumedTitle(term) orelse if (term.auto_title.items.len > 0) term.auto_title.items else term.surface.title;
     return app.pickLabel(term.surface.custom_name, auto);
+}
+
+/// 지난 대화를 이은 터미널의 자동 제목 — 작업 목록의 줄과 같은 규칙이다(docs/task-list.md 「줄」). 터미널이 내는 제목만 쓰면 이은 탭이
+/// 모두 「Claude」(Codex 는 폴더 이름)라 가를 수 없다. Claude 가 요약을 내면 그것을 그대로 둔다.
+fn resumedTitle(term: *const Term) ?[]const u8 {
+    const task = &term.task;
+    // 할 일을 적어 띄운 「새 작업」은 그 글이 카드의 이름이다.
+    if (!task.launched or task.prompted or task.title().len == 0) return null;
+    if (term.agent_kind == .claude) {
+        const summary = @import("app_session/task_list.zig").stripTitleMark(term.auto_title.items);
+        if (summary.len > 0 and !std.ascii.eqlIgnoreCase(summary, "Claude Code") and !std.ascii.eqlIgnoreCase(summary, "claude")) return null;
+    }
+    return task.title();
 }
 
 /// 워크스페이스(사이드바 탭) 표시 라벨 — 탭 custom_name 우선, 없으면 활성 Term 라벨로 폴백(워크스페이스는 자동
@@ -23964,7 +23977,7 @@ pub const AppSession = struct {
             try self.chrome_host.collectTrustPickerDraws(rows, props, &tokens, arena, &draws);
         }
         if (self.chrome_host.past_sessions.open) {
-            followListSelection(self.chrome_host.past_sessions.selected, self.past_sessions.shown.items.len, @max(self.cell_height_px, 1), &self.past_sessions.scroll, &self.past_sessions.followed);
+            past_sessions_ops.follow(self); // 묶음 제목과 설명이 섞여 있어 줄 셈이 다르다
             const rows = try past_sessions_ops.rows(self, arena);
             try self.chrome_host.collectPastSessionsDraws(rows, props, &tokens, arena, &draws);
         }

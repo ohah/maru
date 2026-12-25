@@ -990,7 +990,7 @@ pub fn appendOverlayScrollbar(self: *AppSession, viewport: chrome.draw.Rect, ext
 fn listOverlayTotal(self: *const AppSession) ?usize {
     if (self.chrome_host.recovery_picker.open) return self.editor_recovery.shown.items.len;
     if (self.chrome_host.trust_picker.open) return self.editor_trust_list.shown.items.len;
-    if (self.chrome_host.past_sessions.open) return self.past_sessions.shown.items.len;
+    if (self.chrome_host.past_sessions.open) return @import("past_sessions.zig").lineCount(self);
     if (self.chrome_host.palette.open) return self.palette_filtered.items.len;
     return null;
 }

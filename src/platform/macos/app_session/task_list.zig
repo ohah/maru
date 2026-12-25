@@ -696,7 +696,7 @@ pub fn ownTitle(self: *AppSession, key: u64) ?[]const u8 {
     return title;
 }
 /// Claude 의 창 제목은 「✳ 요약」이거나 점자 스피너 + 요약이다 — 앞의 기호를 걷는다.
-fn stripTitleMark(title: []const u8) []const u8 {
+pub fn stripTitleMark(title: []const u8) []const u8 {
     var rest = std.mem.trim(u8, title, " ");
     while (rest.len > 0 and rest[0] >= 0xE2) {
         const n = std.unicode.utf8ByteSequenceLength(rest[0]) catch break;

@@ -2349,8 +2349,8 @@ pub fn build(b: *std.Build) void {
     });
     const run_past_sessions = b.addRunArtifact(past_sessions_tests);
     run_past_sessions.setEnvironmentVariable("MARU_TEST_KEEP_ONLY_PREFIX", "app_session.past_sessions.test.past conversations");
-    run_past_sessions.addArg("--maru-expect-tests=9");
-    run_past_sessions.addArg("--maru-expect-passed=4");
+    run_past_sessions.addArg("--maru-expect-tests=14");
+    run_past_sessions.addArg("--maru-expect-passed=9");
     run_past_sessions.setCwd(b.path("."));
     b.step("test-past-sessions", "Run past-conversations picker ordering, search, input ownership and folder revival judges").dependOn(&run_past_sessions.step);
     const palette_ime_tests = addProjectTest(b, .{

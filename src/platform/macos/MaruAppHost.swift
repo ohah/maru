@@ -682,10 +682,13 @@ final class MaruMetalTerminalView: NSView, @preconcurrency NSTextInputClient {
         // 편집기에서만 ⌥Return을 한국어 입력기에 넘긴다. 기본 option-as-meta가 이 키를 먼저
         // 가로채면 선택한 한글이 후보 요청 대신 줄바꿈으로 바뀐다. editor IME range가 유효할 때만
         // 예외를 열어 터미널의 Meta-Return과 다른 화면의 Option 키 계약은 그대로 둔다.
-        let editorHanjaCandidate = exactChord == [.option] && event.keyCode == 36
+        // 「새 작업」 글 칸의 ⌥Return 은 줄바꿈이다 — 한자 후보보다 먼저 가른다(고른 글이 있으면 입력기에 양보한다). 판정은 Zig 가 한다.
+        let overlayNewline = exactChord == [.option] && event.keyCode == 36
+            && controller?.anyOverlayOpen == true && controller?.editorOwnsChord(event) == true
+        let editorHanjaCandidate = exactChord == [.option] && event.keyCode == 36 && !overlayNewline
             && controller?.inputIMEState() != nil
         let candidateWasActive = editorHanjaCandidateActive
-        let bypassMods: NSEvent.ModifierFlags = optionAsMeta && !editorHanjaCandidate
+        let bypassMods: NSEvent.ModifierFlags = optionAsMeta && !editorHanjaCandidate || overlayNewline
             ? [.command, .control, .option] : [.command, .control]
         let chord = event.modifierFlags.intersection(bypassMods)
         // 이 키가 IME를 우회해(단축키 조합 또는 특수키) handleKeyDown으로 직행하는가.

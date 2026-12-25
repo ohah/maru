@@ -13616,9 +13616,6 @@ pub const AppSession = struct {
             .trust_picker_query_changed => editor_ops.trust_ui.recompute(self),
             .trust_picker_selection_changed => {},
             .trust_picker_accept => editor_ops.trust_ui.accept(self),
-            .task_composer_close => @import("app_session/task_composer.zig").closed(self),
-            .task_composer_query_changed, .task_composer_selection_changed => {}, // 글은 필터가 아니다 — 줄은 연 순간 그대로
-            .task_composer_accept => @import("app_session/task_composer.zig").accept(self),
             .reference_picker_query_changed => editor_ops.references_client.recompute(self),
             .reference_picker_selection_changed => {}, // 창 갱신은 렌더 직전 follow 가 값 비교로 잡는다
             .reference_picker_accept => editor_ops.references_client.accept(self), // 닫고 나서 간다
@@ -14287,11 +14284,7 @@ pub const AppSession = struct {
                 self.metal_dirty = true;
                 return input_ops.keyConsumedByApp(self);
             }
-            if (@import("app_session/task_composer.zig").keyIntercept(self, event)) {
-                self.resetCursorBlink();
-                self.metal_dirty = true;
-                return input_ops.keyConsumedByApp(self);
-            }
+            if (@import("app_session/task_composer.zig").key(self, event)) return input_ops.keyConsumedByApp(self);
             if (self.chrome_host.handleInput(self.allocator, input_ops.chromeInputFromKeyEvent(event))) |action| {
                 self.dispatchChromeAction(action);
             }
@@ -15517,7 +15510,7 @@ pub const AppSession = struct {
             return;
         }
         if (self.chrome_host.task_composer.open) {
-            if (kind == 1 and button == 0) @import("app_session/task_composer.zig").click(self, x_px, y_px);
+            @import("app_session/task_composer.zig").mouse(self, kind, x_px, y_px, button, mods);
             return;
         }
         // 참조 피커(§8.2l) — 신뢰·복구 피커와 같다: 행은 이동, 패딩 띠·프롬프트는 소비, 보이는 패널 밖은 닫기. 모달 집합(`anyModalOpen`)
@@ -16990,7 +16983,7 @@ pub const AppSession = struct {
     /// Swift host(MaruAppHost.shellEscape)에 있던 순수 문자열 로직을, 단위 테스트(std.testing)·
     /// 이식성을 위해 Zig로 옮겼다(네이티브 레이어 최소화 정책 — macos-app-host-boundary.md).
     /// 무엇을 이스케이프할지(pasteboard 타입)는 host가 정하고, 메커니즘만 여기 둔다. 호출자가 free한다.
-    fn shellEscapeJoin(alloc: std.mem.Allocator, tokens: []const u8) ![]u8 {
+    pub fn shellEscapeJoin(alloc: std.mem.Allocator, tokens: []const u8) ![]u8 {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(alloc);
         var it = std.mem.splitScalar(u8, tokens, 0);
@@ -17017,7 +17010,7 @@ pub const AppSession = struct {
             inspector_ops.paste(self, bytes);
             return;
         }
-        if (self.inputFocus() == .task_composer) return @import("app_session/task_composer.zig").paste(self, bytes);
+        if (self.inputFocus() == .task_composer) return @import("app_session/task_composer.zig").paste(self, bytes, escape_each);
         if (!self.surface_initialized) return;
         // 슬라이스 4: 주소창 편집 중이면 클립보드 텍스트를 **필드 caret에 삽입**(선택 있으면 대체)한다 — PTY로 안 보낸다.
         // 현재 ⌘V가 Swift에서 이 경로(pastePasteboardText→sendPasteText→paste_text)로 오는데, web Term은 PTY가 없어
@@ -17214,6 +17207,8 @@ pub const AppSession = struct {
             self.chrome_host.notice.dismiss();
             self.metal_dirty = true;
         }
+        // 「새 작업」 창에 놓은 것은 그 글로 간다 — 뒤 pane 으로 포커스를 옮기지 않는다.
+        if (self.inputFocus() == .task_composer) return .not_applicable;
         // 입력을 받는 모달(확인·설정·팔레트·컨텍스트 메뉴·알림·find)이 열려 있으면 **드롭을 거부**한다 —
         // 마우스 클릭이 그 모달에 삼켜지는 것과 같은 규율(anyModalOverlayOpen 단일 판정 — notice만 제외).
         if (self.anyModalOverlayOpen()) return .refused;
@@ -17252,6 +17247,7 @@ pub const AppSession = struct {
         // 빈 리스트를 인덱싱한다. 구조 게이트보다 **먼저** 판정해야 게이트가 무엇을 반환하든 deref가 없다
         // ([[empty-session-resign-activesurface-crash]]와 같은 클래스 — 새 진입점마다 전수 확인).
         if (!self.surface_initialized or self.tabs.items.len == 0 or paths_nul.len == 0) return;
+        if (self.inputFocus() == .task_composer) return self.pasteText(paths_nul, true);
         if (self.structuralInputOwner()) return;
         // §7 종료 placeholder는 읽기 전용이다(PTY도 handle도 없다). 여기서 막지 않으면 아래 SSH/paste 경로가 handle=0
         // 관측을 시도해 실패 notice를 띄우는데, 사용자에겐 "왜 실패했는지" 설명이 안 되는 잡음이다. 되살리기는 ⏎만이다.
@@ -17284,6 +17280,7 @@ pub const AppSession = struct {
         // 탭이 0인 창(merge/이동으로 비워진 뒤 Swift가 닫기 전 tick)에서 activePane()이 빈 리스트를 인덱싱해 패닉한다 —
         // 예전 코드가 구조 게이트에서 먼저 반환하던 상태다([[empty-session-resign-activesurface-crash]] 클래스).
         if (!self.surface_initialized or self.tabs.items.len == 0 or bytes.len == 0) return false;
+        if (self.inputFocus() == .task_composer) return false; // 뒤 터미널로 올리지 않는다 — Swift 가 임시 PNG 경로를 그 글에 붙인다
         // true=consumed. 구조 owner에서는 no-op도 consumed로 돌려 Swift의 text fallback이 PTY로 새지 않게 한다.
         if (self.structuralInputOwner()) return true;
         // §7 종료 placeholder는 읽기 전용 — **consumed(true)로 돌려** Swift의 텍스트 fallback이 PTY로 새지 않게 한다
@@ -19406,6 +19403,11 @@ pub const AppSession = struct {
             self.copy_buffer = self.allocator.dupe(u8, slice) catch return &.{};
             return self.copy_buffer;
         }
+        if (self.inputFocus() == .task_composer) {
+            const text = @import("app_session/task_composer.zig").selectedText(self);
+            if (text.len > 0) self.copy_buffer = self.allocator.dupe(u8, text) catch &.{};
+            return self.copy_buffer;
+        }
         // 커밋 상자 편집 중이면 그 선택이 클립보드 주체다(주소창과 동형). 선택이 없으면 **빈 값**이다 —
         // 터미널 선택으로 흘리면 상자에서 ⌘C를 눌렀는데 화면 뒤의 셸 출력이 복사된다.
         if (self.inputFocus() == .project_search) {
@@ -20031,6 +20033,8 @@ pub const AppSession = struct {
     /// 그 셋을 한꺼번에 만족시키는 것이 `resolveEditorDetailed` 의 `.editor_context_action` 이다.
     pub fn editorOwnsChord(self: *AppSession, event: terminal.KeyEvent) bool {
         if (!self.surface_initialized) return false;
+        // 「새 작업」 글 칸의 ⌥Enter(줄바꿈)는 입력기의 한자 찾기보다 먼저다 — Swift keyDown 이 이 답으로 가른다.
+        if (self.inputFocus() == .task_composer) return @import("app_session/task_composer.zig").ownsChord(self, event);
         const active = pane_ops.activePane(self).activeTerm();
         if (active.kind != .editor) return false;
         // **편집 키 경로와 같은 `is_diff` 산출식이다** — 다른 것을 쓰면 두 층이 갈린다.
@@ -24809,8 +24813,7 @@ pub const AppSession = struct {
             try self.chrome_host.collectTrustPickerDraws(rows, props, &tokens, arena, &draws);
         }
         if (self.chrome_host.task_composer.open) {
-            const rows = try @import("app_session/task_composer.zig").rows(self, arena);
-            try self.chrome_host.collectTaskComposerDraws(rows, props, &tokens, arena, &draws);
+            if (try @import("app_session/task_composer.zig").frame(self, arena)) |frame| try self.chrome_host.collectTaskComposerDraws(frame, props, arena, &draws);
         }
         if (self.chrome_host.reference_picker.open) {
             self.followReferencePickerSelection(); // §8.2l — 같은 역학
@@ -50340,12 +50343,11 @@ test "보이는 패널 안쪽 가장자리를 눌러도 우클릭 메뉴·심볼
         .{ (px0 + px1) / 2, py0 - pad + 1 },
         .{ (px0 + px1) / 2, py1 + pad - 1 },
     };
-    const Picker = enum { symbol, trust, recovery, task };
-    inline for (.{ Picker.symbol, Picker.trust, Picker.recovery, Picker.task }) |which| {
+    const Picker = enum { symbol, trust, recovery };
+    inline for (.{ Picker.symbol, Picker.trust, Picker.recovery }) |which| {
         const st = switch (which) {
             .symbol => &session.chrome_host.symbol_picker,
             .trust => &session.chrome_host.trust_picker,
-            .task => &session.chrome_host.task_composer,
             .recovery => &session.chrome_host.recovery_picker,
         };
         st.open = true;
@@ -108293,23 +108295,20 @@ test "task composer: 열면 방법 줄이 나오고 새 폴더 줄은 git 저장
     state.fill(.{ .path = "/w/shop", .name = "shop", .is_repo = false }, "/w/shop/src");
     try std.testing.expectEqualSlices(composer.Method, &.{ .claude_here, .codex_here, .controller }, state.methods[0..state.count]);
     state.fill(.{ .path = "/w/shop", .name = "shop", .is_repo = true }, "/w/shop/src");
-    _ = try session.resize(1400, 900, 1000); // 도움말까지 들어가는 폭
-    const rows = try composer.rows(session, arena.allocator());
-    try std.testing.expectEqual(@as(usize, 5), rows.len);
-    try std.testing.expect(std.mem.startsWith(u8, rows[0].title, "Claude · "));
-    try std.testing.expect(std.mem.startsWith(u8, rows[1].title, "Codex · "));
-    try std.testing.expectEqualStrings(maru.i18n.t(.task_new_folder_hint), rows[0].binding);
-    try std.testing.expectEqualStrings(maru.i18n.t(.task_new_here_hint), rows[2].binding);
-    // 어느 프로젝트에 시키는지는 입력 앞에 한 번만 — 비었을 때는 무엇을 적을지 묻는다.
-    const asking = session.chrome_host.task_composer.prompt.len;
-    try std.testing.expect(std.mem.startsWith(u8, session.chrome_host.task_composer.prompt, "shop"));
-    try session.chrome_host.task_composer.input.query.appendSlice(a, "x");
-    _ = try composer.rows(session, arena.allocator());
-    try std.testing.expect(session.chrome_host.task_composer.prompt.len < asking);
-    try std.testing.expect(rows[0].selected and !rows[1].selected);
+    const content = (try composer.frame(session, arena.allocator())).?.content;
+    try std.testing.expectEqual(@as(usize, 5), content.choices.len);
+    try std.testing.expect(std.mem.startsWith(u8, content.choices[0].title, "Claude · "));
+    try std.testing.expect(std.mem.startsWith(u8, content.choices[1].title, "Codex · "));
+    try std.testing.expectEqualStrings(maru.i18n.t(.task_new_folder_hint), content.choices[0].help);
+    try std.testing.expectEqualStrings(maru.i18n.t(.task_new_here_hint), content.choices[2].help);
+    try std.testing.expectEqualStrings("shop", content.project);
+    // 총괄에게는 글이 가지 않는다 — 글이 있을 때만 알린다.
+    try std.testing.expectEqualStrings("", content.choices[4].help);
+    session.pasteText("x", false);
+    try std.testing.expectEqualStrings(maru.i18n.t(.task_new_controller_hint), (try composer.frame(session, arena.allocator())).?.content.choices[4].help);
 }
 
-test "task composer: 글을 쳐도 줄이 줄지 않고 한글 조합이 할 일로 확정된다" {
+test "task composer: 글을 쳐도 고른 줄이 그대로이고 한글 조합·붙여넣기가 커서 자리에 여러 줄로 들어간다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;
     const composer = @import("app_session/task_composer.zig");
@@ -108317,32 +108316,80 @@ test "task composer: 글을 쳐도 줄이 줄지 않고 한글 조합이 할 일
     const session = try initSmokeSessionSized(a);
     defer a.destroy(session);
     defer session.deinit();
+    composer.testing.launches = 0;
     composer.open(session);
-    const field = &session.chrome_host.task_composer.input;
-    const count = session.task_composer_state.count;
-    try taskComposerPress(session, .arrow_down);
+    const picker = &session.chrome_host.task_composer;
+    const field = &picker.field;
+    try taskComposerPress(session, .tab);
     try taskComposerPress(session, .{ .char = 'z' });
-    // 조합 중(한) → 확정(한) → 이어 치기.
+    try taskComposerPress(session, .{ .char = 'y' });
+    try taskComposerPress(session, .arrow_left);
+    // 글 가운데서 조합(한) → 그 조합을 끝낸 Enter 는 확정만 한다 → 다음 Enter 가 시작이다.
     session.imeBegin();
     try std.testing.expect(ime.marked(session, "한", .{ .location = 1, .length = 0 }, null));
     session.imeEnd(null);
-    try std.testing.expectEqualStrings("z", field.query.items);
+    try std.testing.expectEqualStrings("zy", field.text.items);
     try std.testing.expectEqualStrings("한", field.preedit.items);
     session.imeBegin();
     try std.testing.expect(ime.insert(session, "한", null));
-    session.imeEnd(null);
-    try std.testing.expectEqualStrings("z한", field.query.items);
+    session.imeEnd(.{ .key = .enter });
+    try std.testing.expectEqualStrings("z한y", field.text.items);
     try std.testing.expectEqual(@as(usize, 0), field.preedit.items.len);
-    try std.testing.expectEqual(count, session.chrome_host.task_composer.result_count);
-    try std.testing.expectEqual(@as(usize, 1), session.chrome_host.task_composer.selected); // 고른 줄도 그대로다
+    try std.testing.expectEqual(@as(usize, 0), composer.testing.launches);
+    try std.testing.expectEqual(@as(usize, 1), picker.selected);
 
-    // ⌘V 는 창을 닫지 않고 클립보드를 부탁하고, 온 글은 뒤 터미널이 아니라 여기에 한 줄로 들어간다.
+    // 조합을 끝낸 화살표는 그 동작까지 한다. ⇧Enter·⌥Enter 는 줄바꿈이다.
+    session.imeBegin();
+    _ = ime.marked(session, "글", .{ .location = 1, .length = 0 }, null);
+    session.imeEnd(null);
+    session.imeBegin();
+    _ = ime.insert(session, "글", null);
+    session.imeEnd(.{ .key = .arrow_right });
+    try std.testing.expectEqualStrings("z한글y", field.text.items);
+    try std.testing.expectEqual(field.text.items.len, field.caret);
+    session.imeBegin();
+    session.imeEnd(.{ .key = .enter, .modifiers = .{ .shift = true } });
+    const option_enter: terminal.KeyEvent = .{ .key = .enter, .modifiers = .{ .option = true } };
+    try std.testing.expect(session.editorOwnsChord(option_enter)); // Swift 가 한자 후보로 넘기지 않는다
+    _ = try session.handleKeyEvent(option_enter);
+    try std.testing.expectEqualStrings("z한글y\n\n", field.text.items);
+    try std.testing.expectEqual(@as(usize, 0), composer.testing.launches);
+
+    // ⌘V 는 클립보드를 부탁하고, 온 글은 뒤 터미널이 아니라 여기에 줄바꿈째 들어간다. 자모로 풀린 한글은 모은다.
     _ = try session.handleKeyEvent(.{ .key = .{ .char = 'v' }, .modifiers = .{ .command = true } });
     try std.testing.expectEqual(ClipboardAction.paste, session.takeClipboardAction());
-    session.pasteText("가\r\n나\t다", false);
-    try std.testing.expectEqualStrings("z한가 나 다", field.query.items);
-    try taskComposerPress(session, .arrow_left);
-    try std.testing.expect(session.chrome_host.task_composer.open);
+    session.pasteText("가\r\n\u{1102}\u{1161}\r다\x1b", false);
+    try std.testing.expectEqualStrings("z한글y\n\n가\n나\n다", field.text.items);
+    // ⌘A·⌘C·⌘X.
+    _ = try session.handleKeyEvent(.{ .key = .{ .char = 'a' }, .modifiers = .{ .command = true } });
+    try std.testing.expect(!session.editorOwnsChord(option_enter)); // 고른 글이 있으면 입력기에 양보한다
+    _ = try session.handleKeyEvent(.{ .key = .{ .char = 'c' }, .modifiers = .{ .command = true } });
+    try std.testing.expectEqualStrings("z한글y\n\n가\n나\n다", session.chrome_clipboard_write);
+    _ = try session.handleKeyEvent(.{ .key = .{ .char = 'x' }, .modifiers = .{ .command = true } });
+    try std.testing.expectEqualStrings("", field.text.items);
+    // 잘못 누른 단축키는 창을 닫지 않는다. 연 키는 닫는다.
+    _ = try session.handleKeyEvent(.{ .key = .{ .char = 's' }, .modifiers = .{ .command = true } });
+    try std.testing.expect(picker.open);
+    _ = try session.handleKeyEvent(.{ .key = .{ .char = 'N' }, .modifiers = .{ .command = true, .shift = true } });
+    try std.testing.expect(!picker.open);
+}
+
+test "task composer: 놓은 파일은 뒤 터미널이 아니라 글에 경로로 들어간다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const composer = @import("app_session/task_composer.zig");
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    composer.open(session);
+    session.pasteText("이 그림", false);
+    const at = session.termRect();
+    try std.testing.expectEqual(AppSession.DropRoute.not_applicable, session.routeDropAtPoint(@floatFromInt(at.x + 20), @floatFromInt(at.y + 60)));
+    session.handleDroppedFiles("/tmp/a b.png\x00/tmp/c.png");
+    try std.testing.expectEqualStrings("이 그림 /tmp/a\\ b.png /tmp/c.png ", session.chrome_host.task_composer.field.text.items);
+    try std.testing.expect(!session.handleDroppedImage("/tmp/x.png", "\x89PNG")); // Swift 가 경로를 붙인다
+    session.pasteText("https://a.test/?q=1&b=2", true);
+    try std.testing.expect(std.mem.endsWith(u8, session.chrome_host.task_composer.field.text.items, " https://a.test/?q=1&b=2 "));
 }
 
 test "task composer: Enter 가 고른 AI·자리와 다듬은 글로 시작하고, 실패하면 글이 남으며, 다음에 그 줄이 먼저 골라져 있다" {
@@ -108356,13 +108403,13 @@ test "task composer: Enter 가 고른 AI·자리와 다듬은 글로 시작하�
     defer composer.testing.fail = false;
     composer.open(session);
     session.task_composer_state.fill(.{ .path = "/w/shop", .name = "shop", .is_repo = true }, "/w/shop");
-    session.chrome_host.task_composer.setResultCount(5);
-    session.pasteText("  버그 고쳐 줘 ", false);
-    try taskComposerPress(session, .arrow_down);
+    session.pasteText("  버그 고쳐 줘\n둘째 줄 ", false);
+    try taskComposerPress(session, .arrow_down); // 고르는 줄로
+    try taskComposerPress(session, .arrow_down); // 둘째 방법
     composer.testing.fail = true;
     try taskComposerPress(session, .enter);
     try std.testing.expectEqual(@as(usize, 1), composer.testing.launches);
-    try std.testing.expectEqualStrings("버그 고쳐 줘", composer.testing.request.prompt);
+    try std.testing.expectEqualStrings("버그 고쳐 줘\n둘째 줄", composer.testing.request.prompt);
     try std.testing.expect(composer.testing.request.provider == .codex and composer.testing.request.place == .worktree);
     try std.testing.expect(!session.chrome_host.task_composer.open);
     try std.testing.expect(session.chrome_host.notice.open); // 실패를 알린다
@@ -108372,7 +108419,7 @@ test "task composer: Enter 가 고른 AI·자리와 다듬은 글로 시작하�
     composer.open(session);
     const state = &session.task_composer_state;
     try std.testing.expectEqual(composer.Method.codex_here, state.methods[session.chrome_host.task_composer.selected]);
-    try std.testing.expectEqualStrings("  버그 고쳐 줘 ", session.chrome_host.task_composer.input.query.items);
+    try std.testing.expectEqualStrings("  버그 고쳐 줘\n둘째 줄 ", session.chrome_host.task_composer.field.text.items);
     try taskComposerPress(session, .enter);
     try std.testing.expectEqual(@as(usize, 2), composer.testing.launches);
     try std.testing.expect(composer.testing.request.provider == .codex and composer.testing.request.place == .here);
@@ -108380,41 +108427,94 @@ test "task composer: Enter 가 고른 AI·자리와 다듬은 글로 시작하�
 
     // 보낸 글은 비워진다. 빈 글이어도 실행한다(AI 만 띄운다).
     composer.open(session);
-    try std.testing.expectEqual(@as(usize, 0), session.chrome_host.task_composer.input.query.items.len);
+    try std.testing.expectEqual(@as(usize, 0), session.chrome_host.task_composer.field.text.items.len);
     try taskComposerPress(session, .enter);
     try std.testing.expectEqual(@as(usize, 3), composer.testing.launches);
     try std.testing.expectEqualStrings("", composer.testing.request.prompt);
 }
 
-test "task composer: Esc 는 글을 버리고 닫고, 다른 알림이 닫으면 글이 남으며, 줄을 누르면 실행한다" {
+test "task composer: Esc 는 짧은 글만 버리고, 다른 알림이 닫으면 조합 중이던 글자까지 남는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const composer = @import("app_session/task_composer.zig");
+    const ime = @import("app_session/chrome_ime.zig");
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const field = &session.chrome_host.task_composer.field;
+    const sixty = "가나다라마바사아자차" ++ "가나다라마바사아자차" ++ "가나다라마바사아자차" ++ "가나다라마바사아자차" ++ "가나다라마바사아자차" ++ "가나다라마바사아자차";
+    const Case = struct { text: []const u8, kept: bool };
+    for ([_]Case{
+        .{ .text = "하나", .kept = false },
+        .{ .text = "하나\n\n", .kept = false }, // 빈 줄뿐인 뒤는 줄이 아니다
+        .{ .text = sixty, .kept = false },
+        .{ .text = sixty ++ "가", .kept = true },
+        .{ .text = "하나\n둘", .kept = true },
+    }) |case| {
+        composer.open(session);
+        session.pasteText(case.text, false);
+        try taskComposerPress(session, .escape);
+        try std.testing.expect(!session.chrome_host.task_composer.open);
+        composer.open(session);
+        try std.testing.expectEqualStrings(if (case.kept) case.text else "", field.text.items);
+        session.chrome_host.task_composer.clear();
+        composer.closed(session);
+    }
+
+    composer.open(session);
+    session.pasteText("둘", false);
+    session.imeBegin();
+    _ = ime.marked(session, "셋", .{ .location = 1, .length = 0 }, null);
+    session.imeEnd(null);
+    session.showNoticeKey(.task_new_failed);
+    try std.testing.expect(!session.chrome_host.task_composer.open);
+    composer.open(session);
+    try std.testing.expectEqualStrings("둘셋", field.text.items);
+    try std.testing.expectEqualStrings("", field.preedit.items);
+}
+
+test "task composer: 글 칸은 누르고 끌어 고르고, 고르는 줄을 누르면 시작하며, 보이는 창 밖이면 닫는다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;
     const composer = @import("app_session/task_composer.zig");
     const session = try initSmokeSessionSized(a);
     defer a.destroy(session);
     defer session.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
     composer.testing.launches = 0;
-    const field = &session.chrome_host.task_composer.input;
     composer.open(session);
-    session.pasteText("하나", false);
-    try taskComposerPress(session, .escape);
-    try std.testing.expect(!session.chrome_host.task_composer.open);
-    composer.open(session);
-    try std.testing.expectEqualStrings("", field.query.items);
+    session.pasteText("one two\nthree", false);
+    const picker = &session.chrome_host.task_composer;
+    const l = (try composer.frame(session, arena.allocator())).?.now.layout;
+    const cw: f64 = @floatFromInt(l.cw);
+    const ch: f64 = @floatFromInt(l.ch);
+    const x: f64 = @as(f64, @floatFromInt(l.x)) + cw * 1.5; // 글의 첫 칸
+    const y: f64 = @as(f64, @floatFromInt(l.y)) + ch * (@as(f64, @floatFromInt(l.text_row)) + 0.5);
+    session.mouse(1, x + cw * 2, y, 0, 0);
+    try std.testing.expectEqual(@as(usize, 2), picker.field.caret);
+    session.mouse(2, x + cw * 3, y + ch, 0, 0);
+    try std.testing.expectEqualStrings("e two\nthr", composer.selectedText(session));
+    session.mouse(3, x, y, 0, 0);
+    session.mouse(2, x, y, 0, 0); // 뗀 뒤의 움직임은 고른 글을 바꾸지 않는다
+    try std.testing.expectEqualStrings("e two\nthr", session.copyText());
+    session.mouse(4, x + cw * 5, y, 0, 0);
+    try std.testing.expectEqualStrings("two", composer.selectedText(session));
+    session.mouse(5, x + cw * 5, y, 0, 0);
+    try std.testing.expectEqualStrings("one two\n", composer.selectedText(session));
 
-    session.pasteText("둘", false);
-    session.showNoticeKey(.task_new_failed);
-    try std.testing.expect(!session.chrome_host.task_composer.open);
+    // 보이는 창의 가장자리 띠는 창 안이고, 그 바깥은 닫는다.
+    const pad: f64 = @floatFromInt(session.buildChromeProps().shape.modal_padding_px);
+    session.mouse(1, @as(f64, @floatFromInt(l.x)) - pad + 1, y, 0, 0);
+    try std.testing.expect(picker.open);
+    session.mouse(1, @as(f64, @floatFromInt(l.x)) - pad - 1, y, 0, 0);
+    try std.testing.expect(!picker.open);
     composer.open(session);
-    try std.testing.expectEqualStrings("둘", field.query.items);
+    try std.testing.expectEqualStrings("one two\nthree", picker.field.text.items);
 
-    // 둘째 줄을 누른다(첫 줄 y 는 프롬프트).
-    const layout = chrome.components.overlay_input.panelLayout(session.buildChromeProps()).?;
-    const x: f64 = @floatFromInt(layout.x + @as(i32, @intCast(layout.cw * 3)));
-    const y: f64 = @floatFromInt(layout.y + @as(i32, @intCast(layout.ch * 2 + layout.ch / 2)));
     const chosen = session.task_composer_state.methods[1];
-    session.mouse(1, x, y, 0, 0);
-    try std.testing.expect(!session.chrome_host.task_composer.open);
+    session.mouse(1, x, @as(f64, @floatFromInt(l.y)) + ch * (@as(f64, @floatFromInt(l.choice_row)) + 1.5), 0, 0);
+    try std.testing.expect(!picker.open);
     try std.testing.expectEqual(@as(usize, 1), composer.testing.launches);
     try std.testing.expectEqual(chosen, composer.testing.method.?);
 }

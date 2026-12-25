@@ -1,6 +1,6 @@
-//! 「새 작업」 입력창(⌘⇧N) — 할 일을 적고, 어느 AI 로 어디서 돌릴지 아래 줄에서 고른다.
-//! 팔레트 컴포넌트를 그대로 쓰지만 입력 글은 **필터가 아니라 할 일**이다: 글자를 쳐도 줄은 그대로다. AI 를 띄우는 일은
-//! `task_launch.zig`(새 작업)와 `control_agent_hub.zig`(총괄)가 하고, 여기는 고르는 화면만 든다.
+//! 「새 작업」 입력창(⌘⇧N) — 할 일을 여러 줄로 적고, 어느 AI 로 어디서 돌릴지 아래 줄에서 고른다. 그림과 편집은
+//! `chrome/components/task_composer.zig`, AI 를 띄우는 일은 `task_launch.zig`(새 작업)와 `control_agent_hub.zig`(총괄)가 하고,
+//! 여기는 그 둘과 앱(클립보드·끌어 놓기·알림)을 잇는다.
 const std = @import("std");
 const builtin = @import("builtin");
 const maru = @import("maru");
@@ -11,8 +11,7 @@ const broker = @import("../control_agent_hub.zig");
 const AppSession = root.AppSession;
 const chrome = maru.chrome;
 const i18n = maru.i18n;
-const palette = chrome.components.palette;
-const overlay_input = chrome.components.overlay_input;
+const view = chrome.components.task_composer;
 
 pub const Method = enum {
     claude_worktree,
@@ -52,15 +51,12 @@ pub const State = struct {
     count: usize = 0,
     project: Name = .{},
     folder: Name = .{},
-    prompt_buf: [160]u8 = undefined,
     /// 마지막으로 실행한 줄 — 다음에 열 때 먼저 골라 둔다(이 창이 사는 동안만).
     last: ?Method = null,
-    scroll: chrome.ui.scroll_area.State = .{},
 
     /// 새 폴더는 git 저장소에서만 만들 수 있다 — 아니면 그 줄 둘은 내지 않는다.
     pub fn fill(self: *State, project: ?task_launch.Project, cwd: []const u8) void {
         self.count = 0;
-        self.scroll = .{};
         self.project.set("");
         self.folder.set(std.fs.path.basename(cwd));
         if (project) |p| if (p.is_repo) {
@@ -113,94 +109,189 @@ pub fn open(self: *AppSession) void {
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     state.fill(task_launch.project(self, &project_buf), @import("git.zig").activeTerminalCwd(self, &cwd_buf) orelse "");
 
-    // `show` 는 입력을 비운다. 보내지 못한 글(다른 알림이 창을 닫았거나 시작에 실패했을 때)은 되살린다 — 할 일은 다시 치기 아깝다.
-    var kept: std.ArrayList(u8) = .empty;
-    std.mem.swap(std.ArrayList(u8), &kept, &picker.input.query);
-    picker.show();
-    std.mem.swap(std.ArrayList(u8), &kept, &picker.input.query);
-    kept.deinit(self.allocator);
-
-    refreshPrompt(self);
-    picker.setResultCount(state.count);
+    picker.show(); // 보내지 못한 글(다른 알림이 창을 닫았거나 시작에 실패했을 때)은 그대로 있다 — 할 일은 다시 치기 아깝다
+    picker.field.clearSelection();
     if (state.last) |last| picker.selected = state.rowOf(last) orelse 0;
-    self.resetCursorBlink();
-    self.metal_dirty = true;
-}
-
-/// 입력 앞의 글 — 어느 프로젝트에 시키는지 늘 보이고, 비었을 때는 무엇을 적을지 묻는다(적기 시작하면 자리를 글에 내준다).
-fn refreshPrompt(self: *AppSession) void {
-    const state = &self.task_composer_state;
-    const picker = &self.chrome_host.task_composer;
-    const name = if (state.project.len > 0) state.project.slice() else state.folder.slice();
-    const empty = picker.input.query.items.len == 0 and picker.input.preedit.items.len == 0;
-    picker.prompt = if (name.len == 0) i18n.t(.task_new_prompt) else i18n.format(&state.prompt_buf, if (empty) i18n.t(.task_new_ask) else "{0} › ", &.{.{ .s = name[0..maru.terminal.width.truncateToBoundary(name, 60)] }});
+    moved(self);
 }
 
 /// 창만 내린다 — 적은 글은 다음에 열 때 남아 있다(버리는 것은 Esc 와 실행 성공뿐).
 pub fn closed(self: *AppSession) void {
-    self.chrome_host.task_composer.hide();
+    const picker = &self.chrome_host.task_composer;
+    // 조합 중이던 글자도 글이다. 입력기가 이미 놓은 조합이면(확정 거절) 지울 수 없는 글자로 남기지 않는다.
+    if (!ime.commitAll(self)) picker.field.preedit.clearRetainingCapacity();
+    picker.hide();
     self.metal_dirty = true;
 }
 
-/// 팔레트 컴포넌트가 「닫기」로 받는 키 중 글을 쓰다 흔히 누르는 것을 먼저 가져온다.
-pub fn keyIntercept(self: *AppSession, event: maru.terminal.KeyEvent) bool {
-    if (self.inputFocus() != .task_composer) return false;
-    const picker = &self.chrome_host.task_composer;
-    const mods = event.modifiers;
-    switch (event.key) {
-        .escape => {
-            picker.input.clear();
-            closed(self);
-            return true;
-        },
-        // 한 줄 입력이라 좌우 이동은 없다. 그래도 창이 닫히면 안 된다.
-        .arrow_left, .arrow_right, .tab => return true,
-        .char => |c| {
-            if (!mods.command or mods.control or mods.option or mods.shift) return false;
-            // 한글 입력 중에도 물리 V 로 본다(Swift 의 ⌘V 와 같은 정책). 클립보드는 OS 것이라 읽어 오라고 부탁만 하고, 글은 `paste` 로 온다.
-            const key = event.layout_codepoint orelse event.base_codepoint orelse c;
-            if (key != 'v' and key != 'V') return false;
-            self.pending_clipboard_action = .paste;
-            return true;
-        },
-        else => return false,
-    }
+/// Esc 가 글을 버리지 않는 길이 — 다시 치기 아까운 글은 남겨 두고 닫는다.
+const keep_chars = 60;
+
+fn worthKeeping(self: *const AppSession) bool {
+    const text = std.mem.trim(u8, self.chrome_host.task_composer.field.text.items, " \t\r\n");
+    if (std.mem.indexOfScalar(u8, text, '\n') != null) return true;
+    return (std.unicode.utf8CountCodepoints(text) catch text.len) > keep_chars;
 }
 
-/// 붙여넣기 — 한 줄 입력이라 줄바꿈·탭·경로 구분(NUL)은 빈칸 하나로 바꾸고 나머지 제어문자는 버린다.
-pub fn paste(self: *AppSession, bytes: []const u8) void {
-    if (!std.unicode.utf8ValidateSlice(bytes)) return;
-    const clean = self.allocator.alloc(u8, bytes.len) catch return;
-    defer self.allocator.free(clean);
-    var n: usize = 0;
-    for (bytes) |c| {
-        const gap = c == '\n' or c == '\r' or c == '\t' or c == 0;
-        if (gap and (n == 0 or clean[n - 1] == ' ')) continue;
-        if (!gap and (c < ' ' or c == 0x7f)) continue;
-        clean[n] = if (gap) ' ' else c;
-        n += 1;
-    }
-    if (n == 0) return;
-    _ = ime.commitAll(self);
-    _ = ime.insert(self, clean[0..n], null);
+/// 지금 글의 배치. 그림·키·누른 자리가 모두 이것을 본다.
+fn layout(self: *AppSession, arena: std.mem.Allocator) ?view.Shown {
+    return (view.shown(&self.chrome_host.task_composer, self.buildChromeProps(), self.task_composer_state.count, arena) catch null) orelse null;
+}
+
+/// 커서가 옮겨진 뒤 — 보이는 자리로 굴리고 다시 그린다.
+fn moved(self: *AppSession) void {
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    if (layout(self, arena.allocator())) |now| view.follow(&self.chrome_host.task_composer, now);
     self.resetCursorBlink();
     self.metal_dirty = true;
+}
+
+/// 글이 바뀐 뒤(입력기도 부른다).
+pub fn textChanged(self: *AppSession) void {
+    self.chrome_host.task_composer.focus = .text;
+    self.chrome_host.task_composer.cursor = .{};
+    moved(self);
+}
+
+/// 창이 열려 있으면 모든 키가 여기로 온다 — 뒤 터미널로 새지 않는다.
+pub fn key(self: *AppSession, event: maru.terminal.KeyEvent) bool {
+    if (self.inputFocus() != .task_composer) return false;
+    const picker = &self.chrome_host.task_composer;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const now = layout(self, arena.allocator()) orelse {
+        if (event.key == .escape) closed(self); // 그릴 자리가 없는 창도 닫을 수는 있어야 한다
+        return true;
+    };
+    var k = @import("input.zig").chromeInputFromKeyEvent(event).key;
+    switch (event.key) {
+        .delete => {
+            picker.field.deleteForward();
+            textChanged(self);
+            return true;
+        },
+        // Home·End 는 ⌘←·⌘→ 와 같다(보이는 줄의 처음·끝).
+        .home, .end => {
+            k.key = if (event.key == .home) .left else .right;
+            k.mods.command = true;
+        },
+        // 한글 입력 중에도 물리 글자로 본다(Swift 의 ⌘V 와 같은 정책).
+        .char => |c| if (k.mods.command or k.mods.control) {
+            k.codepoint = event.layout_codepoint orelse event.base_codepoint orelse c;
+        },
+        else => {},
+    }
+    switch (view.handle(self.allocator, picker, k, now)) {
+        .ignored => shortcut(self, k),
+        .handled => self.metal_dirty = true,
+        .moved => moved(self),
+        .edited => textChanged(self),
+        .cut => if (copy(self)) {
+            _ = picker.field.deleteSelection();
+            textChanged(self);
+        },
+        .start => accept(self),
+        .cancel => {
+            if (!worthKeeping(self)) picker.clear();
+            closed(self);
+        },
+    }
+    return true;
+}
+
+/// 편집이 쓰지 않는 ⌘ 조합. 클립보드는 OS 것이라 읽어 오라고 부탁만 하고, 글은 `paste` 로 온다. 나머지는 삼킨다 — 쓰던 창이
+/// 잘못 누른 단축키 하나로 닫히지 않게.
+fn shortcut(self: *AppSession, k: chrome.input.InputEvent.KeyEvent) void {
+    if (k.key != .char or !k.mods.command or k.mods.control or k.mods.option or k.codepoint >= 0x80) return;
+    switch (std.ascii.toLower(@intCast(k.codepoint))) {
+        'v' => self.pending_clipboard_action = .paste,
+        'c' => _ = copy(self),
+        'n' => if (k.mods.shift) closed(self), // 연 키로 닫는다
+        'w', 'q' => closed(self),
+        else => {},
+    }
+}
+
+/// 고른 글을 클립보드로 보낸다. 고른 것이 없으면 false.
+fn copy(self: *AppSession) bool {
+    const text = selectedText(self);
+    if (text.len == 0) return false;
+    const owned = self.allocator.dupe(u8, text) catch return false;
+    if (self.chrome_clipboard_write.len > 0) self.allocator.free(self.chrome_clipboard_write);
+    self.chrome_clipboard_write = owned;
+    return true;
+}
+
+pub fn selectedText(self: *const AppSession) []const u8 {
+    const field = &self.chrome_host.task_composer.field;
+    const sel = field.selection orelse return "";
+    return field.text.items[sel.lo()..sel.hi()];
+}
+
+/// 글 칸에서 ⌥Enter 는 줄바꿈이다. 입력기는 같은 키로 한자를 찾으므로, 글을 골라 둔 동안에는 입력기에 양보한다.
+pub fn ownsChord(self: *const AppSession, event: maru.terminal.KeyEvent) bool {
+    const mods = event.modifiers;
+    return event.key == .enter and mods.option and !mods.command and !mods.control and self.chrome_host.task_composer.field.selection == null;
+}
+
+/// 붙여넣기·끌어 놓기. `paths` 면 NUL 로 나뉜 파일 경로다 — 터미널에 놓을 때처럼 이스케이프하고, 앞뒤 글과 붙지 않게 띄운다.
+pub fn paste(self: *AppSession, bytes: []const u8, paths: bool) void {
+    const a = self.allocator;
+    if (!ime.commitAll(self)) return;
+    const text = (if (paths) pathText(self, bytes) else lineEnds(a, bytes)) catch return;
+    defer a.free(text);
+    if (text.len == 0) return;
+    _ = ime.insert(self, text, null);
+}
+
+/// CRLF·CR 을 LF 로 맞춘다. 나머지 위생은 `ime.insert` 가 커밋 상자와 같은 규칙으로 한다.
+fn lineEnds(a: std.mem.Allocator, bytes: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    try out.ensureTotalCapacity(a, bytes.len);
+    for (bytes, 0..) |c, i| {
+        if (c == '\r' and i + 1 < bytes.len and bytes[i + 1] == '\n') continue;
+        out.appendAssumeCapacity(if (c == '\r') '\n' else c);
+    }
+    return out.toOwnedSlice(a);
+}
+
+fn pathText(self: *AppSession, tokens: []const u8) ![]u8 {
+    const a = self.allocator;
+    const field = &self.chrome_host.task_composer.field;
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    const at = if (field.selection) |sel| sel.lo() else field.caret;
+    if (at > 0 and std.mem.indexOfScalar(u8, " \t\n", field.text.items[at - 1]) == null) try out.append(a, ' ');
+    var it = std.mem.tokenizeScalar(u8, tokens, 0);
+    while (it.next()) |token| {
+        if (std.mem.indexOf(u8, token, "://") != null) {
+            try out.appendSlice(a, token); // 주소는 이스케이프하면 다른 주소가 된다
+        } else {
+            const escaped = try AppSession.shellEscapeJoin(a, token);
+            defer a.free(escaped);
+            try out.appendSlice(a, escaped);
+        }
+        try out.append(a, ' ');
+    }
+    return out.toOwnedSlice(a);
 }
 
 pub fn accept(self: *AppSession) void {
     const state = &self.task_composer_state;
     const picker = &self.chrome_host.task_composer;
     if (picker.selected >= state.count) return;
-    _ = ime.commitAll(self); // 줄을 마우스로 고르면 조합 중이던 글자가 아직 글에 없다
+    if (!ime.commitAll(self)) return; // 줄을 마우스로 고르면 조합 중이던 글자가 아직 글에 없다
     const method = state.methods[picker.selected];
     state.last = method;
     closed(self); // 먼저 닫는다 — 총괄은 떠 있는 오버레이가 있으면 시작을 거절한다
-    const text = std.mem.trim(u8, picker.input.query.items, " \t\r\n");
+    const text = std.mem.trim(u8, picker.field.text.items, " \t\r\n");
     launch(self, method, text) catch {
         self.showNoticeKey(if (method == .controller) .hub_start_failed else .task_new_failed);
         return;
     };
-    if (method != .controller) picker.input.clear();
+    if (method != .controller) picker.clear();
 }
 
 fn launch(self: *AppSession, method: Method, text: []const u8) !void {
@@ -212,40 +303,85 @@ fn launch(self: *AppSession, method: Method, text: []const u8) !void {
     if (!broker.focus(self, .controller)) return error.ControllerUnavailable;
 }
 
-/// 줄을 누르면 고르고 바로 실행한다. 보이는 패널 밖이면 닫는다(다른 피커와 같다).
-pub fn click(self: *AppSession, x: f64, y: f64) void {
-    switch (palette.panelHit(self.buildChromeProps(), self.task_composer_state.count, x, y) orelse return) {
+/// 글 칸은 누르면 커서, 끌면 선택, 두 번 누르면 낱말, 세 번이면 줄이다. 고르는 줄은 누르면 바로 시작하고, 보이는 창 밖이면
+/// 닫는다(다른 피커와 같다).
+pub fn mouse(self: *AppSession, kind: i32, x: f64, y: f64, button: i32, mods: i32) void {
+    const picker = &self.chrome_host.task_composer;
+    if (button != 0) return;
+    if (kind == 3) picker.dragging = false;
+    if (kind == 3 or kind == 2 and !picker.dragging) return;
+    // 조합 중이면 먼저 확정한다 — 조합 글자가 낀 화면과 글의 자리가 달라 누른 곳과 커서가 어긋난다.
+    if (!ime.commitAll(self)) return;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const now = layout(self, arena.allocator()) orelse return closed(self);
+    if (kind == 2) {
+        view.placeAt(picker, now, x, y, true);
+        return moved(self);
+    }
+    switch (view.hit(now, self.buildChromeProps(), x, y)) {
         .outside => closed(self),
         .panel => {},
-        .row => |row| {
-            self.chrome_host.task_composer.selected = row;
+        .text => {
+            const shift = mods & 4 != 0; // xterm 비트
+            view.placeAt(picker, now, x, y, shift);
+            if (kind == 4) picker.field.selectWordAt(picker.field.caret, chrome.components.text_area.word_separators);
+            if (kind == 5) selectLine(&picker.field);
+            picker.dragging = kind == 1;
+            moved(self);
+        },
+        .choice => |row| if (kind == 1) {
+            picker.selected = row;
             accept(self);
             self.swallow_multi_click = true; // 같은 겹클릭의 둘째 누름이 새 터미널로 새지 않게
         },
     }
 }
 
-pub fn rows(self: *AppSession, arena: std.mem.Allocator) ![]palette.Row {
+/// 커서가 선 논리 줄(줄바꿈까지).
+fn selectLine(field: *chrome.components.text_field.TextField) void {
+    const text = field.text.items;
+    const from = if (std.mem.lastIndexOfScalar(u8, text[0..field.caret], '\n')) |at| at + 1 else 0;
+    const to = if (std.mem.indexOfScalarPos(u8, text, field.caret, '\n')) |at| at + 1 else text.len;
+    if (from == to) return;
+    field.selection = .{ .anchor = from, .focus = to };
+    field.caret = to;
+}
+
+/// 휠 — 넘치는 글만 구른다. 창이 떠 있는 동안 뒤 터미널은 구르지 않는다.
+pub fn scroll(self: *AppSession, lines: i64) void {
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const now = layout(self, arena.allocator()) orelse return;
+    if (view.scroll(&self.chrome_host.task_composer, now, -lines)) self.metal_dirty = true;
+}
+
+/// 입력기 후보창이 설 자리.
+pub fn caretRect(self: *AppSession) ?chrome.draw.Rect {
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    return view.caretRect(layout(self, arena.allocator()) orelse return null);
+}
+
+pub fn frame(self: *AppSession, arena: std.mem.Allocator) !?view.Frame {
+    return .{ .now = layout(self, arena) orelse return null, .content = try content(self, arena) };
+}
+
+fn content(self: *const AppSession, arena: std.mem.Allocator) !view.Content {
     const state = &self.task_composer_state;
-    refreshPrompt(self);
-    const layout = overlay_input.panelLayout(self.buildChromeProps()) orelse return &.{};
-    const result = try arena.alloc(palette.Row, state.count);
-    for (result, state.methods[0..state.count], 0..) |*row, method, i| {
-        const title = if (method.target()) |t| i18n.format(
-            try arena.alloc(u8, 128),
-            i18n.t(if (t.place == .worktree) .task_new_folder else .task_new_here),
-            &.{.{ .s = t.provider.label() }},
-        ) else i18n.t(.task_new_controller);
-        const help = if (method.target()) |t|
-            i18n.t(if (t.place == .worktree) .task_new_folder_hint else .task_new_here_hint)
-        else if (self.chrome_host.task_composer.input.query.items.len > 0) i18n.t(.task_new_controller_hint) else "";
-        // 컴포넌트는 두 칸이 겹치는지 안 본다 — 좁아서 다 못 넣으면 도움말을 뺀다(잘린 도움말은 뜻이 달라진다).
-        const fits = overlay_input.displayCols(title) + 8 + overlay_input.displayCols(help) < layout.panel_cols;
-        row.* = .{
-            .title = title,
-            .binding = if (fits) help else "",
-            .selected = i == self.chrome_host.task_composer.selected,
-        };
+    const written = self.chrome_host.task_composer.field.text.items.len > 0;
+    const choices = try arena.alloc(view.Choice, state.count);
+    for (choices, state.methods[0..state.count]) |*choice, method| {
+        choice.* = if (method.target()) |t| .{
+            .title = i18n.format(try arena.alloc(u8, 128), i18n.t(if (t.place == .worktree) .task_new_folder else .task_new_here), &.{.{ .s = t.provider.label() }}),
+            .help = i18n.t(if (t.place == .worktree) .task_new_folder_hint else .task_new_here_hint),
+        } else .{ .title = i18n.t(.task_new_controller), .help = if (written) i18n.t(.task_new_controller_hint) else "" };
     }
-    return result;
+    return .{
+        .heading = i18n.t(.task_new_heading),
+        .project = if (state.project.len > 0) state.project.slice() else state.folder.slice(),
+        .placeholder = i18n.t(.task_new_ask),
+        .keys = i18n.t(if (worthKeeping(self)) .task_new_keys_keep else .task_new_keys),
+        .choices = choices,
+    };
 }

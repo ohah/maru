@@ -1034,7 +1034,6 @@ pub fn appendOverlayScrollbar(self: *AppSession, viewport: chrome.draw.Rect, ext
 fn listOverlayTotal(self: *const AppSession) ?usize {
     if (self.chrome_host.recovery_picker.open) return self.editor_recovery.shown.items.len;
     if (self.chrome_host.trust_picker.open) return self.editor_trust_list.shown.items.len;
-    if (self.chrome_host.task_composer.open) return self.task_composer_state.count; // 다섯 줄까지라 안 넘친다 — 휠을 삼키기만 한다
     if (self.chrome_host.palette.open) return self.palette_filtered.items.len;
     return null;
 }
@@ -1043,7 +1042,6 @@ fn listOverlayTotal(self: *const AppSession) ?usize {
 fn listOverlayScroll(self: *AppSession) ?*chrome.ui.scroll_area.State {
     if (self.chrome_host.recovery_picker.open) return &self.editor_recovery.scroll;
     if (self.chrome_host.trust_picker.open) return &self.editor_trust_list.scroll;
-    if (self.chrome_host.task_composer.open) return &self.task_composer_state.scroll;
     if (self.chrome_host.palette.open) return &self.palette_scroll;
     return null;
 }
@@ -1051,6 +1049,10 @@ fn listOverlayScroll(self: *AppSession) ?*chrome.ui.scroll_area.State {
 /// 오버레이 위 휠(SV5d). 팔레트·세팅은 원래 휠이 **없었다** — 목록이 열려 있는데 뒤 터미널이 굴러
 /// 가는 것이 위화감이라, 축이 있으면 델타가 0이어도 소비한다(사이드바 휠과 같은 규율).
 pub fn scrollOverlayByLines(self: *AppSession, lines: i64) bool {
+    if (self.chrome_host.task_composer.open) {
+        @import("task_composer.zig").scroll(self, lines);
+        return true;
+    }
     if (listOverlayTotal(self)) |total| {
         const ch = @max(self.cell_height_px, 1);
         const visible = @min(total, chrome.components.palette.max_visible);

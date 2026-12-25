@@ -35,6 +35,7 @@ const scm_row_capacity = app_session_mod.scm_row_capacity;
 const git_backend_mod = app_session_mod.git_backend_mod;
 const git_write_command = app_session_mod.git_write_command;
 const text_area = chrome.components.text_area;
+const text_area_keys = chrome.components.text_area_keys;
 const text_field = chrome.components.text_field;
 const redact = maru.redact;
 
@@ -4195,10 +4196,6 @@ test "낙관적 반영: 도착 그룹이 화면에 없으면 옮기지 않는다
 // 주소창(`web.zig handleAddrEditKey`)과 **같은 배치**를 따른다 — macOS 줄 편집 관례가 한 벌이어야
 // 사용자가 두 입력란에서 다른 규칙을 배우지 않는다. 다른 것은 세로 축뿐이다(↑↓·Home/End·Enter).
 
-/// 커밋 메시지의 단어 구분자. **개행이 핵심이다**(§12.3 ④) — 안 넘기면 ⌥←/→가 줄 끝과 다음 줄
-/// 첫 단어를 한 단어로 붙인다.
-const commit_word_separators = text_area.word_separators;
-
 /// 커밋 상자가 활성일 때의 키 처리. 반환값은 "이 키를 먹었나"이고, 먹지 않은 키는 호출자가 원래
 /// 경로로 보낸다.
 pub fn handleCommitKey(self: *AppSession, ev: chrome.input.InputEvent) bool {
@@ -4216,58 +4213,20 @@ pub fn handleCommitKey(self: *AppSession, ev: chrome.input.InputEvent) bool {
                 field.insertText(self.allocator, "\n") catch {};
                 afterEdit(self);
             },
-            .left => {
-                if (k.mods.command) commitHome(self, k.mods.shift) // ⌘← = **시각 행** 처음(§12.3 ⑤)
-                else if (k.mods.option) field.moveWordLeft(commit_word_separators, k.mods.shift) else field.moveLeft(k.mods.shift);
-                afterMove(self);
-            },
-            .right => {
-                if (k.mods.command) commitEnd(self, k.mods.shift) else if (k.mods.option) field.moveWordRight(commit_word_separators, k.mods.shift) else field.moveRight(k.mods.shift);
-                afterMove(self);
-            },
-            .up => {
-                commitVertical(self, -1, k.mods.shift);
-                afterMove(self);
-            },
-            .down => {
-                commitVertical(self, 1, k.mods.shift);
-                afterMove(self);
-            },
-            .backspace => {
-                if (k.mods.command) field.deleteToLineStart() else if (k.mods.option) field.deleteWordBackward(commit_word_separators) else field.deleteBackward();
-                afterEdit(self);
-            },
-            .char => {
-                if (k.mods.command and (k.codepoint == 'a' or k.codepoint == 'A')) {
-                    field.selectAll();
-                    self.metal_dirty = true;
-                    return true;
+            // 나머지 편집 키는 「새 작업」 글 칸과 같은 규칙이다(`text_area_keys`).
+            else => {
+                var lines: [commit_wrap_max_rows]text_area.VisualLine = undefined;
+                const wrapped = text_area.wrap(field.text.items, commitViewCols(self), true, &lines);
+                // 이 상자는 접힌 자리의 커서를 늘 앞 행 끝에 그린다(`lineAt`) — 키도 같은 자리에서 센다.
+                var cursor: text_area_keys.Cursor = .{ .upstream = true };
+                switch (text_area_keys.handle(self.allocator, field, &cursor, k, wrapped)) {
+                    .ignored => return false,
+                    .handled => self.metal_dirty = true,
+                    .moved => afterMove(self),
+                    .edited => afterEdit(self),
+                    .cut => cutCommitSelection(self),
                 }
-                if (k.mods.control and (k.codepoint == 'a' or k.codepoint == 'A')) {
-                    commitHome(self, k.mods.shift); // ⌃A 줄 시작(emacs)
-                    afterMove(self);
-                    return true;
-                }
-                if (k.mods.command and (k.codepoint == 'x' or k.codepoint == 'X')) {
-                    cutCommitSelection(self);
-                    return true;
-                }
-                if (k.mods.control and (k.codepoint == 'e' or k.codepoint == 'E')) {
-                    commitEnd(self, k.mods.shift);
-                    afterMove(self);
-                    return true;
-                }
-                // 그 외 수정자 조합은 **먹지 않는다** — ⌘S·⌘W 같은 앱 단축키가 상자 안에서 죽으면
-                // 사용자는 입력란을 벗어나야만 앱을 쓸 수 있게 된다.
-                if (k.mods.command or k.mods.control or k.mods.option) return false;
-                // **제어 codepoint는 넣지 않는다.** Enter·Tab·Backspace는 각자 다른 key로 오므로 여기
-                // `.char`로 오는 C0/DEL은 우리가 글자로 셀 수 없는 것이고, 들어가면 화면에서는 폭 0이라
-                // 안 보이는 채 커밋 메시지에만 남는다(붙여넣기 위생과 같은 규칙).
-                if (k.codepoint < 0x20 or k.codepoint == 0x7F) return true;
-                field.insertCp(self.allocator, k.codepoint) catch {};
-                afterEdit(self);
             },
-            .tab, .other => return false,
         },
         .pointer => return false, // 진입은 포인터 경로(`focusCommitAt`)가 이미 처리했다
     }
@@ -4286,41 +4245,6 @@ fn afterMove(self: *AppSession) void {
     scrollCommitToCaret(self);
     self.scm_commit_reveal = true;
     self.metal_dirty = true;
-}
-
-/// ↑/↓ — **시각 행** 단위(§12.2). 논리 줄 단위면 접힌 줄 안에서 caret이 건너뛴다.
-fn commitVertical(self: *AppSession, delta: i32, extend: bool) void {
-    var lines: [commit_wrap_max_rows]text_area.VisualLine = undefined;
-    const field = &self.scm_commit_field;
-    const wrapped = text_area.wrap(field.text.items, commitViewCols(self), true, &lines);
-    const next = text_area.moveVertical(field.text.items, wrapped, field.caret, delta);
-    applyCaret(self, next, extend);
-}
-
-fn commitHome(self: *AppSession, extend: bool) void {
-    var lines: [commit_wrap_max_rows]text_area.VisualLine = undefined;
-    const field = &self.scm_commit_field;
-    const wrapped = text_area.wrap(field.text.items, commitViewCols(self), true, &lines);
-    applyCaret(self, text_area.lineStart(wrapped, field.caret), extend);
-}
-
-fn commitEnd(self: *AppSession, extend: bool) void {
-    var lines: [commit_wrap_max_rows]text_area.VisualLine = undefined;
-    const field = &self.scm_commit_field;
-    const wrapped = text_area.wrap(field.text.items, commitViewCols(self), true, &lines);
-    applyCaret(self, text_area.lineEnd(wrapped, field.caret), extend);
-}
-
-/// caret을 옮기며 선택을 유지/해제한다. **`TextField`의 규칙과 같아야 한다** — ⇧면 anchor를 두고
-/// 늘리고, 아니면 선택을 버린다(주소창의 `moveLeft(extend)`가 하는 것과 같은 일).
-fn applyCaret(self: *AppSession, offset: usize, extend: bool) void {
-    const field = &self.scm_commit_field;
-    if (extend) {
-        field.selectTo(offset);
-    } else {
-        field.caret = offset;
-        field.clearSelection();
-    }
 }
 
 /// IME 조합 글자를 세운다(입력기가 준 그대로). 확정은 `commitCommitPreedit`이 한다.

@@ -358,7 +358,10 @@ pub fn imeSetPreedit(self: *AppSession, bytes: []const u8) void {
         .reference_picker => self.chrome_host.reference_picker.input.setPreedit(self.allocator, bytes) catch {},
         .recovery_picker => self.chrome_host.recovery_picker.input.setPreedit(self.allocator, bytes) catch {},
         .trust_picker => self.chrome_host.trust_picker.input.setPreedit(self.allocator, bytes) catch {},
-        .task_composer => self.chrome_host.task_composer.input.setPreedit(self.allocator, bytes) catch {},
+        .task_composer => {
+            self.chrome_host.task_composer.field.setPreedit(self.allocator, bytes) catch {};
+            @import("task_composer.zig").textChanged(self);
+        },
         // 커밋 상자 조합. **NFC 조합을 하지 않는다** — 주소창이 그것을 하는 이유는 codepoint당 셀
         // 하나로 그리기 때문이고(자모가 안 합쳐진다), 이 상자는 CoreText 셰이핑 경로라 NFD 자모도
         // 한 글자로 합쳐 그려진다(터미널·find와 같다).
@@ -402,7 +405,7 @@ pub fn imeComposingActive(self: *AppSession) bool {
         .reference_picker => self.chrome_host.reference_picker.input.preedit.items.len > 0,
         .recovery_picker => self.chrome_host.recovery_picker.input.preedit.items.len > 0,
         .trust_picker => self.chrome_host.trust_picker.input.preedit.items.len > 0,
-        .task_composer => self.chrome_host.task_composer.input.preedit.items.len > 0,
+        .task_composer => self.chrome_host.task_composer.field.preedit.items.len > 0,
         .addr_edit => self.addr_field.preedit.items.len > 0, // 주소창 조합 중이면 true
         .project_search => if (app_session_mod.project_search_ops.focused(self)) |field| field.preedit.items.len > 0 else false,
         .scm_commit => self.scm_commit_field.preedit.items.len > 0,
@@ -1419,7 +1422,7 @@ pub fn imeCursorRect(self: *AppSession) ImeCursorRect {
         .reference_picker => chrome.components.palette.caretRect(&self.chrome_host.reference_picker, props),
         .recovery_picker => chrome.components.palette.caretRect(&self.chrome_host.recovery_picker, props),
         .trust_picker => chrome.components.palette.caretRect(&self.chrome_host.trust_picker, props),
-        .task_composer => chrome.components.palette.caretRect(&self.chrome_host.task_composer, props),
+        .task_composer => @import("task_composer.zig").caretRect(self),
         // 주소창 편집 caret은 밴드가 자체 block caret으로 그린다 — 후보창을 그 caret 셀 옆에 띄운다(addrEditCaretRect가
         // 렌더 "1c"와 같은 밴드·nav_end·편집폭 셈법으로 위치 단일 소스). null이면(밴드 못 찾음) 아래 폴백. web term 활성 중
         // (activeTermIsTerminal=false) 본문 origin 폴백은 caret과 어긋나므로 이 rect가 필요하다(리뷰 [4]).

@@ -15,6 +15,7 @@ const notice = @import("components/notice.zig");
 const confirm = @import("components/confirm.zig");
 const find = @import("components/find.zig");
 const palette = @import("components/palette.zig");
+const task_composer = @import("components/task_composer.zig");
 const context_menu = @import("components/context_menu.zig");
 const hover_box = @import("components/hover_box.zig");
 const rename_box = @import("components/rename_box.zig");
@@ -62,11 +63,6 @@ pub const HostAction = union(enum) {
     trust_picker_accept,
     trust_picker_query_changed,
     trust_picker_selection_changed,
-    /// 「새 작업」 입력창 — 같은 컴포넌트이지만 입력 글은 필터가 아니라 할 일이다.
-    task_composer_close,
-    task_composer_accept,
-    task_composer_query_changed,
-    task_composer_selection_changed,
     context_menu_accept, // 우클릭 메뉴 항목 선택 — platform이 selected→대상 액션(rename) 해석·실행
     context_menu_close,
     context_menu_selection_changed,
@@ -120,8 +116,8 @@ pub const ChromeHost = struct {
     recovery_picker: palette.State = .{},
     /// 신뢰한 저장소 목록(계획 WT4) — 같은 컴포넌트, State 는 각자.
     trust_picker: palette.State = .{},
-    /// 「새 작업」 입력창 — 같은 컴포넌트, State 는 각자.
-    task_composer: palette.State = .{},
+    /// 「새 작업」 입력창 — 여러 줄 글 칸이라 팔레트가 아니라 제 컴포넌트다.
+    task_composer: task_composer.State = .{},
     context_menu: context_menu.State = .{},
     /// 편집기 선택 헬퍼(NSH — docs/send-selection-to-agent.md §6.2). **같은 컴포넌트, 다른 State**
     /// (symbol_picker 선례) — 한 줄짜리 메뉴라 박스·clamp·hit-test 가 그대로 맞고, 새 팝업 UI 를
@@ -252,15 +248,14 @@ pub const ChromeHost = struct {
 
     pub fn collectTaskComposerDraws(
         self: *ChromeHost,
-        rows: []const palette.Row,
+        frame: task_composer.Frame,
         p: props.ChromeProps,
-        tk: *const tokens.Tokens,
         arena: std.mem.Allocator,
         out: *std.ArrayList(draw.ChromeDraw),
     ) !void {
         var ops: std.ArrayList(draw.Op) = .empty;
-        try palette.view(&self.task_composer, rows, p, tk, arena, &ops);
-        if (ops.items.len > 0) try out.append(arena, .{ .layer = palette.layer, .ops = ops.items });
+        try task_composer.view(&self.task_composer, frame, p, arena, &ops);
+        if (ops.items.len > 0) try out.append(arena, .{ .layer = task_composer.layer, .ops = ops.items });
     }
 
     pub fn collectSymbolPickerDraws(
@@ -489,14 +484,8 @@ pub const ChromeHost = struct {
                         .selection_changed => .trust_picker_selection_changed,
                     };
                 }
-                if (self.task_composer.open) {
-                    return switch (palette.handle(allocator, k, &self.task_composer)) {
-                        .close => .task_composer_close,
-                        .accept => .task_composer_accept,
-                        .query_changed => .task_composer_query_changed,
-                        .selection_changed => .task_composer_selection_changed,
-                    };
-                }
+                // 「새 작업」의 키는 접은 줄의 배치를 알아야 해서 platform 이 먼저 받는다. 여기까지 오면 뒤로 새지 않게 먹기만 한다.
+                if (self.task_composer.open) return .none;
                 if (self.reference_picker.open) {
                     return switch (palette.handle(allocator, k, &self.reference_picker)) {
                         .close => .reference_picker_close,

@@ -1941,6 +1941,7 @@ pub fn urlDropTestPoints(self: *AppSession) [6]f64 {
 /// http·https). 모달이 열려 있거나 허용하지 않는 주소면 거부(셸로 새지 않게), 그 밖의 자리는 해당 없음(호스트가 기존 경로로).
 pub fn dropUrlAt(self: *AppSession, x_px: f64, y_px: f64, url: []const u8) AppSession.DropRoute {
     if (!self.surface_initialized or self.tabs.items.len == 0) return .not_applicable;
+    if (self.inputFocus() == .task_composer) return .not_applicable; // 「새 작업」 글로 간다
     if (self.anyModalOverlayOpen()) return .refused;
     if (sidebar_ops.inSidebar(self, x_px)) return .not_applicable;
     const target = urlDropTargetAt(self, x_px, y_px) orelse return .not_applicable;

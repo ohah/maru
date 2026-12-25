@@ -23,7 +23,7 @@
 //!   전개하면 **저장되는 내용과 보이는 것이 달라진다.** 탭은 한 칸으로 세고 그대로 둔다.
 //! - **④ `\n`을 단어 구분자로 넘긴다** — `separators`는 주입 인자다. 안 넘기면 ⌥←/→가 줄 끝과 다음 줄
 //!   첫 단어를 **한 단어로 붙인다**(`isSeparator`가 공백·탭만 항상 구분자로 본다).
-//! - **⑤ Home/End를 시각 행 단위로 다시 정의한다** — `TextField`의 것은 한 줄 전제다.
+//! - **⑤ Home/End를 시각 행 단위로 다시 정의한다** — `TextField`의 것은 한 줄 전제다(`text_area_keys`).
 //! - **⑥ 세로 스크롤바는 논리 줄이 아니라 시각 행으로 센다.** 랩이 켜지면 논리 줄 하나가 여러 시각
 //!   행이라, 논리 줄로 세면 막대가 실제보다 위에 선다. **스크롤이 붙기 전에는 그 값이 늘 0이라 아무도
 //!   못 보다가 붙이는 순간 드러난다**(편집기 N1.5에서 실제로 겪은 함정).
@@ -122,6 +122,18 @@ pub fn lineAt(w: Wrapped, offset: usize) usize {
     return w.lines.len - 1;
 }
 
+/// `lineAt` 에 **접힌 자리의 붙음**을 더한 것. 긴 줄이 접힌 자리는 앞 행의 끝과 다음 행의 처음이 같은 오프셋이라, 커서가 어느 쪽에
+/// 서 있는지는 오프셋만으로 모른다. `upstream` 이면 앞 행의 끝(`End` 를 눌렀다), 아니면 다음 행의 처음이다.
+pub fn lineOf(w: Wrapped, offset: usize, upstream: bool) usize {
+    const at = lineAt(w, offset);
+    return if (!upstream and foldedAt(w, at, offset)) at + 1 else at;
+}
+
+/// `offset` 이 `row` 행의 끝이면서 접혀 이어지는 다음 행의 처음인가(진짜 줄바꿈이면 사이에 개행 한 바이트가 있어 아니다).
+fn foldedAt(w: Wrapped, row: usize, offset: usize) bool {
+    return row + 1 < w.lines.len and offset == w.lines[row].end and w.lines[row + 1].start == offset;
+}
+
 /// 시각 행 하나를 `text_field.fieldLayout`에 넘길 View로 만든다.
 ///
 /// **가로 축은 그쪽이 소유한다**(§12.1) — caret 열·선택 span·가로 스크롤 창을 여기서 다시 풀면 "그려진
@@ -143,7 +155,7 @@ pub fn viewForLine(field: text_field.View, w: Wrapped, index: usize) text_field.
 
 /// 줄 안 바이트 오프셋 → **표시 열**. 랩과 **같은 규칙**(cluster 분절 + `clusterCols`)을 쓴다 — 두 계산이
 /// 갈리면 caret이 랩 지점과 다른 자리를 가리킨다.
-fn columnAt(text: []const u8, line: VisualLine, offset: usize) u32 {
+pub fn columnAt(text: []const u8, line: VisualLine, offset: usize) u32 {
     var col: u32 = 0;
     var i = line.start;
     while (i < offset and i < line.end) {
@@ -158,7 +170,7 @@ fn columnAt(text: []const u8, line: VisualLine, offset: usize) u32 {
 
 /// **표시 열 → 줄 안 바이트 오프셋.** 열 경계에 딱 안 맞으면 그 cluster의 **시작**으로 붙인다 —
 /// cluster 중간 오프셋은 caret 자리가 아니다(글자가 쪼개진다).
-fn offsetAtColumn(text: []const u8, line: VisualLine, want: u32) usize {
+pub fn offsetAtColumn(text: []const u8, line: VisualLine, want: u32) usize {
     var col: u32 = 0;
     var i = line.start;
     while (i < line.end) {
@@ -179,31 +191,14 @@ fn offsetAtColumn(text: []const u8, line: VisualLine, want: u32) usize {
 /// 더 나쁘게는 **cluster 한가운데** 오프셋이 나와 글자가 쪼개진다(ASCII만 넣은 테스트는 이걸 통과시킨다 —
 /// 편집기 세션이 같은 함정을 §3.8 문자 없는 대조 테스트에서 겪었다).
 ///
-/// **목표 열을 유지하지 않는다**(v1). 긴 줄 → 짧은 줄 → 긴 줄로 오가면 열이 줄 끝으로 붙는다. 유지하려면
-/// "마지막으로 의도한 열"을 들어야 하고 그건 **상태**라 이 순수 층이 아니라 세션이 가질 것이다.
-pub fn moveVertical(text: []const u8, w: Wrapped, offset: usize, delta: i32) usize {
-    if (w.lines.len == 0) return offset;
-    const current = lineAt(w, offset);
-    const want = columnAt(text, w.lines[current], offset);
-
-    const target_i64 = @as(i64, @intCast(current)) + delta;
-    if (target_i64 < 0) return w.lines[0].start; // 맨 위에서 더 올라가면 문서 처음
+/// `row` 행의 `want` 열에서 위아래로 `delta` 행. 닿은 자리가 접힌 행의 끝이면 `upstream`(그 행 끝에 서야 한다).
+pub fn step(text: []const u8, w: Wrapped, row: usize, want: u32, delta: i32) struct { offset: usize, upstream: bool } {
+    const target_i64 = @as(i64, @intCast(row)) + delta;
+    if (target_i64 < 0) return .{ .offset = w.lines[0].start, .upstream = false }; // 맨 위에서 더 올라가면 문서 처음
     const target: usize = @intCast(target_i64);
-    if (target >= w.lines.len) return w.lines[w.lines.len - 1].end; // 맨 아래에서 더 내려가면 문서 끝
-
-    return offsetAtColumn(text, w.lines[target], want);
-}
-
-/// Home — 그 **시각 행**의 처음(논리 줄의 처음이 아니다).
-pub fn lineStart(w: Wrapped, offset: usize) usize {
-    if (w.lines.len == 0) return offset;
-    return w.lines[lineAt(w, offset)].start;
-}
-
-/// End — 그 **시각 행**의 끝.
-pub fn lineEnd(w: Wrapped, offset: usize) usize {
-    if (w.lines.len == 0) return offset;
-    return w.lines[lineAt(w, offset)].end;
+    if (target >= w.lines.len) return .{ .offset = w.lines[w.lines.len - 1].end, .upstream = false }; // 맨 아래에서 더 내려가면 문서 끝
+    const offset = offsetAtColumn(text, w.lines[target], want);
+    return .{ .offset = offset, .upstream = foldedAt(w, target, offset) };
 }
 
 // ── 상자 높이·스크롤(제약 ⑥) ────────────────────────────────────────────────────
@@ -217,8 +212,12 @@ pub fn visibleRows(w: Wrapped, max_rows: usize) usize {
 
 /// caret이 보이도록 맞춘 첫 행(스크롤 offset). **시각 행으로 센다**(제약 ⑥).
 pub fn scrollToCaret(w: Wrapped, first_row: usize, visible: usize, caret_offset: usize) usize {
+    return scrollToRow(first_row, visible, lineAt(w, caret_offset));
+}
+
+/// 행 `at` 이 보이도록 맞춘 첫 행.
+pub fn scrollToRow(first_row: usize, visible: usize, at: usize) usize {
     if (visible == 0) return first_row;
-    const at = lineAt(w, caret_offset);
     if (at < first_row) return at; // 위로 벗어남
     if (at >= first_row + visible) return at + 1 - visible; // 아래로 벗어남
     return first_row;
@@ -227,6 +226,11 @@ pub fn scrollToCaret(w: Wrapped, first_row: usize, visible: usize, caret_offset:
 // ── 테스트 ──────────────────────────────────────────────────────────────────────
 
 const testing = std.testing;
+
+fn moveVertical(text: []const u8, w: Wrapped, offset: usize, delta: i32) usize {
+    const row = lineAt(w, offset);
+    return step(text, w, row, columnAt(text, w.lines[row], offset), delta).offset;
+}
 
 fn wrapFixture(text: []const u8, cols: u16, do_wrap: bool, buf: []VisualLine) Wrapped {
     return wrap(text, cols, do_wrap, buf);
@@ -277,16 +281,6 @@ test "버퍼가 모자라면 끊겼다고 말한다(조용히 삼키지 않는�
     const w = wrapFixture("a\nb\nc\nd", 40, true, &buf);
     try testing.expect(w.truncated);
     try testing.expectEqual(@as(usize, 2), w.count());
-}
-
-test "제약 ⑤: Home/End는 **시각 행** 단위다" {
-    var buf: [16]VisualLine = undefined;
-    const text = "aaaabbbb";
-    const w = wrapFixture(text, 4, true, &buf);
-    // 두 번째 시각 행 한가운데(offset 6)
-    try testing.expectEqual(@as(usize, 4), lineStart(w, 6));
-    try testing.expectEqual(@as(usize, 8), lineEnd(w, 6));
-    // 논리 줄 단위였다면 0과 8이 나왔을 것이다.
 }
 
 test "제약 ⑤: ↑↓는 시각 행 단위로 움직이고 짧은 줄에서는 끝으로 붙는다" {
@@ -401,4 +395,18 @@ test "열이 줄 끝을 넘으면 줄 끝으로 붙는다(짧은 줄)" {
     // 위 줄 끝(표시 열 12) → 아래 줄은 2열뿐이라 그 끝으로.
     const down = moveVertical(text, w, 18, 1);
     try testing.expectEqual(text.len, down);
+}
+
+test "접힌 자리: 붙음에 따라 앞 행 끝과 다음 행 처음을 가른다 — 진짜 줄바꿈은 한 자리뿐이다" {
+    var buf: [16]VisualLine = undefined;
+    const text = "aaaabbbb\ncc";
+    const w = wrapFixture(text, 4, true, &buf);
+    try testing.expectEqual(@as(usize, 0), lineOf(w, 4, true));
+    try testing.expectEqual(@as(usize, 1), lineOf(w, 4, false));
+    try testing.expectEqual(@as(usize, 1), lineOf(w, 8, false)); // 개행 앞은 그 행의 끝이다
+    try testing.expectEqual(@as(usize, 2), lineOf(w, 9, false));
+    // 접힌 행의 끝에 닿으면 그 행에 붙는다 — 안 그러면 ↓ 한 번에 두 행을 내려간 것처럼 보인다.
+    const down = step(text, w, 2, 9, -2);
+    try testing.expectEqual(@as(usize, 4), down.offset);
+    try testing.expect(down.upstream);
 }

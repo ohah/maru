@@ -367,7 +367,7 @@ fn navButtonAt(x_px: f64, band_x: u32, cw: u32) ?NavButton {
 // v263: P0-3 maru_macos_control_tick (browser-control clock work — wake sleeping Chromium ops, expire, reap, prune — moved out of take_browser_op).
 // v264: browser.permission — maru_macos_app_session_take_osr_agent_allow (an agent-allowed permission request; Swift answers it through the same path as the sheet's Allow button).
 // v265: site permissions window — maru_macos_site_permissions_{refresh,generation,state,count,row,reset,text,footer}.
-pub const abi_version: u32 = 272;
+pub const abi_version: u32 = 273;
 // 166: CIM4b — MaruAppHostDividerSmokeProbe 끝에 탭 드래그 관측 8필드(tab_bar_present/tab_count/tab_first_x_px/
 // tab_slot_w_px/tab_bar_y_px/tab_drag_active/tab_visible_first_id/tab_model_first_id) 추가. 기존 필드 offset과
 // export 시그니처는 불변이지만 **레코드가 40바이트 커진다** — Swift는 이 구조체를 자기 스택에 잡고 Zig가 채우므로,
@@ -7609,6 +7609,8 @@ pub const AppSession = struct {
     // 창이 키(포커스) 상태인지. focusChanged가 갱신. "활성 탭 AND 포커스 창"이면 사용자가 보고 있으므로 알림을
     // 띄우지 않는다(그 외 — 비활성 탭이거나 창이 백그라운드 — 는 띄운다).
     window_focused: bool = true,
+    /// 다른 창의 작업 목록이 이 창을 앞으로 불렀다(1회성 — Swift 가 tick 마다 가져간다).
+    raise_requested: bool = false,
     // self-verify(MARU_FORCE_UNFOCUSED_CURSOR): 헤드리스 스크린샷(MARU_SCREENSHOT)은 OS 포커스 변화가 없어
     // cursor.unfocused(hollow/hidden) 렌더를 캡처할 수 없다. init에서 env를 **한 번** 읽어 이 flag로 고정하면
     // unfocusedCursorMode()가 window_focused와 무관하게 unfocused 모드를 강제한다(MARU_SCREENSHOT과 같은 debug-gate,
@@ -63483,6 +63485,92 @@ fn fakeAgent(term: *Term, kind: AgentKind, state: maru.session.agent_observer.St
     term.agent_state = state;
     term.hook.transcript.owned.setPrompt(prompt);
     term.hook.transcript.owned.setReplyWithAsk(reply, reply);
+}
+
+test "agent hub native task list shows the tasks of every window and calls the other window forward" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const task_list = @import("app_session/task_list.zig");
+    const here = try initSmokeSessionSized(a);
+    defer a.destroy(here);
+    defer here.deinit();
+    const there = try initSmokeSessionSized(a);
+    defer a.destroy(there);
+    var there_open = true;
+    defer if (there_open) there.deinit();
+    for ([_]*AppSession{ here, there }) |window| {
+        _ = try window.resize(1400, 900, 1000);
+        task_list.setMode(window, .tasks);
+        window.window_focused = window == here;
+    }
+    const mine = pane_ops.activePane(here).activeTerm();
+    const theirs = pane_ops.activePane(there).activeTerm();
+    const other = (try tab_ops.newTab(there)).activePane().activeTerm();
+    fakeAgent(mine, .claude, .running, "이 창의 일", "");
+    fakeAgent(theirs, .claude, .idle, "저 창의 일", "두 길이 있습니다.\nA로 할까요?");
+    fakeAgent(other, .codex, .running, "저 창의 둘째", "");
+    const key = theirs.surface.id;
+    const Row = struct {
+        fn of(s: *AppSession, id: u64) ?chrome.components.task_list.Task {
+            var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer arena.deinit();
+            const lines = task_list.linesForTest(s, arena.allocator()) catch return null;
+            for (lines) |line| if (line == .task and line.task.key == id) return line.task;
+            return null;
+        }
+        fn press(s: *AppSession, want: chrome.components.task_list.Intent) !void {
+            _ = try s.tick();
+            const frame = &s.task_list.frame.?;
+            const r = for (frame.actions) |entry| {
+                if (std.meta.eql(entry.intent, want)) break frame.tree.entries[frame.tree.find(entry.id).?].rect;
+            } else return error.NotShown;
+            s.mouse(1, r.x + if (want == .open) @as(f32, 12) else r.width / 2, r.y + r.height / 2, 0, 0);
+        }
+    };
+    // 양쪽 목록에 셋이 다 선다. 고른 줄은 자기 창의 것뿐이다.
+    for ([_]*AppSession{ here, there }) |window| for ([_]u64{ mine.surface.id, key, other.surface.id }) |id| {
+        try std.testing.expectEqual(id == pane_ops.activePane(window).activeTerm().surface.id, Row.of(window, id).?.selected);
+    };
+
+    // 누르면 이 창은 그대로고 저 창이 그 작업을 열며 앞으로 불린다. ⌘⇧U 도 창을 넘는다.
+    try Row.press(here, .{ .open = key });
+    try std.testing.expect(pane_ops.activePane(there).activeTerm() == theirs and there.raise_requested and !here.raise_requested);
+    try std.testing.expect(pane_ops.activePane(here).activeTerm() == mine);
+    there.raise_requested = false;
+    try std.testing.expect(task_list.openTask(there, other.surface.id));
+    task_list.focusNextWaiting(here);
+    try std.testing.expect(there.raise_requested and pane_ops.activePane(there).activeTerm() == theirs);
+    there.raise_requested = false;
+
+    // 이름과 치우기는 이 자리에서 된다 — 창을 부르지 않는다.
+    _ = task_list.renameSeed(here, key).?;
+    task_list.commitRename(here, key, "새 이름");
+    try std.testing.expectEqualStrings("새 이름", theirs.surface.custom_name.?);
+    task_list.run(here, .{ .settle = key });
+    try std.testing.expect(theirs.task.settled and !there.raise_requested);
+
+    // 닫기는 물을 것이 있을 때만 그 창을 부른다.
+    const spare = (try tab_ops.newTab(there)).activePane().activeTerm().surface.id;
+    fakeAgent(pane_ops.activePane(there).activeTerm(), .claude, .idle, "끝난 일", "");
+    task_list.run(here, .{ .close = spare });
+    try std.testing.expectEqual(there.anyOverlayOpen(), there.raise_requested);
+    try std.testing.expectEqual(there.anyOverlayOpen(), Row.of(here, spare) != null);
+    there.dismissMessageOverlays();
+    there.raise_requested = false;
+
+    // 저쪽에서 바뀌면 이쪽도 다시 그린다. 저 창이 닫히면 줄도 사라진다.
+    task_list.pump(here);
+    here.metal_dirty = false;
+    task_list.pump(here);
+    try std.testing.expect(!here.metal_dirty);
+    other.agent_state = .idle;
+    task_list.pump(here);
+    try std.testing.expect(here.metal_dirty);
+    there_open = false;
+    there.deinit();
+    here.metal_dirty = false;
+    task_list.pump(here);
+    try std.testing.expect(here.metal_dirty and Row.of(here, key) == null and !task_list.openTask(here, key));
 }
 
 test "agent hub native task list covers the cards and opens, sets aside and finds the waiting task" {

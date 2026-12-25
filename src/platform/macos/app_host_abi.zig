@@ -192,7 +192,7 @@ test "BI1: 못 읽어도 줄은 만든다 — 부재가 같은 혼동을 만들�
 }
 
 test "ABI v192 early app log redirect and pre-session exports match the C header" {
-    try std.testing.expectEqual(@as(u32, 272), abi_version);
+    try std.testing.expectEqual(@as(u32, 273), abi_version);
     const Location = session_mod.web_ops.LocationStatus;
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_POSITION), @backingInt(Location.position));
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_UNAVAILABLE), @backingInt(Location.unavailable));
@@ -3064,6 +3064,13 @@ pub export fn maru_macos_app_session_take_bell(session: ?*AppSession) u32 {
 pub export fn maru_macos_app_session_take_bell_badge(session: ?*AppSession) u32 {
     const app_session = session orelse return 0;
     return if (app_session.takeBellBadge()) 1 else 0;
+}
+
+// 다른 창의 작업 목록이 이 창의 작업을 눌렀으면 1(1회성) — Swift가 매 tick 가져가 이 창을 앞으로 올린다. session null=0. (ABI v273)
+pub export fn maru_macos_app_session_take_raise(session: ?*AppSession) u32 {
+    const app_session = session orelse return 0;
+    defer app_session.raise_requested = false;
+    return @intFromBool(app_session.raise_requested);
 }
 
 // 세팅 GUI에서 notifications.osc를 켠 경우 macOS 알림 권한 요청을 Swift에 맡기는 1회성 신호.

@@ -8991,6 +8991,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             drainNotificationAuthorizationRequest() // 세팅에서 데스크톱 알림 토글을 켰으면 macOS 알림 권한을 요청한다.
             drainNotification() // OSC 9/777: 이번 tick에 셸이 보낸 데스크톱 알림을 네이티브 알림으로 띄운다.
             drainBell() // G12 BEL: 이번 tick에 셸이 보낸 벨(0x07)을 시스템 벨로 울린다.
+            drainRaise() // 다른 창의 작업 목록이 이 창을 불렀으면 앞으로 나온다.
             drainBellBadge() // BEL이 언포커스 시 울렸으면 Dock 배지를 띄운다(config bell.dock-badge).
             drainMouseHide() // 타이핑(글자 입력) 중이면 마우스 커서를 숨긴다(config input.mouse-hide-while-typing).
             drainOsrCursor() // W4b: hover 중인 Chromium 탭의 페이지 커서가 바뀌었으면 맞춘다.
@@ -13362,6 +13363,15 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         guard let session = appSession else { return }
         if maru_macos_app_session_take_bell(session) != 0 {
             NSSound.beep()
+        }
+    }
+
+    // 다른 창의 작업 목록에서 이 창의 작업을 눌렀다. 창 올리기는 key 알림을 부르므로 tick 밖에서 한다.
+    private func drainRaise() {
+        guard let session = appSession, let window, maru_macos_app_session_take_raise(session) != 0 else { return }
+        DispatchQueue.main.async {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
         }
     }
 

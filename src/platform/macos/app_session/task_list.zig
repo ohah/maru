@@ -1,6 +1,6 @@
 //! 사이드바 「작업」 목록을 앱 상태와 잇는다 — 터미널들을 모아 `task_board` 규칙으로 줄을 짓고, 누른 일을 실행한다.
 //!
-//! 작업 = 에이전트가 도는 터미널 하나다. 목록은 자기 상태를 거의 들지 않는다: 줄은 프레임마다 살아 있는 터미널에서 다시
+//! 작업 = 에이전트가 도는 터미널 하나다. 어느 창에 있든 모든 창의 목록에 선다. 목록은 자기 상태를 거의 들지 않는다: 줄은 프레임마다 살아 있는 터미널에서 다시
 //! 짓고(포인터를 들고 있지 않는다), 안 본 결과·치움·제목만 터미널이 들고 다닌다(`Term.task`). 계약: docs/task-list.md.
 const std = @import("std");
 const builtin = @import("builtin");
@@ -48,6 +48,8 @@ pub const State = struct {
     /// 화면을 고른 값. null 이면 설정(`sidebar.view`)을 따른다. 시험은 카드 목록이 기본이다 — 옛 시험들이 그 줄을 본다.
     mode: ?Mode = if (builtin.is_test) .workspaces else null,
     projects: std.AutoHashMapUnmanaged(u64, ProjectName) = .empty,
+    /// 다른 창 작업들의 지문 — 그 창에서 바뀐 것을 이 창도 다시 그리게 한다.
+    others_marks: u64 = 0,
     /// 마지막으로 저장을 부탁한 표식들의 지문. 처음 한 번은 견줄 것이 없어 부탁하지 않는다.
     saved_marks: ?u64 = null,
     /// 접어 둔 묶음의 이름들(이 창의 것 — workspace 파일의 창 줄에 남는다).
@@ -174,11 +176,23 @@ pub fn pointer(self: *AppSession, kind: i32, button: i32, x: f64, y: f64) bool {
 
 /// 누른 것을 한다(줄·단추·우클릭 메뉴가 함께 쓴다).
 pub fn run(self: *AppSession, intent: c.Intent) void {
+    // 다른 창의 작업이면 그 창을 앞으로 부르고 거기서 한다 — 확인 창이나 도크가 안 보이는 창에 뜨지 않게.
+    switch (intent) {
+        .open, .close, .changes, .finish, .restart => |key| if (findTerm(self, key) == null) {
+            const owner = ownerOf(self, key) orelse return;
+            if (!owner.anyOverlayOpen()) run(owner, intent); // 묻고 있는 것이 있으면 그것부터다
+            // 끝난 작업을 닫는 것처럼 물을 것이 없으면 창을 부르지 않는다 — 여러 개를 정리하는데 창이 튀지 않게.
+            if (intent != .close or owner.anyOverlayOpen()) owner.raise_requested = true;
+            self.metal_dirty = true;
+            return;
+        },
+        else => {},
+    }
     switch (intent) {
         .mode => |m| setMode(self, m),
         .new_task => self.dispatchAppAction(.new_task),
         .open => |key| _ = openTask(self, key),
-        .settle => |key| if (findTerm(self, key)) |found| {
+        .settle => |key| if (findTerm(ownerOf(self, key) orelse return, key)) |found| {
             found.term.task.settled = true;
             found.term.task.unread = false;
             // 치운 줄은 붙들고 있던 묶음에서도 뺀다 — 눌렀는데 그대로면 안 먹은 것으로 보인다.
@@ -238,8 +252,24 @@ fn findTerm(self: *AppSession, key: u64) ?Found {
     return null;
 }
 
-/// 그 작업의 터미널을 앞으로. 본 것으로 친다.
+/// 그 터미널이 있는 창. 포인터를 들고 있지 않고 쓸 때마다 찾는다.
+fn ownerOf(self: *AppSession, key: u64) ?*AppSession {
+    if (findTerm(self, key) != null) return self;
+    for (root.liveWindows()) |window| if (window != self and joins(window) and findTerm(window, key) != null) return window;
+    return null;
+}
+/// 이 창의 작업이 다른 창의 목록에도 서는가. 퀵 터미널과 도구 창은 앞으로 부르는 길이 달라 뺀다.
+fn joins(window: *const AppSession) bool {
+    return available(window) and !window.is_quick and window.surface_initialized and window.tabs.items.len > 0;
+}
+
+/// 그 작업의 터미널을 앞으로. 본 것으로 친다. 다른 창에 있으면 그 창을 부른다.
 pub fn openTask(self: *AppSession, key: u64) bool {
+    if (findTerm(self, key) == null) {
+        const owner = ownerOf(self, key) orelse return false;
+        owner.raise_requested = true;
+        return owner.anyOverlayOpen() or openTask(owner, key);
+    }
     if (!self.activateSurfaceById(key)) return false;
     if (findTerm(self, key)) |found| found.term.task.unread = false;
     task_merge.touch(self, key);
@@ -307,7 +337,7 @@ pub fn menuItems(self: *AppSession, key: u64, out: [][]const u8) usize {
         }
     }.f;
     put(self, out, &n, .task_list_rename, null);
-    if (task_merge.offers(self, key).len > 0) {
+    if (task_merge.offers(ownerOf(self, key) orelse self, key).len > 0) {
         put(self, out, &n, .task_merge_changes, .{ .changes = key });
         put(self, out, &n, .task_merge_finish, .{ .finish = key });
     }
@@ -317,23 +347,26 @@ pub fn menuItems(self: *AppSession, key: u64, out: [][]const u8) usize {
 }
 
 pub fn renameSeed(self: *AppSession, key: u64) ?[]const u8 {
-    const found = findTerm(self, key) orelse return null;
-    const title = titleOf(self, self.tabs.items[found.tab], found.term);
+    const owner = ownerOf(self, key) orelse return null;
+    const found = findTerm(owner, key).?;
+    const title = titleOf(owner, owner.tabs.items[found.tab], found.term);
     self.task_list.rename_seed = std.hash.Wyhash.hash(0, title);
     return title;
 }
 /// 확정한 이름을 터미널에 붙인다. 비우면 저절로 짓는 제목으로 돌아간다. 그 터미널이 워크스페이스의 전부이고 워크스페이스에도 이름이 있으면
 /// 함께 바꾼다 — 카드 화면이 옛 이름을 보이지 않게.
 pub fn commitRename(self: *AppSession, key: u64, text: []const u8) void {
-    const found = findTerm(self, key) orelse return;
+    const owner = ownerOf(self, key) orelse return;
+    const found = findTerm(owner, key).?;
     const name = std.mem.trim(u8, text, " \t\r\n");
     if (std.hash.Wyhash.hash(0, name) == self.task_list.rename_seed) return;
-    const tab = self.tabs.items[found.tab];
-    setName(self, &found.term.surface.custom_name, name) catch return;
-    if (tab.custom_name != null and holdsOneTerminal(tab)) setName(self, &tab.custom_name, name) catch {};
-    sidebar_ops.rebuildSidebar(self) catch {};
+    const tab = owner.tabs.items[found.tab];
+    setName(owner, &found.term.surface.custom_name, name) catch return;
+    if (tab.custom_name != null and holdsOneTerminal(tab)) setName(owner, &tab.custom_name, name) catch {};
+    sidebar_ops.rebuildSidebar(owner) catch {};
+    owner.metal_dirty = true;
     self.metal_dirty = true;
-    self.workspaceChanged(.naming);
+    owner.workspaceChanged(.naming);
 }
 fn setName(self: *AppSession, slot: *?[]const u8, name: []const u8) !void {
     const next: ?[]const u8 = if (name.len == 0) null else try self.allocator.dupe(u8, name);
@@ -425,9 +458,25 @@ fn pumpRestart(self: *AppSession) void {
     }
 }
 
+/// 다른 창의 작업이 바뀌었으면 이 창도 다시 그린다. 바꾸는 쪽마다 알리지 않고 결과를 견준다(창이 닫히거나 작업이 옮겨 가도 같다).
+fn followOthers(self: *AppSession) void {
+    if (!available(self)) return;
+    var h = std.hash.Wyhash.init(0);
+    for (root.liveWindows()) |window| if (window != self and joins(window)) for (window.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
+        if (!isTask(term)) continue;
+        for ([_]u64{ term.surface.id, @backingInt(term.agent_state), @backingInt(term.agent_kind), @intFromBool(term.task.unread), @intFromBool(term.task.settled), task_merge.mark(window, term.surface.id) }) |v| h.update(std.mem.asBytes(&v));
+        h.update(titleOf(window, tab, term));
+    };
+    const now = h.final();
+    if (now == self.task_list.others_marks) return;
+    self.task_list.others_marks = now;
+    self.metal_dirty = true;
+}
+
 /// tick 이 부른다. 표식을 바꾸는 자리가 여럿이라(상태 전이·열기·치우기·지시) 자리마다 저장을 부탁하지 않고 결과를 견준다.
 pub fn pump(self: *AppSession) void {
     pumpRestart(self);
+    followOthers(self);
     // 줄이 사라졌으면(굴림·접기·닫힘·화면 전환) 이름 상자도 거둔다 — 상자는 안 보이는데 키만 먹는 일을 막는다.
     if (self.rename) |target| if (target == .task and self.task_list.frame != null and titleRect(self, target.task) == null) settings_ops.closeRename(self);
     var h = std.hash.Wyhash.init(0);
@@ -494,7 +543,7 @@ pub fn openFirstMatch(self: *AppSession) bool {
     return true;
 }
 
-const Gathered = struct { items: []board.Item, terms: []*Term };
+const Gathered = struct { items: []board.Item, terms: []*Term, owners: []*AppSession };
 
 fn hasExited(term: *const Term) bool {
     return term.rt.terminated or term.surface.process_state == .exited;
@@ -504,11 +553,21 @@ fn isTask(term: *const Term) bool {
     return term.agent_kind != .none or term.agent_hub_role != null or term.task.launched;
 }
 
-/// 이 창의 작업들을 탭 → pane → 터미널 순으로. 검색 중이면 제목·프로젝트로 거른다.
+/// 모든 창의 작업들 — 이 창의 것이 먼저다. 검색 중이면 제목·프로젝트로 거른다.
 fn gather(self: *AppSession, a: std.mem.Allocator) !Gathered {
-    var items: std.ArrayList(board.Item) = .empty;
-    var terms: std.ArrayList(*Term) = .empty;
     const query = if (self.sidebar_search_active) std.mem.trim(u8, self.sidebar_search_input.query.items, " ") else "";
+    var lists: Lists = .{};
+    try gatherWindow(self, a, query, &lists);
+    for (root.liveWindows()) |window| if (window != self and joins(window)) try gatherWindow(window, a, query, &lists);
+    return .{ .items = lists.items.items, .terms = lists.terms.items, .owners = lists.owners.items };
+}
+const Lists = struct {
+    items: std.ArrayList(board.Item) = .empty,
+    terms: std.ArrayList(*Term) = .empty,
+    owners: std.ArrayList(*AppSession) = .empty,
+};
+/// 한 창의 작업들을 탭 → pane → 터미널 순으로.
+fn gatherWindow(self: *AppSession, a: std.mem.Allocator, query: []const u8, out: *Lists) !void {
     // 총괄이 시킨 실행들은 총괄 바로 아래에 온다 — 허브 화면들은 탭 목록의 끝에 모여 있어 그 안의 차례만 바꾸면 된다.
     for ([_]?maru.session.agent_hub.Role{ null, .controller, .supervisor }) |role| for (self.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
         if (!isTask(term) or term.agent_hub_role != role) continue;
@@ -518,16 +577,16 @@ fn gather(self: *AppSession, a: std.mem.Allocator) !Gathered {
         if (watching(self, term)) term.task.unread = false;
         const project = try projectName(self, term, a);
         if (query.len > 0 and std.ascii.findIgnoreCase(titleOf(self, tab, term), query) == null and std.ascii.findIgnoreCase(project, query) == null) continue;
-        try items.append(a, .{
+        try out.items.append(a, .{
             .key = term.surface.id,
             .project = project,
             .need = if (term.agent_kind == .none) .none else board.need(boardState(term.agent_state), slot.transcript.owned.ask().len > 0, &term.task),
             // 끝난 실행은 저절로 치운 작업으로 간다(결과는 총괄이 모은다). 남겨 두면 시킬 때마다 줄이 쌓인다.
             .settled = (term.task.settled and term.agent_state != .blocked) or (role == .supervisor and hasExited(term)),
         });
-        try terms.append(a, term);
+        try out.terms.append(a, term);
+        try out.owners.append(a, self);
     };
-    return .{ .items = items.items, .terms = terms.items };
 }
 
 /// 묶음 이름: git 저장소의 이름(작업 폴더·연결된 worktree 는 **주 저장소** 이름), 아니면 폴더 이름.
@@ -642,9 +701,9 @@ fn markerOf(item: board.Item, term: *const Term) c.Marker {
     };
 }
 
-fn taskLine(self: *AppSession, a: std.mem.Allocator, item: board.Item, term: *Term, in_answers: bool) !c.Task {
-    const found = findTerm(self, item.key) orelse return error.TermGone;
-    const slot = agent_ops.primaryHookSlot(self, term);
+fn taskLine(self: *AppSession, owner: *AppSession, a: std.mem.Allocator, item: board.Item, term: *Term, in_answers: bool) !c.Task {
+    const found = findTerm(owner, item.key) orelse return error.TermGone;
+    const slot = agent_ops.primaryHookSlot(owner, term);
     const selected = activeKey(self) == item.key;
     const reached = selected or self.task_list.hovered_task == item.key;
     var meta: std.ArrayList(u8) = .empty;
@@ -655,13 +714,14 @@ fn taskLine(self: *AppSession, a: std.mem.Allocator, item: board.Item, term: *Te
             try list.appendSlice(alloc, text);
         }
     }.f;
+    if (owner != self) try add(&meta, a, i18n.t(.task_list_other_window)); // 누르면 창이 바뀐다
     // 묶음 밖(답 필요·치움)에서는 어느 프로젝트인지가 먼저다.
     if (in_answers or item.settled) try add(&meta, a, item.project);
     const began = term.task.since(term.agent_state == .running);
     var age_buf: [8]u8 = undefined;
     // 때를 모르는 멈춘 작업(앱을 켰을 때 이미 멈춰 있던 것)만 마지막 출력으로 짐작한다.
-    const guess = if (began == 0 and term.agent_state != .running) try sidebar_ops.agentAgeOwned(self, term) else try self.allocator.dupe(u8, "");
-    defer self.allocator.free(guess);
+    const guess = if (began == 0 and term.agent_state != .running) try sidebar_ops.agentAgeOwned(owner, term) else try owner.allocator.dupe(u8, "");
+    defer owner.allocator.free(guess);
     const age = if (began > 0) maru.chrome.components.sidebar.formatRelativeAge(@intCast(@max(wallMs(self) - began, 0)), &age_buf) else guess;
     const stopped = hasStopped(term);
     const since = try ageText(a, age); // 1분이 안 됐으면 빈 글 — 「방금」은 자리만 차지한다
@@ -676,7 +736,7 @@ fn taskLine(self: *AppSession, a: std.mem.Allocator, item: board.Item, term: *Te
     });
     if (in_answers or term.agent_state != .running or slot.tool.text().len > 0) try add(&meta, a, since);
     // 브랜치는 알려 주는 것이 있을 때만 — 기본 브랜치는 모두 같고, 작업 브랜치는 제목과 같은 말이다.
-    if (!in_answers) if (git_ops.termGitBranch(self, term)) |branch| if (!isPlainBranch(branch)) try add(&meta, a, branch);
+    if (!in_answers) if (git_ops.termGitBranch(owner, term)) |branch| if (!isPlainBranch(branch)) try add(&meta, a, branch);
     const ask = slot.transcript.owned.ask();
     const detail: []const u8 = switch (item.need) {
         // 무엇을 승인할지 알면 함께 — 열어 보지 않고도 급한지 가늠한다.
@@ -698,7 +758,7 @@ fn taskLine(self: *AppSession, a: std.mem.Allocator, item: board.Item, term: *Te
             .claude => .claude,
             .codex => .codex,
         },
-        .title = try a.dupe(u8, titleOf(self, self.tabs.items[found.tab], term)),
+        .title = try a.dupe(u8, titleOf(owner, owner.tabs.items[found.tab], term)),
         .meta = meta.items,
         .detail = detail,
         .selected = selected,
@@ -849,8 +909,8 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
             head.running = head.running or found.terms[i].agent_state == .running;
         } else {
             try state.order.append(self.allocator, found.items[i].key);
-            try out.append(a, .{ .task = try taskLine(self, a, found.items[i], found.terms[i], in_answers) });
-            if (!found.items[i].settled) if (try task_merge.line(self, a, found.items[i].key, activeKey(self) == found.items[i].key)) |result| try out.append(a, result);
+            try out.append(a, .{ .task = try taskLine(self, found.owners[i], a, found.items[i], found.terms[i], in_answers) });
+            if (!found.items[i].settled) if (try task_merge.line(found.owners[i], a, found.items[i].key, activeKey(self) == found.items[i].key)) |result| try out.append(a, result);
         },
     };
     const tasks = out.items.len;
@@ -859,6 +919,14 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
     if (searching) return out.append(a, .{ .hint = i18n.t(.task_list_no_match) });
     // 처음 여는 사람에게 무엇을 하면 되는지 말한다.
     for ([_]i18n.Key{ .task_list_empty, .task_list_empty_how, .task_list_empty_where }, tasks..) |key, at| try out.insert(a, at, .{ .hint = i18n.t(key) });
+}
+
+/// 시험이 지금 그려질 줄을 읽는다.
+pub fn linesForTest(self: *AppSession, a: std.mem.Allocator) ![]c.Line {
+    comptime std.debug.assert(builtin.is_test);
+    var lines: std.ArrayList(c.Line) = .empty;
+    try buildLines(self, a, try gather(self, a), &lines);
+    return lines.items;
 }
 
 /// `hub.controls` 가 내는 보이는 누름 자리들 — 포인터가 쓰는 것과 같은 트리에서 읽는다. 좌표는 content point 다.

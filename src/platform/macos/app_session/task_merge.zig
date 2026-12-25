@@ -295,6 +295,14 @@ fn noteFor(self: *AppSession, key: u64) ?[]const u8 {
     return null;
 }
 
+/// 결과 띠에 보일 것의 지문 — 다른 창의 목록이 견준다. 띠가 없으면 0.
+pub fn mark(self: *AppSession, key: u64) u64 {
+    if (noteFor(self, key)) |note| return std.hash.Wyhash.hash(1, note);
+    if (offers(self, key).len == 0) return 0;
+    const survey = entryOf(self, key).?.result().?;
+    return std.hash.Wyhash.hash(2, std.mem.sliceAsBytes(&[_]u64{ survey.files, survey.added, survey.removed }));
+}
+
 /// 작업 줄 아래에 붙을 결과 띠. 도는 중이거나 바뀐 것이 없으면 없다.
 pub fn line(self: *AppSession, a: std.mem.Allocator, key: u64, selected: bool) !?c.Line {
     if (noteFor(self, key)) |note| return .{ .result = .{ .key = key, .note = note, .selected = selected } };

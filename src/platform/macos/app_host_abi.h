@@ -39,7 +39,7 @@ uint32_t maru_macos_editor_url_drain(struct MaruAppHostSession *session, uint8_t
 /* v269: DevTools in its own window — maru_macos_devtools_windows / _page / _take_raise / _close and maru_macos_app_session_attach_devtools. */
 /* v270: MARU_WEB_KEY_ROUTE_TO_PAGE — keys the DevTools screen owns (zoom, find, open file …) skip the menu bar. */
 /* v271: maru_macos_app_set_assistive_technology — browser.engine = auto. */
-#define MARU_MACOS_APP_HOST_ABI_VERSION 272u
+#define MARU_MACOS_APP_HOST_ABI_VERSION 273u
 
 /* A request notification carries no borrowed state and may run on a connection thread.
    Register after start; enqueue work on the main queue, never call app operations inline. */
@@ -1346,6 +1346,8 @@ uint32_t maru_macos_app_session_take_bell(MaruAppHostSession *session);
 /* Dock 배지 1회성 신호(config bell.dock-badge). BEL이 창 포커스 없을 때 울리면 1, 아니면 0. Swift가 매 tick 호출해
    1이면 NSApp.dockTile.badgeLabel을 ●로 세운다(포커스 복귀 시 Swift가 지움). take_bell과 같은 1회성. session null=0. v76. */
 uint32_t maru_macos_app_session_take_bell_badge(MaruAppHostSession *session);
+/* v273: 1 once after another window's task list asked for this window. Poll every tick and bring the window forward. */
+uint32_t maru_macos_app_session_take_raise(MaruAppHostSession *session);
 /* 세팅 GUI에서 데스크톱 알림 토글(notifications.osc)을 켠 경우 macOS 알림 권한 요청을 Swift에 맡기는
    1회성 신호. pending이면 1(플래그 비움), 없으면 0. Swift가 tick마다 호출해 1이면 UNUserNotificationCenter 권한 요청을
    시도한다. session null=0. v92. */

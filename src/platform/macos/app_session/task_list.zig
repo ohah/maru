@@ -16,6 +16,7 @@ const command_catalog = @import("../command_catalog.zig");
 const sidebar_ops = @import("sidebar.zig");
 const task_merge = @import("task_merge.zig");
 const tab_ops = @import("tab.zig");
+const review_pane = @import("review_pane.zig");
 const board = maru.session.task_board;
 const c = maru.chrome.components.task_list;
 const i18n = maru.i18n;
@@ -496,6 +497,7 @@ fn followOthers(self: *AppSession) void {
 /// tick 이 부른다. 표식을 바꾸는 자리가 여럿이라(상태 전이·열기·치우기·지시) 자리마다 저장을 부탁하지 않고 결과를 견준다.
 pub fn pump(self: *AppSession) void {
     pumpRestart(self);
+    review_pane.pump(self);
     followOthers(self);
     // 줄이 사라졌으면(굴림·접기·닫힘·화면 전환) 이름 상자도 거둔다 — 상자는 안 보이는데 키만 먹는 일을 막는다.
     if (self.rename) |target| if (target == .task and self.task_list.frame != null and titleRect(self, target.task) == null) settings_ops.closeRename(self);

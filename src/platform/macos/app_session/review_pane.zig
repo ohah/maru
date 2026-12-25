@@ -89,16 +89,33 @@ pub fn show(self: *AppSession, term: *Term) void {
 }
 
 /// 그 터미널을 닫으면 곁의 비교만 남는가 — 그러면 비교부터 거둔다. 주인 없는 비교 칸이 워크스페이스로 남지 않게.
-pub fn closeWith(self: *AppSession, tab_index: usize, closing: *const Term) void {
+pub fn closeWith(self: *AppSession, tab_index: usize, closing: ?*const Term) void {
     const tab = self.tabs.items[tab_index];
     for (tab.panes.items) |pane| for (pane.terms.items) |term| {
         if (term == closing) continue;
         const entry = term.file_entry orelse return;
         if (entry.kind != .diff or !entry.peek or entry.dirty or entry.dirty_sync_pending) return;
     };
-    while (peekIn(tab)) |peek| {
+    drop(self, tab_index);
+}
+
+/// tick 이 부른다. 셸이 스스로 끝나면(`exit`) 닫기를 거치지 않아 비교만 남는다 — 그것도 거둔다. 마지막 탭이면 두는 까닭은 창이 함께 닫혀서다.
+pub fn pump(self: *AppSession) void {
+    var i = self.tabs.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (self.tabs.items.len > 1 and i < self.tabs.items.len) closeWith(self, i, null);
+    }
+}
+
+fn drop(self: *AppSession, tab_index: usize) void {
+    const tab = self.tabs.items[tab_index];
+    var left: usize = 0;
+    for (tab.panes.items) |pane| left += pane.terms.items.len;
+    while (peekIn(tab)) |peek| : (left -= 1) {
         const at = placeOf(tab, peek).?;
         term_ops.closeTermAt(self, tab_index, at.pane, at.index);
+        if (left == 1) return; // 마지막 것이었다 — 탭도 사라졌다
     }
 }
 

@@ -97978,6 +97978,32 @@ test "task launch: 새 폴더에 .env 를 가져오고, 준비 명령은 신뢰�
 // ── task merge
 const task_merge_ops = @import("app_session/task_merge.zig");
 
+test "task merge: 대화의 셸이 스스로 끝나면 곁의 비교도 거둔다 — 마지막 탭의 것은 둔다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const review = @import("app_session/review_pane.zig");
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    _ = try session.resize(1400, 900, 1000);
+    const home = session.tabs.items[0];
+    const tab = try tab_ops.newTab(session);
+    const talk = tab.activePane().activeTerm();
+    fakeAgent(talk, .claude, .idle, "일", "");
+    _ = try review.open(session, "/tmp/maru-review-a.txt");
+    try std.testing.expectEqual(@as(usize, 2), tab.panes.items.len);
+    review.pump(session); // 대화가 있으면 그대로다
+    try std.testing.expectEqual(@as(usize, 2), tab.panes.items.len);
+    const talk_pane = for (tab.panes.items) |pane| {
+        if (pane.activeTerm() == talk) break pane;
+    } else unreachable;
+    term_ops.closeTermAt(session, 1, talk_pane, 0);
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+    review.pump(session);
+    try std.testing.expect(session.tabs.items.len == 1 and session.tabs.items[0] == home);
+    try std.testing.expectEqual(@as(usize, 0), file_panel_ops.fileEntryCount(session));
+}
+
 test "task merge: 비교를 놓을 자리 — 아주 넓으면 옆, 보통은 위, 낮은 창은 나누지 않는다" {
     const review = @import("app_session/review_pane.zig");
     try std.testing.expectEqual(layout_math.PaneDropZone.right, review.zoneFor(170, 20).?);

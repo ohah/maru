@@ -2,7 +2,8 @@
 //!
 //! 정리의 약속: **아무것도 잃지 않는다.** `git worktree remove` 에 `--force` 를, `git branch` 에 `-D` 를 주지 않는다 — 저장 안 한
 //! 변경이나 추적 안 된 파일이 있으면 git 이 거절해 폴더가 남고, 합쳐지지 않은 커밋이 있으면 브랜치가 남는다. 지워지는 것은
-//! 변경이 없는 폴더와 그 안의 `.gitignore` 된 산출물(빌드 캐시 등)뿐이다.
+//! 변경이 없는 폴더와 그 안의 `.gitignore` 된 산출물(빌드 캐시 등)뿐이다. 우리가 복사해 준 무시된 파일(`.env`)을 여기서 고쳤으면 그것은
+//! 이 폴더에만 있으므로 역시 남긴다(`.checking`).
 const std = @import("std");
 const maru = @import("maru");
 const root = @import("../app_session.zig");
@@ -13,8 +14,11 @@ const pane_ops = @import("pane.zig");
 const scm_dock = @import("scm_dock.zig");
 const sidebar_ops = @import("sidebar.zig");
 const tab_ops = @import("tab.zig");
+const task_leftover = @import("task_leftover.zig");
+const task_setup = @import("task_setup.zig");
 const term_ops = @import("term.zig");
 const pure = maru.session.task_launch;
+const setup_rules = maru.session.task_setup;
 const AppSession = root.AppSession;
 const Term = root.Term;
 const PathBuf = [std.fs.max_path_bytes]u8;
@@ -74,13 +78,48 @@ pub fn start(self: *AppSession, request: Request) !void {
             launch.repo = target.path;
             launch.folder = picked.folder;
             launch.branch = picked.branch;
+            launch.setup = try task_setup.read(self, a, target.path, request.prompt);
         },
     }
+    try open(self, a, launch, .{ .prompt = request.prompt, .cwd = if (request.place == .worktree) launch.repo else launch.folder, .reserve = request.place == .worktree });
+}
+
+/// 남은 작업 폴더에서 새 터미널을 열어 하던 대화를 잇는다.
+pub fn resumeFolder(self: *AppSession, folder: []const u8, provider: Provider, name: []const u8) !void {
+    if (self.tabsBlocked()) return error.TabsBlocked;
+    if (!isTaskFolder(self, folder)) return error.NoFolder;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const shell = root.resolveConfiguredShell(self.loaded_config.config.shell.command);
+    try open(self, a, .{
+        .folder = folder,
+        .provider = provider,
+        .prompt = "",
+        .shell = shell,
+        .failed_text = maru.i18n.t(.task_folder_add_failed),
+        .integration_dir = self.shellIntegrationZdotdir() orelse "",
+        .resume_args = try pure.resumeArgs(a, provider, shell),
+    }, .{ .prompt = name, .cwd = folder, .reserve = true, .resumed = true });
+}
+
+const Opening = struct {
+    /// 할 일 글(이름을 짓는다). 이어 여는 폴더면 그 이름이다.
+    prompt: []const u8,
+    cwd: []const u8,
+    /// 터미널이 그 폴더에 설 때까지 예약한다 — 새 이름이 겹치지 않고, 이어 여는 폴더가 「남은 폴더」에 남지 않게.
+    reserve: bool = false,
+    /// 하던 대화를 잇는다.
+    resumed: bool = false,
+};
+
+fn open(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, how: Opening) !void {
+    const config = &self.loaded_config.config;
     var plan = try maru.agent_shell.Plan.init(a, .{ .shell = launch.shell, .argv = try pure.argv(a, launch) });
     defer plan.deinit();
 
     // 예약은 터미널이 생긴 뒤에 적는다(번호가 그 터미널의 것이다) — 실패할 수 있는 일은 그 앞에서 끝낸다.
-    const reserved: ?[]u8 = if (request.place == .worktree) try gpa.dupe(u8, launch.folder) else null;
+    const reserved: ?[]u8 = if (how.reserve) try gpa.dupe(u8, launch.folder) else null;
     errdefer if (reserved) |folder| gpa.free(folder);
     try reservations.ensureUnusedCapacity(gpa, 1);
 
@@ -92,21 +131,22 @@ pub fn start(self: *AppSession, request: Request) !void {
     req.command = launch.shell;
     req.args = plan.args;
     req.login = true;
-    req.cwd = if (request.place == .worktree) launch.repo else launch.folder;
+    req.cwd = how.cwd;
     req.env_overrides = try std.mem.concat(a, []const u8, &.{ req.env_overrides, plan.env });
-    const tab = try tab_ops.createTab(self, req, size, cfg.queue_capacity, request.provider.label(), @tagName(request.provider));
+    const tab = try tab_ops.createTab(self, req, size, cfg.queue_capacity, launch.provider.label(), @tagName(launch.provider));
     const mark = &tab.activePane().activeTerm().task;
     mark.launched = true; // AI 가 뜨기 전(폴더 만드는 중)과 끝난 뒤에도 작업 목록에 남는다
-    mark.provider = switch (request.provider) {
+    mark.provider = switch (launch.provider) {
         .claude => .claude,
         .codex => .codex,
     };
-    mark.prompted = std.mem.trim(u8, request.prompt, " \t\r\n").len > 0;
+    mark.prompted = !how.resumed and std.mem.trim(u8, how.prompt, " \t\r\n").len > 0;
+    mark.worked = how.resumed; // 꺼지면 처음부터가 아니라 다시 그 대화로
     if (reserved) |folder| reservations.appendAssumeCapacity(.{ .folder = folder, .surface = tab.activePane().activeTerm().surface.id });
 
     var title_buf: [pure.max_title_bytes]u8 = undefined;
     // 이름은 덤이다 — 못 붙여도 이미 뜬 작업을 무르지 않는다.
-    tab.custom_name = self.dupeCustomName(pure.title(request.prompt, &title_buf)) catch null;
+    tab.custom_name = self.dupeCustomName(pure.title(how.prompt, &title_buf)) catch null;
     sidebar_ops.rebuildSidebar(self) catch {};
     self.metal_dirty = true;
     self.workspaceChanged(.naming);
@@ -182,7 +222,7 @@ fn localTime(self: *AppSession) pure.LocalTime {
 
 // ── 정리 ──
 
-/// 닫힌 작업 폴더 하나. 닫기를 적고(`waiting`) → 폴더를 지우고 → 브랜치를 지운다. git 은 작업 스레드에서 돈다(`format_process`).
+/// 닫힌 작업 폴더 하나. 닫기를 적고(`waiting`) → 고친 복사본이 있나 보고(`checking`) → 폴더를 지우고 → 브랜치를 지운다. git 은 작업 스레드에서 돈다(`format_process`).
 /// 앱이 그 사이 끝나면 여기서 그친다 — 이미 띄운 git 은 제 일을 마치고, 안 띄운 것은 폴더가 그대로 남는다.
 const Cleanup = struct {
     surface: u64,
@@ -190,7 +230,7 @@ const Cleanup = struct {
     origin: *AppSession,
     folder: []u8,
     noted_ms: u64,
-    phase: enum { waiting, removing, branch } = .waiting,
+    phase: enum { waiting, checking, removing, branch } = .waiting,
     job: u64 = 0,
 
     fn repo(self: Cleanup) []const u8 {
@@ -255,6 +295,7 @@ pub fn pump(self: *AppSession) void {
         if (advance(self, &cleanups.items[i])) {
             gpa.free(cleanups.items[i].folder);
             _ = cleanups.orderedRemove(i);
+            task_leftover.markStale(); // 남았으면 「남은 폴더」에 나타난다
         } else i += 1;
     }
 }
@@ -275,12 +316,40 @@ fn advance(self: *AppSession, item: *Cleanup) bool {
                 notify(self, item, .task_folder_kept_changes);
                 return true;
             }
-            item.job = runGit(item, &.{ "worktree", "remove", item.folder }) orelse {
+            var git_dir_buf: PathBuf = undefined;
+            const git_dir = linkedGitDir(self, item.folder, &git_dir_buf) orelse return true;
+            var copied_buf: PathBuf = undefined;
+            const copied = std.fmt.bufPrint(&copied_buf, "{s}/" ++ setup_rules.copied_name, .{git_dir}) catch return true;
+            if (!exists(copied)) return remove(self, item);
+            item.job = format_process.start(.{
+                .argv = &.{ "/bin/sh", "-c", setup_rules.check_script, "maru-check", item.repo(), item.folder, git_dir },
+                .cwd = item.folder,
+                .envp = null,
+                .stdin = "",
+                .timeout_ms = git_timeout_ms,
+            }) orelse {
                 notify(self, item, .task_folder_remove_failed);
                 return true;
             };
-            item.phase = .removing;
+            item.phase = .checking;
             return false;
+        },
+        .checking => {
+            const result = format_process.take(item.job) orelse return false;
+            defer result.deinit();
+            // 못 봤으면 잃을 것이 있는지 모른다 — 남긴다.
+            if (result.outcome != .exited or result.outcome.exited.code != 0) {
+                notify(self, item, .task_folder_remove_failed);
+                return true;
+            }
+            const edited = std.mem.trimEnd(u8, result.outcome.exited.stdout, "\n");
+            if (edited.len > 0) {
+                const first = edited[0 .. std.mem.indexOfScalar(u8, edited, '\n') orelse edited.len];
+                home(self, item).showResponseNotice(.task_folder_kept_edited, &.{ .{ .s = std.fs.path.basename(item.folder) }, .{ .s = first } });
+                return true;
+            }
+            // 확인하는 사이에 누가 이 폴더를 다시 열었을 수 있다.
+            return inUse(item.folder) or remove(self, item);
         },
         .removing => {
             const result = format_process.take(item.job) orelse return false;
@@ -309,6 +378,16 @@ fn advance(self: *AppSession, item: *Cleanup) bool {
     }
 }
 
+/// 폴더 지우기를 시작한다. 시작하지 못해 이 정리가 끝났으면 true.
+fn remove(self: *AppSession, item: *Cleanup) bool {
+    item.job = runGit(item, &.{ "worktree", "remove", item.folder }) orelse {
+        notify(self, item, .task_folder_remove_failed);
+        return true;
+    };
+    item.phase = .removing;
+    return false;
+}
+
 fn runGit(item: *const Cleanup, args: []const []const u8) ?u64 {
     var git_buf: PathBuf = undefined;
     const git = git_backend.locate(&git_buf) orelse return null;
@@ -326,8 +405,15 @@ fn runGit(item: *const Cleanup, args: []const []const u8) ?u64 {
     return format_process.start(.{ .argv = argv[0 .. prefix.len + args.len], .cwd = item.repo(), .envp = null, .stdin = "", .timeout_ms = git_timeout_ms });
 }
 
+/// 이 폴더를 곧 쓰거나 지우는 중인가(터미널은 아직·이미 없다) — 「남은 폴더」에 잠깐 나타났다 사라지지 않게.
+pub fn inFlight(folder: []const u8) bool {
+    for (reservations.items) |held| if (std.mem.eql(u8, held.folder, folder) and surfaceAlive(held.surface)) return true;
+    for (cleanups.items) |item| if (std.mem.eql(u8, item.folder, folder)) return true;
+    return false;
+}
+
 /// 어느 창에든 그 폴더에 선 터미널이 남아 있나.
-fn inUse(folder: []const u8) bool {
+pub fn inUse(folder: []const u8) bool {
     for (root.liveWindows()) |window| for (window.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
         var buf: PathBuf = undefined;
         if (taskFolder(window, term, &buf)) |used| if (std.mem.eql(u8, used, folder)) return true;
@@ -351,12 +437,15 @@ fn quitting() bool {
     return false;
 }
 
+/// 알림을 보일 창 — 닫은 창이 남아 있으면 그 창.
+fn home(self: *AppSession, item: *const Cleanup) *AppSession {
+    for (root.liveWindows()) |window| if (window == item.origin) return window;
+    return self;
+}
+
 fn notify(self: *AppSession, item: *const Cleanup, key: maru.i18n.Key) void {
-    const target = for (root.liveWindows()) |window| {
-        if (window == item.origin) break window;
-    } else self;
     // 몇 초 늦게 오는 알림이다 — 그 사이 사용자가 연 입력창·확인창을 닫지 않는다.
-    target.showResponseNotice(key, &.{.{ .s = std.fs.path.basename(item.folder) }});
+    home(self, item).showResponseNotice(key, &.{.{ .s = std.fs.path.basename(item.folder) }});
 }
 
 // ── 파일 ──
@@ -370,14 +459,14 @@ fn activeCwd(self: *AppSession, buf: *PathBuf) ?[]const u8 {
 
 /// 터미널이 선 폴더. 세션 호스트의 터미널에서 AI 가 화면을 쥐고 있으면 `termCwd` 가 모를 수 있다(프롬프트가 없어 OSC 7 도 없고, 그
 /// backend 는 커널 조회가 없다 — 대화를 이어 연 터미널이 그렇다). 모르는 채로 두면 그 AI 가 쓰는 폴더를 빈 폴더로 알고 지운다.
-fn standingAt(self: *AppSession, term: *Term, buf: *PathBuf) ?[]const u8 {
+pub fn standingAt(self: *AppSession, term: *Term, buf: *PathBuf) ?[]const u8 {
     if (git_ops.termCwd(self, term, buf)) |cwd| return cwd;
     if (term.kind != .terminal or term.rt.terminated or root.termCwdIsRemote(term)) return null;
     return maru.pty.processCwdForPid(term.rt.observation.foreground_pgid orelse return null, buf);
 }
 
 /// `cwd` 를 담은 저장소의 주 저장소 루트. submodule·bare 저장소는 null 이다(작업 폴더를 둘 뚜렷한 자리가 없다).
-fn mainRepo(self: *AppSession, cwd: []const u8, buf: *PathBuf) ?[]const u8 {
+pub fn mainRepo(self: *AppSession, cwd: []const u8, buf: *PathBuf) ?[]const u8 {
     var real_buf: PathBuf = undefined;
     var dir = realPath(cwd, &real_buf) orelse return null;
     while (true) {
@@ -437,11 +526,11 @@ fn parentOf(dir: []const u8) ?[]const u8 {
     return if (parent.len < dir.len) parent else null;
 }
 
-fn readFile(self: *AppSession, a: std.mem.Allocator, path: []const u8, limit: usize) ?[]u8 {
+pub fn readFile(self: *AppSession, a: std.mem.Allocator, path: []const u8, limit: usize) ?[]u8 {
     return std.Io.Dir.cwd().readFileAlloc(self.io, path, a, .limited(limit)) catch null;
 }
 
-fn kindOf(self: *AppSession, path: []const u8) ?std.Io.File.Kind {
+pub fn kindOf(self: *AppSession, path: []const u8) ?std.Io.File.Kind {
     const stat = std.Io.Dir.cwd().statFile(self.io, path, .{}) catch return null;
     return stat.kind;
 }
@@ -450,7 +539,7 @@ fn sentinel(path: []const u8, buf: *PathBuf) ?[*:0]const u8 {
     return (std.fmt.bufPrintSentinel(buf, "{s}", .{path}, 0) catch return null).ptr;
 }
 
-fn exists(path: []const u8) bool {
+pub fn exists(path: []const u8) bool {
     var buf: PathBuf = undefined;
     return std.c.access(sentinel(path, &buf) orelse return false, std.posix.F_OK) == 0;
 }

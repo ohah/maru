@@ -11,6 +11,7 @@ const git_ops = @import("git.zig");
 const pane_ops = @import("pane.zig");
 const settings_ops = @import("settings.zig");
 const term_ops = @import("term.zig");
+const task_leftover = @import("task_leftover.zig");
 const command_catalog = @import("../command_catalog.zig");
 const sidebar_ops = @import("sidebar.zig");
 const task_merge = @import("task_merge.zig");
@@ -37,6 +38,8 @@ pub const State = struct {
     /// 우클릭 메뉴에 지금 떠 있는 항목들이 할 일(null = 이름 바꾸기). 줄이 밑에서 바뀌어도 고른 말 그대로 한다.
     menu: [6]?c.Intent = @splat(null),
     show_settled: bool = false,
+    /// 「남은 폴더」를 펴 두었나.
+    show_leftovers: bool = false,
     /// 포인터가 목록 위에 있는 동안의 「답 필요」 묶음 — 누르려던 줄이 도망가지 않게 붙든다. null = 붙들지 않음.
     held: ?u8 = null,
     held_keys: [max_held]u64 = undefined,
@@ -185,6 +188,8 @@ pub fn run(self: *AppSession, intent: c.Intent) void {
         },
         .close => |key| if (findTerm(self, key)) |found| agent_ops.closeAgentRow(self, found.tab, found.pane, found.index),
         .settled => |show| self.task_list.show_settled = show,
+        .leftovers => |show| task_leftover.show(self, show),
+        .reopen => |key| task_leftover.reopen(self, key),
         .fold => |key| toggleFold(self, key),
         .changes => |key| task_merge.run(self, .changes, key),
         .finish => |key| task_merge.run(self, .finish, key),
@@ -824,10 +829,12 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
             if (!found.items[i].settled) if (try task_merge.line(self, a, found.items[i].key, activeKey(self) == found.items[i].key)) |result| try out.append(a, result);
         },
     };
-    if (found.items.len > 0) return;
-    if (self.sidebar_search_active and self.sidebar_search_input.query.items.len > 0) return out.append(a, .{ .hint = i18n.t(.task_list_no_match) });
+    const tasks = out.items.len;
+    try task_leftover.appendLines(self, a, if (searching) std.mem.trim(u8, self.sidebar_search_input.query.items, " ") else "", out);
+    if (found.items.len > 0 or (searching and out.items.len > tasks)) return;
+    if (searching) return out.append(a, .{ .hint = i18n.t(.task_list_no_match) });
     // 처음 여는 사람에게 무엇을 하면 되는지 말한다.
-    for ([_]i18n.Key{ .task_list_empty, .task_list_empty_how, .task_list_empty_where }) |key| try out.append(a, .{ .hint = i18n.t(key) });
+    for ([_]i18n.Key{ .task_list_empty, .task_list_empty_how, .task_list_empty_where }, tasks..) |key, at| try out.insert(a, at, .{ .hint = i18n.t(key) });
 }
 
 /// `hub.controls` 가 내는 보이는 누름 자리들 — 포인터가 쓰는 것과 같은 트리에서 읽는다. 좌표는 content point 다.

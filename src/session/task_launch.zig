@@ -7,6 +7,7 @@ const std = @import("std");
 const array_repeat = @import("array_repeat");
 const agent_role = @import("../agent_role.zig");
 const agent_shell = @import("../agent_shell.zig");
+const task_setup = @import("task_setup.zig");
 
 pub const max_slug = 32;
 /// 번호(`-99`)까지 붙은 이름.
@@ -133,6 +134,22 @@ pub const Launch = struct {
     failed_text: []const u8,
     /// zsh 통합 자산의 폴더(없으면 빈 글).
     integration_dir: []const u8 = "",
+    /// 새 폴더의 준비(`task_setup.script` 가 받는 값). `branch` 가 비면 안 쓴다.
+    setup: Setup = .{},
+    /// 하던 대화를 잇는다 — 비지 않으면 AI 이름과 할 일 대신 이 인자들로 띄운다(「남은 폴더」).
+    resume_args: []const []const u8 = &.{},
+};
+
+pub const Setup = struct {
+    /// 작업의 제목 — 폴더가 남았을 때 무엇이었는지 보인다.
+    title: []const u8 = "",
+    plan: task_setup.Plan = .{},
+    /// 시작할 때 보일 글(신뢰하지 않은 저장소·버린 줄). 비면 보이지 않는다.
+    note: []const u8 = "",
+    /// 번역된 글: 가져오는 중 · 저장소 밖이라 가져오지 않음 · 명령 실패.
+    copying: []const u8 = "",
+    outside: []const u8 = "",
+    failed: []const u8 = "",
 };
 
 /// 새 터미널 안에서 도는 고정 스크립트. **값은 모두 위치 인자다** — 할 일 글·경로를 이 글에 끼워 넣지 않는다.
@@ -149,24 +166,33 @@ pub const Launch = struct {
 /// - 마지막 셸에 zsh 통합을 **다시** 건다. 바깥 셸이 통합의 `.zshenv` 를 이미 읽어 `ZDOTDIR` 를 사용자 것으로 되돌려 놓아서, 그대로
 ///   exec 하면 OSC 133 이 없는 셸이 남는다 — 「다시 시작」이 명령을 못 넣고(프롬프트인지 모른다) 닫기 확인도 틀린다(실측 2026-12-25).
 ///   넘기는 모양은 PTY 가 하는 것(`EnvStorage`)과 같다.
+/// - 새로 만든 폴더는 AI 를 띄우기 전에 준비한다(`task_setup.script` — 별도 `sh`). 무엇이 틀려도 AI 는 그대로 뜬다. OSC 7 을 먼저 내야
+///   준비하는 동안에도 앱이 이 폴더를 쓰는 중으로 안다.
 /// - 할 일 글을 마지막 셸의 `MARU_TASK_PROMPT` 에 남긴다 — 「다시 시작」(`restartLine`)이 쓴다. AI 에게는 안 보인다(끝난 뒤에 낸다).
 pub const script =
     \\repo=$1 dir=$2 branch=$3 url=$4 shell=$5 login=$6 inter=$7 failed=$8 integration=$9
     \\shift 9
+    \\prepare=$1 title=$2 attributes=$3 roots=$4 commands=$5 note=$6 copying=$7 outside=$8 broken=$9
+    \\shift 9
     \\trap : INT
+    \\resume() { while [ -n "$(jobs -s 2>/dev/null)" ]; do fg >/dev/null 2>&1; done; }
     \\ok=1
     \\if [ -n "$branch" ]; then
     \\  mkdir -p "${dir%/*}" && git -C "$repo" worktree add -b "$branch" "$dir" || ok=
     \\fi
     \\if [ -n "$ok" ] && cd "$dir"; then
     \\  printf '\033]7;%s\033\\' "$url"
+    \\  if [ -n "$branch" ]; then
+    \\    /bin/sh -c "$prepare" maru-setup "$repo" "$dir" "$1" "$title" "$attributes" "$roots" "$commands" "$note" "$copying" "$outside" "$broken"
+    \\    resume
+    \\  fi
     \\  "$@"
-    \\  while [ -n "$(jobs -s 2>/dev/null)" ]; do fg >/dev/null 2>&1; done
+    \\  resume
     \\else
     \\  printf '\n%s\n' "$failed" >&2
     \\  [ -z "$repo" ] || cd "$repo"
     \\fi
-    \\if [ $# -gt 1 ]; then for MARU_TASK_PROMPT; do :; done; export MARU_TASK_PROMPT; fi
+    \\if [ "${2-}" = -- ]; then for MARU_TASK_PROMPT; do :; done; export MARU_TASK_PROMPT; fi
     \\if [ -n "$integration" ]; then
     \\  [ -z "${ZDOTDIR+x}" ] || { MARU_ZDOTDIR_PREV=$ZDOTDIR; export MARU_ZDOTDIR_PREV; }
     \\  ZDOTDIR=$integration; export ZDOTDIR
@@ -188,8 +214,18 @@ pub fn argv(a: std.mem.Allocator, launch: Launch) ![]const []const u8 {
     try out.appendSlice(a, &.{
         "/bin/sh",   "-i",          "-c",               script,                          "maru-task",
         launch.repo, launch.folder, launch.branch,      try folderUrl(a, launch.folder), launch.shell,
-        login,       interactive,   launch.failed_text, launch.integration_dir,          @tagName(launch.provider),
+        login,       interactive,   launch.failed_text, launch.integration_dir,
     });
+    const setup = launch.setup;
+    try out.appendSlice(a, &.{
+        task_setup.script, setup.title,   setup.plan.attributes, setup.plan.roots, setup.plan.commands,
+        setup.note,        setup.copying, setup.outside,         setup.failed,
+    });
+    if (launch.resume_args.len > 0) {
+        try out.appendSlice(a, launch.resume_args);
+        return out.toOwnedSlice(a);
+    }
+    try out.append(a, @tagName(launch.provider));
     if (try promptArg(a, launch.prompt)) |prompt| try out.appendSlice(a, &.{ "--", prompt });
     return out.toOwnedSlice(a);
 }
@@ -222,6 +258,16 @@ pub fn restartLine(a: std.mem.Allocator, r: Restart) ![]const u8 {
     return std.fmt.allocPrint(a, "{s} -- {s}", .{ @tagName(r.provider), prompt });
 }
 const prompt_env = "MARU_TASK_PROMPT";
+
+/// 남은 작업 폴더에서 하던 대화를 잇는 인자 — 「다시 시작」과 같은 규칙이다(그 폴더의 마지막 대화가 곧 그 작업이다).
+pub fn resumeArgs(a: std.mem.Allocator, provider: agent_role.Provider, shell: []const u8) ![]const []const u8 {
+    const line = try restartLine(a, .{ .provider = provider, .shell = shell, .prompted = false, .worked = true, .own_folder = true });
+    var out: std.ArrayList([]const u8) = .empty;
+    errdefer out.deinit(a);
+    var words = std.mem.tokenizeScalar(u8, line, ' '); // 고정된 낱말들뿐이다 — 대화 번호도 사용자의 글도 들지 않는다
+    while (words.next()) |word| try out.append(a, word);
+    return out.toOwnedSlice(a);
+}
 
 /// `--` 뒤에 놓일 할 일 글(비면 null). `--` 가 옵션 해석을 끝내지만, claude 의 인자 해석기는 `--` 뒤의 첫 낱말도 하위 명령과
 /// 견준다 — 할 일이 `update` 한 낱말이면 그 명령이 돈다. 낱말 하나뿐이면 빈칸을 붙여 이름과 어긋나게 한다.
@@ -328,10 +374,11 @@ test "task launch argv: 값은 위치 인자로만, `-` 로 시작하는 글도 
         try testing.expectEqualStrings("/w/my $repo", args[5]);
         try testing.expectEqualStrings("file:///w/my%20%24repo.tasks/%ED%95%9C%20x", args[8]);
         try testing.expectEqualStrings("-i", args[11]);
-        try testing.expectEqualStrings(@tagName(provider), args[14]);
-        try testing.expectEqualStrings("--", args[15]); // 권한은 사용자의 평소 설정을 따른다 — 플래그를 끼우지 않는다
-        try testing.expectEqualStrings(prompt, args[16]);
-        try testing.expectEqual(@as(usize, 17), args.len);
+        try testing.expectEqualStrings(task_setup.script, args[14]);
+        try testing.expectEqualStrings(@tagName(provider), args[23]);
+        try testing.expectEqualStrings("--", args[24]); // 권한은 사용자의 평소 설정을 따른다 — 플래그를 끼우지 않는다
+        try testing.expectEqualStrings(prompt, args[25]);
+        try testing.expectEqual(@as(usize, 26), args.len);
         // 기존 셸 계획이 그대로 받는다.
         var plan = try agent_shell.Plan.init(testing.allocator, .{ .shell = "/bin/zsh", .argv = args });
         plan.deinit();
@@ -343,6 +390,10 @@ test "task launch argv: 값은 위치 인자로만, `-` 로 시작하는 글도 
     // 낱말 하나는 하위 명령과 어긋나게 한다.
     const word = try argv(a, .{ .folder = "/w", .provider = .claude, .prompt = "update", .shell = "/bin/zsh", .failed_text = "" });
     try testing.expectEqualStrings("update ", word[word.len - 1]);
+    // 남은 폴더를 이어 열 때는 할 일을 다시 주지 않는다.
+    const again = try argv(a, .{ .folder = "/w", .provider = .codex, .prompt = "x", .shell = "/bin/zsh", .failed_text = "", .resume_args = try resumeArgs(a, .codex, "/bin/zsh") });
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "codex", "resume", "--last" }), again[23..]);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "claude", "--continue" }), try resumeArgs(a, .claude, "/bin/zsh"));
     try testing.expectError(error.UnsupportedResumeShell, argv(a, .{ .folder = "/w", .provider = .claude, .prompt = "", .shell = "/bin/elvish", .failed_text = "" }));
 }
 

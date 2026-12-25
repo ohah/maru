@@ -29,7 +29,7 @@ Maru는 시작 시 사용자 설정 파일을 읽어 폰트·색·커서를 적�
 |---|---|
 | [텍스트와 테마](configuration-text.md) | `theme.preset` 프리셋, `text.ambiguous-width`, `text.emoji-width` |
 | [입력과 키바인딩](configuration-input.md) | `input.page-keys`, `input.shift-enter`, `input.ime-enter`, `keybind` |
-| [셸과 환경](configuration-shell.md) | `workspace.*`, `term`, `env.<KEY>`, `shell.*`, `shell-integration.ssh`, `ssh.*` |
+| [셸과 환경](configuration-shell.md) | `workspace.*`, `term`, `env.<KEY>`, `shell.*`, `shell-integration.ssh`, `ssh.*`, 저장소마다 두는 새 작업 폴더의 준비(`.maru/task.conf`) |
 
 ## 위치
 

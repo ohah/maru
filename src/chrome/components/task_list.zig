@@ -66,7 +66,7 @@ pub const Agent = enum {
         };
     }
 };
-pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, settled: bool, fold: u64 };
+pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, settled: bool, fold: u64, leftovers: bool, reopen: u64 };
 /// 줄 끝의 단추들. **칸이 따로다** — 같은 자리에서 ✓ 가 ✕ 로 바뀌면 치우려다 닫는다.
 pub const Buttons = struct {
     /// 확인하고 치우기.
@@ -111,11 +111,16 @@ pub const Result = struct {
     note: []const u8 = "",
     selected: bool = false,
 };
+/// 터미널이 없는 작업 폴더 하나. 누르면 그 폴더에서 이어 간다.
+pub const Leftover = struct { key: u64, agent: Agent, title: []const u8, meta: []const u8 };
 pub const Line = union(enum) {
     head: Head,
     task: Task,
     result: Result,
     settled: struct { label: []const u8, open: bool },
+    /// 「남은 폴더」 머리와 그 줄.
+    leftovers: struct { label: []const u8, open: bool },
+    leftover: Leftover,
     /// 목록이 비었을 때의 안내.
     hint: []const u8,
 };
@@ -223,6 +228,8 @@ pub const Frame = struct {
                     .task => |t| try b.task(t, p.labels, pad, p.width),
                     .result => |r| try b.result(r, p.labels, pad, p.width, p.scale_milli),
                     .settled => |s| try b.settled(s.label, s.open, pad, p.width),
+                    .leftovers => |s| try b.leftovers(s.label, s.open, pad, p.width),
+                    .leftover => |l| try b.leftover(l, pad, p.width),
                     .hint => |h| try b.hint(h, pad),
                 };
                 content += node.style.height.px;
@@ -497,6 +504,45 @@ const Builder = struct {
         style.padding = .{ .left = pad, .right = pad };
         return tree.card(.{ .id = node_id, .action = act, .cursor = .press, .direction = .row, .style = style, .paint = flat(false), .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .focusable = true } }, nodes);
     }
+    /// 「치운 작업」과 같은 머리 — 누르는 일만 다르다.
+    fn leftovers(self: *Builder, label: []const u8, open: bool, pad: f32, width: f32) !tree.UiNode {
+        const at = self.actions.items.len;
+        const node = try self.settled(label, open, pad, width);
+        self.actions.items[at].intent = .{ .leftovers = !open };
+        return node;
+    }
+    /// 남은 폴더 한 줄: 제목, 그리고 저장소와 바뀐 양. 터미널이 없으니 상태 표시도 끝 단추도 없다.
+    fn leftover(self: *Builder, l: Leftover, pad: f32, width: f32) !tree.UiNode {
+        const line = self.row;
+        const mark_w = @round(line * 1.1);
+        const body_w = @max(width - pad * 2 - mark_w, 0);
+        const node_id = self.id();
+        const act = try self.action(node_id, .{ .reopen = l.key });
+        const symbol_w = @round(line * 0.8);
+        const second = try self.a.alloc(tree.UiNode, 2);
+        second[0] = try self.text(l.agent.glyph(), line, .{ .role = .metadata, .color = l.agent.color(), .width = .{ .px = symbol_w } });
+        second[1] = try self.text(l.meta, line, .{ .role = .metadata, .tone = .muted, .width = .{ .px = @max(body_w - symbol_w, 0) } });
+        const texts = try self.a.alloc(tree.UiNode, 2);
+        texts[0] = try self.text(l.title, line, .{ .tone = .muted, .width = .{ .px = body_w } });
+        texts[1] = tree.container(.{ .id = self.id(), .direction = .row, .style = fixed(line) }, second);
+        var body_style = fixed(line * 2);
+        body_style.width = .{ .px = body_w };
+        const cells = try self.a.alloc(tree.UiNode, 2);
+        cells[0] = try self.text("", line, .{ .width = .{ .px = mark_w } });
+        cells[1] = tree.container(.{ .id = self.id(), .style = body_style }, texts);
+        var style = fixed(line * 2 + pad * 1.5);
+        style.padding = .{ .left = pad, .right = pad, .top = @round(pad * 0.75), .bottom = @round(pad * 0.75) };
+        return tree.card(.{
+            .id = node_id,
+            .action = act,
+            .cursor = .press,
+            .direction = .row,
+            .align_items = .start,
+            .style = style,
+            .paint = flat(false),
+            .semantics = .{ .role = .button, .label = try std.fmt.allocPrint(self.a, "{s}, {s}", .{ l.title, l.meta }), .focusable = true },
+        }, cells);
+    }
     /// 작업 한 줄. 제목이 폭을 다 쓰게 끝 단추는 둘째 줄에 앉는다.
     ///
     ///   [표시] 제목 …………………………
@@ -676,9 +722,11 @@ test "task list UI: 줄은 작업을 열고 끝 단추는 치우며 머리와 �
         .{ .head = .{ .label = "maru" } },
         .{ .task = .{ .key = 9, .marker = .idle, .title = "문서", .meta = "main", .selected = true, .buttons = .{ .close = true }, .restart = true } },
         .{ .settled = .{ .label = "치운 작업 3", .open = false } },
+        .{ .leftovers = .{ .label = "남은 폴더 1", .open = true } },
+        .{ .leftover = .{ .key = 11, .agent = .codex, .title = "로그인", .meta = "maru · 파일 2개 바뀜" } },
     };
     try f.rebuild(sample(&lines));
-    for ([_]Intent{ .{ .mode = .workspaces }, .new_task, .{ .settle = 7 }, .{ .close = 9 }, .{ .restart = 9 }, .{ .settled = true } }) |want| {
+    for ([_]Intent{ .{ .mode = .workspaces }, .new_task, .{ .settle = 7 }, .{ .close = 9 }, .{ .restart = 9 }, .{ .settled = true }, .{ .leftovers = false }, .{ .reopen = 11 } }) |want| {
         const c = try center(&f, want);
         try std.testing.expectEqualDeep(want, f.hit(c.x, c.y).?.intent);
     }
@@ -695,8 +743,8 @@ test "task list UI: 줄은 작업을 열고 끝 단추는 치우며 머리와 �
     for (drawn.ops) |op| if (op == .text) {
         texts += 1;
     };
-    // 탭 2 · 새 작업 3 · 머리 2 · 첫 줄 6(표시·제목·기호·둘째 줄·단추·물은 말) · 둘째 줄 4(표시·기호 없음 · 다시 시작) · 치운 작업 2.
-    try std.testing.expectEqual(@as(usize, 19), texts);
+    // 탭 2 · 새 작업 3 · 머리 2 · 첫 줄 6(표시·제목·기호·둘째 줄·단추·물은 말) · 둘째 줄 4(표시·기호 없음 · 다시 시작) · 치운 작업 2 · 남은 폴더 2 · 그 줄 3(제목·기호·둘째 줄).
+    try std.testing.expectEqual(@as(usize, 24), texts);
 }
 
 test "task list UI: 긴 제목은 낱말 사이에서 두 줄로 갈린다" {

@@ -21625,6 +21625,7 @@ pub const AppSession = struct {
     pub fn tick(self: *AppSession) !FrameSummary {
         @import("control_agent_hub.zig").pump(self);
         @import("app_session/task_launch.zig").pump(self);
+        @import("app_session/task_leftover.zig").pump();
         @import("app_session/task_list.zig").pump(self);
         @import("app_session/task_merge.zig").pump(self);
         inspector_ops.poll(self);
@@ -107832,6 +107833,120 @@ test "task launch: 두 작업이 다른 폴더를 얻고, 닫으면 변경이 �
     try std.testing.expect(fx.exists("my repo/.git/refs/heads/task/fix-it-now-2"));
     try std.testing.expect(session.chrome_host.notice.open);
     try std.testing.expect(std.mem.indexOf(u8, session.chrome_host.notice.message, "fix-it-now-2") != null);
+}
+
+test "task launch: 새 폴더에 .env 를 가져오고, 준비 명령은 신뢰한 저장소에서만 돌며, 고친 .env 가 남은 폴더는 목록에서 이어 연다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const leftover_ops = @import("app_session/task_leftover.zig");
+    const task_list_ops = @import("app_session/task_list.zig");
+    const trust_store = @import("app_session/editor/trust_store.zig");
+    var fx: TaskLaunchFixture = undefined;
+    try fx.init(a);
+    defer fx.deinit();
+    var state_buf: [std.fs.max_path_bytes]u8 = undefined;
+    trust_store.setDirForTest(try fx.path(&state_buf, "state"));
+    defer trust_store.setDirForTest(null);
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "bin/claude", .data = "#!/bin/sh\nprintf '%s ' \"$@\" > ../args\n" });
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo/.gitignore", .data = ".env\nran\n" });
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo/.env", .data = "TOKEN=1" });
+    try fx.tmp.dir.createDirPath(io, "my repo/.maru");
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo/.maru/task.conf", .data = "run = cp \"$MARU_TASK_REPO/.env\" ran\n" });
+    try fx.git(&.{ "init", "-q" });
+    try fx.git(&.{ "add", "." });
+    try fx.git(&.{ "commit", "-q", "-m", "first" });
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    session.loaded_config.config.shell.command = fx.shellPath();
+    session.task_list.mode = .tasks;
+    session.titlebar_strip_px = 1;
+    try std.testing.expect(task_list_ops.covers(session));
+    const settle_ms = task_launch_ops.settle_ms;
+    task_launch_ops.settle_ms = 100;
+    defer task_launch_ops.settle_ms = settle_ms;
+    leftover_ops.enabled = true;
+    defer leftover_ops.enabled = false;
+    var at_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const repo = try fx.path(&at_buf, "my repo");
+    const home = try taskLaunchShellAt(session, repo);
+
+    // AI 가 뜬 뒤(`args` 가 생긴다)면 준비는 끝났다.
+    const Launched = struct {
+        fx: *const TaskLaunchFixture,
+        session: *AppSession,
+        fn check(ctx: @This()) bool {
+            return ctx.fx.exists("my repo.tasks/args") and activeTaskFolder(ctx.session);
+        }
+        fn activeTaskFolder(s: *AppSession) bool {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            return task_launch_ops.taskFolder(s, tab_ops.activeTab(s).activePane().activeTerm(), &buf) != null;
+        }
+        fn start(ctx: @This(), at: *Tab, prompt: []const u8) !*Tab {
+            ctx.fx.tmp.dir.deleteFile(std.testing.io, "my repo.tasks/args") catch {};
+            try std.testing.expect(tab_ops.switchTab(ctx.session, std.mem.indexOfScalar(*Tab, ctx.session.tabs.items, at).?));
+            try task_launch_ops.start(ctx.session, .{ .prompt = prompt, .provider = .claude, .place = .worktree });
+            try taskLaunchTickUntil(ctx.session, ctx, check);
+            return tab_ops.activeTab(ctx.session);
+        }
+    };
+    const launched: Launched = .{ .fx = &fx, .session = session };
+    const first = try launched.start(home, "one task");
+    try std.testing.expect(fx.exists("my repo.tasks/one-task/.env"));
+    try std.testing.expect(!fx.exists("my repo.tasks/one-task/ran")); // 아직 신뢰하지 않았다
+
+    var key_buf: [std.fs.max_path_bytes]u8 = undefined;
+    _ = trust_store.decide(io, .{ .source = .sheet }, trust_store.keyFor(repo, &key_buf) orelse return error.TrustKeyMissing, .allow);
+    const second = try launched.start(home, "two task");
+    try std.testing.expect(fx.exists("my repo.tasks/two-task/ran"));
+
+    // 손대지 않은 복사본은 정리를 막지 않고, 여기서 고친 것은 폴더를 남긴다.
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo.tasks/two-task/.env", .data = "TOKEN=2" });
+    const Settled = struct {
+        fn check(_: void) bool {
+            return task_launch_ops.pendingCleanups() == 0;
+        }
+    };
+    for ([_]*Tab{ first, second }) |tab| {
+        session.executeClose(.{ .tab_index = std.mem.indexOfScalar(*Tab, session.tabs.items, tab).? });
+        try taskLaunchTickUntil(session, {}, Settled.check);
+    }
+    try std.testing.expect(!fx.exists("my repo.tasks/one-task"));
+    try std.testing.expect(fx.exists("my repo.tasks/two-task/.env"));
+    try std.testing.expect(std.mem.indexOf(u8, session.chrome_host.notice.message, "two-task · .env") != null);
+
+    // 남은 폴더로 나타나고, 누르면 그 대화를 이어 열며 목록에서 빠진다.
+    const Listed = struct {
+        session: *AppSession,
+        want: usize,
+        fn check(ctx: @This()) bool {
+            var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer arena.deinit();
+            const lines = read(ctx.session, arena.allocator()) catch return false;
+            return lines.len == ctx.want;
+        }
+        fn read(s: *AppSession, arena: std.mem.Allocator) ![]maru.chrome.components.task_list.Line {
+            var lines: std.ArrayList(maru.chrome.components.task_list.Line) = .empty;
+            try leftover_ops.appendLines(s, arena, "", &lines);
+            return lines.items;
+        }
+    };
+    session.dismissMessageOverlays();
+    task_list_ops.run(session, .{ .leftovers = true });
+    try taskLaunchTickUntil(session, Listed{ .session = session, .want = 2 }, Listed.check);
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const row = (try Listed.read(session, arena.allocator()))[1].leftover;
+    try std.testing.expectEqualStrings("two task", row.title);
+    try std.testing.expect(std.mem.endsWith(u8, row.meta, " · my repo"));
+    try fx.tmp.dir.deleteFile(io, "my repo.tasks/args");
+    task_list_ops.run(session, .{ .reopen = row.key });
+    try std.testing.expect(Listed.check(.{ .session = session, .want = 0 }));
+    try taskLaunchTickUntil(session, launched, Launched.check);
+    const args = try fx.tmp.dir.readFileAlloc(io, "my repo.tasks/args", arena.allocator(), .limited(256));
+    try std.testing.expectEqualStrings("--continue ", args);
+    try std.testing.expectEqualStrings("two task", tab_ops.activeTab(session).custom_name.?);
 }
 
 // ── task merge

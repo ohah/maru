@@ -1,6 +1,6 @@
 # 설정 — 셸과 환경
 
-셸을 띄우는 자리와 그 환경의 배경이다. `workspace.*` 시작 디렉터리, `term` terminfo 폴백, `env.<KEY>` 주입, `shell.command`/`shell.args`, `shell-integration.ssh` 라우팅을 적는다.
+셸을 띄우는 자리와 그 환경의 배경이다. `workspace.*` 시작 디렉터리, `term` terminfo 폴백, `env.<KEY>` 주입, `shell.command`/`shell.args`, `shell-integration.ssh` 라우팅을 적는다. 저장소마다 두는 [새 작업 폴더의 준비](#새-작업-폴더의-준비-저장소마다)도 여기에 있다.
 
 > 키 표와 파일 형식은 [설정(config) 파일](configuration.md)이 소유한다. 키별 배경은 [텍스트·테마](configuration-text.md) · [입력·키바인딩](configuration-input.md) · [셸·환경](configuration-shell.md)로 나뉜다.
 
@@ -62,6 +62,33 @@ workspace.split-inherit-cwd = true
 >
 > 워크스페이스 **복원**(이전 세션 재시작)은 이 값과 무관하다 — 저장된 surface별 cwd를 그대로 쓴다
 > ([Workspace Restore 전략](workspace-restore.md)). `workspace.*`는 새로 여는 창/탭/분할에만 적용된다.
+
+### 새 작업 폴더의 준비 (저장소마다)
+
+「새 작업」이 만드는 폴더(git worktree)에는 git 에 없는 파일이 없다. 무엇을 가져오고 처음에 무엇을 돌릴지는 사용자 설정이 아니라
+**저장소 안의 파일**이 정한다 — 저장소마다 다르고, 커밋해 두면 함께 일하는 사람도 쓴다. 둘 다 주 저장소의 작업 폴더에서 읽으므로 커밋하지 않아도
+된다. 동작과 안전 규칙은 [작업 목록 — 폴더 준비](task-list.md)가 소유한다.
+
+`.maru/task.conf` — maru 설정과 같은 `키 = 값` 줄이고, 두 키 모두 여러 번 적는다.
+
+```conf
+# 가져올 것(.gitignore 문법). git 이 무시하는 것만 가져온다.
+copy = .env*
+copy = !.env.test
+copy = config/secrets.json
+copy = node_modules/
+# 처음에 돌릴 명령. 새 폴더에서 위에서부터 하나씩, 신뢰한 저장소에서만 돈다.
+run = bun install
+run = cp "$MARU_TASK_REPO/dev.db" .
+```
+
+- **`copy`** — 이름만 적으면 어느 깊이든, `/` 가 들면 저장소 뿌리에서 맞춘다. 끝의 `/` 는 폴더만, `!` 는 빼기이고 뒤에 적은 줄이 이긴다. 폴더는
+  APFS 복제로 폴더째 온다. 빈 값(`copy =`)만 적으면 아무것도 가져오지 않는다.
+- **`run`** — `/bin/sh` 로 돈다. PATH 는 로그인 셸의 것이고 `MARU_TASK_REPO` 가 주 저장소의 자리다. 하나가 실패하면 나머지는 돌리지 않지만
+  AI 는 그대로 뜬다. 저장소를 신뢰하려면 명령 팔레트의 「Source Control: Trust This Repository…」.
+
+`.worktreeinclude` 가 있으면 그 줄들도 `copy` 로 읽는다(Claude Code 의 `--worktree` 와 같은 파일이라 한 번만 적으면 된다). `.worktreeinclude` 도
+`copy` 줄도 없는 저장소에서는 `.env` 와 `.env.*` 를 가져온다.
 
 ### `$TERM` (`term`)
 

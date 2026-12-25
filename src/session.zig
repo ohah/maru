@@ -385,3 +385,5 @@ pub const agent_model_catalog = @import("session/agent_model_catalog.zig");
 pub const agent_hub_launch = @import("session/agent_hub_launch.zig");
 pub const task_launch = @import("session/task_launch.zig");
 pub const task_merge = @import("session/task_merge.zig");
+pub const task_setup = @import("session/task_setup.zig");
+pub const task_leftover = @import("session/task_leftover.zig");

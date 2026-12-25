@@ -67,7 +67,6 @@ pub fn start(self: *AppSession, request: Request) !void {
         .prompt = request.prompt,
         .shell = root.resolveConfiguredShell(config.shell.command),
         .failed_text = maru.i18n.t(.task_folder_add_failed),
-        .integration_dir = self.shellIntegrationZdotdir() orelse "",
     };
     switch (request.place) {
         .here => launch.folder = activeCwd(self, &place_buf) orelse return error.NoFolder,
@@ -98,7 +97,6 @@ pub fn resumeFolder(self: *AppSession, folder: []const u8, provider: Provider, n
         .prompt = "",
         .shell = shell,
         .failed_text = maru.i18n.t(.task_folder_add_failed),
-        .integration_dir = self.shellIntegrationZdotdir() orelse "",
         .resume_args = try pure.resumeArgs(a, provider, shell),
     }, .{ .prompt = name, .cwd = folder, .reserve = true, .resumed = true });
 }
@@ -127,7 +125,7 @@ fn open(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, how: Openi
     // 새 탭은 터미널 영역 전체를 차지한다(`tab_ops.newTab` 과 같은 크기).
     const full = pane_ops.paneTermRect(self, self.termRect());
     const size = root.layout_math.gridFromRectPx(self.cell_width_px, self.cell_height_px, full.w, full.h);
-    var req = root.spawnRequest(cfg, config.term, config.term_program, config.shell, config.env, self.shellIntegrationZdotdir(), self.new_tab_ssh_bin);
+    var req = root.spawnRequest(cfg, config.term, config.term_program, config.shell, config.env, self.shellIntegrationDir(), self.new_tab_ssh_bin);
     req.command = launch.shell;
     req.args = plan.args;
     req.login = true;

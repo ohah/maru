@@ -370,11 +370,17 @@ pub const ForegroundProcessName = struct {
 /// 새 앱이 **옛 호스트**와 대화한다). 그래서 여기 이름을 바꿔도 wire는 그대로다.
 /// 셸 통합을 심는 **메커니즘의 축**. 자세한 근거는 `SpawnRequest.shell_integration`과 계약 §4.2a.
 pub const ShellIntegration = union(enum) {
-    /// 통합 자산 파일이 놓인 디렉터리. 셸이 시작하며 그 파일을 읽는다(zsh `ZDOTDIR`, bash rc).
+    /// 통합 자산 파일이 놓인 디렉터리. 셸이 시작하며 그 파일을 읽는다 — 어떻게 읽게 하는지는 디렉터리의 이름(`AssetsFamily`)이 정한다.
     /// **WSL·git-bash도 여기다** — Windows 호스트이지만 경로는 게스트 네임스페이스다.
     assets_dir: []const u8,
     /// 파일 없이 심는다 — 메커니즘은 백엔드가 고른다(PowerShell 인라인 `-Command`, cmd `PROMPT`).
     inline_injection,
+
+    /// 통합 디렉터리의 마지막 이름 = 셸. 이름을 따로 나르지 않으므로 세션 호스트의 wire(`"zdotdir"`)가 그대로다.
+    pub const AssetsFamily = enum { zsh, bash, fish };
+    pub fn assetsFamily(dir: []const u8) AssetsFamily {
+        return std.meta.stringToEnum(AssetsFamily, std.fs.path.basename(dir)) orelse .zsh;
+    }
 
     /// 파일 갈래일 때의 디렉터리, 아니면 null. 파일 기반 백엔드가 이 한 줄로 예전과 같은 값을 얻는다.
     pub fn assetsDir(self: ShellIntegration) ?[]const u8 {
@@ -440,7 +446,7 @@ pub const SpawnRequest = struct {
     ///
     /// | 갈래 | 쓰는 셸 | 백엔드가 고르는 메커니즘 |
     /// |---|---|---|
-    /// | `assets_dir` | zsh·bash (macOS, 그리고 Windows의 WSL·git-bash) | `ZDOTDIR=<값>` 주입, 기존 값은 `MARU_ZDOTDIR_PREV`로 보존 |
+    /// | `assets_dir` | zsh·bash·fish (macOS, 그리고 Windows의 WSL·git-bash) | zsh `ZDOTDIR`(기존 값은 `MARU_ZDOTDIR_PREV`) · bash `PROMPT_COMMAND` · fish `XDG_DATA_DIRS` — 셋 다 스크립트가 첫 프롬프트에 원래대로 돌려놓는다 |
     /// | `inline_injection` | PowerShell·cmd | pwsh는 인라인 `-Command`(+`-NoExit`), cmd는 `PROMPT` 환경변수. **스크립트 파일이 아니다** — `ExecutionPolicy`가 막는다(계약 §3.3) |
     ///
     /// **wire tag는 여전히 `"zdotdir"`이고 파일 갈래만 그것을 쓴다** — 필드 이름과 독립이다(위 struct doc).

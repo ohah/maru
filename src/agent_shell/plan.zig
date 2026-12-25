@@ -2,6 +2,7 @@
 //! Argument bytes travel through environment entries, never interpolated shell code.
 const std = @import("std");
 const syntax = @import("syntax.zig");
+const integration = @import("integration.zig");
 pub const Family = syntax.Family;
 pub const Gate = struct { path: []const u8, parent_pid: u32 };
 pub const Options = struct { shell: []const u8, argv: []const []const u8, keep_shell: bool = false, gate: ?Gate = null };
@@ -113,7 +114,7 @@ pub const Plan = struct {
             }
         } else {
             try script.appendSlice(a, if (options.keep_shell) switch (kind) {
-                .posix => "\"$@\"\nexec \"$_maru_return_shell\" -l -i\n",
+                .posix => "\"$@\"\n" ++ integration.renew ++ "exec \"$_maru_return_shell\" -l -i\n",
                 .fish => "command $maru_launch_argv\nexec \"$maru_return_shell\" --login --interactive\n",
                 .csh => "$maru_launch_argv:q\nexec $maru_return_shell:q -l\n",
                 .nushell => "run-external $maru_launch_argv.0 ...($maru_launch_argv | skip 1)\nexec $maru_return_shell --login --interactive\n",

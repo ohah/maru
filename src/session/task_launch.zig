@@ -132,8 +132,6 @@ pub const Launch = struct {
     shell: []const u8,
     /// 폴더를 못 만들었을 때 git 의 말 아래에 보일 한 줄(번역된 글).
     failed_text: []const u8,
-    /// zsh 통합 자산의 폴더(없으면 빈 글).
-    integration_dir: []const u8 = "",
     /// 새 폴더의 준비(`task_setup.script` 가 받는 값). `branch` 가 비면 안 쓴다.
     setup: Setup = .{},
     /// 하던 대화를 잇는다 — 비지 않으면 AI 이름과 할 일 대신 이 인자들로 띄운다(「남은 폴더」).
@@ -163,17 +161,15 @@ pub const Setup = struct {
 /// - `sh -i` 로 돈다(`argv`) — 작업 제어가 켜져 AI 가 제 프로세스 그룹에 서고, ⌃Z 로 멈춘 것을 이 스크립트가 알아채 곧바로 잇는다.
 ///   아니면 멈춘 AI 를 되살릴 셸이 없어 터미널이 굳는다. `set -m` 만으로는 안 된다 — macOS 의 sh(bash 3.2)는 대화형이 아니면
 ///   멈춘 자식을 기다리기만 한다(실측).
-/// - 마지막 셸에 zsh 통합을 **다시** 건다. 바깥 셸이 통합의 `.zshenv` 를 이미 읽어 `ZDOTDIR` 를 사용자 것으로 되돌려 놓아서, 그대로
-///   exec 하면 OSC 133 이 없는 셸이 남는다 — 「다시 시작」이 명령을 못 넣고(프롬프트인지 모른다) 닫기 확인도 틀린다(실측 2026-12-25).
-///   넘기는 모양은 PTY 가 하는 것(`EnvStorage`)과 같다.
+/// - 마지막 셸에 셸 통합을 **다시** 건다(`agent_shell.integration.renew`). 안 걸면 「다시 시작」이 명령을 못 넣고 닫기 확인도 틀린다(실측 2026-12-25).
 /// - 새로 만든 폴더는 AI 를 띄우기 전에 준비한다(`task_setup.script` — 별도 `sh`). 무엇이 틀려도 AI 는 그대로 뜬다. OSC 7 을 먼저 내야
 ///   준비하는 동안에도 앱이 이 폴더를 쓰는 중으로 안다.
 /// - 할 일 글을 마지막 셸의 `MARU_TASK_PROMPT` 에 남긴다 — 「다시 시작」(`restartLine`)이 쓴다. AI 에게는 안 보인다(끝난 뒤에 낸다).
 pub const script =
-    \\repo=$1 dir=$2 branch=$3 url=$4 shell=$5 login=$6 inter=$7 failed=$8 integration=$9
+    \\repo=$1 dir=$2 branch=$3 url=$4 shell=$5 login=$6 inter=$7 failed=$8 prepare=$9
     \\shift 9
-    \\prepare=$1 title=$2 attributes=$3 roots=$4 commands=$5 note=$6 copying=$7 outside=$8 broken=$9
-    \\shift 9
+    \\title=$1 attributes=$2 roots=$3 commands=$4 note=$5 copying=$6 outside=$7 broken=$8
+    \\shift 8
     \\trap : INT
     \\resume() { while [ -n "$(jobs -s 2>/dev/null)" ]; do fg >/dev/null 2>&1; done; }
     \\ok=1
@@ -193,10 +189,8 @@ pub const script =
     \\  [ -z "$repo" ] || cd "$repo"
     \\fi
     \\if [ "${2-}" = -- ]; then for MARU_TASK_PROMPT; do :; done; export MARU_TASK_PROMPT; fi
-    \\if [ -n "$integration" ]; then
-    \\  [ -z "${ZDOTDIR+x}" ] || { MARU_ZDOTDIR_PREV=$ZDOTDIR; export MARU_ZDOTDIR_PREV; }
-    \\  ZDOTDIR=$integration; export ZDOTDIR
-    \\fi
+    \\
+++ agent_shell.integration.renew ++
     \\exec "$shell" "$login" ${inter:+"$inter"}
 ;
 
@@ -214,7 +208,7 @@ pub fn argv(a: std.mem.Allocator, launch: Launch) ![]const []const u8 {
     try out.appendSlice(a, &.{
         "/bin/sh",   "-i",          "-c",               script,                          "maru-task",
         launch.repo, launch.folder, launch.branch,      try folderUrl(a, launch.folder), launch.shell,
-        login,       interactive,   launch.failed_text, launch.integration_dir,
+        login,       interactive,   launch.failed_text,
     });
     const setup = launch.setup;
     try out.appendSlice(a, &.{
@@ -374,11 +368,11 @@ test "task launch argv: 값은 위치 인자로만, `-` 로 시작하는 글도 
         try testing.expectEqualStrings("/w/my $repo", args[5]);
         try testing.expectEqualStrings("file:///w/my%20%24repo.tasks/%ED%95%9C%20x", args[8]);
         try testing.expectEqualStrings("-i", args[11]);
-        try testing.expectEqualStrings(task_setup.script, args[14]);
-        try testing.expectEqualStrings(@tagName(provider), args[23]);
-        try testing.expectEqualStrings("--", args[24]); // 권한은 사용자의 평소 설정을 따른다 — 플래그를 끼우지 않는다
-        try testing.expectEqualStrings(prompt, args[25]);
-        try testing.expectEqual(@as(usize, 26), args.len);
+        try testing.expectEqualStrings(task_setup.script, args[13]);
+        try testing.expectEqualStrings(@tagName(provider), args[22]);
+        try testing.expectEqualStrings("--", args[23]); // 권한은 사용자의 평소 설정을 따른다 — 플래그를 끼우지 않는다
+        try testing.expectEqualStrings(prompt, args[24]);
+        try testing.expectEqual(@as(usize, 25), args.len);
         // 기존 셸 계획이 그대로 받는다.
         var plan = try agent_shell.Plan.init(testing.allocator, .{ .shell = "/bin/zsh", .argv = args });
         plan.deinit();
@@ -392,7 +386,7 @@ test "task launch argv: 값은 위치 인자로만, `-` 로 시작하는 글도 
     try testing.expectEqualStrings("update ", word[word.len - 1]);
     // 남은 폴더를 이어 열 때는 할 일을 다시 주지 않는다.
     const again = try argv(a, .{ .folder = "/w", .provider = .codex, .prompt = "x", .shell = "/bin/zsh", .failed_text = "", .resume_args = try resumeArgs(a, .codex, "/bin/zsh") });
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "codex", "resume", "--last" }), again[23..]);
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "codex", "resume", "--last" }), again[22..]);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "claude", "--continue" }), try resumeArgs(a, .claude, "/bin/zsh"));
     try testing.expectError(error.UnsupportedResumeShell, argv(a, .{ .folder = "/w", .provider = .claude, .prompt = "", .shell = "/bin/elvish", .failed_text = "" }));
 }

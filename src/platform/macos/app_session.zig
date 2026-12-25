@@ -5314,7 +5314,7 @@ pub const AppSession = struct {
             target.loaded_config.config.term_program,
             target.loaded_config.config.shell,
             target.loaded_config.config.env,
-            target.shellIntegrationZdotdir(),
+            target.shellIntegrationDir(),
             target.new_tab_ssh_bin,
         );
         std.debug.assert(target.restore_runtime_host_id.len == 0 and target.restore_runtime_id.len == 0);
@@ -5544,7 +5544,7 @@ pub const AppSession = struct {
             self.loaded_config.config.term_program,
             self.loaded_config.config.shell,
             self.loaded_config.config.env,
-            self.new_tab_zdotdir,
+            self.shellIntegrationDir(),
             self.new_tab_ssh_bin,
         );
         var root_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -5707,8 +5707,7 @@ pub const AppSession = struct {
     // maru는 자기 cwd를 안 바꾸므로 새 탭/분할마다 getcwd를 반복하지 않고, workspace.root 미설정 시 home 승격
     // (workspace_ops.homeForRootCwd)에 쓴다. getcwd 실패 시 false(승격 안 함 — 상속 그대로).
     launch_cwd_is_root: bool = false,
-    // 새 탭(Cmd+T)이 첫 탭과 같은 종류의 셸을 띄우도록 spawn 파라미터를 보관한다. zdotdir(ZDOTDIR
-    // 셸 통합 디렉터리)는 새 탭 spawn에도 필요하므로 init 끝에 free하지 않고 여기에 들고 deinit에서 푼다.
+    // 새 탭(Cmd+T)이 첫 탭과 같은 종류의 셸을 띄우도록 spawn 파라미터를 보관한다.
     // term은 loaded_config.config.term(arena 소유)에서 매번 읽는다.
     // **이 아래 상태 객체 열다섯은 `.{}` 로 만들 수 없다 — 재시도하지 말 것**(2026-09-10 실측).
     //
@@ -5727,7 +5726,8 @@ pub const AppSession = struct {
     // **그래서 남은 위험은 이렇게 다룬다**: 이 필드들을 읽는 테스트는 `init()` 을 부른다(그러면
     // 결정적이다). 안 부르고 읽으면 UB 이고, `editor macOS (ReleaseFast)` 잡이 그것을 잡는다.
     new_tab_config: NormalizedConfig = undefined,
-    new_tab_zdotdir: ?[]const u8 = null,
+    /// 셸마다의 통합 디렉터리(`shellIntegrationDir` 가 처음 쓸 때 만든다).
+    integration_dirs: std.EnumMap(shell_integration.Shell, []const u8) = .{},
     // opt-in ssh 라우팅(`shell-integration.ssh`)이 켜졌을 때 현재 maru 실행 파일 경로(owned). 새 탭 spawn에도
     // 필요하므로 init 끝에 free하지 않고 보관하다 deinit에서 푼다. 꺼졌거나 경로 해석 실패면 null(주입 안 함).
     new_tab_ssh_bin: ?[]const u8 = null,
@@ -8127,26 +8127,14 @@ pub const AppSession = struct {
         // 바인딩은 loaded_config resolver로 역스캔(사용자 우선·unbind 존중). 안 묶인 액션은 빈 문자열.
         try self.buildCommandCatalog();
 
-        // 셸 통합: 대화형 셸이 zsh면 macOS 편집키(Cmd+←/→ 등) 바인딩을 주입한다(사용자 .zshrc의
-        // keymap 조건과 무관하게 동작하게). ZDOTDIR로 통합 .zshenv를 가리킨다. 실패 시 null(통합
-        // 없이 정상 동작). dir 슬라이스는 spawn(EnvStorage가 dupe)까지만 필요하므로 init 끝에 해제.
-        const integ_dir: ?[]const u8 = if ((config.command_kind == .interactive_shell or config.command_kind == .quick_interactive_shell) and
-            shell_integration.detect(maru.pty.resolveInteractiveShell()) == .zsh)
-            shell_integration.setupZsh(io, allocator)
-        else
-            null;
-        // init 끝에 free하지 않고 보관한다(새 탭 Cmd+T spawn에도 필요) — deinit에서 푼다. 바로 store해
-        // 이후 init 실패도 errdefer self.deinit()가 정리하게 한다.
-        self.new_tab_zdotdir = integ_dir;
-        // opt-in ssh 라우팅(`shell-integration.ssh`): 통합 .zshenv가 로드될 때(integ_dir != null = zsh 통합)만
-        // ssh() 함수가 정의되므로 그때만 의미가 있다. 켜졌으면 현재 maru 실행 파일 경로를 잡아 두고 spawn 때
+        self.new_tab_config = config;
+        // opt-in ssh 라우팅(`shell-integration.ssh`): 셸 통합이 로드될 때만 ssh() 함수가 정의되므로 그때만 의미가 있다. 켜졌으면 현재 maru 실행 파일 경로를 잡아 두고 spawn 때
         // MARU_BIN/MARU_SSH_INTEGRATION으로 주입한다(같은 바이너리가 `maru ssh`를 처리 — main.zig). 경로
         // 해석이 실패하면 null로 둬 주입을 건너뛴다(평범한 ssh 그대로 — graceful). 새 탭에도 필요해 보관 후 deinit에서 푼다.
-        self.new_tab_ssh_bin = if (integ_dir != null and self.loaded_config.config.shell_integration.ssh)
+        self.new_tab_ssh_bin = if (self.shellIntegrationDir() != null and self.loaded_config.config.shell_integration.ssh)
             (std.process.executablePathAlloc(io, allocator) catch null)
         else
             null;
-        self.new_tab_config = config;
 
         // runtime은 **앱 전역 공유**(app_runtime.routing) — 필드 기본값이 그 주소라 창마다 새로 만들지 않는다(M3b).
         // createTab의 attachSurface가 이 공유 표에 이 창 surface를 등록하고, surface_id 키드라 다른 창 링크와 안 겹친다.
@@ -8239,7 +8227,7 @@ pub const AppSession = struct {
         if (!config.defer_initial_surface) {
             // 일반 새 Window/quick/smoke는 첫 탭을 즉시 만든다. workspace restore 전용 세션은 saved 모델을
             // apply하기 전 default shell을 띄우지 않아 relaunch side effect와 throwaway host runtime을 0으로 만든다.
-            var first_req = spawnRequest(spawn_config, self.loaded_config.config.term, self.loaded_config.config.term_program, self.loaded_config.config.shell, self.loaded_config.config.env, integ_dir, self.new_tab_ssh_bin);
+            var first_req = spawnRequest(spawn_config, self.loaded_config.config.term, self.loaded_config.config.term_program, self.loaded_config.config.shell, self.loaded_config.config.env, self.shellIntegrationDir(), self.new_tab_ssh_bin);
             var root_buf: [std.fs.max_path_bytes]u8 = undefined;
             self.applySpawnCwd(&first_req, &root_buf, false);
             _ = try tab_ops.createTab(
@@ -8786,7 +8774,7 @@ pub const AppSession = struct {
         const size = layout_math.gridFromRectPx(self.cell_width_px, self.cell_height_px, self.active_pane_rect.w, self.active_pane_rect.h);
         var cfg = self.new_tab_config;
         cfg.size = size;
-        var req = spawnRequest(cfg, self.loaded_config.config.term, self.loaded_config.config.term_program, self.loaded_config.config.shell, self.loaded_config.config.env, self.shellIntegrationZdotdir(), self.new_tab_ssh_bin);
+        var req = spawnRequest(cfg, self.loaded_config.config.term, self.loaded_config.config.term_program, self.loaded_config.config.shell, self.loaded_config.config.env, self.shellIntegrationDir(), self.new_tab_ssh_bin);
         // 원격 cwd는 되살릴 Term의 spawn에 쓰지 않는다 — 그 경로는 원격 파일시스템의 것이라 로컬 자식이 chdir에
         // 실패하고 $HOME으로 조용히 폴백한다(ssh-integration.md §9.4). cwd 없이 기본 자리에서 띄운다.
         if (!termCwdIsRemote(tomb)) {
@@ -9602,23 +9590,24 @@ pub const AppSession = struct {
         self.showNoticeKey(.app_image_channel_unavailable);
     }
 
-    /// 새 셸에 주입할 통합 `ZDOTDIR`. **spawn 직전에 통합 파일이 아직 있는지 확인하고 없으면 다시 쓴다.**
+    /// 새 셸에 주입할 통합 디렉터리 — 지금 설정된 셸(`shell.command`)의 것. 통합이 없는 셸이거나 대화형 셸이 아니면 null.
     ///
-    /// `setupZsh`는 앱 시작 때 한 번만 돌고 그 경로를 `new_tab_zdotdir`에 보관한다. 그런데 이 파일은 캐시에
-    /// 있어 사용자가 캐시를 비우면 사라지는데, 앱은 계속 실행 중이라 아무도 다시 만들지 않는다. 그러면 이후
-    /// 열리는 **모든** 탭이 존재하지 않는 `ZDOTDIR`을 받고, zsh는 그 빈 디렉터리에서 설정을 찾다가 사용자의
-    /// `.zshrc`를 통째로 건너뛴다 — PATH도 자동완성도 OSC 133도 전부 사라지는데 화면에는 아무 단서가 없다.
-    /// 캐시를 비운 뒤 실제로 그 사고를 겪었다.
-    ///
-    /// 파일 하나 `stat`이라 spawn 경로에 얹어도 비용이 없다. 없을 때만 다시 쓰고, 재생성이 실패해도 보관 중인
-    /// 경로를 그대로 돌려준다 — 통합이 없는 평범한 셸로 뜨는 편이 spawn 자체를 막는 것보다 낫다.
-    pub fn shellIntegrationZdotdir(self: *AppSession) ?[]const u8 {
-        const dir = self.new_tab_zdotdir orelse return null;
-        var buf: [std.fs.max_path_bytes]u8 = undefined;
-        const zshenv = std.fmt.bufPrint(&buf, "{s}/.zshenv", .{dir}) catch return dir;
-        if (std.Io.Dir.cwd().statFile(self.io, zshenv, .{})) |_| return dir else |_| {}
-        // 사라졌다 — 다시 쓴다. 경로 규칙이 같으므로 보관 중인 `dir`이 그대로 유효하고, 새로 할당된 사본만 버린다.
-        if (shell_integration.setupZsh(self.io, self.allocator)) |fresh| self.allocator.free(fresh);
+    /// **spawn 직전마다 통합 파일이 있는지 보고 없으면 다시 쓴다.** 캐시에 있어 사용자가 비우면 사라지는데, 그러면 이후 열리는 **모든** 탭이
+    /// 존재하지 않는 `ZDOTDIR`을 받고, zsh는 그 빈 디렉터리에서 설정을 찾다가 사용자의 `.zshrc`를 통째로 건너뛴다 — PATH도 자동완성도
+    /// OSC 133도 전부 사라지는데 화면에는 아무 단서가 없다. 캐시를 비운 뒤 실제로 그 사고를 겪었다. 다시 쓰기가 실패해도 경로는 돌려준다 —
+    /// 통합이 없는 평범한 셸로 뜨는 편이 spawn 자체를 막는 것보다 낫다.
+    pub fn shellIntegrationDir(self: *AppSession) ?[]const u8 {
+        switch (self.new_tab_config.command_kind) {
+            .interactive_shell, .quick_interactive_shell => {},
+            .controlled_smoke => return null,
+        }
+        const shell = shell_integration.detect(resolveConfiguredShell(self.loaded_config.config.shell.command)) orelse return null;
+        if (self.integration_dirs.get(shell)) |dir| {
+            shell_integration.refresh(self.io, dir, shell) catch {};
+            return dir;
+        }
+        const dir = shell_integration.setup(self.io, self.allocator, shell) orelse return null;
+        self.integration_dirs.put(shell, dir);
         return dir;
     }
 
@@ -24820,11 +24809,9 @@ pub const AppSession = struct {
             self.loaded_config.deinit();
             self.config_loaded = false;
         }
-        // 새 탭 spawn용으로 보관했던 ZDOTDIR 셸 통합 디렉터리(init에서 안 풀고 들고 있던 것).
-        if (self.new_tab_zdotdir) |d| {
-            self.allocator.free(d);
-            self.new_tab_zdotdir = null;
-        }
+        var integrations = self.integration_dirs.iterator();
+        while (integrations.next()) |entry| self.allocator.free(entry.value.*);
+        self.integration_dirs = .{};
         // 보관했던 maru 실행 파일 경로(opt-in ssh 라우팅용 — executablePathAlloc owned).
         if (self.new_tab_ssh_bin) |b| {
             self.allocator.free(b);

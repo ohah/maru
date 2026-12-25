@@ -66,14 +66,14 @@ tmux가 `Sync`를 읽어 레이아웃 플리커가 사라진다). 사용자는 `
 
 **남는 위험은 원격(SSH)이다.** `TERMINFO`는 로컬 env라 ssh가 전달하지 않으므로, **평범한 `ssh`**로 `TERM=xterm-maru`를
 항목 없는 원격에 보내면 mux/TUI가 자기 터미널 설명을 못 찾아 커서·레이아웃이 깨진다(2026-06-20 회귀로 실측 — ssh 너머
-tmux/mux 선택 화면 커서가 엉뚱한 위치에 그려짐). 이걸 **기본값으로** 막는다 — 두 갈래(zsh 통합 한정. bash/fish는 셸
-통합 자체가 미구현이라 아래 보호가 안 닿는다. 그쪽은 `term = "xterm-256color"`로 되돌리거나 원격에 직접 설치해야 한다):
+tmux/mux 선택 화면 커서가 엉뚱한 위치에 그려짐). 이걸 **기본값으로** 막는다 — 두 갈래(셸 통합이 있는 zsh·bash·fish
+한정. 다른 셸은 `term = "xterm-256color"`로 되돌리거나 원격에 직접 설치해야 한다):
 
-1. **기본 다운그레이드(항상 켜짐, 권장)** — 통합 zsh가 `ssh`를 가리는 함수로, `TERM`이 maru 고유 `xterm-maru`일 때
+1. **기본 다운그레이드(항상 켜짐, 권장)** — 통합 셸이 `ssh`를 가리는 함수로, `TERM`이 maru 고유 `xterm-maru`일 때
    **그 `ssh` 호출에 한해** `TERM=xterm-256color`(모든 원격이 가진 표준값)로 낮춰 `command ssh`를 부른다. 원격이 깨지지
    않는다(Ghostty `ssh-env`와 같은 결). `TERM`이 이미 폴백/override로 `xterm-256color` 등이면 함수를 안 만들어 평범한
    `ssh`가 그대로 동작한다(graceful). xterm-maru의 이점(Sync 등)은 ssh 너머에선 포기하는 절충 — "안 깨짐"이 우선.
-2. **opt-in 전파(`shell-integration.ssh = true`)** — 원격에서도 xterm-maru 이점을 살리려면 켠다. 통합 zsh가 `ssh`를
+2. **opt-in 전파(`shell-integration.ssh = true`)** — 원격에서도 xterm-maru 이점을 살리려면 켠다. 통합 셸이 `ssh`를
    `maru ssh`로 라우팅해 원격에 terminfo를 심고 exec한다(env `MARU_BIN`/`MARU_SSH_INTEGRATION` 주입 시에만 — graceful;
    설치 실패 시 `maru ssh`가 `xterm-256color` 폴백). 기본 off인 건 원격 설치가 침습적이라 동의가 필요해서다. 이 토글이
    켜지면 (1)의 다운그레이드보다 우선해 라우팅이 이긴다. 직접 `maru ssh <host>`를 입력해도 같다.
@@ -243,23 +243,16 @@ input.bracketed-paste-is-safe = true
 
 ## Shell Integration
 
-shell integration은 shell 시작 스크립트에 코드를 넣어 prompt 시작/끝, 현재 cwd, command 시작/끝 같은 정보를 터미널에 알려주는 기능이다. Maru의 workspace restore와 최근 작업 세션에는 장기적으로 필요하지만, 자동 주입은 위험하다.
-
-v1 기본값:
-
-```text
-shell_integration = off
-```
+shell integration은 shell 시작 스크립트에 코드를 넣어 prompt 시작/끝, 현재 cwd, command 시작/끝 같은 정보를 터미널에 알려주는 기능이다. zsh·bash·fish 에는
+maru 가 스스로 넣는다 — 넣는 길과 한계는 [설정 — 셸과 환경](configuration-shell.md)이 소유한다.
 
 정책:
 
-- v1은 명시적으로 켠 zsh hook만 실험적으로 지원한다.
-- 자동 detect/주입은 하지 않는다.
+- 사용자의 설정 파일은 고치지 않는다. 빌려 쓴 환경 변수는 첫 프롬프트에 되돌리고 자식 프로세스에 남기지 않는다.
+- 사용자의 dotfiles, prompt theme, plugin이 이긴다. 자동 주입이 깨지면 사용자는 Maru가 아니라 자신의 shell 환경이 망가졌다고 느낀다 — 넣지 못하면 통합 없는
+  평범한 셸로 뜬다.
 - hook이 내보내는 event는 문서화된 OSC/domain event만 허용한다.
 - shell integration이 없어도 기본 터미널 사용이 가능해야 한다.
-- bash/fish/nushell 지원은 zsh hook이 안정화된 뒤 별도 PR에서 논의한다.
-
-이렇게 하는 이유는 사용자의 dotfiles, prompt theme, oh-my-zsh plugin이 다양하기 때문이다. 자동 주입이 깨지면 사용자는 Maru가 아니라 자신의 shell 환경이 망가졌다고 느낀다.
 
 초기 shell integration domain event 어휘:
 

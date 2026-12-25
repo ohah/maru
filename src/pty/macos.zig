@@ -7,6 +7,7 @@ const setup_status = @import("child_setup_status.zig");
 // Otherwise a concurrently forked PTY can retain another spawn's status writer.
 var setup_fork_lock: std.c.pthread_mutex_t = .{};
 const inherited_env = @import("../inherited_env.zig");
+const shell_hand = @import("../agent_shell/integration.zig");
 const agent_log_format = @import("../agent_log_format.zig");
 // maru 자체 terminfo 로컬 캐시(경로·버전·컴파일 명령)의 단일 출처. `maru terminfo` 서브커맨드(cli)와 공유해,
 // 서브커맨드로 재컴파일한 캐시를 여기 spawn 자동 컴파일이 그대로 재사용한다(top-level 중립 모듈 — color.zig 결).
@@ -1907,6 +1908,9 @@ const EnvStorage = struct {
         // 부모의 모든 env entry를 복사한다. 단 TERM/COLORTERM(+통합 시 ZDOTDIR/MARU_ZDOTDIR_PREV)은
         // 건너뛰고 아래에서 우리 값으로 넣는다(중복 키는 첫 항목이 이기므로 부모 것을 빼야 한다).
         var old_zdotdir: ?[]const u8 = null; // environ 슬라이스(프로세스 수명 동안 유효) — 루프 후 사용
+        const family: ?types.ShellIntegration.AssetsFamily = if (zdotdir) |dir| types.ShellIntegration.assetsFamily(dir) else null;
+        var old_prompt_command: []const u8 = "";
+        var old_data_dirs: []const u8 = "";
         var inherited: std.ArrayListUnmanaged([]const u8) = .empty;
         defer inherited.deinit(allocator);
         if (parent_env) |snapshot| {
@@ -1925,13 +1929,26 @@ const EnvStorage = struct {
             // (#1131 env-상속 오염)와 바깥 멀티플렉서의 `TMUX`·`TMUX_PANE`(셸 통합이 OSC 를 tmux passthrough 로 감싸 cwd 보고가
             // 유실됐다)도 같은 부류다. 이유의 단일 출처는 그 모듈 머리 주석이다.
             if (inherited_env.isTerminalSession(slice, false)) continue;
-            if (zdotdir != null) {
-                if (std.mem.startsWith(u8, slice, "ZDOTDIR=")) {
-                    old_zdotdir = slice["ZDOTDIR=".len..];
-                    continue;
-                }
-                if (std.mem.startsWith(u8, slice, "MARU_ZDOTDIR_PREV=")) continue; // stale 제거
-            }
+            if (family) |shell| switch (shell) {
+                .zsh => {
+                    if (std.mem.startsWith(u8, slice, "ZDOTDIR=")) {
+                        old_zdotdir = slice["ZDOTDIR=".len..];
+                        continue;
+                    }
+                    if (std.mem.startsWith(u8, slice, "MARU_ZDOTDIR_PREV=")) continue; // stale 제거
+                },
+                .bash, .fish => {
+                    if (std.mem.startsWith(u8, slice, "MARU_SHELL_INTEGRATION=") or std.mem.startsWith(u8, slice, "MARU_XDG_DATA_DIRS_UNSET=")) continue;
+                    if (shell == .bash and std.mem.startsWith(u8, slice, "PROMPT_COMMAND=")) {
+                        old_prompt_command = slice["PROMPT_COMMAND=".len..];
+                        continue;
+                    }
+                    if (shell == .fish and std.mem.startsWith(u8, slice, "XDG_DATA_DIRS=")) {
+                        old_data_dirs = slice["XDG_DATA_DIRS=".len..];
+                        continue;
+                    }
+                },
+            };
             // ssh 라우팅을 주입할 거면 부모가 남긴 동명 키를 떨군다(중복 키는 첫 항목이 이기므로).
             if (ssh_integration_bin != null and
                 (std.mem.startsWith(u8, slice, "MARU_BIN=") or std.mem.startsWith(u8, slice, "MARU_SSH_INTEGRATION="))) continue;
@@ -1990,12 +2007,26 @@ const EnvStorage = struct {
         // **사용자 값이 이긴다** — 위 루프가 부모의 `FORCE_HYPERLINK` 를 안 떨구고, 중복 키는 **첫 항목**이
         // 이긴다. 끈 사람(`FORCE_HYPERLINK=0`)의 뜻이 유지된다.
         try appendOwnedEnv(allocator, entries, try allocator.dupeSentinel(u8, "FORCE_HYPERLINK=1", 0));
-        if (zdotdir) |zd| {
-            try appendOwnedEnv(allocator, entries, try std.fmt.allocPrintSentinel(allocator, "ZDOTDIR={s}", .{zd}, 0));
-            if (old_zdotdir) |prev| {
-                try appendOwnedEnv(allocator, entries, try std.fmt.allocPrintSentinel(allocator, "MARU_ZDOTDIR_PREV={s}", .{prev}, 0));
-            }
-        }
+        if (zdotdir) |dir| switch (family.?) {
+            .zsh => {
+                try appendOwnedEnv(allocator, entries, try std.fmt.allocPrintSentinel(allocator, "ZDOTDIR={s}", .{dir}, 0));
+                if (old_zdotdir) |prev| {
+                    try appendOwnedEnv(allocator, entries, try std.fmt.allocPrintSentinel(allocator, "MARU_ZDOTDIR_PREV={s}", .{prev}, 0));
+                }
+            },
+            .bash => {
+                const load = shell_hand.bash_load;
+                try appendOwnedEnv(allocator, entries, try std.fmt.allocPrintSentinel(allocator, "MARU_SHELL_INTEGRATION={s}/maru.bash", .{dir}, 0));
+                const kept = if (std.mem.indexOf(u8, old_prompt_command, load) != null) "" else old_prompt_command;
+                try appendOwnedEnv(allocator, entries, try std.fmt.allocPrintSentinel(allocator, "PROMPT_COMMAND={s}{s}{s}", .{ kept, if (kept.len > 0) "\n" else "", load }, 0));
+            },
+            // fish 는 `XDG_DATA_DIRS` 의 `fish/vendor_conf.d` 를 스스로 읽는다. 없던 변수면 규격의 기본값을 뒤에 붙여, 이 셸이 시스템의 자료를 잃지 않게 한다.
+            .fish => {
+                try appendOwnedEnv(allocator, entries, try std.fmt.allocPrintSentinel(allocator, "MARU_SHELL_INTEGRATION={s}", .{dir}, 0));
+                if (old_data_dirs.len == 0) try appendOwnedEnv(allocator, entries, try allocator.dupeSentinel(u8, "MARU_XDG_DATA_DIRS_UNSET=1", 0));
+                try appendOwnedEnv(allocator, entries, try std.fmt.allocPrintSentinel(allocator, "XDG_DATA_DIRS={s}:{s}", .{ dir, if (old_data_dirs.len > 0) old_data_dirs else "/usr/local/share:/usr/share" }, 0));
+            },
+        };
         // opt-in ssh 라우팅: 통합 .zshenv가 둘 다 보고 ssh()를 정의한다(둘 중 하나라도 없으면 평범한 ssh).
         // MARU_BIN은 현재 maru 실행 파일(같은 바이너리가 `maru ssh`를 처리 — main.zig). 값은 호출자 소유라
         // 여기서 dupe해 envp 수명에 맞춘다.
@@ -3214,6 +3245,31 @@ test "EnvStorage injects ZDOTDIR for shell integration and preserves the old one
         if (std.mem.eql(u8, std.mem.span(entry), "ZDOTDIR=/cache/maru/zsh")) saw_zdotdir = true;
     }
     try std.testing.expect(saw_zdotdir); // 통합 디렉터리가 ZDOTDIR로 주입됨
+}
+
+test "EnvStorage: bash 와 fish 는 저마다의 길로 통합을 읽고, 사용자의 값은 뒤나 앞에 남는다" {
+    const a = std.testing.allocator;
+    const load = shell_hand.bash_load;
+    const Case = struct { dir: []const u8, parent: []const []const u8, want: []const []const u8 };
+    for ([_]Case{
+        .{ .dir = "/c/bash", .parent = &.{ "ZDOTDIR=/z", "MARU_SHELL_INTEGRATION=/old" }, .want = &.{ "ZDOTDIR=/z", "MARU_SHELL_INTEGRATION=/c/bash/maru.bash", "PROMPT_COMMAND=" ++ load } },
+        .{ .dir = "/c/bash", .parent = &.{"PROMPT_COMMAND=history -a"}, .want = &.{ "MARU_SHELL_INTEGRATION=/c/bash/maru.bash", "PROMPT_COMMAND=history -a\n" ++ load } },
+        .{ .dir = "/c/bash", .parent = &.{"PROMPT_COMMAND=" ++ load}, .want = &.{ "MARU_SHELL_INTEGRATION=/c/bash/maru.bash", "PROMPT_COMMAND=" ++ load } },
+        .{ .dir = "/c/fish", .parent = &.{"PROMPT_COMMAND=x"}, .want = &.{ "PROMPT_COMMAND=x", "MARU_SHELL_INTEGRATION=/c/fish", "MARU_XDG_DATA_DIRS_UNSET=1", "XDG_DATA_DIRS=/c/fish:/usr/local/share:/usr/share" } },
+        .{ .dir = "/c/fish", .parent = &.{ "XDG_DATA_DIRS=/opt/x", "MARU_XDG_DATA_DIRS_UNSET=1" }, .want = &.{ "MARU_SHELL_INTEGRATION=/c/fish", "XDG_DATA_DIRS=/c/fish:/opt/x" } },
+    }) |case| {
+        var storage = try EnvStorage.initWithParentSnapshot(a, &.{}, case.parent, &.{}, "xterm-256color", "maru", case.dir, null, null, null, null);
+        defer storage.deinit();
+        var got: std.ArrayList([]const u8) = .empty;
+        defer got.deinit(a);
+        const envp = storage.envpPtr();
+        var i: usize = 0;
+        while (envp[i]) |entry| : (i += 1) {
+            const s = std.mem.span(entry);
+            for ([_][]const u8{ "ZDOTDIR=", "MARU_SHELL", "MARU_XDG", "XDG_DATA", "PROMPT_C" }) |mine| if (std.mem.startsWith(u8, s, mine)) try got.append(a, s);
+        }
+        try std.testing.expectEqualDeep(case.want, got.items);
+    }
 }
 
 test "EnvStorage injects MARU_BIN + MARU_SSH_INTEGRATION only when ssh routing is opt-in" {

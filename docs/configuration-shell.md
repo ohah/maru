@@ -135,14 +135,14 @@ term = xterm-ghostty
 
 > **원격(SSH) 동작**: terminfo는 프로그램이 읽는 머신에 있어야 한다. 기본이 `xterm-maru`인데 maru의 `TERMINFO`는
 > 로컬 env라 ssh가 안 따라가므로, 그대로 두면 항목 없는 원격에서 `vim`/`tmux`/`mux`/`less`가 커서·레이아웃이 깨진다
-> (`unknown terminal type` 또는 커서가 엉뚱한 위치). **그래서 통합 zsh는 기본적으로** `ssh`를 가리는 함수로, `TERM`이
+> (`unknown terminal type` 또는 커서가 엉뚱한 위치). **그래서 통합 셸(zsh·bash·fish)은 기본적으로** `ssh`를 가리는 함수로, `TERM`이
 > `xterm-maru`일 때 **그 `ssh` 호출에 한해** `TERM=xterm-256color`(모든 원격이 가진 표준값)로 낮춰 넘긴다 — 평범한
 > `ssh`가 그대로 안 깨진다(Ghostty `ssh-env`와 같은 결). 별도 설정 없이 동작하며, `TERM`을 직접 `xterm-256color` 등으로
-> 바꿔 뒀으면 함수를 안 만들어 평범한 `ssh` 그대로다(graceful). **주의**: 이 보호는 **zsh 전용**이다(bash/fish는 셸 통합
-> 미구현 — 그 셸을 쓰면 `term = "xterm-256color"`로 두거나 아래처럼 원격에 직접 설치한다).
+> 바꿔 뒀으면 함수를 안 만들어 평범한 `ssh` 그대로다(graceful). **주의**: 통합이 없는 셸(tcsh·nushell 등)에는 이 보호가
+> 없다 — 그 셸을 쓰면 `term = "xterm-256color"`로 두거나 아래처럼 원격에 직접 설치한다.
 >
 > 원격에서도 `xterm-maru` 이점(Sync 등)을 **그대로 살리려면**(다운그레이드 대신 원격에 항목을 심으려면) **`maru ssh`** 를
-> 쓴다 — 원격에 terminfo를 먼저 심고 평범한 `ssh`로 넘어간다. `shell-integration.ssh = true`면 통합 zsh가 평범한 `ssh`를
+> 쓴다 — 원격에 terminfo를 먼저 심고 평범한 `ssh`로 넘어간다. `shell-integration.ssh = true`면 통합 셸이 평범한 `ssh`를
 > 자동으로 `maru ssh`로 라우팅한다(기본 off, opt-in — 이게 켜지면 위 다운그레이드보다 우선한다):
 >
 > ```sh
@@ -260,26 +260,42 @@ Windows  shell.command → MARU_INTERACTIVE_SHELL → shell.windows-shell 티어
   한 문자열을 실행하지만, maru는 `execve` 직접 모델이라 **경로 + argv 토큰 배열**(셸-split 없음)로 둔다 — quoting
   모호성을 피하고 실패 원인을 줄인다.
 
+### 셸 통합 (zsh · bash · fish)
+
+대화형 셸이 zsh·bash·fish 면 maru 가 스스로 통합을 넣는다. 사용자의 설정 파일은 고치지 않는다. 프롬프트의 시작과 끝·명령의 종료 코드(OSC 133)와
+지금 폴더(OSC 7)를 알리는 것이 전부이고, 프롬프트로 건너뛰기·✓/✗ 거터·닫기 확인·작업의 「이어서 켜기」가 이것을 쓴다. 그 밖의 셸은 통합 없이 그대로 뜬다.
+
+| 셸 | 넣는 길 | 한계 |
+| --- | --- | --- |
+| zsh | `ZDOTDIR` 의 `.zshenv` — 사용자의 것을 곧바로 되돌리고 이어서 읽는다 | — |
+| bash | `PROMPT_COMMAND` — `~/.bash_profile` 이 끝난 뒤 첫 프롬프트 직전에 한 번 읽는다(로그인 셸은 `--rcfile` 을 무시한다) | 설정이 `PROMPT_COMMAND` 를 통째로 덮어쓰면 통합이 없다. `PROMPT_COMMAND="…; $PROMPT_COMMAND"` 처럼 잇는다(starship·bash-preexec 는 그렇게 한다) |
+| fish | `XDG_DATA_DIRS` 의 `fish/vendor_conf.d` — 첫 프롬프트에 되돌린다 | — |
+
+macOS 의 `/bin/bash` 는 3.2 라 명령이 시작되는 순간을 `DEBUG` trap 으로 본다: 사용자의 trap 은 이어서 돌고, `( … )` 로 시작하는 줄은 못 본다. 첫 프롬프트에
+사용자의 명령이 더 붙어 있으면 둘째 프롬프트부터 「입력을 기다린다」고 알린다. bash 4.4 부터는 이런 한계가 없다.
+
+스크립트는 `src/platform/macos/shell_integration.zig` 와 그 옆 폴더에 있고, `tools/test-shell-integration.py` 가 진짜 셸에서 확인한다.
+
 ### 셸 통합 ssh 라우팅 (`shell-integration.ssh`)
 
 ```
 shell-integration.ssh = true    # 평범한 ssh를 maru ssh로 자동 라우팅 (기본 false)
 ```
 
-이건 **다운그레이드 대신 원격에 항목을 심는 "업그레이드" 경로**다. 끄면(기본) 통합 zsh는 `TERM=xterm-maru`인 `ssh`를
+이건 **다운그레이드 대신 원격에 항목을 심는 "업그레이드" 경로**다. 끄면(기본) 통합 셸은 `TERM=xterm-maru`인 `ssh`를
 `xterm-256color`로 **다운그레이드**해 원격이 안 깨지게만 한다(위 `term` 절의 "원격(SSH) 동작"). 켜면 그 다운그레이드 대신
-**통합 zsh에서 평범한 `ssh`를 입력해도** maru가 그 호출을 `maru ssh`로 라우팅해 `xterm-maru`를 원격에 심는다 — 매번
+**통합 셸에서 평범한 `ssh`를 입력해도** maru가 그 호출을 `maru ssh`로 라우팅해 `xterm-maru`를 원격에 심는다 — 매번
 `maru`를 앞에 붙이지 않아도 원격에서 xterm-maru 이점(Sync 등)을 그대로 쓴다.
 
 > **동작**: maru가 자식 셸 env에 현재 실행 파일 경로(`MARU_BIN`)와 플래그(`MARU_SSH_INTEGRATION`)를
-> 주입하고, Maru 통합 `.zshenv`가 이 둘이 모두 있을 때만 `ssh`를 `maru ssh`로 위임하는 함수를 정의한다(이게
+> 주입하고, 통합 스크립트가 이 둘이 모두 있을 때만 `ssh`를 `maru ssh`로 위임하는 함수를 정의한다(이게
 > 기본 다운그레이드 함수보다 우선). 같은 maru 바이너리가 `maru ssh`를 처리하므로 `install-cli` 없이도 동작한다.
 >
 > **기본 off인 이유**(opt-in): 원격 terminfo 설치는 침습적이라 사용자 동의가 필요하다(Ghostty도 `ssh-*`를 기본
 > off로 둔다). 끄면(기본)에도 위 다운그레이드로 원격이 안 깨지므로, 이 옵션은 "원격에서도 xterm-maru를 쓰고 싶을
 > 때"만 켜면 된다.
 >
-> **범위/우회**: zsh 통합이 켜진 대화형 셸에서만 적용된다(통합이 없으면 함수가 정의되지 않는다). 한 번만
+> **범위/우회**: 셸 통합이 켜진 대화형 셸에서만 적용된다(통합이 없으면 함수가 정의되지 않는다). bash·fish 에서는 사용자가 만든 `ssh` 함수가 이긴다. 한 번만
 > 평범한 ssh로 가려면 `command ssh ...` 또는 `\ssh ...`. `maru ssh`와 동일하게 **대화형 세션용**이라
 > `ssh host cmd`(원격 command)는 terminfo 설치를 건너뛰고 `xterm-256color`로 연결한다.
 

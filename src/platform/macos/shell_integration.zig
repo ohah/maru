@@ -6,7 +6,11 @@
 //! 알린다 — 거터 ✓/✗·프롬프트 점프·reflow 정확화의 토대다(명세: freedesktop semantic-prompts.md,
 //! FinalTerm 발). 또 OSC 7로 매 프롬프트 cwd를 보고한다(창 제목·새 탭 cwd가 읽는다).
 //!
-//! 또 `ssh`를 셸 함수로 감싸 원격이 모르는 TERM이 새지 않게 한다(zsh 전용 — bash/fish 통합은 미구현):
+//! 셸마다 읽게 하는 길이 다르다: zsh 는 `ZDOTDIR`(아래 `.zshenv`), bash 는 `PROMPT_COMMAND`(`shell_integration/maru.bash`), fish 는
+//! `XDG_DATA_DIRS`(`shell_integration/maru.fish`). 환경을 넣는 것은 PTY 백엔드의 `EnvStorage` 이고, 진짜 셸에서의 동작은
+//! `tools/test-shell-integration.py` 가 본다.
+//!
+//! 또 `ssh`를 셸 함수로 감싸 원격이 모르는 TERM이 새지 않게 한다:
 //! (1) 기본 다운그레이드 — TERM이 maru 고유 `xterm-maru`면 ssh 호출에 한해 `xterm-256color`(표준값)로 낮춰
 //! 항목 없는 원격에서 mux/TUI 커서·레이아웃이 깨지는 걸 막는다(Ghostty `ssh-env`와 같은 결, 항상 켜짐).
 //! (2) opt-in 전파 — config `shell-integration.ssh = true`로 maru가 MARU_SSH_INTEGRATION/MARU_BIN을 주면
@@ -23,16 +27,15 @@
 //! 동작만 비교하고 zsh 함수·env 게이트는 직접 작성했다.
 
 const std = @import("std");
+const maru = @import("maru");
 const test_env = @import("test_env.zig"); // 테스트의 환경 변수 되돌리기(값 복사)
 
-/// 셸 종류(통합 방식이 셸마다 다르다). 지금은 zsh만 구현하고, 그 외는 통합 없이 그대로 띄운다.
-pub const Shell = enum { zsh, other };
+/// 통합이 있는 셸. 이름이 곧 통합 디렉터리의 이름이고, `EnvStorage` 가 그 이름으로 읽게 하는 길을 고른다.
+pub const Shell = maru.pty.types.ShellIntegration.AssetsFamily;
 
-/// 셸 경로(예: /bin/zsh)의 basename으로 종류를 판정한다.
-pub fn detect(shell_path: []const u8) Shell {
-    const base = std.fs.path.basename(shell_path);
-    if (std.mem.eql(u8, base, "zsh")) return .zsh;
-    return .other;
+/// 셸 경로(예: /bin/zsh)의 basename으로 종류를 판정한다. 통합이 없는 셸이면 null — 그대로 띄운다.
+pub fn detect(shell_path: []const u8) ?Shell {
+    return std.meta.stringToEnum(Shell, std.fs.path.basename(shell_path));
 }
 
 // Maru zsh 통합 .zshenv. zsh가 ZDOTDIR=<이 디렉터리>일 때 가장 먼저 source한다. 사용자 ZDOTDIR을
@@ -43,6 +46,8 @@ pub fn detect(shell_path: []const u8) Shell {
 const zsh_zshenv =
     \\# Maru shell integration (zsh). ZDOTDIR을 통해 자동 source되며, 수동 source용이 아니다.
     \\# alias 확장을 피하려 builtin을 명시한다.
+    \\# `-c` 로 뜬 셸은 AI 를 띄우고 끝에 새 셸로 바뀐다 — 그 셸도 읽게 자리를 알려 둔다(src/agent_shell/integration.zig 의 renew).
+    \\[[ -z "${ZSH_EXECUTION_STRING+x}" ]] || 'builtin' 'export' MARU_SHELL_INTEGRATION="$ZDOTDIR"
     \\if [[ -n "${MARU_ZDOTDIR_PREV+x}" ]]; then
     \\  'builtin' 'export' ZDOTDIR="$MARU_ZDOTDIR_PREV"
     \\  'builtin' 'unset' 'MARU_ZDOTDIR_PREV'
@@ -76,6 +81,10 @@ const zsh_zshenv =
     \\  _maru_osc133_ps1() {
     \\    [[ "${precmd_functions[-1]}" = _maru_osc133_ps1 ]] || precmd_functions=( "${(@)precmd_functions:#_maru_osc133_ps1}" _maru_osc133_ps1 )
     \\    [[ "$PS1" == *$'\e]133;B'* ]] || PS1="$PS1"$'%{\e]133;B\a%}'
+    \\  }
+    \\  # 첫 프롬프트에서는 우리 뒤에 등록된 훅(p10k)이 PS1을 다시 만들어 B가 없다. 줄 편집이 시작될 때 없으면 낸다.
+    \\  _maru_osc133_line() {
+    \\    [[ "$PS1" == *$'\e]133;B'* ]] || 'builtin' 'print' '-rn' -- $'\e]133;B\a'
     \\  }
     \\  # OSC 7: 매 프롬프트 cwd 보고(VTE가 정의한 사실상 표준 — file://host/path, ECMA-48 아님).
     \\  # path를 percent-encode한다(unreserved 외 바이트 → %XX). 'emulate -L zsh'로 옵션을 지역화하고
@@ -131,6 +140,7 @@ const zsh_zshenv =
     \\  add-zsh-hook precmd _maru_reset_input_modes
     \\  _maru_shell_integration() {
     \\    add-zsh-hook -d precmd _maru_shell_integration
+    \\    'builtin' 'autoload' '-Uz' add-zle-hook-widget && add-zle-hook-widget line-init _maru_osc133_line 2>/dev/null
     \\    # macOS 편집키가 보내는 C0/meta 시퀀스를 표준 라인 위젯에 바인딩(현재 main keymap에).
     \\    'builtin' 'bindkey' '^A' beginning-of-line       # Cmd+Left
     \\    'builtin' 'bindkey' '^E' end-of-line             # Cmd+Right
@@ -159,88 +169,98 @@ const zsh_zshenv =
     \\fi
 ;
 
-/// zsh 통합을 준비한다 — .zshenv를 캐시 디렉터리에 쓰고 그 디렉터리 경로를 돌려준다(호출자 소유).
-/// 이 경로를 `SpawnRequest.shell_integration_dir`에 실으면 macOS 백엔드가 `ZDOTDIR`로 매핑해(EnvStorage)
-/// zsh가 위 스크립트를 로드한다. 중립 계약은 "통합 자산 디렉터리"까지만 말하고 `ZDOTDIR`이라는 메커니즘은
-/// 이 백엔드가 고른다(docs/windows-platform.md §4.2).
-/// 어떤 단계든 실패하면 null을 돌려준다(통합 없이 셸은 정상 동작 — graceful).
-pub fn setupZsh(io: std.Io, allocator: std.mem.Allocator) ?[]const u8 {
-    const dir = cacheDirZsh(allocator) catch return null;
+const Asset = struct { path: []const u8, text: []const u8 };
+/// 그 셸의 디렉터리에 놓을 파일들.
+///
+/// bash·fish 에도 `.zshenv` 를 둔다: 세션 호스트는 앱보다 오래 살아, 옛 호스트가 이 디렉터리를 `ZDOTDIR` 로 넘길 수 있다. bash·fish 는 그 변수를 안 보지만 그
+/// 안에서 띄운 zsh 는 보고, 빈 디렉터리면 사용자의 `.zshrc` 를 통째로 건너뛴다.
+fn assets(shell: Shell) []const Asset {
+    const zshenv: Asset = .{ .path = ".zshenv", .text = zsh_zshenv };
+    return switch (shell) {
+        .zsh => &.{zshenv},
+        .bash => &.{ .{ .path = "maru.bash", .text = @embedFile("shell_integration/maru.bash") }, zshenv },
+        .fish => &.{ .{ .path = "fish/vendor_conf.d/maru.fish", .text = @embedFile("shell_integration/maru.fish") }, zshenv },
+    };
+}
+
+/// 통합을 준비한다 — 파일을 캐시 디렉터리에 놓고 그 디렉터리 경로를 돌려준다(호출자 소유). 이 경로를 `SpawnRequest.shell_integration`에
+/// 실으면 macOS 백엔드가 셸에 맞는 환경으로 바꾼다(EnvStorage). 어떤 단계든 실패하면 null을 돌려준다(통합 없이 셸은 정상 동작 — graceful).
+pub fn setup(io: std.Io, allocator: std.mem.Allocator, shell: Shell) ?[]const u8 {
+    const dir = cacheDir(allocator, shell) catch return null;
     errdefer allocator.free(dir);
-
-    std.Io.Dir.cwd().createDirPath(io, dir) catch return null;
-
-    const zshenv_path = std.fmt.allocPrint(allocator, "{s}/.zshenv", .{dir}) catch return null;
-    defer allocator.free(zshenv_path);
-    std.Io.Dir.cwd().writeFile(io, .{
-        .sub_path = zshenv_path,
-        .data = zsh_zshenv,
-        .flags = .{ .truncate = true },
-    }) catch return null;
-
+    refresh(io, dir, shell) catch return null;
     return dir;
 }
 
-/// `<XDG_CACHE_HOME 또는 $HOME/.cache>/maru/shell-integration/zsh`.
-fn cacheDirZsh(allocator: std.mem.Allocator) ![]u8 {
+/// 파일이 없거나 지금 판과 다르면 다시 쓴다. 같으면 건드리지 않는다 — 다른 창에서 막 뜨는 셸이 읽는 중일 수 있다.
+pub fn refresh(io: std.Io, dir: []const u8, shell: Shell) !void {
+    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
+    var now: [32 * 1024]u8 = undefined;
+    for (assets(shell)) |asset| {
+        const path = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ dir, asset.path });
+        if (std.Io.Dir.cwd().readFile(io, path, &now)) |text| {
+            if (std.mem.eql(u8, text, asset.text)) continue;
+        } else |_| try std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(path).?);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = asset.text, .flags = .{ .truncate = true } });
+    }
+}
+
+/// `<XDG_CACHE_HOME 또는 $HOME/.cache>/maru/shell-integration/<셸>`.
+fn cacheDir(allocator: std.mem.Allocator, shell: Shell) ![]u8 {
     if (std.c.getenv("XDG_CACHE_HOME")) |x| {
         const base = std.mem.span(x);
-        if (base.len > 0) return std.fmt.allocPrint(allocator, "{s}/maru/shell-integration/zsh", .{base});
+        if (base.len > 0) return std.fmt.allocPrint(allocator, "{s}/maru/shell-integration/{s}", .{ base, @tagName(shell) });
     }
     const home_raw = std.c.getenv("HOME") orelse return error.NoHome;
     const home = std.mem.span(home_raw);
     if (home.len == 0) return error.NoHome;
-    return std.fmt.allocPrint(allocator, "{s}/.cache/maru/shell-integration/zsh", .{home});
+    return std.fmt.allocPrint(allocator, "{s}/.cache/maru/shell-integration/{s}", .{ home, @tagName(shell) });
 }
 
 // 테스트에서 XDG_CACHE_HOME을 임시 디렉터리로 돌리기 위한 libc 바인딩(std.c 미노출 — macOS 전용 테스트).
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 
-test "셸 통합: 파일이 사라져도 setupZsh가 다시 만든다(멱등)" {
+test "셸 통합: 파일이 사라지거나 옛 판이면 다시 쓴다" {
     if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-
+    const io = std.testing.io;
     // 사용자 캐시를 건드리지 않도록 XDG_CACHE_HOME을 임시 디렉터리로 돌린다.
-    var tmp_buf: [128]u8 = undefined;
-    const tmp = try std.fmt.bufPrintSentinel(&tmp_buf, "/tmp/maru-shellint-test-{d}", .{std.c.getpid()}, 0);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var root: [std.fs.max_path_bytes:0]u8 = undefined;
+    root[try tmp.dir.realPath(io, &root)] = 0;
     const saved = test_env.Saved.save("XDG_CACHE_HOME");
-    if (setenv("XDG_CACHE_HOME", tmp.ptr, 1) != 0) return error.SkipZigTest;
     defer saved.restore();
+    if (setenv("XDG_CACHE_HOME", &root, 1) != 0) return error.SkipZigTest;
 
-    const dir = setupZsh(io, allocator) orelse return error.SkipZigTest;
-    defer allocator.free(dir);
-    var path_buf: [256]u8 = undefined;
-    const zshenv = try std.fmt.bufPrintSentinel(&path_buf, "{s}/.zshenv", .{dir}, 0);
-    var dirz_buf: [256]u8 = undefined;
-    const dirz = try std.fmt.bufPrintSentinel(&dirz_buf, "{s}", .{dir}, 0);
-    defer {
-        _ = std.c.unlink(zshenv.ptr);
-        _ = std.c.rmdir(dirz.ptr);
+    for (std.enums.values(Shell)) |shell| {
+        const dir = setup(io, allocator, shell) orelse return error.NoIntegration;
+        defer allocator.free(dir);
+        try std.testing.expectEqual(shell, maru.pty.types.ShellIntegration.assetsFamily(dir)); // 이름으로 길을 고른다
+        for (assets(shell)) |asset| {
+            const path = try std.fs.path.join(allocator, &.{ dir, asset.path });
+            defer allocator.free(path);
+            // 사용자가 캐시를 비웠거나, 옛 maru 가 쓴 것이 남아 있다. 안 고치면 새 탭이 **존재하지 않는 ZDOTDIR** 을 받아 사용자의
+            // `.zshrc` 를 통째로 건너뛴다 — PATH·자동완성·OSC 133이 전부 사라지는데 화면에는 아무 단서가 없다.
+            for ([_]bool{ true, false }) |gone| {
+                if (gone) try std.Io.Dir.cwd().deleteFile(io, path) else try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "old" });
+                try refresh(io, dir, shell);
+                const text = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(64 * 1024));
+                defer allocator.free(text);
+                try std.testing.expectEqualStrings(asset.text, text);
+            }
+        }
     }
-
-    // 처음 호출이 파일을 만든다.
-    _ = std.Io.Dir.cwd().statFile(io, zshenv, .{}) catch return error.SkipZigTest;
-
-    // 사용자가 캐시를 비운 상황 — 파일만 사라진다.
-    try std.testing.expectEqual(@as(c_int, 0), std.c.unlink(zshenv.ptr));
-    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().statFile(io, zshenv, .{}));
-
-    // 다시 부르면 복원돼야 한다. 이게 안 되면 새 탭이 **존재하지 않는 ZDOTDIR**을 받아 사용자의 `.zshrc`를
-    // 통째로 건너뛴다 — PATH·자동완성·OSC 133이 전부 사라지는데 화면에는 아무 단서가 없다.
-    const again = setupZsh(io, allocator) orelse return error.SkipZigTest;
-    defer allocator.free(again);
-    const stat = std.Io.Dir.cwd().statFile(io, zshenv, .{}) catch return error.SkipZigTest;
-    try std.testing.expect(stat.size > 0);
-    try std.testing.expectEqualStrings(dir, again); // 경로는 그대로여야 보관 중인 ZDOTDIR이 유효하다
 }
 
-test "detect zsh by basename" {
-    try std.testing.expectEqual(Shell.zsh, detect("/bin/zsh"));
-    try std.testing.expectEqual(Shell.zsh, detect("/opt/homebrew/bin/zsh"));
-    try std.testing.expectEqual(Shell.other, detect("/bin/bash"));
-    try std.testing.expectEqual(Shell.other, detect("/bin/sh"));
+test "셸 통합: 이름으로 셸을 가르고, bash 스크립트는 환경에 준 글을 그대로 안다" {
+    try std.testing.expectEqual(Shell.zsh, detect("/bin/zsh").?);
+    try std.testing.expectEqual(Shell.bash, detect("/bin/bash").?);
+    try std.testing.expectEqual(Shell.fish, detect("/opt/homebrew/bin/fish").?);
+    for ([_][]const u8{ "/bin/sh", "/bin/tcsh", "/usr/local/bin/nu", "" }) |other| try std.testing.expect(detect(other) == null);
+    const load = "_maru_load='" ++ maru.agent_shell.integration.bash_load ++ "'";
+    try std.testing.expect(std.mem.indexOf(u8, assets(.bash)[0].text, load) != null);
 }
 
 test "zsh integration script binds the macOS editing keys and restores ZDOTDIR" {

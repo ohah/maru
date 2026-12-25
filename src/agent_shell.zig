@@ -5,6 +5,7 @@ pub const Plan = implementation.Plan;
 pub const Options = implementation.Options;
 pub const Gate = implementation.Gate;
 pub const family = @import("agent_shell/syntax.zig").family;
+pub const integration = @import("agent_shell/integration.zig");
 comptime {
     _ = implementation;
 }

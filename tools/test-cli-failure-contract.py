@@ -151,6 +151,13 @@ def verify(cli, root):
                 run(['agent-hooks', action, '--provider=claude', '--scope=remote', first, f'--dir={hook_dir}'], 2)
         assert hook_state() == before, 'rejected hook selectors changed config, trust or log paths'
 
+    def hook_reply(args):
+        # The app skips every line that is not JSON; the hook revision travels on such a line.
+        lines = run(args, 0).stdout.splitlines()
+        replies = [line for line in lines if line.startswith('{')]
+        assert len(replies) == 1 and any(re.fullmatch(r'!maru-agent-hooks/revision=[0-9]+', line) for line in lines), lines
+        return json.loads(replies[0])
+
     # Check both absence and already-installed hooks: uninstall must not remove existing state.
     reject_hook_duplicates()
     (hooks / 'claude').mkdir()
@@ -161,7 +168,7 @@ def verify(cli, root):
     codex_config.write_text('# keep sentinel\n')
     for provider in ['claude', 'codex']:
         args = ['agent-hooks', 'install', f'--provider={provider}', '--scope=remote', f'--dir={hook_dir}']
-        outcome = json.loads(run(args, 0).stdout)
+        outcome = hook_reply(args)
         assert outcome['provider'] == provider and outcome['action'] == 'install' and outcome['changed']
         assert hook_dir.is_dir()
         target = claude_settings if provider == 'claude' else hooks / 'codex/hooks.json'
@@ -178,8 +185,8 @@ def verify(cli, root):
     assert hook_state() == before, 'hook help changed installed provider state'
     for provider in ['claude', 'codex']:
         options = [f'--provider={provider}', '--scope=remote', f'--dir={hook_dir}']
-        assert not json.loads(run(['agent-hooks', 'install', *options], 0).stdout)['changed']
-        outcome = json.loads(run(['agent-hooks', 'uninstall', *options], 0).stdout)
+        assert not hook_reply(['agent-hooks', 'install', *options])['changed']
+        outcome = hook_reply(['agent-hooks', 'uninstall', *options])
         assert outcome['action'] == 'uninstall' and outcome['changed']
         target = claude_settings if provider == 'claude' else hooks / 'codex/hooks.json'
         assert 'MARU_HOOK_V3' not in target.read_text()

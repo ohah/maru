@@ -36,7 +36,8 @@ def main():
         installed = subprocess.run(
             [executable, "agent-hooks", "install", "--provider=codex", "--scope=remote", "--dir=" + str(root / "events")],
             env=env, capture_output=True, text=True, timeout=20, check=True)
-        check(json.loads(installed.stdout)["changed"], "private hook installation did not run")
+        reply = next(line for line in installed.stdout.splitlines() if line.startswith("{"))
+        check(json.loads(reply)["changed"], "private hook installation did not run")
         hooks = json.loads((root / "codex" / "hooks.json").read_text())["hooks"]
         for event in ("SessionStart", "UserPromptSubmit"):
             command = hooks[event][0]["hooks"][0]["command"]

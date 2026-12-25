@@ -17,7 +17,7 @@ def script(name):
     return "\n".join(re.sub(r"^ *\\\\", "", line) for line in block.group(1).splitlines())
 
 
-SURVEY, FINISH = script("survey_script"), script("finish_script")
+SURVEY, FINISH, PR = script("survey_script"), script("finish_script"), script("pr_script")
 root = tempfile.TemporaryDirectory(prefix="maru-merge-")
 base = os.path.realpath(root.name)
 env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
@@ -41,7 +41,11 @@ printf '%s\\n' "$*" >> "$OUT/gh"
 [ ! -e "$OUT/gh-code" ] || { echo 'gh 의 말' >&2; exit "$(cat "$OUT/gh-code")"; }
 case "$1 $2" in
   'pr create') [ ! -e "$OUT/pr-exists" ] || { echo 'already exists' >&2; exit 1; }; echo https://example.invalid/pull/1 ;;
-  'pr list') [ ! -e "$OUT/pr-exists" ] || echo https://example.invalid/pull/1 ;;
+  'pr list')
+    case "$*" in
+      *'--state merged'*) [ ! -e "$OUT/pr-merged" ] || cat "$OUT/pr-merged" ;;
+      *) [ ! -e "$OUT/pr-exists" ] || echo https://example.invalid/pull/1 ;;
+    esac ;;
 esac
 """)
 
@@ -124,7 +128,7 @@ def cleans(repo, folder, branch_goes=True):
 repo = new_repo("my $(touch PWNED) 'repo' 한글")
 fix = task(repo, "fix")
 facts, files = survey(repo, fix)
-assert facts == {"base": "main", "branch": "task/fix", "fork": head(repo), "loose": "0", "remote": ""} and not files, (facts, files)
+assert facts == {"base": "main", "branch": "task/fix", "fork": head(repo), "head": head(repo), "loose": "0", "pushed": "", "remote": ""} and not files, (facts, files)
 write(fix + "/b.txt", "하나\n둘\n")
 git(fix, "add", ".")
 git(fix, "commit", "-qm", "b")
@@ -281,6 +285,83 @@ assert git(repo, "branch", "-d", "task/pr", ok=False).returncode == 0, "모두 �
 assert git(remote, "log", "-1", "--format=%H", "task/pr").stdout.strip()
 assert not [p for p, d, f in os.walk(base) if "PWNED" in f + d], "값이 셸 글로 실행됐다"
 print("ok 11 PR")
+
+# 12. 스쿼시·리베이스로 합쳐진 것을 받으면 갈라진 자리는 그대로여도 「다 들어 있다」를 안다. 모르면 아니라고 한다.
+repo = new_repo("squash")
+
+
+def inside(folder):
+    facts, files = survey(repo, folder)
+    return facts.get("inside") == "1", len(files)
+
+
+def commit(at, name, text, said="x"):
+    write(f"{at}/{name}", text)
+    git(at, "add", ".")
+    git(at, "commit", "-qm", said)
+
+
+def edited(at, old, new):
+    return read(at + "/a.txt").replace(old, new)
+
+
+sq = task(repo, "sq")
+commit(sq, "a.txt", edited(sq, "줄 3\n", "작업 3\n더함\n"))
+commit(sq, "빈칸 [x] 파일.txt", "하나\n")
+assert inside(sq) == (False, 2)
+commit(repo, "main.txt", "x\n")
+git(repo, "merge", "--squash", "task/sq")
+git(repo, "commit", "-qm", "스쿼시")
+assert inside(sq) == (True, 2), "받은 그대로"
+commit(repo, "a.txt", edited(repo, "줄 15\n", "main 15\n"))
+assert inside(sq) == (True, 2), "main 이 같은 파일의 다른 곳을 더 고쳤다"
+commit(repo, "a.txt", edited(repo, "작업 3\n", "다시 3\n"))
+assert inside(sq) == (True, 2), "main 이 바로 그 줄을 또 고쳤다"
+write(sq + "/new.txt", "저장 안 함\n")
+assert not inside(sq)[0], "저장 안 한 일이 있다"
+commit(sq, "new.txt", "더 한 일\n")
+assert not inside(sq)[0], "합친 뒤 더 한 일이 있다"
+
+rb = task(repo, "rb")
+commit(rb, "a.txt", edited(rb, "줄 8\n", "작업 8\n"))
+commit(rb, "r.txt", "r\n")
+commit(repo, "a.txt", edited(repo, "줄 18\n", "main 18\n"))
+git(repo, "cherry-pick", "task/rb~1")
+assert not inside(rb)[0], "하나만 들어갔다"
+git(repo, "cherry-pick", "task/rb")
+commit(repo, "r.txt", "main 이 또 고침\n")
+assert inside(rb) == (True, 2), "리베이스로 하나씩 들어갔다"
+
+# 비슷하지만 같지 않은 것 — 빈칸만 다르거나, 같은 그림 파일을 다르게 고쳤다.
+near = task(repo, "near")
+commit(near, "a.txt", edited(near, "줄 10\n", "    줄 10\n"))
+commit(repo, "a.txt", edited(repo, "줄 10\n", "\t줄 10\n"))
+assert not inside(near)[0], "빈칸이 다르다"
+for at in (repo, task(repo, "pic")):
+    with open(at + "/p.bin", "wb") as f:
+        f.write(b"\0" + at.encode())
+    git(at, "add", ".")
+    git(at, "commit", "-qm", "p")
+assert not inside(f"{repo}.tasks/pic")[0], "다른 그림이다"
+print("ok 12 스쿼시·리베이스")
+
+# 13. GitHub 에서 합쳐졌나 — 지금 커밋이 그 PR 에 있을 때만. 물어보지 못하면 모른다고 한다.
+def merged(folder, commit=None):
+    p = subprocess.run(["/bin/sh", "-c", PR, "maru-pr", folder, "task/" + os.path.basename(folder), commit or head(folder), gh],
+                       env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return p.returncode, p.stdout
+
+
+os.remove(base + "/out/gh")
+assert merged(rb) == (0, "")
+write(base + "/out/pr-merged", git(repo, "rev-parse", "task/rb~1").stdout + head(rb) + "\n")
+assert merged(rb) == (0, "merged\n")
+assert merged(rb, "0" * 40) == (0, ""), "올린 뒤 더 한 일이 있다"
+write(base + "/out/gh-code", "4")
+assert merged(rb)[0] != 0
+os.remove(base + "/out/gh-code")
+assert set(read(base + "/out/gh").splitlines()) == {"pr list --head task/rb --state merged --limit 5 --json commits --jq .[].commits[].oid"}
+print("ok 13 GitHub 에서 합쳐짐")
 root.cleanup()
 print("모두 통과")
 PY

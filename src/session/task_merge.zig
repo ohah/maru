@@ -1,4 +1,4 @@
-//! 작업의 결과 보기와 합치기 — git 을 부르는 고정 스크립트 셋과 그 답을 읽는 규칙(순수 — IO 없음).
+//! 작업의 결과 보기와 합치기 — git 과 gh 를 부르는 고정 스크립트들과 그 답을 읽는 규칙(순수 — IO 없음).
 //! 돌리고 화면에 잇는 일은 `platform/macos/app_session/task_merge.zig` 가 한다. 계약: docs/task-list.md 「결과와 합치기」.
 //!
 //! **일을 잃지 않는다.** `--force`·`-D`·`reset --hard`·`checkout -f`·`stash`·`--no-verify` 를 쓰지 않는다. 경로·브랜치·제목은
@@ -10,16 +10,41 @@ const git_status = @import("git_status.zig");
 ///
 /// 저장소에는 아무것도 쓰지 않는다: 새 파일은 임시 index 사본에만 올려(`add -N` — 내용은 담지 않는다) 센다. 진짜 index 를 안 잡으므로
 /// 같은 폴더에서 도는 AI 의 git 과 부딪치지 않는다. 출력은 `이름 값` 줄들, 빈 줄, `--raw --numstat`(`parse`).
+///
+/// **스쿼시·리베이스로 합쳐진 것은 갈라진 자리가 그대로**라 파일 줄만 보면 아직 합칠 것처럼 보인다. 그래서 저장 안 한 것이 없을 때 `inside` 가 내용으로
+/// 본다: 바뀐 파일이 지금 주 브랜치와 똑같거나, 이 작업의 변경 전체(스쿼시) 또는 커밋 하나하나(리베이스)와 **같은 변경을 한 커밋**이 갈라진 뒤 주
+/// 브랜치에 있다. 줄 번호는 달라도 되고 빈칸은 같아야 한다(`patch-id --verbatim`). 그림은 `patch-id` 가 내용을 안 보므로 똑같은지만 본다. 모르면
+/// 아니라고 한다. 저장소 설정이 시키는 프로그램을 안 돌리게 저수준 명령만 쓴다 — `merge-tree` 는 병합 프로그램을 부른다.
 pub const survey_script =
     \\repo=$1 dir=$2
     \\shift 2
     \\cd "$dir" || exit 3
     \\tip=$("$@" -C "$repo" rev-parse -q --verify 'HEAD^{commit}') || exit 3
     \\fork=$("$@" merge-base HEAD "$tip") || exit 3
+    \\head=$("$@" rev-parse -q --verify 'HEAD^{commit}') || exit 3
+    \\branch=$("$@" symbolic-ref --short -q HEAD)
+    \\loose=$("$@" status --porcelain --untracked-files=all | wc -l)
+    \\touched() { "$@" diff-tree -r --name-only --no-renames -z "$fork" "$head"; }
+    \\ids() { "$@" patch-id --verbatim 2>/dev/null | cut -d ' ' -f 1; }
+    \\inside() {
+    \\  touched "$@" | xargs -0 "$@" --literal-pathspecs diff-tree -r --quiet "$tip" "$head" -- && return 0
+    \\  ! "$@" diff-tree -r --numstat --no-renames "$fork" "$head" | grep -q '^-' || return 1
+    \\  there=$(touched "$@" | xargs -0 "$@" --literal-pathspecs rev-list --no-merges "$fork..$tip" -- |
+    \\    "$@" diff-tree --stdin -r -p --no-renames --no-ext-diff --no-textconv | ids "$@")
+    \\  whole=$("$@" diff-tree -r -p --no-renames --no-ext-diff --no-textconv "$fork" "$head" | ids "$@")
+    \\  [ -n "$there" ] && [ -n "$whole" ] || return 1
+    \\  case $there in *"$whole"*) return 0 ;; esac
+    \\  each=$("$@" rev-list --no-merges "$fork..$head" | "$@" diff-tree --stdin -r -p --no-renames --no-ext-diff --no-textconv | ids "$@")
+    \\  [ -n "$each" ] || return 1
+    \\  for id in $each; do case $there in *"$id"*) ;; *) return 1 ;; esac; done
+    \\}
     \\printf 'base %s\n' "$("$@" -C "$repo" symbolic-ref --short -q HEAD)"
-    \\printf 'branch %s\n' "$("$@" symbolic-ref --short -q HEAD)"
+    \\printf 'branch %s\n' "$branch"
     \\printf 'fork %s\n' "$fork"
-    \\printf 'loose %d\n' "$("$@" status --porcelain --untracked-files=all | wc -l)"
+    \\printf 'head %s\n' "$head"
+    \\printf 'loose %d\n' "$loose"
+    \\[ -z "$branch" ] || printf 'pushed %s\n' "$("$@" config "branch.$branch.remote")"
+    \\[ "$head" = "$fork" ] || [ "$loose" -gt 0 ] || ! inside "$@" || printf 'inside 1\n'
     \\printf 'remote %s\n\n' "$("$@" remote | head -n 1)"
     \\tmp=$(mktemp -d "${TMPDIR:-/tmp}/maru-task.XXXXXX") || exit 3
     \\trap 'rm -f "$tmp/index" "$tmp/index.lock"; rmdir "$tmp"' EXIT
@@ -96,6 +121,17 @@ pub const finish_script =
     \\say "$verdict" "$url"
 ;
 
+/// 이 작업의 PR 이 GitHub 에서 합쳐졌나 — 주 브랜치를 아직 받지 않았어도 안다. 인자: 작업 폴더, 작업 브랜치, 지금 커밋, gh. 읽기만 한다.
+///
+/// **지금 커밋이 그 PR 에 들어 있을 때만** `merged` 다. 스쿼시·리베이스해도 PR 은 원래 커밋들을 기억한다. 올린 뒤 더 한 일이 있거나 같은 이름의 다른
+/// PR 이면 아니다. 물어보지 못했으면(로그인·네트워크) 0 이 아닌 값으로 끝난다.
+pub const pr_script =
+    \\dir=$1 branch=$2 head=$3 gh=$4
+    \\cd "$dir" || exit 3
+    \\seen=$("$gh" pr list --head "$branch" --state merged --limit 5 --json commits --jq '.[].commits[].oid') || exit 4
+    \\case $seen in *"$head"*) echo merged ;; esac
+;
+
 /// `survey_script` 의 답. 글은 받은 출력을 빌린다.
 pub const Survey = struct {
     /// 주 저장소가 선 브랜치 — 합칠 곳. 브랜치 위가 아니면 빈 글.
@@ -104,8 +140,14 @@ pub const Survey = struct {
     branch: []const u8 = "",
     /// 갈라진 커밋.
     fork: []const u8 = "",
+    /// 작업 쪽의 지금 커밋.
+    head: []const u8 = "",
     /// 아직 커밋하지 않은 파일 수.
     loose: u32 = 0,
+    /// 이 브랜치를 올린 적이 있나 — PR 이 있을 수 있는 것은 이때뿐이다.
+    pushed: bool = false,
+    /// 갈라진 뒤 한 일이 주 저장소에 이미 다 들어 있다(스쿼시·리베이스로 합쳐진 것을 받았다).
+    inside: bool = false,
     /// 원격이 있나(이름은 첫 번째 것).
     remote: []const u8 = "",
     /// `git_status.iterateCommitFiles` 가 읽는 파일 줄들.
@@ -135,6 +177,12 @@ pub fn parse(output: []const u8) ?Survey {
             survey.branch = value;
         } else if (std.mem.eql(u8, name, "fork")) {
             survey.fork = value;
+        } else if (std.mem.eql(u8, name, "head")) {
+            survey.head = value;
+        } else if (std.mem.eql(u8, name, "pushed")) {
+            survey.pushed = value.len > 0 and !std.mem.eql(u8, value, ".");
+        } else if (std.mem.eql(u8, name, "inside")) {
+            survey.inside = true;
         } else if (std.mem.eql(u8, name, "remote")) {
             survey.remote = value;
         }
@@ -230,12 +278,16 @@ pub fn reason(text: []const u8, buf: []u8) []const u8 {
 const testing = std.testing;
 
 test "task merge: 살핀 답을 읽는다 — 이름표와 파일 줄, 합계" {
-    const got = parse("base main\nbranch task/fix\nfork 0123abc\nloose 2\nremote origin\n\n" ++
+    const got = parse("base main\nbranch task/fix\nfork 0123abc\nhead 4567def\nloose 2\npushed origin\nremote origin\n\n" ++
         ":100644 100644 aaa 000 M\ta.txt\n:000000 100644 000 000 A\tb c.png\n3\t1\ta.txt\n-\t-\tb c.png\n").?;
     try testing.expectEqualStrings("main", got.base);
     try testing.expectEqualStrings("task/fix", got.branch);
     try testing.expectEqualStrings("0123abc", got.fork);
     try testing.expectEqualStrings("origin", got.remote);
+    try testing.expectEqualStrings("4567def", got.head);
+    try testing.expect(got.pushed and !got.inside);
+    const done = parse("base main\nbranch task/fix\nfork 0123abc\nhead 4567def\nloose 0\npushed \ninside 1\nremote \n\n").?;
+    try testing.expect(!done.pushed and done.inside);
     try testing.expectEqual(@as(u32, 2), got.loose);
     try testing.expectEqual(@as(u32, 2), got.files);
     try testing.expectEqual([2]u64{ 3, 1 }, [2]u64{ got.added, got.removed });
@@ -276,7 +328,7 @@ test "task merge: 스크립트가 내는 말은 모두 아는 말이고, 모르�
     }
     try testing.expect(seen >= std.enums.values(Verdict).len);
     for ([_][]const u8{ "--force", " -D", "reset", "checkout", "stash", "--no-verify", "--no-gpg-sign" }) |banned|
-        try testing.expect(std.mem.indexOf(u8, finish_script ++ survey_script, banned) == null);
+        try testing.expect(std.mem.indexOf(u8, finish_script ++ survey_script ++ pr_script, banned) == null);
     const conflict = readFinish("conflict\na.txt\nb.txt\n");
     try testing.expectEqual(Verdict.conflict, conflict.verdict);
     try testing.expectEqualStrings("a.txt\nb.txt", conflict.extra);

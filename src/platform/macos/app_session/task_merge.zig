@@ -1,7 +1,8 @@
 //! 작업의 결과(갈라진 뒤 바뀐 것)를 살펴 보이고, 고른 대로 합친다. 스크립트와 그 답을 읽는 규칙은 `maru.session.task_merge` 에 있다.
 //!
 //! git 은 모두 작업 스레드에서 돈다(`format_process`). 화면 갱신마다 부르지 않는다 — 작업이 멈췄을 때, 그 작업을 열 때, 「변경」 도크가 새로
-//! 읽었을 때, 「합치기」를 눌렀을 때뿐이고 한 번에 하나다. 계약: docs/task-list.md 「결과와 합치기」.
+//! 읽었을 때, 「합치기」를 눌렀을 때뿐이고 한 번에 하나다. PR 이 합쳐졌는지는 그때와 앱으로 돌아올 때 GitHub 에 묻는다 — 올린 작업만, 작업마다
+//! 1 분에 한 번까지. 계약: docs/task-list.md 「결과와 합치기」.
 const std = @import("std");
 const maru = @import("maru");
 const root = @import("../app_session.zig");
@@ -34,6 +35,10 @@ const survey_timeout_ms = 60 * 1000;
 const finish_timeout_ms = 30 * 60 * 1000;
 const environment_wait_ms = 15 * 1000;
 const max_dock_files = 400;
+/// 같은 작업의 PR 을 다시 묻기까지. 답을 못 들었으면(로그인·네트워크) 더 오래 쉰다 — GitHub 의 한도는 사용자의 것이다.
+const pr_every_ms = 60 * 1000;
+const pr_retry_ms = 10 * 60 * 1000;
+const pr_timeout_ms = 20 * 1000;
 
 /// 작업(터미널) 하나의 결과.
 const Entry = struct {
@@ -52,9 +57,13 @@ const Entry = struct {
     /// 글은 `output` 을 빌린다.
     survey: ?pure.Survey = null,
     /// 마지막 합치기가 어떻게 끝났나 — 띠가 다음 할 일을 보인다. 그 AI 가 다시 일하거나 바뀐 것이 달라지면 지운다.
-    ended: enum { none, landed, conflict } = .none,
-    /// 충돌했을 때 바뀐 것의 지문. 사용자가 손으로 풀면 달라진다.
+    ended: enum { none, landed, pr_landed, conflict } = .none,
+    /// 그때 바뀐 것의 지문. 사용자가 손으로 풀거나 더 고치면 달라진다.
     ended_at: u64 = 0,
+    /// PR 이 합쳐졌는지 물을 차례인가, 언제부터 물어도 되나, 합쳐졌다고 들은 커밋.
+    pr_due: bool = false,
+    pr_after_ms: u64 = 0,
+    pr_landed: Commit = .{},
 
     fn clear(self: *Entry, a: std.mem.Allocator) void {
         for ([_]*[]u8{ &self.folder, &self.dock_name, &self.output }) |slot| {
@@ -68,12 +77,34 @@ const Entry = struct {
         const survey = if (self.survey) |*value| value else return null;
         return if (survey.files > 0) survey else null;
     }
+    /// 다른 길로 합쳐졌으면 그렇게 적는다 — GitHub 에서 합쳤거나, 스쿼시·리베이스로 합친 것을 받았다. 저장 안 한 일이 있으면 아니다.
+    fn settle(self: *Entry) void {
+        const survey = self.survey orelse return;
+        self.ended = if (survey.inside) .landed else if (survey.loose == 0 and self.pr_landed.is(survey.head)) .pr_landed else return;
+        self.ended_at = self.shape();
+    }
     fn shape(self: *const Entry) u64 {
         const survey = self.result() orelse return 0;
         var h = std.hash.Wyhash.init(0);
         for ([_]u64{ survey.files, survey.added, survey.removed }) |v| h.update(std.mem.asBytes(&v));
         h.update(survey.fork);
         return h.final();
+    }
+};
+
+/// 커밋 하나의 이름(sha1·sha256).
+const Commit = struct {
+    buf: [64]u8 = undefined,
+    len: usize = 0,
+
+    fn of(text: []const u8) Commit {
+        var commit: Commit = .{ .len = text.len };
+        if (text.len > commit.buf.len) return .{};
+        @memcpy(commit.buf[0..text.len], text);
+        return commit;
+    }
+    fn is(self: *const Commit, text: []const u8) bool {
+        return self.len > 0 and std.mem.eql(u8, self.buf[0..self.len], text);
     }
 };
 
@@ -107,6 +138,10 @@ pub const State = struct {
     entries: std.ArrayList(Entry) = .empty,
     survey: ?struct { job: u64, key: u64 } = null,
     finishing: ?Finishing = null,
+    /// GitHub 에 묻는 중인 작업과 그 커밋.
+    pr: ?struct { job: u64, key: u64, head: Commit } = null,
+    /// 이 창이 앞에 있었나 — 돌아온 것을 안다.
+    focused: bool = false,
     menu: ?Menu = null,
     /// 「합치기」를 눌러 새로 살피는 중인 작업과 목록을 띄울 자리.
     wanted: ?struct { key: u64, x: i32, y: i32, at_ms: u64 } = null,
@@ -120,6 +155,7 @@ pub const State = struct {
         for (self.entries.items) |*entry| entry.clear(a);
         self.entries.deinit(a);
         if (self.survey) |s| format_process.abandon(s.job);
+        if (self.pr) |p| format_process.abandon(p.job);
         // 합치기는 끊지 않는다 — 띄운 git 은 제 일을 마친다. 답만 안 듣는다.
         if (self.finishing) |f| {
             format_process.abandon(f.job);
@@ -139,6 +175,8 @@ pub fn pump(self: *AppSession) void {
     noteTerms(self);
     followDock(self);
     startSurvey(self);
+    takePr(self);
+    askPr(self);
     openWanted(self);
 }
 
@@ -258,6 +296,8 @@ fn takeSurvey(self: *AppSession) void {
     entry.output = self.allocator.dupe(u8, result.outcome.exited.stdout) catch return;
     entry.survey = pure.parse(entry.output);
     if (entry.ended != .none and entry.shape() != entry.ended_at) entry.ended = .none;
+    entry.settle();
+    entry.pr_due = true;
     if (entry.result() == null) return;
     // 「합치기」를 처음 누를 때 셸 설정을 읽느라 기다리지 않게 미리 담아 둔다.
     _ = lsp_client.userEnvironment(self);
@@ -267,6 +307,50 @@ fn takeSurvey(self: *AppSession) void {
         entry.dock_base = base;
         self.scm_base_reread_pending = true;
     }
+}
+
+/// 올린 작업의 PR 이 합쳐졌는지 GitHub 에 묻는다. 새로 살폈을 때와 앱으로 돌아왔을 때(브라우저에서 합치고 온다)뿐이다 — 가만히 있는 동안 되풀이하지 않는다.
+fn askPr(self: *AppSession) void {
+    const state = &self.task_merge;
+    const back = self.window_focused and !state.focused;
+    state.focused = self.window_focused;
+    if (back) for (state.entries.items) |*entry| {
+        entry.pr_due = true;
+    };
+    if (state.pr != null or !self.window_focused) return;
+    const now = root.monotonicMs();
+    for (state.entries.items) |*entry| {
+        if (!entry.pr_due or !entry.stopped or entry.pr_after_ms > now or entry.ended == .landed or entry.ended == .pr_landed) continue;
+        const survey = entry.survey orelse continue;
+        if (!survey.pushed or survey.loose > 0) continue;
+        const repo = maru.session.task_launch.repoForFolder(entry.folder) orelse continue;
+        const view = lsp_client.userEnvironment(self) orelse return; // 셸 설정을 읽는 중이다 — `gh` 가 거기 있다
+        entry.pr_due = false;
+        var gh_buf: PathBuf = undefined;
+        const gh = lsp_process.locate("gh", view.path, &gh_buf) orelse continue;
+        const args = [_][]const u8{ entry.folder, survey.branch, survey.head, gh };
+        const job = launch(repo, pure.pr_script, &args, &.{ "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1" }, view.envp, pr_timeout_ms) orelse return;
+        entry.pr_after_ms = now + pr_every_ms;
+        state.pr = .{ .job = job, .key = entry.key, .head = .of(survey.head) };
+        return;
+    }
+}
+
+fn takePr(self: *AppSession) void {
+    const state = &self.task_merge;
+    const asked = state.pr orelse return;
+    const result = format_process.take(asked.job) orelse return;
+    defer result.deinit();
+    state.pr = null;
+    const entry = entryOf(self, asked.key) orelse return;
+    if (result.outcome != .exited or result.outcome.exited.code != 0) {
+        entry.pr_after_ms = root.monotonicMs() + pr_retry_ms;
+        return;
+    }
+    if (!std.mem.eql(u8, std.mem.trim(u8, result.outcome.exited.stdout, "\n"), "merged")) return;
+    entry.pr_landed = asked.head;
+    entry.settle();
+    self.metal_dirty = true;
 }
 
 // ── 보이기 ──
@@ -315,7 +399,7 @@ fn nextStep(self: *AppSession, key: u64) ?c.Result.Next {
     const term = termOf(self, key) orelse return null;
     return switch (entry.ended) {
         .none => null,
-        .landed => .close,
+        .landed, .pr_landed => .close,
         .conflict => if (term.agent_kind != .none and term.agent_state == .idle) .tidy else null,
     };
 }
@@ -329,7 +413,7 @@ pub fn tidy(self: *AppSession, key: u64) void {
 /// 결과 띠에 보일 것의 지문 — 다른 창의 목록이 견준다. 띠가 없으면 0.
 pub fn mark(self: *AppSession, key: u64) u64 {
     if (noteFor(self, key)) |note| return std.hash.Wyhash.hash(1, note);
-    if (nextStep(self, key)) |next| return std.hash.Wyhash.hash(3, @tagName(next));
+    if (nextStep(self, key) != null) return std.hash.Wyhash.hash(3, @tagName(entryOf(self, key).?.ended));
     if (offers(self, key).len == 0) return 0;
     const survey = entryOf(self, key).?.result().?;
     return std.hash.Wyhash.hash(2, std.mem.sliceAsBytes(&[_]u64{ survey.files, survey.added, survey.removed }));
@@ -339,8 +423,12 @@ pub fn mark(self: *AppSession, key: u64) u64 {
 pub fn line(self: *AppSession, a: std.mem.Allocator, key: u64, selected: bool) !?c.Line {
     if (noteFor(self, key)) |note| return .{ .result = .{ .key = key, .note = note, .selected = selected } };
     if (nextStep(self, key)) |next| {
-        const base = entryOf(self, key).?.survey.?.base;
-        const said = if (next == .tidy) i18n.t(.task_merge_clashed) else format(a, .task_merge_landed, &.{.{ .s = base }});
+        const entry = entryOf(self, key).?;
+        const said = switch (entry.ended) {
+            .pr_landed => i18n.t(.task_merge_pr_landed),
+            .landed => format(a, .task_merge_landed, &.{.{ .s = entry.survey.?.base }}),
+            .none, .conflict => i18n.t(.task_merge_clashed),
+        };
         return .{ .result = .{ .key = key, .note = said, .next = next, .selected = selected } };
     }
     if (offers(self, key).len == 0) return null;
@@ -709,7 +797,7 @@ fn termOf(self: *AppSession, key: u64) ?*Term {
 /// 판정자 관측: 아직 끝나지 않은 git 이 있나.
 pub fn busy(self: *const AppSession) bool {
     const state = &self.task_merge;
-    if (state.survey != null or state.finishing != null) return true;
+    if (state.survey != null or state.finishing != null or state.pr != null) return true;
     for (state.entries.items) |entry| if (entry.due_ms != null) return true;
     return false;
 }

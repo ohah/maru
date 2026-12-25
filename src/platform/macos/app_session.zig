@@ -98512,6 +98512,132 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
     try std.testing.expect(!fx.exists("my repo.tasks/fix-it-now") and !fx.exists("my repo/.git/refs/heads/task/fix-it-now"));
 }
 
+test "task merge: 다른 곳에서 합친 작업을 안다 — GitHub 에서 합친 PR 과 스쿼시해 받은 것. 더 한 일이 있으면 아니다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const tool_env = @import("tool_env.zig");
+    var fx: TaskLaunchFixture = undefined;
+    try fx.init(a);
+    defer fx.deinit();
+    const dir = fx.root[0..fx.root_len];
+    // 가짜 `gh` — 불린 것을 적고, 합쳐진 커밋이라고 적어 둔 것을 낸다. 시험이 진짜 GitHub 에 묻지 않는다.
+    const gh = try std.fmt.allocPrintSentinel(a, "{s}/bin/gh", .{dir}, 0);
+    defer a.free(gh);
+    const body = try std.fmt.allocPrint(a, "#!/bin/sh\necho x >> '{s}/calls'\ncat '{s}/merged' 2>/dev/null\nexit 0\n", .{ dir, dir });
+    defer a.free(body);
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "bin/gh", .data = body });
+    try std.testing.expectEqual(@as(c_int, 0), std.c.chmod(gh.ptr, 0o755));
+    const was = try a.dupeSentinel(u8, std.mem.span(std.c.getenv("PATH").?), 0);
+    defer a.free(was);
+    const path = try std.fmt.allocPrintSentinel(a, "{s}/bin:{s}", .{ dir, was }, 0);
+    defer a.free(path);
+    tool_env.resetForTest();
+    _ = setenv("PATH", path.ptr, 1);
+    defer {
+        _ = setenv("PATH", was.ptr, 1);
+        tool_env.resetForTest();
+    }
+
+    try fx.git(&.{ "init", "-q" });
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo/a.txt", .data = "one\n" });
+    try fx.git(&.{ "add", "a.txt" });
+    try fx.git(&.{ "commit", "-q", "-m", "first" });
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    session.loaded_config.config.shell.command = fx.shellPath();
+    var at_buf: [std.fs.max_path_bytes]u8 = undefined;
+    _ = try taskLaunchShellAt(session, try fx.path(&at_buf, "my repo"));
+    try task_launch_ops.start(session, .{ .prompt = "Fix it", .provider = .claude, .place = .worktree });
+    const term = tab_ops.activeTab(session).activePane().activeTerm();
+    term.task.ran = true; // 가짜 AI 는 뜨자마자 끝난다
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const Look = struct {
+        session: *AppSession,
+        key: u64,
+        fx: *const TaskLaunchFixture,
+        a: std.mem.Allocator,
+        fn folder(ctx: @This()) bool {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            return task_launch_ops.taskFolder(ctx.session, term_ops.termBySurfaceId(ctx.session, ctx.key).?, &buf) != null;
+        }
+        fn quiet(ctx: @This()) bool {
+            return !task_merge_ops.busy(ctx.session);
+        }
+        /// 새로 살핀 뒤 띠가 권하는 다음 일의 글. 없으면(보통 띠) 빈 글.
+        fn next(ctx: @This()) ![]const u8 {
+            task_merge_ops.touch(ctx.session, ctx.key);
+            try taskLaunchTickUntil(ctx.session, ctx, quiet);
+            return ctx.said();
+        }
+        /// 창을 떠났다 돌아온다.
+        fn comeBack(ctx: @This()) ![]const u8 {
+            ctx.session.window_focused = false;
+            _ = try ctx.session.tick();
+            ctx.session.window_focused = true;
+            _ = try ctx.session.tick();
+            try taskLaunchTickUntil(ctx.session, ctx, quiet);
+            return ctx.said();
+        }
+        fn said(ctx: @This()) ![]const u8 {
+            const shown = (try task_merge_ops.line(ctx.session, ctx.a, ctx.key, false)) orelse return "없음";
+            return if (shown.result.next == .close) shown.result.note else "";
+        }
+        fn calls(ctx: @This()) !usize {
+            const text = ctx.fx.tmp.dir.readFileAlloc(std.testing.io, "calls", ctx.a, .limited(4096)) catch |err| return if (err == error.FileNotFound) 0 else err;
+            return std.mem.count(u8, text, "x");
+        }
+        fn entry(ctx: @This()) *@TypeOf(ctx.session.task_merge.entries.items[0]) {
+            for (ctx.session.task_merge.entries.items) |*item| if (item.key == ctx.key) return item;
+            unreachable;
+        }
+        fn commit(ctx: @This()) !void {
+            const there = "../my repo.tasks/fix-it";
+            try ctx.fx.git(&.{ "-C", there, "add", "." });
+            try ctx.fx.git(&.{ "-C", there, "commit", "-q", "-m", "x" });
+        }
+    };
+    const look: Look = .{ .session = session, .key = term.surface.id, .fx = &fx, .a = arena.allocator() };
+    session.window_focused = true;
+    try taskLaunchTickUntil(session, look, Look.folder);
+    const pr_landed = maru.i18n.t(.task_merge_pr_landed);
+
+    // 올린 적이 없으면 GitHub 에 묻지 않는다.
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo.tasks/fix-it/a.txt", .data = "two\n" });
+    try look.commit();
+    try std.testing.expectEqualStrings("", try look.next());
+    try std.testing.expectEqual(@as(usize, 0), try look.calls());
+    // 올렸으면 묻고, 아직이면 그대로다. 돌아올 때마다 묻지는 않는다 — 1 분에 한 번이다.
+    try fx.git(&.{ "config", "branch.task/fix-it.remote", "origin" });
+    try std.testing.expectEqualStrings("", try look.next());
+    try std.testing.expectEqual(@as(usize, 1), try look.calls());
+    const landed = try std.fmt.allocPrint(arena.allocator(), "0123\n{s}\n", .{look.entry().survey.?.head});
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "merged", .data = landed });
+    try std.testing.expectEqualStrings("", try look.comeBack());
+    try std.testing.expectEqual(@as(usize, 1), try look.calls());
+    // 브라우저에서 합치고 돌아왔다. 다시 살펴도 남고, 안 뒤에는 묻지 않는다.
+    look.entry().pr_after_ms = 0;
+    try std.testing.expectEqualStrings(pr_landed, try look.comeBack());
+    look.entry().pr_after_ms = 0;
+    try std.testing.expectEqualStrings(pr_landed, try look.next());
+    try std.testing.expectEqual(@as(usize, 2), try look.calls());
+
+    // 더 한 일이 있으면 합쳐진 것이 아니다 — 저장하지 않았든 커밋했든.
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo.tasks/fix-it/b.txt", .data = "b\n" });
+    try std.testing.expectEqualStrings("", try look.next());
+    try look.commit();
+    look.entry().pr_after_ms = 0;
+    try std.testing.expectEqualStrings("", try look.next());
+    try std.testing.expectEqual(@as(usize, 3), try look.calls());
+
+    // 스쿼시한 것을 받으면 GitHub 에 묻지 않고도 안다.
+    try fx.git(&.{ "merge", "-q", "--squash", "task/fix-it" });
+    try fx.git(&.{ "commit", "-q", "-m", "squash" });
+    try std.testing.expect(std.mem.indexOf(u8, try look.next(), "main") != null);
+}
+
 test "agent hub native dedicated view shows the pane bar and its buttons follow the workspace keys" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;

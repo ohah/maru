@@ -42,8 +42,9 @@ pub const State = struct {
     show_settled: bool = false,
     /// 「남은 폴더」를 펴 두었나.
     show_leftovers: bool = false,
-    /// 포인터가 목록 위에 있는 동안의 「답 필요」 묶음 — 누르려던 줄이 도망가지 않게 붙든다. null = 붙들지 않음.
-    held: ?u8 = null,
+    /// 포인터가 목록 위에 있는 동안의 「답 필요」·「새 결과」 묶음 — 누르려던 줄이 도망가지 않게 붙든다. null = 붙들지 않음. `held_keys` 는 앞이
+    /// 「답 필요」, 뒤가 「새 결과」다.
+    held: ?struct { answers: u8 = 0, fresh: u8 = 0 } = null,
     held_keys: [max_held]u64 = undefined,
     held_ms: u64 = 0,
     /// 화면을 고른 값. null 이면 설정(`sidebar.view`)을 따른다. 시험은 카드 목록이 기본이다 — 옛 시험들이 그 줄을 본다.
@@ -150,13 +151,24 @@ pub fn hover(self: *AppSession, x: f64, y: f64) void {
     if (inside and state.held == null) {
         var arena = std.heap.ArenaAllocator.init(self.allocator);
         defer arena.deinit();
-        const found = gather(self, arena.allocator()) catch return;
-        var n: u8 = 0;
-        for (found.items) |item| if (item.need.answers() and n < max_held) {
-            state.held_keys[n] = item.key;
-            n += 1;
+        const a = arena.allocator();
+        const found = gather(self, a) catch return;
+        // 지금 보이는 차례 그대로 붙든다.
+        const lines = board.arrange(a, found.items, null, false) catch return;
+        state.held = .{};
+        const held = &state.held.?;
+        var in_fresh = false;
+        for (lines) |line| switch (line) {
+            .answers => {},
+            .fresh => in_fresh = true,
+            .project, .settled => break,
+            .task => |i| {
+                const n = held.answers + held.fresh;
+                if (n == max_held) break;
+                state.held_keys[n] = found.items[i].key;
+                if (in_fresh) held.fresh += 1 else held.answers += 1;
+            },
         };
-        state.held = n;
     } else if (!inside and state.held != null) {
         state.held = null;
         self.metal_dirty = true;
@@ -197,10 +209,13 @@ pub fn run(self: *AppSession, intent: c.Intent) void {
             found.term.task.settled = true;
             found.term.task.unread = false;
             // 치운 줄은 붙들고 있던 묶음에서도 뺀다 — 눌렀는데 그대로면 안 먹은 것으로 보인다.
-            if (self.task_list.held) |*n| if (std.mem.indexOfScalar(u64, self.task_list.held_keys[0..n.*], key)) |i| {
-                n.* -= 1;
-                self.task_list.held_keys[i] = self.task_list.held_keys[n.*];
-            };
+            if (self.task_list.held) |*held| {
+                const n: usize = held.answers + held.fresh;
+                if (std.mem.indexOfScalar(u64, self.task_list.held_keys[0..n], key)) |i| {
+                    std.mem.copyForwards(u64, self.task_list.held_keys[i .. n - 1], self.task_list.held_keys[i + 1 .. n]);
+                    if (i < held.answers) held.answers -= 1 else held.fresh -= 1;
+                }
+            }
         },
         .close => |key| if (findTerm(self, key)) |found| agent_ops.closeAgentRow(self, found.tab, found.pane, found.index),
         .settled => |show| self.task_list.show_settled = show,
@@ -605,6 +620,7 @@ fn gatherWindow(self: *AppSession, a: std.mem.Allocator, query: []const u8, out:
             .need = if (term.agent_kind == .none) .none else board.need(boardState(term.agent_state), slot.transcript.owned.ask().len > 0, &term.task),
             // 끝난 실행은 저절로 치운 작업으로 간다(결과는 총괄이 모은다). 남겨 두면 시킬 때마다 줄이 쌓인다.
             .settled = (term.task.settled and term.agent_state != .blocked) or (role == .supervisor and hasExited(term)),
+            .since = term.task.stop_ms,
         });
         try out.terms.append(a, term);
         try out.owners.append(a, self);
@@ -901,8 +917,8 @@ fn appendPast(self: *AppSession, a: std.mem.Allocator, out: *std.ArrayList(c.Lin
 fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *std.ArrayList(c.Line)) !void {
     const state = &self.task_list;
     if (state.held != null and self.awakeMs() -| state.held_ms > hold_ms) state.held = null;
-    const held: ?[]const u64 = if (state.held) |n| state.held_keys[0..n] else null;
-    var in_answers = false;
+    const held: ?board.Held = if (state.held) |n| .{ .answers = state.held_keys[0..n.answers], .fresh = state.held_keys[n.answers..][0..n.fresh] } else null;
+    var in_answers = false; // 묶음 이름이 상태를 말하는 두 묶음 안인가
     state.order.clearRetainingCapacity();
     // 찾는 중에는 접은 묶음도 펴 보인다 — 찾은 것이 안 보이면 없는 것으로 읽힌다.
     const searching = self.sidebar_search_active and self.sidebar_search_input.query.items.len > 0;
@@ -911,6 +927,10 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
         .answers => |n| {
             in_answers = true;
             try out.append(a, .{ .head = .{ .label = try std.fmt.allocPrint(a, "{s} {d}", .{ i18n.t(.task_list_answers), n }), .accent = true } });
+        },
+        .fresh => |n| {
+            in_answers = true;
+            try out.append(a, .{ .head = .{ .label = try std.fmt.allocPrint(a, "{s} {d}", .{ i18n.t(.task_list_fresh), n }) } });
         },
         .project => |name| {
             in_answers = false;

@@ -21,7 +21,7 @@ pub const Need = enum(u8) {
     /// 승인·선택을 기다린다(에이전트가 멈춰 있다).
     blocked = 3,
 
-    /// 「답 필요」 묶음에 드는가. 안 본 결과는 제자리에서 점으로만 알린다.
+    /// 「답 필요」 묶음에 드는가. 안 본 결과는 그 아래 「새 결과」 묶음이다.
     pub fn answers(self: Need) bool {
         return self == .asked or self == .blocked;
     }
@@ -345,11 +345,18 @@ pub const Item = struct {
     project: []const u8,
     need: Need = .none,
     settled: bool = false,
+    /// 멈춘 때(ms). 「새 결과」는 최근 것이 위다.
+    since: i64 = 0,
 };
+
+/// 포인터가 목록 위에 있는 동안 붙드는 두 묶음의 열쇠들 — 보이던 차례 그대로.
+pub const Held = struct { answers: []const u64 = &.{}, fresh: []const u64 = &.{} };
 
 pub const Line = union(enum) {
     /// 「답 필요 N」
     answers: usize,
+    /// 「새 결과 N」
+    fresh: usize,
     /// 프로젝트 머리.
     project: []const u8,
     /// 「치운 작업 N」
@@ -360,22 +367,36 @@ pub const Line = union(enum) {
 
 /// 줄 순서를 정한다.
 ///
-/// - 「답 필요」만 위로 올린다. 나머지는 **받은 순서**(탭·pane·터미널 순)라 상태가 바뀌어도 자리를 옮기지 않는다 —
-///   누르려던 줄이 도망가지 않게(사이드바 목록의 옛 결정 그대로).
-/// - `held` 는 포인터가 목록 위에 있는 동안의 「답 필요」 열쇠들이다. 그동안은 묶음을 바꾸지 않는다.
-pub fn arrange(a: std.mem.Allocator, items: []const Item, held: ?[]const u64, show_settled: bool) ![]Line {
+/// - 「답 필요」와 「새 결과」(안 본 사이에 끝난 것, 최근 것부터)만 위로 올린다. 나머지는 **받은 순서**(탭·pane·터미널 순)라 상태가 바뀌어도
+///   자리를 옮기지 않는다 — 누르려던 줄이 도망가지 않게(사이드바 목록의 옛 결정 그대로).
+/// - `held` 가 있으면 두 묶음을 그대로 둔다(포인터가 목록 위에 있다). 열어 본 결과도 포인터가 떠날 때까지 제자리에 남는다.
+pub fn arrange(a: std.mem.Allocator, items: []const Item, held: ?Held, show_settled: bool) ![]Line {
     var out: std.ArrayList(Line) = .empty;
     const up = try a.alloc(bool, items.len);
-    var answers: usize = 0;
+    @memset(up, false);
+    var answers: std.ArrayList(usize) = .empty;
+    var fresh: std.ArrayList(usize) = .empty;
+    if (held) |kept| {
+        for ([_][]const u64{ kept.answers, kept.fresh }, [_]*std.ArrayList(usize){ &answers, &fresh }) |keys, list| for (keys) |key| {
+            for (items, 0..) |item, i| if (item.key == key) try list.append(a, i);
+        };
+    } else {
+        for (items, 0..) |item, i| if (item.need.answers()) try answers.append(a, i) else if (item.need == .unread) try fresh.append(a, i);
+        std.mem.sort(usize, fresh.items, items, struct {
+            fn newer(all: []const Item, x: usize, y: usize) bool {
+                return all[x].since > all[y].since; // 같은 때면 받은 순서(안정 정렬)
+            }
+        }.newer);
+    }
+    for ([_][]const usize{ answers.items, fresh.items }) |list| for (list) |i| {
+        up[i] = true;
+    };
+    if (answers.items.len > 0) try out.append(a, .{ .answers = answers.items.len });
+    for (answers.items) |i| try out.append(a, .{ .task = i });
+    if (fresh.items.len > 0) try out.append(a, .{ .fresh = fresh.items.len });
+    for (fresh.items) |i| try out.append(a, .{ .task = i });
     var settled: usize = 0;
-    for (items, up) |item, *flag| {
-        flag.* = if (held) |keys| std.mem.indexOfScalar(u64, keys, item.key) != null else item.need.answers();
-        if (flag.*) answers += 1 else if (item.settled) settled += 1;
-    }
-    if (answers > 0) {
-        try out.append(a, .{ .answers = answers });
-        for (up, 0..) |flag, i| if (flag) try out.append(a, .{ .task = i });
-    }
+    for (items, up) |item, risen| settled += @intFromBool(item.settled and !risen);
     for (items, 0..) |item, i| {
         if (up[i] or item.settled) continue;
         // 이 프로젝트를 이미 냈으면 건너뛴다(처음 나온 자리에 한 묶음으로).
@@ -397,21 +418,24 @@ pub fn arrange(a: std.mem.Allocator, items: []const Item, held: ?[]const u64, sh
     return out.toOwnedSlice(a);
 }
 
-/// 「다음 답할 작업」 — `current` 다음부터 한 바퀴. 답 필요가 하나라도 있으면 그중에서, 없으면 안 본 결과에서 고른다.
+/// 「다음 답할 작업」 — `current` 다음부터 한 바퀴. 답 필요가 하나라도 있으면 그중에서, 없으면 안 본 결과 가운데 가장 최근 것이다.
 pub fn nextWaiting(items: []const Item, current: ?u64) ?usize {
     if (items.len == 0) return null;
     const start = for (items, 0..) |item, i| {
         if (current != null and item.key == current.?) break i;
     } else items.len - 1;
+    var newest: ?usize = null;
     for ([_]bool{ true, false }) |answers| {
         for (1..items.len + 1) |step| {
             const i = (start + step) % items.len;
             const wanted = if (answers) items[i].need.answers() else items[i].need == .unread;
             // 지금 보고 있는 것만 남았으면 옮길 곳이 없다.
-            if (wanted and (current == null or items[i].key != current.?)) return i;
+            if (!wanted or (current != null and items[i].key == current.?)) continue;
+            if (answers) return i;
+            if (newest == null or items[i].since > items[newest.?].since) newest = i;
         }
     }
-    return null;
+    return newest;
 }
 
 test "task board: 마지막 글이 질문이면 그 줄을, 아니면 빈 글을 낸다" {
@@ -500,26 +524,29 @@ test "task board: 앱을 꺼 둔 사이에 끝난 일은 다시 켰을 때 안 �
     try testing.expect((Meta{}).saved() == null and Saved.parse("bl") == null and Saved.parse("zu:").?.unread);
 }
 
-test "task board: 답 필요만 위로 오고 나머지는 자리를 지킨다" {
+test "task board: 답 필요와 새 결과만 위로 오고 나머지는 자리를 지킨다" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var items = [_]Item{
         .{ .key = 1, .project = "maru" },
-        .{ .key = 2, .project = "shop", .need = .unread },
+        .{ .key = 2, .project = "shop", .need = .unread, .since = 10 },
         .{ .key = 3, .project = "maru", .need = .asked },
         .{ .key = 4, .project = "maru", .settled = true },
         .{ .key = 5, .project = "maru" },
+        .{ .key = 6, .project = "maru", .need = .unread, .since = 20 },
+        .{ .key = 7, .project = "shop" },
     };
     const lines = try arrange(a, &items, null, false);
-    const want = [_]Line{ .{ .answers = 1 }, .{ .task = 2 }, .{ .project = "maru" }, .{ .task = 0 }, .{ .task = 4 }, .{ .project = "shop" }, .{ .task = 1 }, .{ .settled = 1 } };
+    // 새 결과는 최근에 끝난 것부터다.
+    const want = [_]Line{ .{ .answers = 1 }, .{ .task = 2 }, .{ .fresh = 2 }, .{ .task = 5 }, .{ .task = 1 }, .{ .project = "maru" }, .{ .task = 0 }, .{ .task = 4 }, .{ .project = "shop" }, .{ .task = 6 }, .{ .settled = 1 } };
     try testing.expectEqual(want.len, lines.len);
     for (want, lines) |w, l| try testing.expectEqualDeep(w, l);
-    // 목록 위에 포인터가 있는 동안에는 새로 기다리는 작업이 생겨도 줄이 움직이지 않는다.
+    // 목록 위에 포인터가 있는 동안에는 새로 기다리는 작업이 생겨도, 결과를 열어 봐도 줄이 움직이지 않는다.
     items[0].need = .blocked;
-    const held = try arrange(a, &items, &.{3}, true);
-    try testing.expectEqual(@as(usize, 1), held[0].answers);
-    try testing.expectEqual(@as(usize, 2), held[1].task);
+    items[5].need = .none;
+    const held = try arrange(a, &items, .{ .answers = &.{3}, .fresh = &.{ 6, 2 } }, true);
+    for (want[0..5], held[0..5]) |w, l| try testing.expectEqualDeep(w, l);
     try testing.expectEqual(@as(usize, 3), held[held.len - 1].task);
 }
 
@@ -535,5 +562,9 @@ test "task board: 다음 작업은 답 필요가 먼저이고 한 바퀴 돈다"
     try testing.expectEqual(@as(?usize, 0), nextWaiting(items[0..1], null));
     try testing.expectEqual(@as(?usize, 0), nextWaiting(&.{ items[0], items[2] }, 3));
     try testing.expectEqual(@as(?usize, null), nextWaiting(items[1..2], 2));
+    // 안 본 결과뿐이면 가장 최근에 끝난 것이다.
+    const done = [_]Item{ .{ .key = 1, .project = "p", .need = .unread, .since = 5 }, .{ .key = 2, .project = "p", .need = .unread, .since = 9 }, .{ .key = 3, .project = "p", .need = .unread, .since = 7 } };
+    try testing.expectEqual(@as(?usize, 1), nextWaiting(&done, null));
+    try testing.expectEqual(@as(?usize, 2), nextWaiting(&done, 2));
     try testing.expectEqual(@as(?usize, null), nextWaiting(&.{}, null));
 }

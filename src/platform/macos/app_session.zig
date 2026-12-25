@@ -63529,6 +63529,61 @@ fn fakeAgent(term: *Term, kind: AgentKind, state: maru.session.agent_observer.St
     term.hook.transcript.owned.setReplyWithAsk(reply, reply);
 }
 
+test "agent hub native task list raises what just finished, newest first, and keeps it still under the pointer" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const task_list = @import("app_session/task_list.zig");
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    _ = try session.resize(1400, 900, 1000);
+    task_list.setMode(session, .tasks);
+    session.window_focused = true;
+    const early = pane_ops.activePane(session).activeTerm();
+    const late = (try tab_ops.newTab(session)).activePane().activeTerm();
+    const watched = (try tab_ops.newTab(session)).activePane().activeTerm();
+    for ([_]*Term{ early, late, watched }) |term| {
+        fakeAgent(term, .claude, .running, "일", "");
+        task_list.noteState(session, term, .unknown);
+        term.agent_state = .idle;
+        task_list.noteState(session, term, .running);
+    }
+    early.task.stop_ms = 1000;
+    late.task.stop_ms = 2000;
+    const Order = struct {
+        fn of(s: *AppSession, buf: []u64) ![]u64 {
+            var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer arena.deinit();
+            var n: usize = 0;
+            for (try task_list.linesForTest(s, arena.allocator())) |line| if (line == .task) {
+                buf[n] = line.task.key;
+                n += 1;
+            };
+            return buf[0..n];
+        }
+    };
+    var buf: [8]u64 = undefined;
+    // 보고 있던 작업은 새 결과가 아니라 제자리에 남고, 안 본 둘은 최근 것부터 위로 온다. 접어 둔 묶음의 것도 올라온다.
+    const want = [_]u64{ late.surface.id, early.surface.id, watched.surface.id };
+    try std.testing.expectEqualSlices(u64, &want, try Order.of(session, &buf));
+
+    // 줄 위에 포인터를 둔 채 열면 본 것이 되어도 줄이 그대로다. 포인터가 떠나면 제자리로 간다.
+    _ = try session.tick();
+    const frame = &session.task_list.frame.?;
+    const row = for (frame.actions) |entry| {
+        if (std.meta.eql(entry.intent, .{ .open = late.surface.id })) break frame.tree.entries[frame.tree.find(entry.id).?].rect;
+    } else return error.NotShown;
+    task_list.hover(session, row.x + 12, row.y + row.height / 2);
+    session.mouse(1, row.x + 12, row.y + row.height / 2, 0, 0);
+    try std.testing.expect(!late.task.unread and pane_ops.activePane(session).activeTerm() == late);
+    try std.testing.expectEqualSlices(u64, &want, try Order.of(session, &buf));
+    task_list.hover(session, 1000, 500);
+    try std.testing.expectEqualSlices(u64, &.{ early.surface.id, late.surface.id, watched.surface.id }, try Order.of(session, &buf));
+    // 답할 것이 없으면 ⌘⇧U 는 가장 최근 결과로 간다.
+    task_list.focusNextWaiting(session);
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == early);
+}
+
 test "agent hub native task list shows the tasks of every window and calls the other window forward" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;

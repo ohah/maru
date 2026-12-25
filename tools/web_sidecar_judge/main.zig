@@ -25,7 +25,8 @@
 //! `--review-block-v20a3`·`--review-block-v20c` 는 3 차 검증 1–10 회차(`network_block_v20a3_check.zig`)·11–20 회차(`network_block_check.zig` 의
 //! `runV20c`)만. `--network-mock` 은 W9d④ 가짜 응답(`network_mock_check.zig` — 탭 길·사람의 누름·서비스 워커·풀과 본문 창·재시작·비용)만 본다.
 //! `--emulation` 은 W9e① 기기 흉내(`emulation_check.zig` — 화면 맞춤·입력 좌표·정체·죽은 탭·위치·사이트 묶기·팝업·재시작)와 W9e② CPU·네트워크
-//! 조건(`perf_check.zig` 의 `emu-cpu*`·`emu-net-*`·`emu-cond-*`)만, `--trace` 는 W9e② 성능 trace(`perf_check.zig` 의 `tr-*`)만 본다.
+//! 조건(`perf_check.zig` 의 `emu-cpu*`·`emu-net-*`·`emu-cond-*`)만, `--trace` 는 W9e② 성능 trace(`perf_check.zig` 의 `tr-*`)만 본다. `--screenshot` 은 스크린샷의 **내용**(`screenshot_check.zig` — 배율·흉내·숨은 탭의
+//! 크기, 찍는 동안의 이동·크기 바꾸기·렌더러 죽음)만 본다.
 
 const std = @import("std");
 const protocol = @import("web_sidecar_protocol");
@@ -79,6 +80,7 @@ const network_block_v20a3_check = @import("network_block_v20a3_check.zig"); // W
 const network_mock_check = @import("network_mock_check.zig"); // W9d④ 가짜 응답
 const emulation_check = @import("emulation_check.zig"); // W9e① 기기 흉내
 const perf_check = @import("perf_check.zig"); // W9e② 성능 trace·CPU·네트워크 조건
+const screenshot_check = @import("screenshot_check.zig"); // 스크린샷의 내용
 const attacks = @import("attacks.zig");
 
 const helper_wait_ms = 20_000;
@@ -450,6 +452,15 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         if (std.c.getenv("EMQ_ONLY") == null) perf_check.runConditions(&reportText, host, std.mem.span(argv[3])) catch |err| report(false, "emulation-conditions", "{s}", .{@errorName(err)});
         // W9e① 거꾸로 경주 게이트: 관찰자 콜백 안에서 이동·명령을 내지 않았다(마지막 지움의 답은 task 로 연다 — 공격 A13) — 이 판의 모든 host 로그.
         @import("probe_select.zig").noReentrancy(&reportText, std.mem.span(argv[3]), "emu-no-observer-reentrancy");
+        return if (failures == 0) 0 else 1;
+    }
+    // 스크린샷의 내용만(`shot-*` — 2026-12-25).
+    if (argv.len == 4 and std.mem.eql(u8, std.mem.span(argv[1]), "--screenshot")) {
+        _ = signal(13, 1);
+        var host_buf: [1024]u8 = undefined;
+        const host = std.fmt.bufPrintSentinel(&host_buf, "{s}/maru-web-host", .{std.mem.span(argv[2])}, 0) catch return 2;
+        warmUp(host, std.mem.span(argv[3]));
+        screenshot_check.run(&reportText, host, std.mem.span(argv[3])) catch |err| report(false, "screenshot", "{s}", .{@errorName(err)});
         return if (failures == 0) 0 else 1;
     }
     // W9e②: 성능 trace 판정만(`tr-*` — 기록·숨은 탭 focus 흉내·섞임 폐기·사람 폐기·닫힘·하나만·막은 도메인).

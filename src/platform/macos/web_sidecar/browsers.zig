@@ -89,9 +89,13 @@ fn command(_: *anyopaque, message: Message, writer: *events.Writer) void {
         .resize => |value| resize(value, writer),
         .set_hidden => |value| if (hostFor(value.browser, writer)) |host| {
             defer object.release(host);
-            if (state.registry.byId(value.browser)) |e| e.hidden = value.value; // W9e②: trace 의 focus 흉내
+            const entry = state.registry.byId(value.browser);
+            if (entry) |e| e.hidden = value.value; // W9e②: trace 의 focus 흉내
             @import("tracing.zig").hiddenChanged(value.browser, value.value); // W9e② A6-1: 기록 중 숨으면 그때 흉내를 켠다
             host.*.was_hidden.?(host, @intFromBool(value.value));
+            // 바뀐 크기의 프레임이 오기 전에 숨었다 — 숨은 탭은 프레임이 없어 그 크기가 페이지에 닿지 않는다. 방금 바꿨으면 온 프레임이 바꾸기
+            // 전의 같은 크기였을 수 있다(A → B → A) — 함께 본다.
+            if (entry) |e| if (value.value and (!e.painted_fits or client.nowMs() -| e.resized_ms < 1_000)) @import("capture.zig").resizedHidden(e);
         },
         .set_focus => |value| if (hostFor(value.browser, writer)) |host| {
             defer object.release(host);
@@ -242,6 +246,9 @@ fn resize(value: protocol.message.Resize, writer: *events.Writer) void {
     defer object.release(host);
     if (scale_changed) host.*.notify_screen_info_changed.?(host);
     host.*.was_resized.?(host);
+    entry.painted_fits = false;
+    entry.resized_ms = client.nowMs();
+    if (entry.hidden) @import("capture.zig").resizedHidden(entry); // 숨은 탭은 프레임이 없어 마지막 크기가 닿지 않는다(`shot_plan.zig`)
     @import("emulation.zig").resized(entry); // W9e①: 흉내 화면을 pane 에 맞춘 줄임을 다시 셈한다(Chromium 은 셈하지 않는다 — E2)
 }
 

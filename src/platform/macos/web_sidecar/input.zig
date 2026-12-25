@@ -144,7 +144,7 @@ fn sendEditKey(host: [*c]c.cef_browser_host_t, value: message.Key) bool {
     return host.*.send_dev_tools_message.?(host, json.ptr, json.len) != 0;
 }
 
-/// 편집 키의 DevTools 메시지 번호 — 답은 아무도 기다리지 않는다. 다른 사용처의 번호 대역(가장 낮은 것이 `devtools_frames.id_base` = 1 << 24) 밖이라
+/// 편집 키의 DevTools 메시지 번호 — 답은 아무도 기다리지 않는다. 다른 사용처의 번호 대역(아래로는 `shot_plan` 의 1 << 22 부터 1 << 20 개, 위로는 `devtools_frames.id_base` = 1 << 24 부터) 밖이라
 /// 그들의 답으로 읽히지 않는다.
 const edit_key_id: i32 = 1 << 23;
 

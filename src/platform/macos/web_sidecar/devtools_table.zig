@@ -15,6 +15,7 @@ const array_repeat = @import("array_repeat");
 
 const std = @import("std");
 const frames_mod = @import("devtools_frames.zig");
+const shot_plan = @import("shot_plan.zig");
 const protocol = @import("web_sidecar_protocol");
 const message = protocol.message;
 const BrowserId = message.BrowserId;
@@ -36,12 +37,14 @@ pub const Call = struct {
     /// 보낸 CDP 메시지 번호(보내기 전 0).
     cdp_id: i32 = 0,
     started_ms: i64,
+    /// 보낸 때(보내기 전 0).
+    sent_ms: i64 = 0,
     /// maru 의 kick(`message.devtools_kick_*` 와 꼭 같은 호출) — 짧은 시한(`kick_stale_ms`)에 놓는다(W9b②-3 적대 리뷰 3 회차).
     kick: bool = false,
     /// wire 30: 보낼 frame(다른 사이트 iframe 의 세션 — 비면 root). `devtools_frames.zig`.
     frame_buf: [message.max_devtools_frame_bytes]u8 = undefined,
     frame_len: u8 = 0,
-    /// 인자를 다 받았지만 그 frame 의 세션이 붙기를 기다린다(아직 보내지 않았다 — 시한이면 `send_failed`).
+    /// 인자를 다 받았지만 그 frame 의 세션이 붙기를, root 면 스크린샷 면·탭 크기(`capture.zig`)를 기다린다(아직 보내지 않았다 — 시한이면 `send_failed`).
     parked: bool = false,
     /// 보낸 frame 세션의 세대(`devtools_frames.Session.gen` — 답·시한이 그 세션의 셈만 돌려놓게).
     sent_gen: u32 = 0,
@@ -52,6 +55,16 @@ pub const Call = struct {
 
     pub fn method(self: *const Call) []const u8 {
         return self.method_buf[0..self.method_len];
+    }
+
+    /// root 의 스크린샷인가(maru 의 kick 도 — `isKick` 이 가른다).
+    pub fn isShot(self: *const Call) bool {
+        return self.frame_len == 0 and std.mem.eql(u8, self.method(), message.devtools_kick_method);
+    }
+
+    /// maru 의 kick 과 꼭 같은 호출인가(보내기 전 — 보낸 뒤에는 `kick`).
+    pub fn isKick(self: *const Call) bool {
+        return self.isShot() and std.mem.eql(u8, self.params.items, message.devtools_kick_params);
     }
 
     /// 인자를 다 받았는가(인자 없는 호출은 처음부터).
@@ -245,6 +258,38 @@ pub const Table = struct {
     /// 그 (탭, frame) 의 세워 둔 호출 하나(세션이 붙었다 — 보낸다; 붙지 못했다 — 답한다).
     pub fn nextParked(self: *Table, browser: BrowserId, frame: []const u8) ?*Call {
         for (&self.slots) |*s| if (s.*) |*v| if (v.parked and v.browser == browser and std.mem.eql(u8, v.frame(), frame)) return v;
+        return null;
+    }
+
+    /// 그 탭의 세워 둔 root 호출 가운데 먼저 온 것(`capture.zig` — 면을 키우거나 크기가 닿기를 기다린다).
+    pub fn oldestParkedRoot(self: *Table, browser: BrowserId) ?*Call {
+        var best: ?*Call = null;
+        for (&self.slots) |*s| if (s.*) |*v| if (v.parked and v.frame_len == 0 and v.browser == browser) {
+            if (best == null or v.started_ms < best.?.started_ms) best = v;
+        };
+        return best;
+    }
+
+    /// 그 탭에 보내 답을 기다리는 스크린샷 가운데 마지막에 보낸 때 — `kick` 이면 maru 의 kick 만, 아니면 kick 이 아닌 것만. 없으면 null.
+    pub fn shotSentAt(self: *const Table, browser: BrowserId, kick: bool) ?i64 {
+        var at: ?i64 = null;
+        for (self.slots) |s| if (s) |v| if (v.browser == browser and v.phase == .sent and v.kick == kick and v.isShot()) {
+            at = @max(at orelse v.sent_ms, v.sent_ms);
+        };
+        return at;
+    }
+
+    /// 주 문서가 `committed_ms` 에 선 이동에 휩쓸린 스크린샷 하나의 CDP 번호(kick 은 제 짧은 시한이 있다).
+    pub fn sweptShot(self: *const Table, browser: BrowserId, committed_ms: i64, now_ms: i64) ?i32 {
+        for (self.slots) |s| if (s) |v| if (v.browser == browser and v.phase == .sent and !v.kick and v.isShot()) {
+            if (shot_plan.swept(v.sent_ms, committed_ms, now_ms)) return v.cdp_id;
+        };
+        return null;
+    }
+
+    /// 그 번호로 보내 아직 답을 기다리는 호출.
+    pub fn sentById(self: *Table, cdp_id: i32) ?*Call {
+        for (&self.slots) |*s| if (s.*) |*v| if (v.phase == .sent and v.cdp_id == cdp_id) return v;
         return null;
     }
 
@@ -451,6 +496,47 @@ test "kick(메서드와 인자가 꼭 같은 것)만 짧은 시한으로 꺼낸�
     _ = t.addData(testing.allocator, .{ .browser = 3, .call = 9, .bytes = kp });
     testing.allocator.free(try t.buildMessage(testing.allocator, c));
     try testing.expectEqual(@as(u32, 9), t.takeStale(1_000).?.call);
+}
+
+test "스크린샷: 보낸 것을 kick 과 갈라 세고, 세워 둔 root 호출은 먼저 온 것부터 — frame 호출은 아니다" {
+    var t: Table = .{};
+    defer t.deinit(testing.allocator);
+    const kick = try t.begin(callOf(1, 1, message.devtools_kick_method, message.devtools_kick_params.len), 0);
+    try testing.expect(t.addData(testing.allocator, .{ .browser = 1, .call = 1, .bytes = message.devtools_kick_params }) == .ready);
+    try testing.expect(kick.isShot() and kick.isKick());
+    testing.allocator.free(try t.buildMessage(testing.allocator, kick));
+    kick.sent_ms = 3;
+    try testing.expectEqual(3, t.shotSentAt(1, true));
+    try testing.expect(t.shotSentAt(1, false) == null and t.shotSentAt(2, true) == null);
+    const shot = try t.begin(callOf(1, 2, "Page.captureScreenshot", 0), 5);
+    try testing.expect(shot.isShot() and !shot.isKick());
+    try testing.expect(t.shotSentAt(1, false) == null); // 아직 보내지 않았다
+    shot.parked = true;
+    try testing.expectEqual(shot, t.oldestParkedRoot(1).?);
+    try testing.expect(t.oldestParkedRoot(2) == null);
+    shot.parked = false;
+    testing.allocator.free(try t.buildMessage(testing.allocator, shot));
+    const cdp = shot.cdp_id;
+    shot.sent_ms = 7;
+    try testing.expectEqual(7, t.shotSentAt(1, false));
+    try testing.expectEqual(shot, t.sentById(cdp).?);
+    const late_ms = 100 + shot_plan.commit_grace_ms;
+    try testing.expectEqual(cdp, t.sweptShot(1, 100, late_ms).?); // kick(보낸 때 3)은 세지 않는다
+    try testing.expect(t.sweptShot(1, 100, late_ms - 1) == null and t.sweptShot(1, 6, late_ms) == null and t.sweptShot(2, 100, late_ms) == null);
+    var gone = t.takeByCdpId(cdp).?;
+    gone.deinit(testing.allocator);
+    try testing.expect(t.shotSentAt(1, false) == null and t.sentById(cdp) == null);
+    // 먼저 온 것 — 자리의 차례가 아니라 온 때로(앞 자리가 비면 뒤에 온 것이 앞에 앉는다).
+    const late = try t.begin(callOf(2, 9, "Page.captureScreenshot", 0), 20);
+    const early = try t.begin(callOf(2, 8, "Page.getLayoutMetrics", 0), 10);
+    late.parked = true;
+    early.parked = true;
+    try testing.expectEqual(early, t.oldestParkedRoot(2).?);
+    early.parked = false;
+    var framed = callOf(3, 1, "DOM.setFileInputFiles", 0);
+    framed.frame = "ABCD";
+    (try t.begin(framed, 0)).parked = true;
+    try testing.expect(t.oldestParkedRoot(3) == null);
 }
 
 test "자리는 상한까지, 같은 번호는 거절, 브라우저·시한으로 꺼낸다" {

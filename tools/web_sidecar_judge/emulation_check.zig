@@ -357,6 +357,7 @@ fn serveParsed(conn: c_int, r: []const u8) void {
     if (@import("emulation_pagenav_check.zig").serve(conn, path, target, host_hdr)) return; // W9e① (g) 페이지가 시작한 이동
     var bb: [16384]u8 = undefined;
     if (std.mem.eql(u8, path, "/vp")) return reply(conn, "200 OK", html, accept_ch, vp_html);
+    if (std.mem.eql(u8, path, "/grid")) return reply(conn, "200 OK", html, "", @import("screenshot_check.zig").grid_html);
     if (std.mem.eql(u8, path, "/pp")) {
         const other = if (std.mem.startsWith(u8, host_hdr, "127.0.0.1")) "localhost" else "127.0.0.1";
         const body = std.fmt.bufPrint(&bb, "{s}http://{s}:{d}/fr{s}", .{ pp_head, other, port, pp_tail }) catch return;
@@ -438,7 +439,7 @@ fn controlOf(r: *const Ring) *mailbox.Control {
     return @ptrFromInt(r.control_address);
 }
 
-const Seg = struct { color: u32, start: usize, len: usize };
+pub const Seg = struct { color: u32, start: usize, len: usize };
 
 const View = struct {
     shown: ?Ring = null,
@@ -456,6 +457,17 @@ const View = struct {
         if (self.pending) |old| old.release();
         self.pending = fresh;
         self.pending_front = mailbox.initial_front;
+    }
+
+    /// 앞 장 가운데의 색(0xRRGGBB)과 링의 크기 — 링이 없으면 null.
+    pub fn center(self: *View) ?struct { rgb: u32, width: usize, height: usize, generation: u32 } {
+        const shown = self.shown orelse return null;
+        const surface = shown.surfaces[self.front];
+        iosurface.lockRead(surface);
+        defer iosurface.unlockRead(surface);
+        const w = iosurface.width(surface);
+        const h = iosurface.height(surface);
+        return .{ .rgb = iosurface.pixel(surface, w / 2, h / 2) & 0xffffff, .width = w, .height = h, .generation = shown.generation };
     }
 
     fn poll(self: *View) void {
@@ -489,7 +501,7 @@ const View = struct {
     }
 
     /// 앞 장의 한 줄(가로)을 색 구간으로. 링이 없으면 0 개.
-    fn row(self: *View, y: usize, out: []Seg) struct { segs: []Seg, width: usize, height: usize } {
+    pub fn row(self: *View, y: usize, out: []Seg) struct { segs: []Seg, width: usize, height: usize } {
         const shown = self.shown orelse return .{ .segs = out[0..0], .width = 0, .height = 0 };
         const surface = shown.surfaces[self.front];
         iosurface.lockRead(surface);
@@ -581,7 +593,7 @@ pub const Run = struct {
     menu_id: [max_tabs]u32 = @splat(0),
     menus: [max_tabs]u32 = @splat(0),
 
-    fn take(self: *Run, m: msg.Message) void {
+    pub fn take(self: *Run, m: msg.Message) void {
         if (extra_hook) |h| h(m); // v20b 탐침: 판정자가 따로 세는 메시지(net_begin 등)
         self.seq += 1;
         switch (m) {
@@ -662,7 +674,7 @@ pub const Run = struct {
         }
     }
 
-    fn pollFrames(self: *Run) void {
+    pub fn pollFrames(self: *Run) void {
         const rcv = self.receiver orelse return;
         while (rcv.receive(0) catch null) |received| switch (received) {
             .ring => |fresh| {
@@ -890,7 +902,7 @@ pub fn contains(s: []const u8, needle: []const u8) bool {
     return std.mem.indexOf(u8, s, needle) != null;
 }
 
-fn jsonNum(s: []const u8, comptime key: []const u8) ?f64 {
+pub fn jsonNum(s: []const u8, comptime key: []const u8) ?f64 {
     const at = std.mem.indexOf(u8, s, "\"" ++ key ++ "\":") orelse return null;
     const start = at + key.len + 3;
     var end = start;
@@ -901,6 +913,8 @@ fn jsonNum(s: []const u8, comptime key: []const u8) ?f64 {
 /// 판정자 훅: sidecar 가 흉내의 CDP·위치·사이트 갈림을 stderr 에 적는다(판정 실패를 읽을 때). W9e②: trace 의 차례도.
 const env_log: [*:0]const u8 = "MARU_WEB_TEST_EMU_LOG=1";
 const env_trace_log: [*:0]const u8 = "MARU_WEB_TEST_TRACE_LOG=1";
+/// 스크린샷 면 키우기의 차례(`screenshot_check.zig`).
+const env_shot_log: [*:0]const u8 = "MARU_WEB_TEST_SHOT_LOG=1";
 
 pub const Session = struct {
     host: Host,
@@ -921,7 +935,7 @@ pub fn open(sess: *Session, host_path: [:0]const u8, root: []const u8, name: []c
     errdefer sess.receiver.close();
     var log_buf: [1100]u8 = undefined;
     const log = std.fmt.bufPrintSentinel(&log_buf, "{s}/{s}.host.log", .{ root, name }, 0) catch null;
-    sess.host = try Host.spawnWith(host_path, profile, log, &.{ env_log, env_trace_log });
+    sess.host = try Host.spawnWith(host_path, profile, log, &.{ env_log, env_trace_log, env_shot_log });
     sess.receiver.expected_pid = sess.host.pid;
     try browsers_check.handshake(&sess.host);
     try sess.host.send(.{ .frame_channel = .{ .service = sess.receiver.serviceName(), .token = sess.receiver.token } });

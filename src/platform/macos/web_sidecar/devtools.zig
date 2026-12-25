@@ -16,6 +16,7 @@
 //!   iframe 의 부모 사슬이 이 탭에 닿아야) → `Target.attachToTarget{flatten}` 를 보내고 호출을 세운다. 붙기의 답은 관찰자 콜백 안에서 오므로 세운 호출은 UI task 로 보낸다(콜백 안에서 보내면 `check_reentrancy` — 흉내의 같은
 //!   사고). 세션의 답은 원시 메시지로만 온다(`onRaw` — 끝의 sessionId). 세션이 사라지면(root 의 `Target.detachedFromTarget`·그 세션의 렌더러 죽음·
 //!   「Session … not found」) 그 세션으로 보낸 호출은 그 CDP 오류로, 세운 호출은 `send_failed`(보내지 않았다)로 답한다.
+//! - **스크린샷**(`Page.captureScreenshot`)은 낼 그림이 지금 면보다 크면 `capture.zig` 가 면을 키운 뒤 보낸다(`shot_plan.zig` 에 까닭).
 
 const std = @import("std");
 const protocol = @import("web_sidecar_protocol");
@@ -27,6 +28,8 @@ const registry_mod = @import("registry.zig");
 const table_mod = @import("devtools_table.zig");
 const frames_mod = @import("devtools_frames.zig"); // wire 30: 다른 사이트 iframe 의 세션
 const sw_raw = @import("net_body_sw.zig"); // 원시 메시지 가르기(끝의 sessionId·머리의 id·사건 이름)
+const capture = @import("capture.zig"); // 스크린샷 면 키우기·숨은 탭의 크기
+const emulation = @import("emulation.zig"); // 찍는 동안의 화면
 
 const allocator = std.heap.c_allocator;
 const BrowserId = message.BrowserId;
@@ -72,7 +75,7 @@ fn sweep(_: [*c]c.cef_task_t) callconv(.c) void {
     ensureSweep();
 }
 
-fn nowMs() i64 {
+pub fn nowMs() i64 {
     var ts: std.c.timespec = undefined;
     _ = std.c.clock_gettime(.MONOTONIC, &ts);
     return @as(i64, ts.sec) * 1000 + @divTrunc(@as(i64, ts.nsec), 1_000_000);
@@ -132,6 +135,7 @@ fn expireStale() void {
         if (!gone.parked and gone.frame_len > 0 and gone.phase == .sent) if (frames.findGen(gone.browser, gone.frame(), gone.sent_gen)) |sess| {
             sess.inflight -|= 1;
         };
+        if (gone.isShot()) shotOver(&gone); // 시한이 지난 스크린샷이 면을 키운 채 두지 않게
     }
 }
 
@@ -162,12 +166,107 @@ fn dispatchCall(call: *table_mod.Call) void {
     defer object.release(host);
     if (!ensureObserver(host, entry.cef_id, entry.id)) return drop(call, .send_failed);
     if (call.frame_len > 0) return dispatchFrameCall(host, call);
-    const json = table.buildMessage(allocator, call) catch |e| return drop(call, switch (e) {
-        error.InvalidParams => .invalid_request,
-        error.OutOfMemory => .send_failed,
-    });
+    if (capture.intercept(entry, call)) return;
+    sendCall(host, call);
+}
+
+fn sendCall(host: [*c]c.cef_browser_host_t, call: *table_mod.Call) void {
+    const shot = if (call.isShot()) browsers.state.registry.byId(call.browser) else null;
+    if (shot) |entry| emulation.shotStarting(entry);
+    if (buildAndSend(host, call)) return;
+    if (shot) |entry| capture.ended(entry);
+}
+
+/// 보내지 못했으면 그 까닭으로 답하고 거짓.
+fn buildAndSend(host: [*c]c.cef_browser_host_t, call: *table_mod.Call) bool {
+    const json = table.buildMessage(allocator, call) catch |e| {
+        drop(call, switch (e) {
+            error.InvalidParams => .invalid_request,
+            error.OutOfMemory => .send_failed,
+        });
+        return false;
+    };
     defer allocator.free(json);
-    if (host.*.send_dev_tools_message.?(host, json.ptr, json.len) == 0) drop(call, .send_failed);
+    call.sent_ms = nowMs();
+    if (host.*.send_dev_tools_message.?(host, json.ptr, json.len) != 0) return true;
+    drop(call, .send_failed);
+    return false;
+}
+
+// ── 스크린샷 면 키우기(`capture.zig`)가 쓰는 것 ─────────────────────────────────────────────────────────────────────────────
+
+pub fn oldestParked(browser: BrowserId) ?*const table_mod.Call {
+    return table.oldestParkedRoot(browser);
+}
+
+/// 답을 기다리는 스크린샷(`kick` 이면 maru 의 kick)을 마지막으로 보낸 때.
+pub fn shotSentAt(browser: BrowserId, kick: bool) ?i64 {
+    return table.shotSentAt(browser, kick);
+}
+
+/// 그 번호로 보내 아직 답을 기다리는 호출을 보낸 때.
+pub fn sentAt(cdp_id: i32) ?i64 {
+    return if (table.sentById(cdp_id)) |call| call.sent_ms else null;
+}
+
+/// 이동에 휩쓸려 답이 오지 않을 스크린샷 하나의 CDP 번호.
+pub fn sweptShot(browser: BrowserId, committed_ms: i64) ?i32 {
+    return table.sweptShot(browser, committed_ms, nowMs());
+}
+
+/// 답을 잃은 호출을 CDP 오류로 끝낸다(늦게 온 답은 모르는 번호라 버려진다). 이미 답했으면 아무 일도 없다.
+pub fn giveUp(cdp_id: i32, error_json: []const u8) void {
+    const call = table.sentById(cdp_id) orelse return;
+    var gone = table.take(call);
+    defer gone.deinit(allocator);
+    answerBytes(gone.browser, gone.call, false, error_json);
+    if (gone.isShot()) shotOver(&gone);
+}
+
+fn shotOver(call: *const table_mod.Call) void {
+    if (call.frame_len > 0) return; // frame 의 세션은 제 화면을 되돌린다
+    if (browsers.state.registry.byId(call.browser)) |entry| capture.ended(entry);
+}
+
+/// 세워 둔 호출을 보내고 그 CDP 번호를 돌려준다(이미 없거나 보내지 못했으면 null — 그때는 답했다).
+pub fn sendParked(browser: BrowserId, id: u32) ?i32 {
+    const call = table.find(browser, id) orelse return null;
+    if (!call.parked) return null;
+    call.parked = false;
+    const entry = browsers.state.registry.byId(browser) orelse {
+        drop(call, .unknown_browser);
+        return null;
+    };
+    const view: [*c]c.cef_browser_t = @ptrCast(@alignCast(entry.handle));
+    const host = view.*.get_host.?(view);
+    if (host == null) {
+        drop(call, .send_failed);
+        return null;
+    }
+    defer object.release(host);
+    sendCall(host, call);
+    // 보내는 안에서 답이 왔거나 버렸으면 표에 없다.
+    const sent = table.find(browser, id) orelse return null;
+    return if (sent.phase == .sent) sent.cdp_id else null;
+}
+
+/// 세워 둔 호출을 보내지 않고 CDP 오류로 답한다.
+pub fn refuseParked(browser: BrowserId, id: u32, error_json: []const u8) void {
+    const call = table.find(browser, id) orelse return;
+    if (!call.parked) return;
+    var gone = table.take(call);
+    defer gone.deinit(allocator);
+    answerBytes(browser, id, false, error_json);
+}
+
+/// sidecar 제 호출(번호는 부른 쪽의 대역) — 답은 `onResult` 가 `capture.answered` 로 넘긴다.
+pub fn sendOwn(entry: *const registry_mod.Entry, json: []const u8) void {
+    const view: [*c]c.cef_browser_t = @ptrCast(@alignCast(entry.handle));
+    const host = view.*.get_host.?(view);
+    if (host == null) return;
+    defer object.release(host);
+    if (!ensureObserver(host, entry.cef_id, entry.id)) return;
+    _ = host.*.send_dev_tools_message.?(host, json.ptr, json.len);
 }
 
 // ── wire 30: 다른 사이트 iframe(OOPIF)의 세션 ──────────────────────────────────────────────────────────────────────────────
@@ -421,6 +520,7 @@ fn answerBytes(browser: BrowserId, call: u32, ok: bool, bytes: []const u8) void 
 
 fn onResult(_: [*c]c.cef_dev_tools_message_observer_t, browser: [*c]c.cef_browser_t, id: c_int, success: c_int, result: ?*const anyopaque, size: usize) callconv(.c) void {
     defer object.releaseArg(browser);
+    if (browser != null and capture.answered(browser.*.get_identifier.?(browser), id, success != 0)) return;
     if (id >= frames_mod.id_base and id < frames_mod.id_end) {
         // 목록은 브라우저 전체의 iframe 이라 클 수 있다 — 자르지 않는다(잘린 JSON 은 「frame 이 없다」 로 굳었다 — 3·4 회차 LOW). 결과 상한 안.
         const all: []const u8 = if (result != null) @as([*]const u8, @ptrCast(result.?))[0..@min(size, message.max_devtools_result_bytes)] else "";
@@ -428,6 +528,7 @@ fn onResult(_: [*c]c.cef_dev_tools_message_observer_t, browser: [*c]c.cef_browse
     }
     var call = table.takeByCdpId(id) orelse return; // 다른 사용처(권한·알림·미디어 메뉴)의 결과
     defer call.deinit(allocator);
+    if (call.isShot()) shotOver(&call); // 세워 둔 다음 스크린샷·면 되돌리기
     // 결과 크기는 페이지가 정할 수 있다 — 상한을 넘으면 보내지 않는다.
     if (size > message.max_devtools_result_bytes) return answer(call.browser, call.call, .too_large);
     const bytes: []const u8 = if (result != null) @as([*]const u8, @ptrCast(result.?))[0..size] else "";
@@ -452,6 +553,7 @@ fn failBrowser(browser: BrowserId) void {
         defer gone.deinit(allocator);
         answer(gone.browser, gone.call, .detached);
     }
+    capture.abandon(browser);
 }
 
 /// DevTools agent 가 떨어졌다 — 기다리던 답은 오지 않는다. 등록은 브라우저가 닫힐 때 놓는다.

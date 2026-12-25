@@ -56,6 +56,7 @@ const emu_inject = @import("emu_inject.zig");
 const table_mod = @import("net_block_table.zig"); // 주소의 정규 해시(막기의 끊긴 이동 짝짓기와 같은 셈 — `canonHash`)
 const blocking = @import("blocking.zig"); // W9e②: 네트워크 조건은 Network 도메인의 주인이 낸다
 const proc_share = @import("proc_share.zig"); // W9e②: CPU 줄이기의 프로세스 나눔
+const capture = @import("capture.zig"); // 스크린샷이 떠 있는가
 const sw_raw = @import("net_body_sw.zig"); // (g): 자식 세션의 원시 메시지 가르기(끝의 sessionId·머리의 id) — W9d② 와 같은 꼴
 
 const msg = protocol.message;
@@ -106,6 +107,10 @@ const Entry = struct {
     sess_run: bool = false,
     /// 로그·판정: 응답으로 뗀 시각(단조 µs) — 그 뒤 커밋까지를 적는다. 0 = 없음.
     detach_us: u64 = 0,
+    /// 찍는 동안의 화면(`shotStarting`): 떠 있는 스크린샷이 있다·root 에 건 인자의 해시(0 = 없음)·스크린샷이 떠 있는 동안 화면을 보냈다.
+    shooting: bool = false,
+    root_metrics: u64 = 0,
+    metrics_late: bool = false,
 
     fn hop(self: *const Entry) ?[]const u8 {
         return if (self.hop_len == 0) null else self.hop_host[0..self.hop_len];
@@ -213,6 +218,8 @@ fn syncInject(e: *Entry) void {
 fn run(e: *Entry, reg: *const registry_mod.Entry) void {
     route(e, reg);
     defer syncArm(e);
+    e.tab.in_session = !e.on_root;
+    syncRootMetrics(e, reg);
     var cmds: emu_plan.Cmds = .{};
     e.tab.plan(&cmds);
     for (cmds.slice()) |cmd| {
@@ -460,6 +467,7 @@ fn sendCmd(e: *Entry, reg: *const registry_mod.Entry, cmd: emu_plan.Cmd) void {
         };
     }
     if (logOn()) std.debug.print("emu: cdp b={d} {s} {s}{s}\n", .{ e.browser, cmd.method, cmd.params, if (sid != null) " (session)" else "" });
+    if (cmd.kind == .metrics and capture.inFlight(e.browser)) e.metrics_late = true;
     if (host.*.send_dev_tools_message.?(host, json.ptr, json.len) == 0) {
         if (tracked) for (&pending_ids) |*p| if (p.id == id) {
             p.* = .{};
@@ -672,6 +680,107 @@ pub fn resized(reg: *const registry_mod.Entry) void {
     if (!e.tab.resize(reg.size.width, reg.size.height)) return;
     run(e, reg);
     sendState(e, false);
+}
+
+// ── 스크린샷 면 키우기(`capture.zig`) ─────────────────────────────────────────────────────────────────────────────────
+
+/// 화면 흉내가 걸려 있으면 그 viewport(아니면 null — 페이지는 탭 크기를 본다).
+pub fn viewport(cef_id: c_int) ?emu_plan.Viewport {
+    const e = entryOf(cef_id) orelse return null;
+    return e.tab.viewport();
+}
+
+pub fn isAlive(cef_id: c_int) bool {
+    const e = entryOf(cef_id) orelse return true;
+    return e.tab.alive;
+}
+
+// 찍는 동안의 화면. Chromium 은 스크린샷(1×1 kick 도)을 시작할 때 **그 연결의** 화면 흉내를 기억했다가 끝날 때 되돌린다. 두 가지가 어긋났다(실측):
+// - 떠 있는 동안 보낸 화면(pane 크기가 바뀌어 다시 셈한 줄임·새 흉내·지움)이 옛것으로 덮였다 → 끝나면 다시 보낸다(`metrics_late`).
+// - 사이트에 묶인 흉내는 자식 세션에 걸리고 스크린샷은 root 로 간다 — root 에는 흉내가 없어 그림이 pane 크기의 것이었고, 끝나면 「흉내 없음」 을 되돌려
+//   페이지가 흉내 화면을 잃었다. → 찍는 동안만 root 에도 같은 화면을 걸고(`syncRootMetrics`), 끝나면 root 를 지우고 세션에 다시 건다. 늘 걸어 두지
+//   않는다: root 의 흉내는 사이트 밖 문서의 첫 스크립트에 샌다(「흉내 전용 세션」).
+
+/// root 로 스크린샷을 보내기 직전에(`devtools.sendCall`·`capture.kick`).
+pub fn shotStarting(reg: *const registry_mod.Entry) void {
+    const e = entryOf(reg.cef_id) orelse return;
+    if (e.on_root or e.shooting) return;
+    e.shooting = true;
+    run(e, reg);
+}
+
+/// 스크린샷이 끝날 때 되돌릴 것이 있는가.
+pub fn shotMatters(cef_id: c_int) bool {
+    const e = entryOf(cef_id) orelse return false;
+    return e.shooting or e.metrics_late or e.root_metrics != 0;
+}
+
+/// 스크린샷 하나가 끝났다(task 에서 — 명령을 낸다). `more` 면 아직 떠 있거나 곧 또 찍는다.
+pub fn shotEnded(reg: *const registry_mod.Entry, more: bool) void {
+    const e = entryOf(reg.cef_id) orelse return;
+    if (e.metrics_late) e.tab.metricsLost();
+    e.metrics_late = false; // 아직 떠 있는 것이 있으면 다시 보내며 다시 선다(`sendCmd`)
+    if (!more) e.shooting = false;
+    run(e, reg);
+    sendState(e, false);
+}
+
+/// 시한이 지난 kick 이 뒤늦게 끝났다 — 언제의 화면을 되돌렸는지 모른다.
+pub fn shotLate(cef_id: c_int) void {
+    if (entryOf(cef_id)) |e| e.metrics_late = true;
+}
+
+/// 자식 세션에 흉내를 거는 탭의 root 화면을 맞춘다.
+fn syncRootMetrics(e: *Entry, reg: *const registry_mod.Entry) void {
+    if (e.on_root) {
+        if (e.root_metrics != 0) e.tab.metricsLost(); // 세션에서 root 로 바뀌었다 — 이제 계획이 root 를 쥔다
+        e.root_metrics = 0;
+        return;
+    }
+    if (!e.tab.alive) return; // E11 — 되살아난 뒤 다시 온다
+    var buf: [512]u8 = undefined;
+    const params: ?[]const u8 = if (e.shooting or e.tab.pin != null) e.tab.rootMetrics(&buf) else null;
+    const h: u64 = if (params) |p| std.hash.Wyhash.hash(0, p) | 1 else 0;
+    if (h == e.root_metrics) return;
+    const b = browserOf(reg);
+    const host = b.*.get_host.?(b);
+    if (host == null) return;
+    defer object.release(host);
+    var jb: [768]u8 = undefined;
+    const json = (if (params) |p|
+        std.fmt.bufPrint(&jb, "{{\"id\":{d},\"method\":\"Emulation.setDeviceMetricsOverride\",\"params\":{s}}}", .{ takeId(), p })
+    else
+        std.fmt.bufPrint(&jb, "{{\"id\":{d},\"method\":\"Emulation.clearDeviceMetricsOverride\",\"params\":{{}}}}", .{takeId()})) catch return;
+    if (logOn()) std.debug.print("emu: cdp b={d} {s} (shot)\n", .{ e.browser, json });
+    if (capture.inFlight(e.browser)) e.metrics_late = true;
+    if (host.*.send_dev_tools_message.?(host, json.ptr, json.len) == 0) return;
+    e.root_metrics = h;
+    if (params != null) return;
+    // root 의 지움은 세션이 건 화면도 푼다. 세션은 제 것이 걸린 줄 알아 같은 값을 다시 걸면 아무 일도 하지 않는다(실측) — 먼저 지운다.
+    if (e.sess.sid() != null and !e.tab.parked) sendCmd(e, reg, .{ .kind = .metrics, .set = false, .method = "Emulation.clearDeviceMetricsOverride", .params = "{}" });
+    e.tab.metricsLost();
+}
+
+/// 지금 화면 명령을 낼 수 있는가(죽은 렌더러 — E11 — 와 흉내 세션을 붙이는 동안은 아니다).
+pub fn canPin(cef_id: c_int) bool {
+    const e = entryOf(cef_id) orelse return true;
+    return e.tab.alive and !e.tab.parked;
+}
+
+/// 면을 키우는 동안 페이지가 제 크기를 그대로 보게 지금 탭 크기로 붙든다(화면 흉내가 있으면 그것이 이미 붙든다 — 아무것도 내지 않는다).
+pub fn pin(reg: *const registry_mod.Entry) void {
+    initObserver();
+    const e = ensure(reg) orelse return;
+    e.tab.pin = .{ .width = reg.size.width, .height = reg.size.height, .dsf = reg.size.scale };
+    run(e, reg);
+}
+
+/// 붙든 것을 놓는다. 렌더러가 죽었으면 되살아난 뒤의 계획이 지운다(`Tab.rendererGone` 이 이미 놓았다).
+pub fn unpin(reg: *const registry_mod.Entry) void {
+    const e = entryOf(reg.cef_id) orelse return;
+    if (e.tab.pin == null) return;
+    e.tab.pin = null;
+    run(e, reg);
 }
 
 /// `permissions.zig` 가 대신 허용한 출처를 적거나 되돌렸다 — 상태를 다시 보낸다(maru 가 재시작 때 쓰려고 기억한다).

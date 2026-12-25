@@ -74,6 +74,24 @@ pub const Entry = struct {
     print_input_ms: u64 = 0,
     /// DevTools 화면이다(`devtools_ui`) — 인쇄·뒤로·팝업·다른 곳으로의 이동이 없다.
     devtools: bool = false,
+    /// 스크린샷을 찍으려고 키운 면(`capture.zig`) — CEF 가 물으면 `size` 대신 이것으로 답한다.
+    capture_size: ?ViewSize = null,
+    /// 면을 키우기부터 되돌려 놓기까지 — 그동안의 프레임은 maru 에 보내지 않는다.
+    capturing: bool = false,
+    /// 마지막 크기 바꾸기 뒤의 마지막 그리기가 그 크기였다 — CEF 가 쥐고 있던 크기가 페이지에 닿았다는 증거(`capture.zig`).
+    painted_fits: bool = false,
+    /// 크기를 마지막으로 바꾼 때(단조 ms).
+    resized_ms: u64 = 0,
+    /// 주 문서가 마지막으로 선 때(단조 ms, 0 = 모름 — `capture.committed`).
+    committed_ms: i64 = 0,
+
+    /// 본 화면을 이 픽셀 크기로 그렸다(±1 px — CEF 의 올림).
+    pub fn notePaint(self: *Entry, w: usize, h: usize) void {
+        const want = self.capture_size orelse self.size;
+        const ww = @as(f64, @floatFromInt(want.width)) * want.scale;
+        const wh = @as(f64, @floatFromInt(want.height)) * want.scale;
+        self.painted_fits = @abs(@as(f64, @floatFromInt(w)) - ww) <= 1 and @abs(@as(f64, @floatFromInt(h)) - wh) <= 1;
+    }
 };
 
 pub const Error = error{ Duplicate, Full };
@@ -160,4 +178,18 @@ test "duplicate maru id is refused, and capacity is a hard limit" {
     // 빈 자리가 생기면 다시 받는다.
     _ = registry.remove(1);
     try registry.add(testEntry(999, capacity));
+}
+
+test "그려진 크기: 지금 바라는 크기(스크린샷 동안은 키운 면)와 1 px 안이면 맞다" {
+    var e = testEntry(1, 1);
+    e.size = .{ .width = 641, .height = 401, .scale = 1.5 }; // 961.5 × 601.5 px
+    e.notePaint(962, 602);
+    try std.testing.expect(e.painted_fits);
+    e.notePaint(961, 599);
+    try std.testing.expect(!e.painted_fits);
+    e.capture_size = .{ .width = 1000, .height = 401, .scale = 1.5 };
+    e.notePaint(962, 602);
+    try std.testing.expect(!e.painted_fits);
+    e.notePaint(1500, 601);
+    try std.testing.expect(e.painted_fits);
 }

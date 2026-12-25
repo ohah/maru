@@ -15,6 +15,7 @@ test {
     _ = @import("devtools_table.zig");
     _ = @import("devtools_frames.zig"); // wire 30 — 다른 사이트 iframe 의 세션 표
     _ = @import("devtools_link.zig"); // wire 33 — DevTools 화면의 세션 표
+    _ = @import("shot_plan.zig"); // 스크린샷 면 키우기·숨은 탭의 크기(2026-12-25)
     _ = @import("console_gate.zig");
     _ = @import("net_gate.zig");
     _ = @import("net_body_table.zig");

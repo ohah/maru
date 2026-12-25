@@ -127,6 +127,9 @@ const Stored = struct {
     }
 };
 
+/// 페이지가 보는 화면(CSS px)과 기기 배율.
+pub const Viewport = struct { width: u32, height: u32, dsf: f32 };
+
 pub const Tab = struct {
     want: Stored = .{},
     generation: u32 = 0,
@@ -149,6 +152,10 @@ pub const Tab = struct {
     pane_h: u32 = 0,
     /// 마지막으로 보낸 metrics 의 fit(상태가 싣는다).
     fit: f32 = 1,
+    /// 스크린샷을 찍으려고 면을 키운 동안 붙들 화면(`capture.zig`) — 화면 흉내가 없을 때만 낸다. 흉내가 아니라 상태에는 싣지 않는다.
+    pin: ?Viewport = null,
+    /// 흉내를 자식 세션에 거는 탭이다 — 붙들 화면은 root 에 건다(`rootMetrics` — 스크린샷이 root 로 간다). `emulation.run` 이 적는다.
+    in_session: bool = false,
     /// W9e②: sidecar 가 혼자 푼 무리(cpu·network 비트)와 그 까닭 — maru 가 그 무리를 뺀 frame 을 보낼 때까지 걸지 않고 상태에 싣는다.
     released: u16 = 0,
     cpu_release: msg.EmuReleaseReason = .none,
@@ -243,8 +250,50 @@ pub const Tab = struct {
         self.fit = if (tm.flags.viewport) fitScale(self.pane_w, self.pane_h, tm.width, tm.height) else 1;
         inline for (@import("type_info_fields").fields(Kind)) |f| {
             const kind: Kind = @fromBackingInt(@intCast(f.value));
-            self.planKind(kind, self.targetFor(kind), out);
+            if (kind == .metrics and self.pinned() and !self.in_session) self.planPin(out) else self.planKind(kind, self.targetFor(kind), out);
         }
+    }
+
+    /// 지금 걸려야 하는 화면 흉내.
+    pub fn viewport(self: *const Tab) ?Viewport {
+        const t = self.targetFor(.metrics);
+        return if (t.flags.viewport) .{ .width = t.width, .height = t.height, .dsf = t.dsf } else null;
+    }
+
+    fn pinned(self: *const Tab) bool {
+        return self.pin != null and self.viewport() == null;
+    }
+
+    /// 찍는 동안 root 에 걸 화면 인자(`in_session` 인 탭 — 까닭은 `emulation.zig` 의 「찍는 동안의 화면」). 흉내도 붙든 것도 없으면 null.
+    pub fn rootMetrics(self: *const Tab, buf: []u8) ?[]const u8 {
+        if (self.viewport() == null) return pinParams(self.pin orelse return null, buf) catch null;
+        var cmd: Cmd = .{ .kind = .metrics, .set = false, .method = "", .params = "" };
+        const params = buildParams(.metrics, self.targetFor(.metrics), self.fit, buf, &cmd) catch return null;
+        return if (cmd.set) params else null;
+    }
+
+    /// 걸어 둔 화면이 다른 것에 덮였다 — 다음 계획이 다시 보낸다(걸 것이 없으면 지움을).
+    pub fn metricsLost(self: *Tab) void {
+        self.sent[@backingInt(Kind.metrics)] = unknown_hash;
+    }
+
+    /// 붙든 화면을 건다 — 답을 기다리지 않고(`idle`) 상태에도 보이지 않는다. 방향(`screenOrientation`)은 적지 않는다: 페이지가 방향 바뀜을 보지 않게.
+    fn planPin(self: *Tab, out: *Cmds) void {
+        const p = self.pin.?;
+        const i = @backingInt(Kind.metrics);
+        const params = pinParams(p, out.buf[out.used..]) catch return;
+        const raw = std.hash.Wyhash.hash(i, params);
+        const h: u64 = if (raw == 0 or raw == unknown_hash) 1 else raw;
+        if (h == self.sent[i]) return;
+        out.used += params.len;
+        out.items[out.len] = .{ .kind = .metrics, .set = true, .method = "Emulation.setDeviceMetricsOverride", .params = params };
+        out.len += 1;
+        self.sent[i] = h;
+        self.status[i] = .idle;
+    }
+
+    fn pinParams(p: Viewport, buf: []u8) ![]const u8 {
+        return std.fmt.bufPrint(buf, "{{\"width\":{d},\"height\":{d},\"deviceScaleFactor\":{d},\"mobile\":false}}", .{ p.width, p.height, p.dsf });
     }
 
     fn planKind(self: *Tab, kind: Kind, t: msg.Emulation, out: *Cmds) void {
@@ -286,6 +335,7 @@ pub const Tab = struct {
 
     /// 보내지 못했다(`send_dev_tools_message` 가 0) — 그 종류는 실패, 다음 바뀜에 다시.
     pub fn sendFailed(self: *Tab, kind: Kind) void {
+        if (kind == .metrics and self.pinned()) return; // 흉내가 아니다 — maru 에 실패로 알리지 않는다
         self.status[@backingInt(kind)] = .failed;
         if (self.reason == .none) self.reason = .cdp_error;
     }
@@ -318,6 +368,7 @@ pub const Tab = struct {
 
     pub fn rendererGone(self: *Tab) void {
         self.alive = false;
+        self.pin = null; // 찍던 것은 끝났다 — 걸린 것은 되살아난 뒤의 계획이 지운다
         self.detached();
     }
 
@@ -1165,6 +1216,82 @@ test "W9e①: 언어만이면 UA 를 건드리지 않고 Accept-Language 만(E7)
     try testing.expectEqualStrings("{\"userAgent\":\"Mozilla/5.0 \\\"x\\\" Chrome/154.0.0.0\",\"acceptLanguage\":\"fr-FR,fr\",\"platform\":\"Linux armv8l\",\"userAgentMetadata\":{\"brands\":[{\"brand\":\"Chromium\",\"version\":\"154\"}],\"platform\":\"Android\",\"platformVersion\":\"\",\"architecture\":\"\",\"model\":\"\",\"mobile\":true}}", find(&c, .ua).?.params);
     t.answered(.ua, true, "");
     try testing.expect(t.state(1).active_mask & (1 << @backingInt(msg.EmuGroup.user_agent)) != 0);
+}
+
+test "스크린샷의 붙들기: 화면 흉내가 없을 때만 지금 크기로 걸고 놓으면 지운다 — 방향은 적지 않고, 상태·실패로 보이지 않는다" {
+    var t: Tab = .{ .pane_w = 640, .pane_h = 400 };
+    var c: Cmds = .{};
+    t.pin = .{ .width = 640, .height = 400, .dsf = 2 };
+    t.plan(&c);
+    try testing.expectEqual(@as(usize, 1), c.len);
+    try testing.expectEqualStrings("Emulation.setDeviceMetricsOverride", c.slice()[0].method);
+    try testing.expectEqualStrings("{\"width\":640,\"height\":400,\"deviceScaleFactor\":2,\"mobile\":false}", c.slice()[0].params);
+    try testing.expect(!t.waiting() and t.viewport() == null);
+    t.sendFailed(.metrics);
+    const st = t.state(1);
+    try testing.expect(st.active_mask == 0 and st.failed_mask == 0 and !st.pending and st.fit_scale == 1);
+    t.plan(&c);
+    try testing.expectEqual(@as(usize, 0), c.len); // 같은 크기
+    t.pin = null;
+    t.plan(&c);
+    try testing.expectEqual(@as(usize, 1), c.len);
+    try testing.expectEqualStrings("Emulation.clearDeviceMetricsOverride", c.slice()[0].method);
+    // 화면 흉내가 있으면 그것이 붙든다 — 아무것도 더 내지 않는다.
+    try t.setWant(phone());
+    t.plan(&c);
+    t.pin = .{ .width = 640, .height = 400, .dsf = 2 };
+    t.plan(&c);
+    try testing.expectEqual(@as(usize, 0), c.len);
+    try testing.expectEqual(Viewport{ .width = 390, .height = 844, .dsf = 3 }, t.viewport().?);
+}
+
+test "세션에 거는 탭의 스크린샷: 붙들 화면은 계획에 나오지 않고 root 에 걸 인자로 — 흉내가 있으면 그것, 없으면 탭 크기, 덮이면 다시 낸다" {
+    var t: Tab = .{ .pane_w = 640, .pane_h = 400, .in_session = true };
+    var c: Cmds = .{};
+    var buf: [512]u8 = undefined;
+    try testing.expect(t.rootMetrics(&buf) == null);
+    t.pin = .{ .width = 640, .height = 400, .dsf = 2 };
+    t.plan(&c);
+    try testing.expectEqual(@as(usize, 0), c.len);
+    try testing.expectEqualStrings("{\"width\":640,\"height\":400,\"deviceScaleFactor\":2,\"mobile\":false}", t.rootMetrics(&buf).?);
+    try t.setWant(phone());
+    t.plan(&c);
+    try testing.expectEqualStrings(find(&c, .metrics).?.params, t.rootMetrics(&buf).?);
+    t.plan(&c);
+    try testing.expectEqual(@as(usize, 0), c.len);
+    t.metricsLost();
+    t.plan(&c);
+    try testing.expect(c.len == 1 and c.slice()[0].kind == .metrics and c.slice()[0].set);
+    // 흉내를 지운 뒤 덮였으면 지움을 다시 낸다.
+    var none: Tab = .{ .pane_w = 640, .pane_h = 400 };
+    none.metricsLost();
+    none.plan(&c);
+    try testing.expectEqual(@as(usize, 1), c.len);
+    try testing.expectEqualStrings("Emulation.clearDeviceMetricsOverride", c.slice()[0].method);
+}
+
+test "스크린샷의 붙들기: 찍는 동안 흉내가 걸리면 흉내로 바뀌고, 렌더러가 죽으면 놓아 되살아난 뒤 지운다" {
+    var t: Tab = .{ .pane_w = 640, .pane_h = 400 };
+    var c: Cmds = .{};
+    t.pin = .{ .width = 640, .height = 400, .dsf = 2 };
+    t.plan(&c);
+    try t.setWant(phone());
+    t.plan(&c);
+    try testing.expect(std.mem.indexOf(u8, find(&c, .metrics).?.params, "\"width\":390") != null);
+    t.pin = null;
+    t.plan(&c);
+    try testing.expectEqual(@as(usize, 0), c.len); // 놓아도 흉내는 그대로
+    t = .{ .pane_w = 640, .pane_h = 400 };
+    t.pin = .{ .width = 640, .height = 400, .dsf = 2 };
+    t.plan(&c);
+    t.rendererGone();
+    try testing.expect(t.pin == null);
+    t.plan(&c);
+    try testing.expectEqual(@as(usize, 0), c.len); // 죽은 탭에는 내지 않는다(E11)
+    try testing.expect(t.rendererBack());
+    t.plan(&c);
+    try testing.expectEqual(@as(usize, 1), c.len);
+    try testing.expectEqualStrings("Emulation.clearDeviceMetricsOverride", c.slice()[0].method);
 }
 
 test "W9e①: 렌더러가 죽은 동안은 빈 열 — 화면·시간대를 바꿔도 보내지 않고, 되살아나면 쌓인 차이만(E11·E4)" {

@@ -221,7 +221,7 @@ fn entryOf(browser: [*c]c.cef_browser_t) ?*@import("registry.zig").Entry {
 
 /// 목록에 넣기 전(`create_browser_sync` 안)에 CEF 가 물으면 만드는 중인 크기로 답한다.
 fn sizeOf(browser: [*c]c.cef_browser_t) protocol.message.ViewSize {
-    if (entryOf(browser)) |entry| return entry.size;
+    if (entryOf(browser)) |entry| return entry.capture_size orelse entry.size; // 스크린샷을 찍는 동안은 키운 면
     // 만들어지는 팝업(W6f) — 그것을 연 브라우저의 기다리는 팝업 크기.
     if (new_tab.pendingSize(browser)) |size| return size;
     return browsers.state.creating_size orelse .{ .width = 1, .height = 1, .scale = 1 };
@@ -243,12 +243,13 @@ fn countPaint(browser: [*c]c.cef_browser_t) void {
     if (entryOf(browser)) |entry| entry.paints += 1;
 }
 
-fn onPaint(_: [*c]c.cef_render_handler_t, browser: [*c]c.cef_browser_t, kind: c.cef_paint_element_type_t, _: usize, _: [*c]const c.cef_rect_t, _: ?*const anyopaque, _: c_int, _: c_int) callconv(.c) void {
+fn onPaint(_: [*c]c.cef_render_handler_t, browser: [*c]c.cef_browser_t, kind: c.cef_paint_element_type_t, _: usize, _: [*c]const c.cef_rect_t, _: ?*const anyopaque, width: c_int, height: c_int) callconv(.c) void {
     defer object.releaseArg(browser);
     countPaint(browser);
     // D9 — GPU 경로가 아니라 CPU 버퍼로 그렸다. 이 브라우저는 그리지 않고 한 번 알린다(maru 가 그 pane 에 안내한다).
     if (kind != c.PET_VIEW) return;
     const entry = entryOf(browser) orelse return;
+    if (width > 0 and height > 0) entry.notePaint(@intCast(width), @intCast(height));
     if (entry.gpu_unavailable_sent) return;
     entry.gpu_unavailable_sent = true;
     browsers.state.writer.send(.{ .failure = .{ .browser = entry.id, .code = .gpu_unavailable, .detail = "CEF painted through the CPU path" } }) catch {};
@@ -262,7 +263,12 @@ fn onAcceleratedPaint(_: [*c]c.cef_render_handler_t, browser: [*c]c.cef_browser_
     const surface = info.*.shared_texture_io_surface orelse return;
     const entry = entryOf(browser) orelse return;
     switch (kind) {
-        c.PET_VIEW => browsers.deliverFrame(entry, @ptrCast(surface)),
+        c.PET_VIEW => {
+            const iosurface = @import("iosurface.zig");
+            entry.notePaint(iosurface.width(@ptrCast(surface)), iosurface.height(@ptrCast(surface)));
+            if (entry.capturing) return; // 스크린샷 때문에 키운 면 — 끝나면 다시 그린다(`capture.zig`)
+            browsers.deliverFrame(entry, @ptrCast(surface));
+        },
         c.PET_POPUP => browsers.deliverPopupFrame(entry, @ptrCast(surface)),
         else => {},
     }
@@ -397,6 +403,7 @@ fn onLoadStart(handler: [*c]c.cef_load_handler_t, browser: [*c]c.cef_browser_t, 
     @import("tracing.zig").framesChanged(); // W9e② 결정 12: 기록 중인 탭의 프로세스 나눔을 모은다
     if (frame != null and frame.*.is_main.?(frame) != 0) {
         if (entryOf(browser)) |entry| {
+            @import("capture.zig").committed(entry); // 그 전에 보낸 스크린샷의 답은 오지 않을 수 있다
             tooltip.reset(entry.id);
             @import("datalist.zig").reset(entry.id); // W6m①: 옛 문서의 제안 목록
             // W9c①: 앞 문서의 버린 수를 먼저 보내고 떠나는 출처를 기억한다(콘솔의 문서 경계 — maru 는 `page_started` 로 가른다).

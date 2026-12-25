@@ -663,6 +663,8 @@ fn messageKey(verdict: pure.Verdict) i18n.Key {
         .task_moved => .task_merge_task_moved,
         .commit_failed => .task_merge_commit_failed,
         .push_failed => .task_merge_push_failed,
+        .pr_login => .task_merge_pr_login,
+        .pr_unready => .task_merge_pr_unready,
         .pr_failed => .task_merge_pr_failed,
         .stuck => .task_merge_stuck,
         .broken => .task_merge_broken,

@@ -59,6 +59,10 @@ pub const finish_script =
     \\  on "$repo" "$base" || say base_moved
     \\  ! busy "$repo" || say base_busy
     \\  ! edited "$repo" no || say base_edited
+    \\else
+    \\  cd "$dir" || say broken
+    \\  url=$("$gh" pr list --head "$branch" --state open --json url --jq '.[0].url')
+    \\  case $? in 0) ;; 4) say pr_login ;; *) say pr_unready ;; esac
     \\fi
     \\if edited "$dir" all; then
     \\  [ -n "$commit" ] || say task_edited
@@ -81,9 +85,9 @@ pub const finish_script =
     \\into=$("$git" -C "$repo" config "branch.$base.merge")
     \\into=${into#refs/heads/}
     \\"$git" -C "$dir" push -u "$remote" "refs/heads/$branch:refs/heads/$branch" >&2 || say push_failed
-    \\cd "$dir" || say broken
-    \\verdict=pr_made
-    \\url=$("$gh" pr create --fill --head "$branch" --base "${into:-$base}" --title "$title") || {
+    \\verdict=pr_updated
+    \\[ -n "$url" ] || verdict=pr_made
+    \\[ -n "$url" ] || url=$("$gh" pr create --fill --head "$branch" --base "${into:-$base}" --title "$title") || {
     \\  verdict=pr_updated
     \\  url=$("$gh" pr list --head "$branch" --state open --json url --jq '.[0].url' 2>/dev/null)
     \\  [ -n "$url" ] || say pr_failed
@@ -184,6 +188,10 @@ pub const Verdict = enum {
     task_moved,
     commit_failed,
     push_failed,
+    /// `gh` 에 로그인하지 않았다 — 커밋하거나 올리기 전에 멈췄다.
+    pr_login,
+    /// GitHub 에 물어보지 못했다 — 역시 아무것도 하지 않았다.
+    pr_unready,
     pr_failed,
     /// 되돌리지 못했다 — 사람이 봐야 한다.
     stuck,

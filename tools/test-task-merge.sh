@@ -38,6 +38,7 @@ def executable(path, body):
 gh = base + "/bin/gh"
 executable(gh, """#!/bin/sh
 printf '%s\\n' "$*" >> "$OUT/gh"
+[ ! -e "$OUT/gh-code" ] || { echo 'gh 의 말' >&2; exit "$(cat "$OUT/gh-code")"; }
 case "$1 $2" in
   'pr create') [ ! -e "$OUT/pr-exists" ] || { echo 'already exists' >&2; exit 1; }; echo https://example.invalid/pull/1 ;;
   'pr list') [ ! -e "$OUT/pr-exists" ] || echo https://example.invalid/pull/1 ;;
@@ -249,12 +250,22 @@ assert not git(remote, "branch").stdout, "고르기 전에 원격에 올렸다"
 write(repo + "/a.txt", "내 것\n")
 before = state(repo)
 assert finish("pr", repo, pr, title)[0] == "task_edited"
+# 로그인하지 않았거나 GitHub 가 답하지 않으면 커밋하기 전에 멈춘다 — 작업도 원격도 그대로다.
+undone = state(pr)
+for code, want in (("4", "pr_login"), ("1", "pr_unready")):
+    write(base + "/out/gh-code", code)
+    word, _, said = finish("pr", repo, pr, title, commit="1")
+    assert word == want and "gh 의 말" in said and state(pr) == undone, (word, said)
+assert not git(remote, "branch").stdout, "로그인도 안 했는데 원격에 올렸다"
+os.remove(base + "/out/gh-code")
+os.remove(base + "/out/gh")
 word, extra, said = finish("pr", repo, pr, title, commit="1")
 assert (word, extra) == ("pr_made", ["https://example.invalid/pull/1"]), (word, extra, said)
 assert state(repo) == before
 assert git(remote, "branch", "--format=%(refname:short)").stdout.split() == ["task/pr"]
 calls = read(base + "/out/gh").splitlines()
-assert calls[0] == f"pr create --fill --head task/pr --base main --title {title}" and calls[-1] == "pr view task/pr --web", calls
+assert calls[0].startswith("pr list --head task/pr"), calls
+assert calls[1:] == [f"pr create --fill --head task/pr --base main --title {title}", "pr view task/pr --web"], calls
 write(base + "/out/pr-exists", "")
 write(pr + "/g.txt", "g\n")
 assert finish("pr", repo, pr, commit="1")[:2] == ("pr_updated", ["https://example.invalid/pull/1"])

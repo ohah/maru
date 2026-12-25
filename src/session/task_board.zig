@@ -27,6 +27,9 @@ pub const Need = enum(u8) {
     }
 };
 
+/// 「새 작업」이 띄운 AI.
+pub const Runner = enum { none, claude, codex };
+
 /// 터미널 하나가 들고 다니는 작업 표식. 창을 옮겨도 따라가게 Term 에 둔다(고정 크기 — 해제할 것이 없다).
 pub const Meta = struct {
     /// 끝났는데 아직 안 봤다.
@@ -37,6 +40,11 @@ pub const Meta = struct {
     settled: bool = false,
     /// 「새 작업」으로 띄웠다 — 에이전트가 뜨기 전(폴더 만드는 중)과 끝난 뒤에도 목록에 남는다.
     launched: bool = false,
+    /// 아래 넷은 「다시 시작」이 쓴다(새 작업으로 띄운 것만). 무엇을 띄웠고 할 일을 적었나, AI 가 뜬 적이 있나, 일을 시작했나.
+    provider: Runner = .none,
+    prompted: bool = false,
+    ran: bool = false,
+    worked: bool = false,
     title_buf: [max_title_bytes]u8 = undefined,
     title_len: u8 = 0,
 
@@ -48,13 +56,27 @@ pub const Meta = struct {
     /// 「일하던 중 → 멈춤」으로 읽혀 안 본 결과가 된다.
     pub fn saved(self: *const Meta) ?Saved {
         if (!self.unread and !self.busy and !self.settled and !self.launched) return null;
-        return .{ .unread = self.unread, .busy = self.busy, .settled = self.settled, .launched = self.launched, .title = self.title() };
+        return .{
+            .unread = self.unread,
+            .busy = self.busy,
+            .settled = self.settled,
+            .launched = self.launched,
+            .provider = self.provider,
+            .prompted = self.prompted,
+            .ran = self.ran,
+            .worked = self.worked,
+            .title = self.title(),
+        };
     }
     pub fn restore(self: *Meta, from: Saved) void {
         self.unread = from.unread;
         self.busy = from.busy;
         self.settled = from.settled;
         self.launched = from.launched;
+        self.provider = from.provider;
+        self.prompted = from.prompted;
+        self.ran = from.ran;
+        self.worked = from.worked;
         if (std.unicode.utf8ValidateSlice(from.title)) self.setTitle(from.title);
     }
     /// 뜻 있는 지시만 제목으로 남긴다 — 「네 계속 진행해주세요」 가 제목을 덮지 않는다.
@@ -71,6 +93,7 @@ pub const Meta = struct {
     /// 상태가 바뀔 때 한 번. `watching` = 그 터미널이 지금 앞 창에서 보이는가.
     pub fn onTransition(self: *Meta, before: State, after: State, watching: bool) void {
         if (before == after) return;
+        if (after == .running) self.worked = true;
         switch (after) {
             .running, .blocked => {
                 self.settled = false;
@@ -96,11 +119,18 @@ pub const Saved = struct {
     busy: bool = false,
     settled: bool = false,
     launched: bool = false,
+    provider: Runner = .none,
+    prompted: bool = false,
+    ran: bool = false,
+    worked: bool = false,
     title: []const u8 = "",
 
-    pub fn flags(self: Saved, buf: *[4]u8) []const u8 {
+    const letters = "ubslcxprw";
+    pub const Flags = [letters.len]u8;
+    pub fn flags(self: Saved, buf: *Flags) []const u8 {
         var n: usize = 0;
-        for ([_]bool{ self.unread, self.busy, self.settled, self.launched }, "ubsl") |on, c| if (on) {
+        const on_list = [letters.len]bool{ self.unread, self.busy, self.settled, self.launched, self.provider == .claude, self.provider == .codex, self.prompted, self.ran, self.worked };
+        for (on_list, letters) |on, c| if (on) {
             buf[n] = c;
             n += 1;
         };
@@ -114,7 +144,7 @@ pub const Saved = struct {
             }
         }.f;
         const set = value[0..colon];
-        return .{ .unread = has(set, 'u'), .busy = has(set, 'b'), .settled = has(set, 's'), .launched = has(set, 'l'), .title = value[colon + 1 ..] };
+        return .{ .unread = has(set, 'u'), .busy = has(set, 'b'), .settled = has(set, 's'), .launched = has(set, 'l'), .provider = if (has(set, 'c')) .claude else if (has(set, 'x')) .codex else .none, .prompted = has(set, 'p'), .ran = has(set, 'r'), .worked = has(set, 'w'), .title = value[colon + 1 ..] };
     }
 };
 
@@ -406,12 +436,12 @@ test "task board: 안 본 결과와 치움은 상태가 바뀔 때만 움직인�
 }
 
 test "task board: 앱을 꺼 둔 사이에 끝난 일은 다시 켰을 때 안 본 결과가 된다" {
-    var before: Meta = .{ .launched = true };
+    var before: Meta = .{ .launched = true, .provider = .codex, .prompted = true, .ran = true };
     before.setTitle("로그인: 고치기");
     before.onTransition(.unknown, .running, false);
-    var buf: [4]u8 = undefined;
+    var buf: Saved.Flags = undefined;
     const kept = before.saved().?;
-    try testing.expectEqualStrings("bl", kept.flags(&buf));
+    try testing.expectEqualStrings("blxprw", kept.flags(&buf));
     var line: [64]u8 = undefined;
     const back = Saved.parse(try std.fmt.bufPrint(&line, "{s}:{s}", .{ kept.flags(&buf), kept.title })).?;
     var after: Meta = .{};
@@ -419,6 +449,7 @@ test "task board: 앱을 꺼 둔 사이에 끝난 일은 다시 켰을 때 안 �
     try testing.expectEqualStrings("로그인: 고치기", after.title());
     after.onTransition(.unknown, .idle, false); // 다시 켜서 처음 읽은 상태
     try testing.expect(after.unread and after.launched and !after.busy);
+    try testing.expect(after.provider == .codex and after.prompted and after.ran and after.worked);
     try testing.expect((Meta{}).saved() == null and Saved.parse("bl") == null and Saved.parse("zu:").?.unread);
 }
 

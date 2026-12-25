@@ -33,6 +33,7 @@ def executable(path, body):
 executable(base + "/bin/claude", """#!/bin/sh
 printf '%s\\0' "$@" > "$OUT/args"
 pwd > "$OUT/ai-cwd"
+printf '%s' "${MARU_TASK_PROMPT-(없음)}" > "$OUT/ai-prompt"
 [ -z "${STOP:-}" ] || kill -STOP 0
 [ -z "${HANG:-}" ] || { echo up > "$OUT/hanging"; sleep 30; }
 echo done > "$OUT/ai-done"
@@ -42,6 +43,8 @@ shell = base + "/bin/zsh"
 executable(shell, """#!/bin/sh
 printf '%s\\0' "$@" > "$OUT/shell-args"
 pwd > "$OUT/shell-cwd"
+printf '%s' "${MARU_TASK_PROMPT-(없음)}" > "$OUT/shell-prompt"
+printf '%s|%s' "${ZDOTDIR-(없음)}" "${MARU_ZDOTDIR_PREV-(없음)}" > "$OUT/shell-zdot"
 """)
 env["PATH"] = base + "/bin:" + env["PATH"]
 
@@ -68,12 +71,12 @@ def out(name):
     return open(path, encoding="utf-8").read() if os.path.exists(path) else None
 
 
-def launch(repo, folder, branch, flags, prompt, interrupt_at=None, **extra):
+def launch(repo, folder, branch, flags, prompt, interrupt_at=None, zdot="", **extra):
     """세션 우두머리 + 제어 터미널에서 — 앱의 PTY 와 같은 자리. `interrupt_at` 파일이 생기면 ⌃C 를 친다."""
     for name in os.listdir(base + "/out"):
         os.unlink(f"{base}/out/{name}")
     url = "file://" + urllib.parse.quote(folder)
-    argv = ["/bin/sh", "-i", "-c", SCRIPT, "maru-task", repo, folder, branch, url, shell, "-l", "-i", "FAILED-TEXT", "claude", *flags]
+    argv = ["/bin/sh", "-i", "-c", SCRIPT, "maru-task", repo, folder, branch, url, shell, "-l", "-i", "FAILED-TEXT", zdot, "claude", *flags]
     if prompt:
         argv += ["--", prompt]
     pid, fd = pty.fork()
@@ -111,14 +114,16 @@ def launch(repo, folder, branch, flags, prompt, interrupt_at=None, **extra):
 repo = new_repo("my $(touch PWNED) 'repo' 한글")
 folder = repo + ".tasks/fix-login"
 prompt = "--help 로그인 \"고쳐\" '줘' $(touch PWNED) `touch PWNED`\n둘째 줄; exit 3\n"
-seen = launch(repo, folder, "task/fix-login", ["--dangerously-skip-permissions"], prompt, AI_EXIT="7")
-assert out("args") == "\0".join(["--dangerously-skip-permissions", "--", prompt]) + "\0", out("args")
+seen = launch(repo, folder, "task/fix-login", [], prompt, zdot="/통합 dir", ZDOTDIR="/사용자 dir", AI_EXIT="7")
+assert out("args") == "\0".join(["--", prompt]) + "\0", out("args")
+assert out("shell-prompt") == prompt and out("ai-prompt") == "(없음)", "「다시 시작」이 쓸 할 일 글은 AI 가 끝난 뒤의 셸에만 남는다"
 assert out("ai-cwd").strip() == folder
 assert out("shell-cwd").strip() == folder, "AI 가 끝난 뒤 셸이 새 폴더에 있어야 한다"
 assert out("shell-args") == "-l\0-i\0"
 assert f"\x1b]7;file://{urllib.parse.quote(folder)}\x1b\\" in seen, "새 폴더를 OSC 7 로 알려야 한다"
 assert git(folder, "branch", "--show-current").stdout.strip() == "task/fix-login"
 assert not [p for p, d, f in os.walk(base) if "PWNED" in f + d], "값이 셸 글로 실행됐다"
+assert out("shell-zdot") == "/통합 dir|/사용자 dir", "마지막 셸이 zsh 통합을 다시 읽어야 한다(사용자의 ZDOTDIR 은 보존)"
 print("ok 1 값 그대로 · AI 와 셸이 새 폴더에")
 
 # 2. 브랜치가 이미 있으면 git 의 말을 그대로 보이고 AI 는 안 뜬다. 셸은 저장소에 남는다.

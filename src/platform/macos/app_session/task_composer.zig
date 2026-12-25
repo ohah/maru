@@ -52,6 +52,7 @@ pub const State = struct {
     count: usize = 0,
     project: Name = .{},
     folder: Name = .{},
+    prompt_buf: [160]u8 = undefined,
     /// 마지막으로 실행한 줄 — 다음에 열 때 먼저 골라 둔다(이 창이 사는 동안만).
     last: ?Method = null,
     scroll: chrome.ui.scroll_area.State = .{},
@@ -119,11 +120,20 @@ pub fn open(self: *AppSession) void {
     std.mem.swap(std.ArrayList(u8), &kept, &picker.input.query);
     kept.deinit(self.allocator);
 
-    picker.prompt = i18n.t(.task_new_prompt);
+    refreshPrompt(self);
     picker.setResultCount(state.count);
     if (state.last) |last| picker.selected = state.rowOf(last) orelse 0;
     self.resetCursorBlink();
     self.metal_dirty = true;
+}
+
+/// 입력 앞의 글 — 어느 프로젝트에 시키는지 늘 보이고, 비었을 때는 무엇을 적을지 묻는다(적기 시작하면 자리를 글에 내준다).
+fn refreshPrompt(self: *AppSession) void {
+    const state = &self.task_composer_state;
+    const picker = &self.chrome_host.task_composer;
+    const name = if (state.project.len > 0) state.project.slice() else state.folder.slice();
+    const empty = picker.input.query.items.len == 0 and picker.input.preedit.items.len == 0;
+    picker.prompt = if (name.len == 0) i18n.t(.task_new_prompt) else i18n.format(&state.prompt_buf, if (empty) i18n.t(.task_new_ask) else "{0} › ", &.{.{ .s = name[0..maru.terminal.width.truncateToBoundary(name, 60)] }});
 }
 
 /// 창만 내린다 — 적은 글은 다음에 열 때 남아 있다(버리는 것은 Esc 와 실행 성공뿐).
@@ -217,6 +227,7 @@ pub fn click(self: *AppSession, x: f64, y: f64) void {
 
 pub fn rows(self: *AppSession, arena: std.mem.Allocator) ![]palette.Row {
     const state = &self.task_composer_state;
+    refreshPrompt(self);
     const layout = overlay_input.panelLayout(self.buildChromeProps()) orelse return &.{};
     const result = try arena.alloc(palette.Row, state.count);
     for (result, state.methods[0..state.count], 0..) |*row, method, i| {
@@ -226,14 +237,13 @@ pub fn rows(self: *AppSession, arena: std.mem.Allocator) ![]palette.Row {
             &.{.{ .s = t.provider.label() }},
         ) else i18n.t(.task_new_controller);
         const help = if (method.target()) |t|
-            (if (t.place == .worktree) state.project.slice() else state.folder.slice())
+            i18n.t(if (t.place == .worktree) .task_new_folder_hint else .task_new_here_hint)
         else if (self.chrome_host.task_composer.input.query.items.len > 0) i18n.t(.task_new_controller_hint) else "";
-        // 컴포넌트는 두 칸이 겹치는지 안 본다 — 남는 자리에 맞춰 이름의 앞을 줄이고, 너무 좁으면 뺀다.
-        const room = layout.panel_cols -| (overlay_input.displayCols(title) + 8);
-        const shown = overlay_input.tailWindow(help, room -| 1);
+        // 컴포넌트는 두 칸이 겹치는지 안 본다 — 좁아서 다 못 넣으면 도움말을 뺀다(잘린 도움말은 뜻이 달라진다).
+        const fits = overlay_input.displayCols(title) + 8 + overlay_input.displayCols(help) < layout.panel_cols;
         row.* = .{
             .title = title,
-            .binding = if (!shown.truncated) help else if (method == .controller or room < 8) "" else try std.fmt.allocPrint(arena, "…{s}", .{shown.text}),
+            .binding = if (fits) help else "",
             .selected = i == self.chrome_host.task_composer.selected,
         };
     }

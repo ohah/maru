@@ -60,13 +60,10 @@ pub fn start(self: *AppSession, request: Request) !void {
     var launch: pure.Launch = .{
         .folder = "",
         .provider = request.provider,
-        .dangerous = switch (request.provider) {
-            .claude => config.agent.claude_dangerous_mode,
-            .codex => config.agent.codex_dangerous_mode,
-        },
         .prompt = request.prompt,
         .shell = root.resolveConfiguredShell(config.shell.command),
         .failed_text = maru.i18n.t(.task_folder_add_failed),
+        .integration_dir = self.shellIntegrationZdotdir() orelse "",
     };
     switch (request.place) {
         .here => launch.folder = activeCwd(self, &place_buf) orelse return error.NoFolder,
@@ -98,7 +95,13 @@ pub fn start(self: *AppSession, request: Request) !void {
     req.cwd = if (request.place == .worktree) launch.repo else launch.folder;
     req.env_overrides = try std.mem.concat(a, []const u8, &.{ req.env_overrides, plan.env });
     const tab = try tab_ops.createTab(self, req, size, cfg.queue_capacity, request.provider.label(), @tagName(request.provider));
-    tab.activePane().activeTerm().task.launched = true; // AI 가 뜨기 전(폴더 만드는 중)과 끝난 뒤에도 작업 목록에 남는다
+    const mark = &tab.activePane().activeTerm().task;
+    mark.launched = true; // AI 가 뜨기 전(폴더 만드는 중)과 끝난 뒤에도 작업 목록에 남는다
+    mark.provider = switch (request.provider) {
+        .claude => .claude,
+        .codex => .codex,
+    };
+    mark.prompted = std.mem.trim(u8, request.prompt, " \t\r\n").len > 0;
     if (reserved) |folder| reservations.appendAssumeCapacity(.{ .folder = folder, .surface = tab.activePane().activeTerm().surface.id });
 
     var title_buf: [pure.max_title_bytes]u8 = undefined;

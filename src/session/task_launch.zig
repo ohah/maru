@@ -126,12 +126,13 @@ pub const Launch = struct {
     /// 비면 worktree 를 만들지 않고 `folder` 에서 곧바로 띄운다.
     branch: []const u8 = "",
     provider: agent_role.Provider,
-    dangerous: bool,
     prompt: []const u8,
     /// AI 가 끝난 뒤 남을 사용자의 로그인 셸.
     shell: []const u8,
     /// 폴더를 못 만들었을 때 git 의 말 아래에 보일 한 줄(번역된 글).
     failed_text: []const u8,
+    /// zsh 통합 자산의 폴더(없으면 빈 글).
+    integration_dir: []const u8 = "",
 };
 
 /// 새 터미널 안에서 도는 고정 스크립트. **값은 모두 위치 인자다** — 할 일 글·경로를 이 글에 끼워 넣지 않는다.
@@ -145,9 +146,13 @@ pub const Launch = struct {
 /// - `sh -i` 로 돈다(`argv`) — 작업 제어가 켜져 AI 가 제 프로세스 그룹에 서고, ⌃Z 로 멈춘 것을 이 스크립트가 알아채 곧바로 잇는다.
 ///   아니면 멈춘 AI 를 되살릴 셸이 없어 터미널이 굳는다. `set -m` 만으로는 안 된다 — macOS 의 sh(bash 3.2)는 대화형이 아니면
 ///   멈춘 자식을 기다리기만 한다(실측).
+/// - 마지막 셸에 zsh 통합을 **다시** 건다. 바깥 셸이 통합의 `.zshenv` 를 이미 읽어 `ZDOTDIR` 를 사용자 것으로 되돌려 놓아서, 그대로
+///   exec 하면 OSC 133 이 없는 셸이 남는다 — 「다시 시작」이 명령을 못 넣고(프롬프트인지 모른다) 닫기 확인도 틀린다(실측 2026-12-25).
+///   넘기는 모양은 PTY 가 하는 것(`EnvStorage`)과 같다.
+/// - 할 일 글을 마지막 셸의 `MARU_TASK_PROMPT` 에 남긴다 — 「다시 시작」(`restartLine`)이 쓴다. AI 에게는 안 보인다(끝난 뒤에 낸다).
 pub const script =
-    \\repo=$1 dir=$2 branch=$3 url=$4 shell=$5 login=$6 inter=$7 failed=$8
-    \\shift 8
+    \\repo=$1 dir=$2 branch=$3 url=$4 shell=$5 login=$6 inter=$7 failed=$8 integration=$9
+    \\shift 9
     \\trap : INT
     \\ok=1
     \\if [ -n "$branch" ]; then
@@ -160,6 +165,11 @@ pub const script =
     \\else
     \\  printf '\n%s\n' "$failed" >&2
     \\  [ -z "$repo" ] || cd "$repo"
+    \\fi
+    \\if [ $# -gt 1 ]; then for MARU_TASK_PROMPT; do :; done; export MARU_TASK_PROMPT; fi
+    \\if [ -n "$integration" ]; then
+    \\  [ -z "${ZDOTDIR+x}" ] || { MARU_ZDOTDIR_PREV=$ZDOTDIR; export MARU_ZDOTDIR_PREV; }
+    \\  ZDOTDIR=$integration; export ZDOTDIR
     \\fi
     \\exec "$shell" "$login" ${inter:+"$inter"}
 ;
@@ -178,19 +188,40 @@ pub fn argv(a: std.mem.Allocator, launch: Launch) ![]const []const u8 {
     try out.appendSlice(a, &.{
         "/bin/sh",   "-i",          "-c",               script,                          "maru-task",
         launch.repo, launch.folder, launch.branch,      try folderUrl(a, launch.folder), launch.shell,
-        login,       interactive,   launch.failed_text, @tagName(launch.provider),
+        login,       interactive,   launch.failed_text, launch.integration_dir,          @tagName(launch.provider),
     });
-    if (launch.dangerous) try out.append(a, dangerousFlag(launch.provider));
     if (try promptArg(a, launch.prompt)) |prompt| try out.appendSlice(a, &.{ "--", prompt });
     return out.toOwnedSlice(a);
 }
 
-pub fn dangerousFlag(provider: agent_role.Provider) []const u8 {
-    return switch (provider) {
-        .claude => "--dangerously-skip-permissions",
-        .codex => "--dangerously-bypass-approvals-and-sandbox",
+/// 꺼진 작업을 다시 띄우는 한 줄. AI 가 끝난 자리에 남은 사용자의 셸에 그대로 넣는다.
+pub const Restart = struct {
+    provider: agent_role.Provider,
+    shell: []const u8,
+    /// 할 일을 적고 띄웠나 — 글은 `script` 가 셸에 남긴 `MARU_TASK_PROMPT` 에 있다(앱을 껐다 켜도 셸과 함께 산다).
+    prompted: bool,
+    /// 일을 시작한 적이 있나. 있으면 처음부터 다시 시키지 않고 그 대화를 잇는다.
+    worked: bool,
+    /// 아는 대화 번호(모르면 빈 글).
+    session_id: []const u8 = "",
+    /// 이 작업만 쓰는 폴더인가 — 그러면 그 폴더의 마지막 대화가 곧 이 작업이다. 아니면 고르게 한다.
+    own_folder: bool,
+};
+pub fn restartLine(a: std.mem.Allocator, r: Restart) ![]const u8 {
+    if (r.worked) return switch (r.provider) {
+        .claude => if (r.session_id.len > 0) std.fmt.allocPrint(a, "claude --resume {s}", .{r.session_id}) else if (r.own_folder) "claude --continue" else "claude --resume",
+        .codex => if (r.session_id.len > 0) std.fmt.allocPrint(a, "codex resume {s}", .{r.session_id}) else if (r.own_folder) "codex resume --last" else "codex resume",
     };
+    if (!r.prompted) return @tagName(r.provider);
+    const prompt = switch (agent_shell.family(r.shell) orelse return error.UnsupportedResumeShell) {
+        .posix, .fish => "\"$" ++ prompt_env ++ "\"",
+        .csh => "$" ++ prompt_env ++ ":q", // 큰따옴표 안의 줄바꿈을 csh 는 못 읽는다
+        .nushell => "$env." ++ prompt_env,
+        .powershell => "$env:" ++ prompt_env,
+    };
+    return std.fmt.allocPrint(a, "{s} -- {s}", .{ @tagName(r.provider), prompt });
 }
+const prompt_env = "MARU_TASK_PROMPT";
 
 /// `--` 뒤에 놓일 할 일 글(비면 null). `--` 가 옵션 해석을 끝내지만, claude 의 인자 해석기는 `--` 뒤의 첫 낱말도 하위 명령과
 /// 견준다 — 할 일이 `update` 한 낱말이면 그 명령이 돈다. 낱말 하나뿐이면 빈칸을 붙여 이름과 어긋나게 한다.
@@ -288,7 +319,6 @@ test "task launch argv: 값은 위치 인자로만, `-` 로 시작하는 글도 
             .folder = "/w/my $repo.tasks/한 x",
             .branch = "task/x",
             .provider = provider,
-            .dangerous = true,
             .prompt = prompt,
             .shell = "/bin/zsh",
             .failed_text = "nope",
@@ -298,21 +328,47 @@ test "task launch argv: 값은 위치 인자로만, `-` 로 시작하는 글도 
         try testing.expectEqualStrings("/w/my $repo", args[5]);
         try testing.expectEqualStrings("file:///w/my%20%24repo.tasks/%ED%95%9C%20x", args[8]);
         try testing.expectEqualStrings("-i", args[11]);
-        try testing.expectEqualStrings(@tagName(provider), args[13]);
-        try testing.expectEqualStrings(dangerousFlag(provider), args[14]);
-        try testing.expectEqualStrings("--", args[15]);
+        try testing.expectEqualStrings(@tagName(provider), args[14]);
+        try testing.expectEqualStrings("--", args[15]); // 권한은 사용자의 평소 설정을 따른다 — 플래그를 끼우지 않는다
         try testing.expectEqualStrings(prompt, args[16]);
         try testing.expectEqual(@as(usize, 17), args.len);
         // 기존 셸 계획이 그대로 받는다.
         var plan = try agent_shell.Plan.init(testing.allocator, .{ .shell = "/bin/zsh", .argv = args });
         plan.deinit();
     }
-    // 글이 비면 AI 만, 위험 모드가 꺼졌으면 플래그 없이.
-    const bare = try argv(a, .{ .folder = "/w", .provider = .claude, .dangerous = false, .prompt = " \n", .shell = "/bin/tcsh", .failed_text = "" });
+    // 글이 비면 AI 만.
+    const bare = try argv(a, .{ .folder = "/w", .provider = .claude, .prompt = " \n", .shell = "/bin/tcsh", .failed_text = "" });
     try testing.expectEqualStrings("claude", bare[bare.len - 1]);
     try testing.expectEqualStrings("", bare[11]); // csh 의 `-l` 은 혼자다
     // 낱말 하나는 하위 명령과 어긋나게 한다.
-    const word = try argv(a, .{ .folder = "/w", .provider = .claude, .dangerous = false, .prompt = "update", .shell = "/bin/zsh", .failed_text = "" });
+    const word = try argv(a, .{ .folder = "/w", .provider = .claude, .prompt = "update", .shell = "/bin/zsh", .failed_text = "" });
     try testing.expectEqualStrings("update ", word[word.len - 1]);
-    try testing.expectError(error.UnsupportedResumeShell, argv(a, .{ .folder = "/w", .provider = .claude, .dangerous = false, .prompt = "", .shell = "/bin/elvish", .failed_text = "" }));
+    try testing.expectError(error.UnsupportedResumeShell, argv(a, .{ .folder = "/w", .provider = .claude, .prompt = "", .shell = "/bin/elvish", .failed_text = "" }));
+}
+
+test "task launch 다시 시작: 시작 전이면 같은 할 일, 일했으면 그 대화" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const fresh: Restart = .{ .provider = .claude, .shell = "/bin/zsh", .prompted = true, .worked = false, .own_folder = true };
+    try testing.expectEqualStrings("claude -- \"$MARU_TASK_PROMPT\"", try restartLine(a, fresh));
+    for ([_][2][]const u8{ .{ "/bin/tcsh", "claude -- $MARU_TASK_PROMPT:q" }, .{ "/opt/homebrew/bin/nu", "claude -- $env.MARU_TASK_PROMPT" } }) |row| {
+        var other = fresh;
+        other.shell = row[0];
+        try testing.expectEqualStrings(row[1], try restartLine(a, other));
+    }
+    var r = fresh;
+    r.prompted = false;
+    try testing.expectEqualStrings("claude", try restartLine(a, r));
+    r.worked = true;
+    try testing.expectEqualStrings("claude --continue", try restartLine(a, r));
+    r.session_id = "0f6c1a2e-1111";
+    try testing.expectEqualStrings("claude --resume 0f6c1a2e-1111", try restartLine(a, r));
+    r.provider = .codex;
+    try testing.expectEqualStrings("codex resume 0f6c1a2e-1111", try restartLine(a, r));
+    r.session_id = "";
+    try testing.expectEqualStrings("codex resume --last", try restartLine(a, r));
+    // 남과 함께 쓰는 폴더의 「마지막 대화」는 남의 것일 수 있다 — 고르게 한다.
+    r.own_folder = false;
+    try testing.expectEqualStrings("codex resume", try restartLine(a, r));
 }

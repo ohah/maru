@@ -185,7 +185,7 @@ pub fn boxText(self: *AppSession, arena: std.mem.Allocator) ![]const u8 {
 pub fn boxContains(self: *AppSession, x_px: f64, y_px: f64) bool {
     const rt = self.rename orelse return false;
     switch (rt) {
-        .symbol, .untitled_save => {},
+        .symbol, .untitled_save, .task => {},
         .workspace, .pane, .term, .group, .file_tree => return false,
     }
     var arena_state = std.heap.ArenaAllocator.init(self.allocator);
@@ -312,7 +312,7 @@ pub fn closeIfDocHidden(self: *AppSession) void {
     const surface_id = switch (rt) {
         .symbol => |t| t.surface_id,
         .untitled_save => |id| id,
-        .workspace, .pane, .term, .group, .file_tree => return,
+        .workspace, .pane, .term, .group, .file_tree, .task => return, // 작업 줄은 `task_list.pump` 이 본다
     };
     if (visibleTerm(self, surface_id) != null) return;
     self.editor_rename.closed_doc_hidden += 1;

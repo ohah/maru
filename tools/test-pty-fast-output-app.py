@@ -14,6 +14,11 @@ import subprocess
 import sys
 
 
+# 스스로 끝나는 터미널에 물으면 어느 순간이냐에 따라 거절 이름이 다르다 — 화면이 걷히는 중·권한이 회수된 뒤·연결이 닫힌 뒤·사라진 뒤.
+# 두 이름만 알던 동안 CI 가 두 번 졌다(2026-12-22 `Unauthorized`, 12-25 `ConnectionClosed`). 옆 터미널이 멀쩡한지는 바로 다음에 따로 묻는다.
+ENDED = ('CaptureUnavailable', 'Unauthorized', 'ConnectionClosed', 'TargetClosed')
+
+
 def lifecycle():
     path = Path(__file__).with_name('test-agent-hub-lifecycle-app.py')
     if not path.exists():
@@ -72,7 +77,7 @@ def exercise(root, runtime, d, panes, args, app, launch):
                 return None
             # Natural terminal exit removes its surface; if queried before GUI reap the
             # host reports a valid capture rejection. Both preserve the sibling connection.
-            assert any(code in reply['stdout'] for code in ('CaptureUnavailable', 'TargetClosed')), reply
+            assert any(code in reply['stdout'] for code in ENDED), reply
             return reply
         history = base.wait(retirement)
         d.ask('session', 'capture', observer, '--scrollback', '--lines=100')

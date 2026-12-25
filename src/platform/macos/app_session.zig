@@ -3319,6 +3319,8 @@ pub const RenameTarget = union(enum) {
     /// **이름 없는 문서에 이름을 붙인다**(U2 — §3.11). 값은 그 편집기의 `surface_id` 다(심볼과 같은
     /// 이유로 포인터가 아니다 — 상자가 떠 있는 동안 Term 이 닫힐 수 있다).
     untitled_save: u64,
+    /// 작업 목록의 줄(docs/task-list.md) — 그 터미널의 `surface_id`. 상자는 그 줄 아래에 뜬다.
+    task: u64,
 };
 
 pub const FileTreeEditKind = enum { create_file, create_directory, rename };
@@ -11670,9 +11672,9 @@ pub const AppSession = struct {
             .new_tab => if (!self.tabsBlocked()) {
                 _ = tab_ops.newTab(self) catch return;
             },
-            .next_tab => @import("app_session/agent_view.zig").cycle(self, false),
-            .previous_tab => @import("app_session/agent_view.zig").cycle(self, true),
-            .select_tab => |index| if (@import("app_session/agent_view.zig").ordinaryIndex(self, index)) |actual| {
+            .next_tab => if (!@import("app_session/task_list.zig").cycle(self, false)) @import("app_session/agent_view.zig").cycle(self, false),
+            .previous_tab => if (!@import("app_session/task_list.zig").cycle(self, true)) @import("app_session/agent_view.zig").cycle(self, true),
+            .select_tab => |index| if (@import("app_session/task_list.zig").openNth(self, index)) {} else if (@import("app_session/agent_view.zig").ordinaryIndex(self, index)) |actual| {
                 _ = tab_ops.switchTab(self, actual);
             },
             // close_tab(액션)은 워크스페이스 close — 사이드바 ✕는 requestClose(.tab_index)를 부르고, 기본 키엔 ⌘W가
@@ -14763,6 +14765,7 @@ pub const AppSession = struct {
             // 이름 없는 문서의 저장 이름 상자(U2 — §3.11)도 같은 상자·같은 길이다. **빠져 있어** 다른 오버레이(알림 등)가 없으면 이 프레임이
             // 안 지어져 ⌘S 뒤 상자가 안 그려졌고, 친 글자는 보이지 않는 상자로 갔다(2026-10-09 실제 앱 캡처 — 알림이 떠 있을 때만 보였다).
             (self.rename != null and self.rename.? == .untitled_save) or
+            (self.rename != null and self.rename.? == .task) or
             // 마커 이미지 프리뷰의 **실패 안내 글자**(`collectMarkerPreviewDraws`) — 배경·테두리는 프레임 조립이 따로 그리지만 글자는 이 프레임에만
             // 실린다. 빠져 있어 다른 오버레이가 없으면 「풀 수 없습니다」가 안 그려졌다(2026-10-09, 관문 대조 판정자 OVF1 이 찾음).
             (self.marker_preview_open != null and self.marker_preview_open.?.failed) or
@@ -16950,7 +16953,7 @@ pub const AppSession = struct {
         // 사용자는 상자가 그대로이길 기대하므로 **그대로 두고**, 조합 중이던 글자만 입력에 접는다(창이 키를 잃으면
         // 조합이 끝난다 — 남겨 두면 돌아왔을 때 떠 있는 조합이 어느 입력의 것인지 모른다).
         if (self.rename) |rt| switch (rt) {
-            .symbol, .untitled_save => {
+            .symbol, .untitled_save, .task => {
                 _ = self.rename_input.commitPreedit(self.allocator);
                 self.metal_dirty = true;
                 return true;
@@ -24817,6 +24820,9 @@ pub const AppSession = struct {
         // 이름 없는 문서의 저장 이름 상자(U2 — §3.11). **같은 컴포넌트·같은 규율**이고 앵커만 caret 이다
         // (심볼은 낱말 첫 글자). 앵커를 프레임마다 다시 재는 이유도 같다 — 스크롤·랩이 자리를 옮긴다.
         if (self.rename) |rt| if (rt == .untitled_save and editor_ops.rename_client.refreshCaretAnchor(self, rt.untitled_save)) {
+            try self.chrome_host.collectRenameBoxDraws(try editor_ops.rename_client.boxText(self, arena), editor_ops.rename_client.boxCaretCols(self), props, &tokens, arena, &draws);
+        };
+        if (self.rename) |rt| if (rt == .task and @import("app_session/task_list.zig").refreshRenameAnchor(self, rt.task)) {
             try self.chrome_host.collectRenameBoxDraws(try editor_ops.rename_client.boxText(self, arena), editor_ops.rename_client.boxCaretCols(self), props, &tokens, arena, &draws);
         };
         // **리셋은 설정보다 앞이다.** 처음에 세팅 리셋 옆에 뒀다가 방금 넣은 값을 그 자리에서 지워
@@ -64615,6 +64621,76 @@ test "agent hub native task list covers the cards and opens, sets aside and find
     first.agent_hub_role = null;
     second.agent_hub_role = null;
 
+    // 묶음을 접으면 그 안의 줄이 사라지고, 다시 누르면 돌아온다. 도는 작업이 보이는 동안만 표시가 돈다.
+    first.agent_kind = .claude;
+    first.agent_state = .running;
+    session.metal_dirty = true;
+    _ = try session.tick();
+    const fold_key = for (session.task_list.frame.?.actions) |entry| {
+        if (entry.intent == .fold) break entry.intent.fold;
+    } else return error.TestUnexpectedResult;
+    const fold_at = Find.at(session, .{ .fold = fold_key }).?;
+    session.mouse(1, fold_at.x, fold_at.y, 0, 0);
+    session.metal_dirty = true;
+    _ = try session.tick();
+    try std.testing.expect(session.task_list.folded.items.len == 1 and Find.at(session, .{ .open = first.surface.id }) == null);
+    session.mouse(1, fold_at.x, fold_at.y, 0, 0);
+    session.metal_dirty = true;
+    _ = try session.tick();
+    try std.testing.expect(session.task_list.folded.items.len == 0 and Find.at(session, .{ .open = first.surface.id }) != null);
+
+    // 줄을 두 번 누르면 보이는 제목에서 고쳐 쓴다. 그대로 두면 이름을 붙이지 않고, 비우면 저절로 짓는 제목으로 돌아간다.
+    const named = Find.at(session, .{ .open = first.surface.id }).?;
+    session.mouse(4, named.x, named.y, 0, 0);
+    try std.testing.expect(session.rename.? == .task and session.rename_input.text.items.len > 0 and session.overlayFrameNeeded());
+    settings_ops.commitRename(session);
+    try std.testing.expect(session.rename == null and first.surface.custom_name == null);
+    for ([_][]const u8{ "결제 화면", "" }) |name| {
+        settings_ops.startRename(session, .{ .task = first.surface.id });
+        try session.rename_input.setText(a, name);
+        settings_ops.commitRename(session);
+        try std.testing.expectEqualStrings(name, first.surface.custom_name orelse "");
+    }
+    // 우클릭 메뉴와 ⌘숫자 — 작업 화면에서는 보이는 차례의 작업이다.
+    session.metal_dirty = true;
+    _ = try session.tick();
+    const again_at = Find.at(session, .{ .open = first.surface.id }).?;
+    session.mouse(1, again_at.x, again_at.y, 2, 0);
+    try std.testing.expect(session.chrome_host.context_menu.open and settings_ops.contextMenuItems(session).len == 3);
+    settings_ops.acceptContextMenu(session);
+    try std.testing.expect(session.rename.? == .task and session.rename.?.task == first.surface.id);
+    settings_ops.closeRename(session);
+    const shown = session.task_list.order.items;
+    for (shown, 0..) |key, i| {
+        session.dispatchAppAction(.{ .select_tab = @intCast(i) });
+        try std.testing.expectEqual(key, pane_ops.activePane(session).activeTerm().surface.id);
+    }
+    // 줄이 사라지면 상자도 거둔다.
+    settings_ops.startRename(session, .{ .task = first.surface.id });
+    task_list.setMode(session, .workspaces);
+    _ = try session.tick();
+    try std.testing.expect(session.rename == null);
+    task_list.setMode(session, .tasks);
+    session.metal_dirty = true;
+    _ = try session.tick();
+
+    // 새 작업의 AI 가 끝나면 「다시 시작」이 생긴다. 셸에 다른 프로그램이 떠 있으면 거기에 글자를 넣지 않고 알린다.
+    second.task.launched = true;
+    second.task.provider = .codex;
+    second.agent_kind = .codex; // 앞 tick 이 진짜 프로세스를 보고 지웠을 수 있다
+    try std.testing.expect(!second.task.ran);
+    _ = try session.tick();
+    try std.testing.expect(second.task.ran);
+    second.agent_kind = .none;
+    session.metal_dirty = true;
+    _ = try session.tick();
+    const again = Find.at(session, .{ .restart = second.surface.id }).?;
+    second.surface.core.semantic_state = .command;
+    session.mouse(1, again.x, again.y, 0, 0);
+    _ = try session.tick();
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == second and session.task_list.restart == null and session.chrome_host.notice.open);
+    session.chrome_host.notice.dismiss();
+
     // 탭으로 카드 목록에 돌아간다 — 카드가 다시 그려지고 눌린다.
     _ = try session.tick();
     const cards = Find.at(session, .{ .mode = .workspaces }).?;
@@ -101906,7 +101982,7 @@ test "OVF1 오버레이 프레임이 그리는 출처마다 관문(overlayFrameN
         .{ .call = "collectReferencePickerDraws(", .count = 1, .gates = &.{"reference_picker.open"} },
         .{ .call = "collectContextMenuDraws(", .count = 1, .gates = &.{"context_menu.open"} },
         .{ .call = "collectMarkerPreviewDraws(", .count = 1, .gates = &.{"marker_preview_open"} },
-        .{ .call = "collectRenameBoxDraws(", .count = 2, .gates = &.{ "== .symbol", "== .untitled_save" } }, // 심볼 · 이름 없는 문서
+        .{ .call = "collectRenameBoxDraws(", .count = 3, .gates = &.{ "== .symbol", "== .untitled_save", "== .task" } }, // 심볼 · 이름 없는 문서 · 작업
         .{ .call = "collectNotificationsDraws(", .count = 1, .gates = &.{"notifications.open"} },
         .{ .call = "collectSettingsDraws(", .count = 1, .gates = &.{"settings.open"} },
         .{ .call = "collectSendHelperDraws(", .count = 1, .gates = &.{"send_helper.open"} },
@@ -107905,7 +107981,6 @@ test "task composer: 열면 방법 줄이 나오고 새 폴더 줄은 git 저장
     session.dispatchAppAction(.new_task);
     try std.testing.expect(session.chrome_host.task_composer.open);
     try std.testing.expectEqual(AppSession.InputFocus.task_composer, session.inputFocus());
-    try std.testing.expectEqualStrings(maru.i18n.t(.task_new_prompt), session.chrome_host.task_composer.prompt);
 
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
@@ -107913,12 +107988,19 @@ test "task composer: 열면 방법 줄이 나오고 새 폴더 줄은 git 저장
     state.fill(.{ .path = "/w/shop", .name = "shop", .is_repo = false }, "/w/shop/src");
     try std.testing.expectEqualSlices(composer.Method, &.{ .claude_here, .codex_here, .controller }, state.methods[0..state.count]);
     state.fill(.{ .path = "/w/shop", .name = "shop", .is_repo = true }, "/w/shop/src");
+    _ = try session.resize(1400, 900, 1000); // 도움말까지 들어가는 폭
     const rows = try composer.rows(session, arena.allocator());
     try std.testing.expectEqual(@as(usize, 5), rows.len);
     try std.testing.expect(std.mem.startsWith(u8, rows[0].title, "Claude · "));
     try std.testing.expect(std.mem.startsWith(u8, rows[1].title, "Codex · "));
-    try std.testing.expectEqualStrings("shop", rows[0].binding);
-    try std.testing.expectEqualStrings("src", rows[2].binding);
+    try std.testing.expectEqualStrings(maru.i18n.t(.task_new_folder_hint), rows[0].binding);
+    try std.testing.expectEqualStrings(maru.i18n.t(.task_new_here_hint), rows[2].binding);
+    // 어느 프로젝트에 시키는지는 입력 앞에 한 번만 — 비었을 때는 무엇을 적을지 묻는다.
+    const asking = session.chrome_host.task_composer.prompt.len;
+    try std.testing.expect(std.mem.startsWith(u8, session.chrome_host.task_composer.prompt, "shop"));
+    try session.chrome_host.task_composer.input.query.appendSlice(a, "x");
+    _ = try composer.rows(session, arena.allocator());
+    try std.testing.expect(session.chrome_host.task_composer.prompt.len < asking);
     try std.testing.expect(rows[0].selected and !rows[1].selected);
 }
 

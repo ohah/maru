@@ -601,6 +601,8 @@ pub fn captureWorkspaceWindow(self: *AppSession, arena: std.mem.Allocator, is_ac
     }
     // «최근 세션» 도 창 상태다(AT7 — 계약 §6.2): 에이전트 탭이 재시작 뒤에도 같은 세션의 턴 목록을 보이게.
     const last_agent_session: []const u8 = if (self.last_agent_session) |sid| try arena.dupe(u8, sid) else "";
+    const task_folds = try arena.alloc([]const u8, self.task_list.folded.items.len);
+    for (task_folds, self.task_list.folded.items) |*out, name| out.* = try arena.dupe(u8, name);
     // 부팅 신원(RB1): 다음 실행이 「이 파일을 쓴 뒤 재부팅됐나」를 판정할 근거다. 모든 창에 같은 값을 싣는다.
     const boot_session = try arena.dupe(u8, currentBootSession());
     const agent_hub_id = try arena.dupe(u8, try @import("../control_agent_hub.zig").identity(self));
@@ -609,7 +611,7 @@ pub fn captureWorkspaceWindow(self: *AppSession, arena: std.mem.Allocator, is_ac
         for (self.tabs.items, 0..) |tab, index| if (tab == previous and tab.agent_view == null) break :blk index;
         break :blk null;
     } else null;
-    return .{ .agent_return_tab = return_tab, .agent_hub_ids = agent_hub_ids, .editor_documents = try editors.finish(), .active_tab = self.app_window.active_tab, .active = is_active, .frame = frame, .tabs = try tabs.toOwnedSlice(arena), .dock = dock, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .agent_hub_id = agent_hub_id };
+    return .{ .agent_return_tab = return_tab, .task_folds = task_folds, .agent_hub_ids = agent_hub_ids, .editor_documents = try editors.finish(), .active_tab = self.app_window.active_tab, .active = is_active, .frame = frame, .tabs = try tabs.toOwnedSlice(arena), .dock = dock, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .agent_hub_id = agent_hub_id };
 }
 
 /// 이 창의 workspace 블록(헤더 없는 `window …` 텍스트)을 직렬화해 세션-소유 버퍼로 돌려준다(R5 저장 ABI).
@@ -756,6 +758,7 @@ pub fn applyWorkspaceWindow(self: *AppSession, win: maru.session.workspace.Windo
     }
     // «최근 세션» 을 되싣고 그 링을 디스크에서 미리 되살린다(AT7) — 첫 훅 이벤트 전에도 에이전트 탭이 선다. 7일 sweep 도 이때.
     if (win.last_agent_session.len > 0) git_ops.rememberAgentSession(self, win.last_agent_session);
+    for (win.task_folds) |name| @import("task_list.zig").fold(self, name);
     turn_ring_persist.onWindowRestored(self);
     if (win.explorer.roots) |roots| {
         var validated: [file_tree.max_roots]file_tree_backend.ValidatedRoot = undefined;

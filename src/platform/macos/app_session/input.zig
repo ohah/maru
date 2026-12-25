@@ -1324,6 +1324,13 @@ pub fn buildKeyHintBadges(self: *AppSession, props: chrome.ChromeProps, tokens: 
             if (y + row_h_badge <= header_h or y >= vp_bottom) continue; // 헤더 위로 스크롤·뷰포트 아래로 벗어난 카드 생략(render scissor와 정합)
             try badges.append(arena, .{ .rect = .{ .x = 0, .y = @intCast(@max(y, header_h)), .w = self.sidebar_width_px, .h = @intCast(row_h_badge) }, .chord = cs });
         }
+        // 작업 화면의 ⌘숫자는 보이는 차례의 작업이다 — 배지도 그 줄에.
+        const task_list = @import("task_list.zig");
+        if (task_list.covers(self)) for (0..9) |i| {
+            const r = task_list.nthRect(self, i) orelse continue;
+            const cs = (try Local.chordStr(resolver, Action{ .select_tab = @intCast(i) }, arena)) orelse continue;
+            try badges.append(arena, .{ .rect = .{ .x = 0, .y = @intFromFloat(r.y), .w = self.sidebar_width_px, .h = @intFromFloat(r.height) }, .chord = cs });
+        };
         // 새 워크스페이스 + 버튼(헤더 줄0) → ⌘⇧T(new_tab). **헤더 아이콘 render 가드(cols<13이면 아이콘 안 그림)와 같게**
         // cols>=13에서만. 배지 rect 우단을 + 글리프 우단((cols-1)*cw, headerIconCol=cols-2의 셀 우단)에 맞춰 사이드바 밖으로 안 샌다.
         const cw = @max(self.cell_width_px, 1);

@@ -355,6 +355,8 @@ pub const Window = struct {
     /// 이 창의 에이전트 탭이 마지막으로 보인 **에이전트 세션 신원**(AT7 — 계약 §6.2). 빈 문자열이면 없음(키 생략).
     /// 창 상태의 일부라 여기 둔다 — 창 A 의 탭이 창 B 의 세션을 보이면 안 된다(사용자 결정 2026-09-22).
     last_agent_session: []const u8 = "",
+    /// 작업 목록에서 접어 둔 묶음의 이름들(docs/task-list.md). 비면 키를 생략한다.
+    task_folds: []const []const u8 = &.{},
     /// 이 파일을 쓸 때의 **부팅 신원**(macOS `kern.bootsessionuuid`, RB1 — docs/workspace-restore.md 「재부팅 뒤
     /// 부활(RB)」). 빈 문자열이면 없음(키 생략 — 옛 파일 고정점). 창마다 같은 값을 싣는다: 창마다 `AppSession` 이
     /// 따로 복원하므로 판정은 창 목록 전체로 한다(`rebootProven`).
@@ -369,6 +371,25 @@ pub const Window = struct {
     agent_hub_ids: []const []const u8 = &.{},
     tabs: []const Tab,
 };
+
+pub const max_task_folds = 64;
+/// 접은 묶음 이름들. 못 읽으면 다 편 것으로 본다 — 표시용 값 때문에 창을 잃지 않는다.
+fn parseTaskFolds(a: std.mem.Allocator, f: LineFields) std.mem.Allocator.Error![]const []const u8 {
+    const field = f.find("task-folds") orelse return &.{};
+    if (!field.is_quoted or f.count("task-folds") != 1) return &.{};
+    const value = f.getQuoted(a, "task-folds", "") catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return &.{},
+    };
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, value, '\n');
+    while (it.next()) |name| {
+        if (name.len == 0 or name.len > 255 or !std.unicode.utf8ValidateSlice(name)) continue;
+        if (names.items.len == max_task_folds) break;
+        try names.append(a, name);
+    }
+    return names.toOwnedSlice(a);
+}
 
 /// `boot_session` 한 값의 길이 — UUID 정규형 `8-4-4-4-12`.
 pub const boot_session_len: usize = 36;
@@ -571,6 +592,14 @@ fn writeWindow(w: *std.Io.Writer, win: Window) !void {
     if (win.last_agent_session.len != 0) {
         try w.writeAll(" last-agent-session=\"");
         try writeEscaped(w, win.last_agent_session);
+        try w.writeByte('"');
+    }
+    if (win.task_folds.len > 0) {
+        try w.writeAll(" task-folds=\"");
+        for (win.task_folds[0..@min(win.task_folds.len, max_task_folds)], 0..) |name, i| {
+            if (i > 0) try writeEscaped(w, "\n");
+            try writeEscaped(w, name);
+        }
         try w.writeByte('"');
     }
     // 부팅 신원(RB1) — 형식이 맞을 때만 쓴다. 틀린 값을 쓰면 reader 가 어차피 버리므로, 쓰지 않는 것이
@@ -818,7 +847,7 @@ fn writeSurface(w: *std.Io.Writer, s: Surface) !void {
         try w.writeByte('"');
     };
     if (s.task) |mark| {
-        var flags: [4]u8 = undefined;
+        var flags: @import("task_board.zig").Saved.Flags = undefined;
         try w.print(" task=\"{s}:", .{mark.flags(&flags)});
         try writeEscaped(w, mark.title);
         try w.writeByte('"');
@@ -972,7 +1001,7 @@ fn parseWindow(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Par
         while (parts.next()) |id| try agent_hub_ids.append(a, id);
         if (!validHubIds(agent_hub_id, agent_hub_ids.items)) return error.BadLine;
     }
-    return .{ .agent_return_tab = agent_return_tab, .agent_hub_ids = try agent_hub_ids.toOwnedSlice(a), .editor_documents = try documents.toOwnedSlice(a), .active_tab = active_tab, .active = active, .frame = frame, .dock = dock_with_presented, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .boot_session = boot_session, .agent_hub_id = agent_hub_id, .tabs = try tabs.toOwnedSlice(a) };
+    return .{ .agent_return_tab = agent_return_tab, .agent_hub_ids = try agent_hub_ids.toOwnedSlice(a), .editor_documents = try documents.toOwnedSlice(a), .active_tab = active_tab, .active = active, .frame = frame, .dock = dock_with_presented, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .task_folds = try parseTaskFolds(a, f), .boot_session = boot_session, .agent_hub_id = agent_hub_id, .tabs = try tabs.toOwnedSlice(a) };
 }
 
 /// UUIDs identify stores, never authority. Reject ambiguous ownership lists
@@ -3523,13 +3552,16 @@ test "task board: 작업 표식은 surface 줄로 왕복하고 깨진 값은 그
     var panes = [_]Pane{.{ .surfaces = &surfaces }};
     var tree = [_]TreeNode{.{ .leaf = 0 }};
     var tabs = [_]Tab{.{ .tree = &tree, .panes = &panes }};
-    var windows = [_]Window{.{ .tabs = &tabs }};
+    var windows = [_]Window{.{ .tabs = &tabs, .task_folds = &.{ "저장소 \"shop\"", "maru" } }};
     const text = try serialize(a, .{ .windows = &windows });
     defer a.free(text);
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, " task=\""));
     var parsed = try parse(a, text);
     defer parsed.deinit();
     const got = parsed.workspace.windows[0].tabs[0].panes[0].surfaces;
+    const folds = parsed.workspace.windows[0].task_folds;
+    try std.testing.expectEqual(@as(usize, 2), folds.len);
+    try std.testing.expectEqualStrings("저장소 \"shop\"", folds[0]);
     try std.testing.expect(got[0].task.?.busy and got[0].task.?.launched and !got[0].task.?.unread and got[1].task == null);
     try std.testing.expectEqualStrings("로그인 \"오류\"\n고치기", got[0].task.?.title);
     const broken = try std.mem.replaceOwned(u8, a, text, " task=\"bl:", " task=\"bl");

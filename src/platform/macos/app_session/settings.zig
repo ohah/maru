@@ -308,7 +308,7 @@ pub fn renameCaretRect(self: *AppSession) ?chrome.draw.Rect {
         // 심볼 상자(§8.2f)와 **이름 없는 문서의 저장 상자**(U2) — 상자 rect 의 좌패딩 1칸 + 상자 안 caret 칸.
         // 상자가 그리는 것과 같은 함수(`rename_box.shownCaretCols`)로 잰다 — 앞이 잘린 긴 이름에서도 같은 칸이다.
         // 조합 시작점이 기준이라 조합 폭은 안 더한다(caret 앞 글 폭만).
-        .symbol, .untitled_save => {
+        .symbol, .untitled_save, .task => {
             const st = &self.chrome_host.rename_box;
             if (!st.open) return null;
             const box_text = editor_ops.rename_client.boxText(self, self.allocator) catch return null;
@@ -1288,6 +1288,7 @@ pub fn startRename(self: *AppSession, target: RenameTarget) void {
         // **빈 편집기로 시작한다**(U2) — 계약이 「자동 이름 추론을 하지 않는다」고 정했다. 첫 줄로
         // 파일명을 지어 주면 사용자가 안 정한 이름이 저장 위치가 된다.
         .untitled_save => null,
+        .task => |key| @import("task_list.zig").renameSeed(self, key), // 보이는 제목에서 고쳐 쓴다
     };
     if (seed) |s| self.rename_input.setText(self.allocator, s) catch {}; // caret 은 끝 — 이어 쓰기가 기본
     self.rename = target;
@@ -1316,12 +1317,17 @@ pub fn commitRename(self: *AppSession) void {
         app_session_mod.editor_untitled_save_ops.commit(self, target.untitled_save, text);
         return;
     }
+    if (target == .task) {
+        @import("task_list.zig").commitRename(self, target.task, text);
+        closeRename(self);
+        return;
+    }
     const old_name: []const u8 = switch (target) {
         .workspace => |t| t.custom_name orelse "",
         .pane => |p| p.custom_name orelse "",
         .term => |t| t.surface.custom_name orelse "",
         .group => |t| t.group_start orelse "",
-        .file_tree, .symbol, .untitled_save => unreachable,
+        .file_tree, .symbol, .untitled_save, .task => unreachable,
     };
     if (std.mem.eql(u8, old_name, text)) {
         closeRename(self);
@@ -1353,7 +1359,7 @@ pub fn commitRename(self: *AppSession) void {
             t.group_start = new_name orelse (self.allocator.dupe(u8, "") catch null);
             sidebar_ops.rebuildSidebar(self) catch {}; // 헤더 라벨 즉시 갱신
         },
-        .file_tree, .symbol, .untitled_save => unreachable,
+        .file_tree, .symbol, .untitled_save, .task => unreachable,
     }
     closeRename(self);
     self.workspaceChanged(.naming);
@@ -1377,14 +1383,14 @@ pub fn renameFocusMoved(self: *AppSession) void {
     const rt = self.rename orelse return;
     switch (rt) {
         .symbol, .untitled_save => closeRename(self),
-        .workspace, .pane, .term, .group, .file_tree => commitRename(self),
+        .workspace, .pane, .term, .group, .file_tree, .task => commitRename(self), // 작업 이름은 바깥 효과가 없다
     }
 }
 
 pub fn closePopupRename(self: *AppSession) void {
     const rt = self.rename orelse return;
     switch (rt) {
-        .symbol, .untitled_save => closeRename(self),
+        .symbol, .untitled_save, .task => closeRename(self),
         .workspace, .pane, .term, .group, .file_tree => {},
     }
 }
@@ -1425,6 +1431,8 @@ pub fn handleRenameKey(self: *AppSession, ev: chrome.input.InputEvent) void {
 /// null(터미널 본문·‹›/+·"+" 슬롯·바 밖). 더블클릭(kind 4)과 우클릭 메뉴가 공유해 **같은 자리를 같은 대상으로**
 /// 친다(단일 출처). hit-test는 paneBar(full/tabs/label_cols)·barMetrics를 재사용.
 pub fn renameTargetAt(self: *AppSession, x_px: f64, y_px: f64) ?RenameTarget {
+    const task_list = @import("task_list.zig");
+    if (task_list.isRegion(self, x_px, y_px)) return if (task_list.rowAt(self, x_px, y_px)) |key| .{ .task = key } else null;
     if (sidebar_ops.inSidebar(self, x_px)) {
         // 사이드바: 슬롯이면 그 워크스페이스. 단 우측 ✕(close) zone은 rename 대상 아님(닫기 자리에서 rename 방지).
         // "+" 슬롯/빈 영역은 sidebarSlotAt이 null이라 자연히 제외.
@@ -1467,6 +1475,14 @@ pub fn renameTargetAt(self: *AppSession, x_px: f64, y_px: f64) ?RenameTarget {
 /// 박고, itemAt/draws/accept가 contextMenuItems로 같은 리스트를 본다.
 pub fn buildContextMenuItems(self: *AppSession) []const []const u8 {
     var n: usize = 0;
+    if (self.context_menu_target) |t| if (t == .task) {
+        for ([_]maru.i18n.Key{ .task_list_rename, .task_list_settle, .task_list_close }) |key| {
+            self.context_menu_items_buf[n] = maru.i18n.t(key);
+            n += 1;
+        }
+        self.context_menu_items_len = n;
+        return self.context_menu_items_buf[0..n];
+    };
     self.context_menu_items_buf[n] = "Rename";
     n += 1;
     if (self.context_menu_target) |t| if (std.meta.activeTag(t) == .workspace) {
@@ -2073,6 +2089,17 @@ pub fn acceptContextMenu(self: *AppSession) void {
         self.metal_dirty = true;
         return;
     }
+    if (self.context_menu_target) |t| if (t == .task) {
+        const selected = self.chrome_host.context_menu.selected;
+        closeContextMenu(self);
+        switch (selected) {
+            0 => startRename(self, t),
+            1 => @import("task_list.zig").run(self, .{ .settle = t.task }),
+            2 => @import("task_list.zig").run(self, .{ .close = t.task }),
+            else => {},
+        }
+        return;
+    };
     if (self.file_tree_background_menu) {
         const selected = self.chrome_host.context_menu.selected;
         closeContextMenu(self);

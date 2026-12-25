@@ -10,6 +10,8 @@ const paint = @import("../ui/paint.zig");
 const draw = @import("../draw.zig");
 const tokens = @import("../tokens.zig");
 const typography = @import("../ui/typography.zig");
+const grapheme = @import("../../grapheme.zig");
+const text_layout = @import("../text_layout.zig");
 
 pub const Mode = enum { tasks, workspaces };
 /// 줄 앞의 상태 표시. 기호 하나가 상태 하나다 — 색만으로 가르지 않는다.
@@ -19,23 +21,26 @@ pub const Marker = enum {
     unread,
     idle,
     unknown,
+    /// 새 작업의 AI 가 꺼졌다.
+    stopped,
 
     pub fn glyph(self: Marker) []const u8 {
         return switch (self) {
-            .running => "▶",
+            .running => "", // 도형으로 돈다(`Builder.spinner`)
             .waiting => "?",
-            .unread => "●",
-            .idle => "○",
+            .unread => "", // 원은 도형으로 그린다
+            .idle => "",
+            .stopped => "■",
             .unknown => "·",
         };
     }
-    /// 강조색은 **나를 부르는 것**(답 필요·안 본 결과)만 쓴다. 도는 중까지 같은 색이면 급한 줄이 묻힌다.
+    /// 강조색(주황)은 **답 필요에만** 쓴다. 새 결과까지 같은 색이면 거기도 답해야 하는 줄로 읽힌다(처음 보는 사람의 평가, 2026-12-25).
     fn color(self: Marker) tokens.ColorRole {
         return switch (self) {
             .waiting => .terminal_bg, // 강조색 배지 위의 글자
-            .unread => .accent_bar,
+            .unread => .diagnostic_info,
             .running => .git_added_fg,
-            .idle, .unknown => .muted_fg,
+            .idle, .unknown, .stopped => .muted_fg,
         };
     }
 };
@@ -60,9 +65,14 @@ pub const Agent = enum {
         };
     }
 };
-pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, settled: bool };
-/// 줄 끝의 단추. `settle` = 확인하고 치우기, `close` = 닫기(실행 중이면 묻는다).
-pub const Button = enum { none, settle, close };
+pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, settled: bool, fold: u64 };
+/// 줄 끝의 단추들. **칸이 따로다** — 같은 자리에서 ✓ 가 ✕ 로 바뀌면 치우려다 닫는다.
+pub const Buttons = struct {
+    /// 확인하고 치우기.
+    settle: bool = false,
+    /// 닫기(실행 중이면 묻는다). 늘 맨 끝 칸이다.
+    close: bool = false,
+};
 pub const Task = struct {
     key: u64,
     marker: Marker,
@@ -73,10 +83,25 @@ pub const Task = struct {
     /// 셋째 줄(있을 때만): 나에게 물은 말이나 마지막 답.
     detail: []const u8 = "",
     selected: bool = false,
-    button: Button = .none,
+    buttons: Buttons = .{},
+    /// 꺼진 작업 — 셋째 줄에 「다시 시작」 단추를 둔다.
+    restart: bool = false,
+    /// 다시 켜면 하던 대화를 잇는다(아니면 같은 할 일로 처음부터).
+    resumes: bool = false,
+};
+/// 묶음 머리. `key` 가 있으면 눌러서 접고 편다(없으면 늘 펼쳐 있다 — 「답 필요」).
+pub const Head = struct {
+    label: []const u8,
+    accent: bool = false,
+    key: ?u64 = null,
+    folded: bool = false,
+    /// 접힌 묶음 안의 사정 — 모두 몇이고, 안 본 결과가 몇이고, 도는 것이 있나.
+    count: u32 = 0,
+    unread: u32 = 0,
+    running: bool = false,
 };
 pub const Line = union(enum) {
-    head: struct { label: []const u8, accent: bool = false },
+    head: Head,
     task: Task,
     settled: struct { label: []const u8, open: bool },
     /// 목록이 비었을 때의 안내.
@@ -90,6 +115,8 @@ pub const Labels = struct {
     new_task_key: []const u8 = "",
     settle: []const u8,
     close: []const u8,
+    restart: []const u8 = "",
+    resume_: []const u8 = "",
 };
 pub const Props = struct {
     mode: Mode,
@@ -108,6 +135,7 @@ pub const Props = struct {
     epoch: u64,
 };
 const Entry = struct { id: u64, intent: Intent };
+const TitleEntry = struct { id: u64, key: u64 };
 const TextEntry = struct { id: u64, value: []const u8, role: typography.ChromeTextRole, bold: bool, centered: bool };
 
 pub const Frame = struct {
@@ -115,6 +143,8 @@ pub const Frame = struct {
     tree: tree.UiRectTree = .{ .entries = &.{} },
     actions: []const Entry = &.{},
     texts: []const TextEntry = &.{},
+    spinners: []const u64 = &.{},
+    titles: []const TitleEntry = &.{},
     epoch: ?u64 = null,
     generation: u64 = 0,
     max_scroll: u32 = 0,
@@ -132,6 +162,8 @@ pub const Frame = struct {
         self.epoch = null;
         self.actions = &.{};
         self.texts = &.{};
+        self.spinners = &.{};
+        self.titles = &.{};
         self.tree = .{ .entries = &.{} };
     }
     pub const Hit = struct { id: u64, intent: Intent };
@@ -172,7 +204,7 @@ pub const Frame = struct {
             var content: f32 = 0;
             for (p.lines) |line| {
                 const node = switch (line) {
-                    .head => |h| try b.head(h.label, h.accent, pad),
+                    .head => |h| try b.head(h, pad, p.width),
                     .task => |t| try b.task(t, p.labels, pad, p.width),
                     .settled => |s| try b.settled(s.label, s.open, pad, p.width),
                     .hint => |h| try b.hint(h, pad),
@@ -204,6 +236,8 @@ pub const Frame = struct {
         self.tree = published;
         self.actions = b.actions.items;
         self.texts = b.texts.items;
+        self.spinners = b.spinners.items;
+        self.titles = b.titles.items;
         self.epoch = p.epoch;
         self.scale_milli = p.scale_milli;
         self.max_scroll = maximum;
@@ -211,9 +245,10 @@ pub const Frame = struct {
     }
 
     /// 임시 그리기 저장소는 host 의 프레임 arena 것이다(보관하는 publication 이 아니다).
-    pub fn view(self: *const Frame, a: std.mem.Allocator, hovered: ?u64, tk: *const tokens.Tokens) !draw.ChromeDraw {
+    /// `phase` 는 도는 표시의 위상(한 칸에 점 하나씩 돈다).
+    pub fn view(self: *const Frame, a: std.mem.Allocator, hovered: ?u64, phase: u8, tk: *const tokens.Tokens) !draw.ChromeDraw {
         const state: interaction.InteractionState = .{ .hovered = hovered };
-        const ops = try a.alloc(draw.Op, self.tree.entries.len * 2);
+        const ops = try a.alloc(draw.Op, self.tree.entries.len * 2 + self.spinners.len * spinner_dots);
         const surface = try paint.paint(self.tree, state, tk, .sidebar, .{ .ops = ops });
         var n = surface.ops.len;
         for (self.tree.entries) |entry| {
@@ -242,9 +277,67 @@ pub const Frame = struct {
             } };
             n += 1;
         }
+        for (self.spinners) |id| {
+            const box = self.visibleSpinner(id) orelse continue;
+            n += drawSpinner(ops[n..], box, phase);
+        }
         return .{ .layer = .sidebar, .ops = ops[0..n] };
     }
+    /// 그 작업의 제목 줄(온전히 보일 때만) — 이름 상자가 붙는 자리.
+    pub fn titleRect(self: *const Frame, key: u64) ?layout.UiRect {
+        for (self.titles) |title| if (title.key == key) return self.whole(title.id);
+        return null;
+    }
+    /// 온전히 보이는 도는 표시의 자리(굴러 나가 잘린 것은 null).
+    fn visibleSpinner(self: *const Frame, id: u64) ?layout.UiRect {
+        return self.whole(id);
+    }
+    fn whole(self: *const Frame, id: u64) ?layout.UiRect {
+        const entry = self.tree.entries[self.tree.find(id) orelse return null];
+        const shown = layout.intersectRect(entry.rect, entry.effective_clip orelse entry.rect);
+        return if (entry.rect.width > 0 and shown.height == entry.rect.height and shown.width == entry.rect.width) entry.rect else null;
+    }
+    /// 지금 보이는 도는 표시가 있나 — 없으면 돌리려고 다시 그리지 않는다.
+    pub fn spins(self: *const Frame) bool {
+        for (self.spinners) |id| if (self.visibleSpinner(id) != null) return true;
+        return false;
+    }
 };
+
+/// 원을 따라 놓인 점들 가운데 머리가 가장 크고 뒤로 갈수록 작아진다. 위상 주기(14)의 약수라 이음매 없이 돈다.
+pub const spinner_dots = 7;
+fn drawSpinner(out: []draw.Op, box: layout.UiRect, phase: u8) usize {
+    const size = @min(box.width, box.height) * 0.7;
+    const cx = box.x + size / 2;
+    const cy = box.y + box.height / 2;
+    const head = phase % spinner_dots;
+    for (out[0..spinner_dots], 0..) |*op, i| {
+        const behind = (head + spinner_dots - i) % spinner_dots;
+        const d = @max(size * @as(f32, if (behind == 0) 0.3 else if (behind == 1) 0.24 else if (behind == 2) 0.18 else 0.12), 1);
+        const angle = std.math.tau * @as(f32, @floatFromInt(i)) / spinner_dots - std.math.pi / 2.0;
+        const radius = size * 0.38;
+        const rect = pixelRect(.{ .x = cx + @cos(angle) * radius - d / 2, .y = cy + @sin(angle) * radius - d / 2, .width = @max(@round(d), 1), .height = @max(@round(d), 1) });
+        op.* = .{ .quad = .{ .rect = rect, .fill_role = if (behind < 3) .git_added_fg else .muted_fg, .corner_radii = @splat(@intCast(rect.w / 2)) } };
+    }
+    return spinner_dots;
+}
+
+/// 긴 제목을 두 줄로 — 낱말 사이에서 가르고, 낱말 하나가 줄보다 길면 글자 사이에서 가른다. 둘째 줄도 넘치면 렌더러가 줄인다.
+fn splitTitle(title: []const u8, cols: usize) struct { first: []const u8, rest: []const u8 = "" } {
+    if (cols < 4 or text_layout.displayCols(title, null) <= cols) return .{ .first = title };
+    var end: usize = 0;
+    var space: usize = 0;
+    while (end < title.len) {
+        const next = grapheme.clusterEnd(title, end);
+        if (text_layout.displayCols(title[0..next], null) > cols) break;
+        if (title[end] == ' ') space = end;
+        end = next;
+    }
+    if (end < title.len and title[end] == ' ') space = end;
+    // 첫 줄이 반도 안 차게 가르느니 글자 사이에서 가른다.
+    const cut = if (space * 2 >= end) space else end;
+    return .{ .first = title[0..cut], .rest = std.mem.trimStart(u8, title[cut..], " ") };
+}
 
 fn fixed(height: f32) layout.UiStyle {
     return .{ .height = .{ .px = height }, .flex = .{ .shrink = 0 } };
@@ -257,6 +350,8 @@ const Builder = struct {
     next: u64 = base,
     actions: std.ArrayList(Entry) = .empty,
     texts: std.ArrayList(TextEntry) = .empty,
+    spinners: std.ArrayList(u64) = .empty,
+    titles: std.ArrayList(TitleEntry) = .empty,
 
     fn id(self: *Builder) u64 {
         self.next += 1;
@@ -330,13 +425,39 @@ const Builder = struct {
             .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .focusable = true },
         }, nodes);
     }
-    fn head(self: *Builder, label: []const u8, accent: bool, pad: f32) !tree.UiNode {
-        const height = self.row * 1.4;
-        const nodes = try self.a.alloc(tree.UiNode, 1);
-        nodes[0] = try self.text(label, height, .{ .role = .metadata, .tone = if (accent) .accent else .muted, .bold = true });
+    fn head(self: *Builder, h: Head, pad: f32, width: f32) !tree.UiNode {
+        const height = @round(self.row * 1.4);
+        const key = h.key orelse {
+            const only = try self.a.alloc(tree.UiNode, 1);
+            only[0] = try self.text(h.label, height, .{ .role = .metadata, .tone = if (h.accent) .accent else .muted, .bold = true });
+            var plain = fixed(height);
+            plain.padding = .{ .left = pad, .right = pad };
+            return tree.container(.{ .id = self.id(), .style = plain }, only);
+        };
+        const node_id = self.id();
+        const act = try self.action(node_id, .{ .fold = key });
+        const arrow = @round(self.row * 0.8);
+        // 접었을 때만 안의 사정을 오른쪽에 보인다: 도는 표시 · 안 본 결과 · 작업 수.
+        const spin: f32 = if (h.folded and h.running) self.row else 0;
+        const dots: f32 = if (h.folded and h.unread > 0) @round(self.row * 1.6) else 0;
+        const total: f32 = if (h.folded) @round(self.row * 1.2) else 0;
+        const nodes = try self.a.alloc(tree.UiNode, 5);
+        nodes[0] = try self.text(if (h.folded) "▸" else "▾", height, .{ .role = .metadata, .tone = .muted, .width = .{ .px = arrow } });
+        nodes[1] = try self.text(h.label, height, .{ .role = .metadata, .tone = .muted, .bold = true, .width = .{ .px = @max(width - pad * 2 - arrow - spin - dots - total, 0) } });
+        nodes[2] = if (spin > 0) try self.spinner(height, spin) else try self.text("", height, .{ .width = .{ .px = 0 } });
+        nodes[3] = try self.text(if (dots > 0) try std.fmt.allocPrint(self.a, "● {d}", .{h.unread}) else "", height, .{ .role = .metadata, .color = .diagnostic_info, .width = .{ .px = dots } });
+        nodes[4] = try self.text(if (total > 0) try std.fmt.allocPrint(self.a, "{d}", .{h.count}) else "", height, .{ .role = .metadata, .tone = .muted, .centered = true, .width = .{ .px = total } });
         var style = fixed(height);
         style.padding = .{ .left = pad, .right = pad };
-        return tree.container(.{ .id = self.id(), .style = style }, nodes);
+        return tree.card(.{ .id = node_id, .action = act, .cursor = .press, .direction = .row, .style = style, .paint = flat(false), .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .selected = !h.folded, .focusable = true } }, nodes);
+    }
+    /// 도는 표시가 설 빈 자리. 점은 `Frame.view` 가 도형으로 그린다 — 글자를 바꿔 돌리면 매번 목록 전체의 글자를 다시 계산한다.
+    fn spinner(self: *Builder, height: f32, width: f32) !tree.UiNode {
+        const node_id = self.id();
+        try self.spinners.append(self.a, node_id);
+        var style = fixed(height);
+        style.width = .{ .px = width };
+        return tree.container(.{ .id = node_id, .style = style }, &.{});
     }
     fn hint(self: *Builder, label: []const u8, pad: f32) !tree.UiNode {
         const height = @round(self.row * 1.2); // 여러 줄이 한 덩어리로 읽히게 붙인다
@@ -364,33 +485,46 @@ const Builder = struct {
     ///          나에게 물은 말
     fn task(self: *Builder, t: Task, labels: Labels, pad: f32, width: f32) !tree.UiNode {
         const line = self.row;
-        const lines: usize = if (t.detail.len > 0) 3 else 2;
-        const inner = line * @as(f32, @floatFromInt(lines));
-        const height = inner + pad * 1.5;
         const mark_w = @round(line * 1.1);
         const body_w = @max(width - pad * 2 - mark_w, 0);
+        // 이 폭에 들어갈 칸 수(한글은 두 칸). 글꼴이 좁으면 남을 뿐이고, 넓으면 렌더러가 끝을 줄인다.
+        const title = splitTitle(t.title, @intFromFloat(@min(body_w / (line * 0.4), 400)));
+        const extra: usize = if (title.rest.len > 0) 1 else 0;
+        const lines: usize = 2 + extra + @intFromBool(t.restart or t.detail.len > 0);
+        const inner = line * @as(f32, @floatFromInt(lines));
+        const height = inner + pad * 1.5;
         const waiting = t.marker == .waiting;
-        const back: tokens.ColorRole = if (t.selected) .tab_active_bg else if (waiting) .tab_hover_bg else .surface_bg;
+        const back: tokens.ColorRole = if (t.selected) .tab_active_bg else .surface_bg; // 밝은 줄은 지금 연 것 하나뿐이다
 
         const node_id = self.id();
         const act = try self.action(node_id, .{ .open = t.key });
 
         const symbol_w: f32 = if (t.agent == .none) 0 else @round(line * 0.8);
-        const button_w: f32 = if (t.button == .none) 0 else @round(line * 1.2);
-        const second = try self.a.alloc(tree.UiNode, if (t.button == .none) 2 else 3);
+        const button_w = @round(line);
+        const any = t.buttons.settle or t.buttons.close;
+        const slots: f32 = if (any) button_w * 2 else 0; // 하나만 보여도 두 칸을 비워 자리가 안 바뀐다
+        const second = try self.a.alloc(tree.UiNode, if (any) 4 else 2);
         second[0] = try self.text(t.agent.glyph(), line, .{ .role = .metadata, .color = t.agent.color(), .width = .{ .px = symbol_w } });
-        second[1] = try self.text(t.meta, line, .{ .role = .metadata, .tone = .muted, .width = .{ .px = @max(body_w - symbol_w - button_w, 0) } });
-        if (t.button != .none) {
+        second[1] = try self.text(t.meta, line, .{ .role = .metadata, .tone = .muted, .width = .{ .px = @max(body_w - symbol_w - slots, 0) } });
+        if (any) for ([_]bool{ t.buttons.settle, t.buttons.close }, second[2..4], 0..) |shown, *slot, i| {
             var style = fixed(line);
             style.width = .{ .px = button_w };
-            const settle = t.button == .settle;
             // 바탕을 줄과 같게 — 평소에는 글자만 보이고, 올리면 단추가 된다.
-            second[2] = try self.button(if (settle) labels.settle else labels.close, if (settle) "✓" else "✕", if (settle) .{ .settle = t.key } else .{ .close = t.key }, style, false, .metadata, .{ .background = back, .foreground = .muted_fg, .border_widths_px = @splat(0), .corner_radii_px = @splat(4) });
-        }
+            slot.* = if (!shown) tree.container(.{ .id = self.id(), .style = style }, &.{}) else try self.button(if (i == 0) labels.settle else labels.close, if (i == 0) "✓" else "✕", if (i == 0) .{ .settle = t.key } else .{ .close = t.key }, style, false, .metadata, .{ .background = back, .foreground = .muted_fg, .border_widths_px = @splat(0), .corner_radii_px = @splat(4) });
+        };
         const texts = try self.a.alloc(tree.UiNode, lines);
-        texts[0] = try self.text(t.title, line, .{ .bold = waiting or t.marker == .unread or t.selected, .width = .{ .px = body_w } });
-        texts[1] = tree.container(.{ .id = self.id(), .direction = .row, .style = fixed(line) }, second);
-        if (lines == 3) texts[2] = try self.text(t.detail, line, .{ .role = .metadata, .tone = if (waiting) .primary else .muted, .width = .{ .px = body_w } });
+        const bold = waiting or t.marker == .unread or t.selected;
+        texts[0] = try self.text(title.first, line, .{ .bold = bold, .width = .{ .px = body_w } });
+        if (extra > 0) texts[1] = try self.text(title.rest, line, .{ .bold = bold, .width = .{ .px = body_w } });
+        try self.titles.append(self.a, .{ .id = texts[0].id, .key = t.key });
+        texts[1 + extra] = tree.container(.{ .id = self.id(), .direction = .row, .style = fixed(line) }, second);
+        if (t.restart) {
+            var style = fixed(line);
+            style.width = .{ .px = @min(@round(line * 5), body_w) };
+            const word = if (t.resumes) labels.resume_ else labels.restart;
+            const label = try std.fmt.allocPrint(self.a, "↻ {s}", .{word});
+            texts[2 + extra] = try self.button(word, label, .{ .restart = t.key }, style, false, .metadata, .{ .background = .inset_bg, .foreground = .surface_fg, .border_widths_px = @splat(0), .corner_radii_px = @splat(4) });
+        } else if (t.detail.len > 0) texts[2 + extra] = try self.text(t.detail, line, .{ .role = .metadata, .tone = if (waiting) .primary else .muted, .width = .{ .px = body_w } });
         var body_style = fixed(inner);
         body_style.width = .{ .px = body_w };
 
@@ -401,10 +535,6 @@ const Builder = struct {
         style.padding = .{ .left = pad, .right = pad, .top = @round(pad * 0.75), .bottom = @round(pad * 0.75) };
         var look = flat(t.selected);
         look.background = back;
-        if (waiting) { // 왼쪽 띠 — 굴러가는 목록에서도 눈에 걸리게
-            look.border = .accent_bar;
-            look.border_widths_px = .{ 0, 0, 0, @intFromFloat(@max(@round(line / 7), 2)) };
-        }
         return tree.card(.{
             .id = node_id,
             .action = act,
@@ -418,15 +548,18 @@ const Builder = struct {
     }
     /// 줄 앞 표시. 답 필요만 색을 채운 배지다.
     fn mark(self: *Builder, marker: Marker, line: f32, width: f32) !tree.UiNode {
-        if (marker != .waiting) return self.text(marker.glyph(), line, .{ .role = .metadata, .color = marker.color(), .width = .{ .px = width } });
-        const d = @round(line * 0.8);
-        const inside = try self.a.alloc(tree.UiNode, 1);
-        inside[0] = try self.text(marker.glyph(), d, .{ .role = .overline, .color = marker.color(), .bold = true, .centered = true, .width = .{ .px = d } });
+        if (marker == .running) return self.spinner(line, width);
+        if (marker != .waiting and marker != .unread) return self.text(marker.glyph(), line, .{ .role = .metadata, .color = marker.color(), .width = .{ .px = width } });
+        // 답 필요 = 물음표 배지, 새 결과 = 작은 원. 크기도 달라 색을 못 가려도 구별된다.
+        const waiting = marker == .waiting;
+        const d = @round(line * @as(f32, if (waiting) 0.8 else 0.5));
+        const inside = try self.a.alloc(tree.UiNode, if (waiting) 1 else 0);
+        if (waiting) inside[0] = try self.text(marker.glyph(), d, .{ .role = .overline, .color = marker.color(), .bold = true, .centered = true, .width = .{ .px = d } });
         const badge = try self.a.alloc(tree.UiNode, 1);
         var style = fixed(d);
         style.width = .{ .px = d };
-        style.margin = .{ .top = @round((line - d) / 2) };
-        badge[0] = tree.card(.{ .id = self.id(), .style = style, .paint = .{ .background = .accent_bar, .border_widths_px = @splat(0), .corner_radii_px = @splat(@intFromFloat(d / 2)) } }, inside);
+        style.margin = .{ .top = @round((line - d) / 2), .left = if (waiting) 0 else @round(line * 0.15) };
+        badge[0] = tree.card(.{ .id = self.id(), .style = style, .paint = .{ .background = if (waiting) .accent_bar else marker.color(), .border_widths_px = @splat(0), .corner_radii_px = @splat(@intFromFloat(d / 2)) } }, inside);
         var box = fixed(line);
         box.width = .{ .px = width };
         return tree.container(.{ .id = self.id(), .style = box }, badge);
@@ -456,13 +589,13 @@ test "task list UI: 줄은 작업을 열고 끝 단추는 치우며 머리와 �
     defer f.deinit();
     const lines = [_]Line{
         .{ .head = .{ .label = "답 필요 1", .accent = true } },
-        .{ .task = .{ .key = 7, .marker = .waiting, .agent = .claude, .title = "로그인", .meta = "main · 방금", .detail = "A로 할까요?", .button = .settle } },
+        .{ .task = .{ .key = 7, .marker = .waiting, .agent = .claude, .title = "로그인", .meta = "main · 방금", .detail = "A로 할까요?", .buttons = .{ .settle = true } } },
         .{ .head = .{ .label = "maru" } },
-        .{ .task = .{ .key = 9, .marker = .idle, .title = "문서", .meta = "main", .selected = true, .button = .close } },
+        .{ .task = .{ .key = 9, .marker = .idle, .title = "문서", .meta = "main", .selected = true, .buttons = .{ .close = true }, .restart = true } },
         .{ .settled = .{ .label = "치운 작업 3", .open = false } },
     };
     try f.rebuild(sample(&lines));
-    for ([_]Intent{ .{ .mode = .workspaces }, .new_task, .{ .settle = 7 }, .{ .close = 9 }, .{ .settled = true } }) |want| {
+    for ([_]Intent{ .{ .mode = .workspaces }, .new_task, .{ .settle = 7 }, .{ .close = 9 }, .{ .restart = 9 }, .{ .settled = true } }) |want| {
         const c = try center(&f, want);
         try std.testing.expectEqualDeep(want, f.hit(c.x, c.y).?.intent);
     }
@@ -474,13 +607,50 @@ test "task list UI: 줄은 작업을 열고 끝 단추는 치우며 머리와 �
     defer arena.deinit();
     const gray: @FieldType(tokens.ThemeColors, "foreground") = .{ .r = 80, .g = 80, .b = 80 };
     const tk = tokens.Tokens.rich(.{ .foreground = gray, .sidebar_background = gray, .sidebar_foreground = gray, .sidebar_active = gray, .search_match = gray, .search_match_current = gray, .selection = gray, .cursor = gray, .terminal_background = gray, .accent = gray, .diff_added = gray, .diff_removed = gray });
-    const drawn = try f.view(arena.allocator(), null, &tk);
+    const drawn = try f.view(arena.allocator(), null, 0, &tk);
     var texts: usize = 0;
     for (drawn.ops) |op| if (op == .text) {
         texts += 1;
     };
-    // 탭 2 · 새 작업 3 · 머리 2 · 첫 줄 6(표시·제목·기호·둘째 줄·단추·물은 말) · 둘째 줄 4(기호 없음) · 치운 작업 2.
+    // 탭 2 · 새 작업 3 · 머리 2 · 첫 줄 6(표시·제목·기호·둘째 줄·단추·물은 말) · 둘째 줄 4(표시·기호 없음 · 다시 시작) · 치운 작업 2.
     try std.testing.expectEqual(@as(usize, 19), texts);
+}
+
+test "task list UI: 긴 제목은 낱말 사이에서 두 줄로 갈린다" {
+    try std.testing.expectEqualStrings("짧은 일", splitTitle("짧은 일", 18).first);
+    const two = splitTitle("결제 실패 시 재시도 화면 고치기", 18);
+    try std.testing.expectEqualStrings("결제 실패 시", two.first);
+    try std.testing.expectEqualStrings("재시도 화면 고치기", two.rest);
+    // 띄어쓰기가 없거나 너무 앞에 있으면 글자 사이에서 — 한글을 반으로 자르지 않는다.
+    const glued = splitTitle("가 나다라마바사아자차카타파하", 10);
+    try std.testing.expectEqualStrings("가 나다라", glued.first);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(glued.rest) and glued.rest.len > 0);
+    try std.testing.expectEqualStrings("", splitTitle("", 18).rest);
+}
+
+test "task list UI: 묶음 머리는 접고 펴며, 도는 표시는 보일 때만 돌고 위상만 바꾼다" {
+    var f = Frame.init(std.testing.allocator);
+    defer f.deinit();
+    const open = [_]Line{
+        .{ .head = .{ .label = "답 필요 1", .accent = true } },
+        .{ .head = .{ .label = "maru", .key = 5 } },
+        .{ .task = .{ .key = 9, .marker = .running, .title = "문서", .meta = "main" } },
+    };
+    try f.rebuild(sample(&open));
+    const at = try center(&f, .{ .fold = 5 });
+    try std.testing.expectEqualDeep(Intent{ .fold = 5 }, f.hit(at.x, at.y).?.intent);
+    try std.testing.expect(f.hit(at.x, at.y - 28) == null); // 「답 필요」 머리는 접히지 않는다
+    try std.testing.expect(f.spins());
+    var out: [2][spinner_dots]draw.Op = undefined;
+    for (&out, 0..) |*ops, phase| try std.testing.expectEqual(@as(usize, spinner_dots), drawSpinner(ops, f.visibleSpinner(f.spinners[0]).?, @intCast(phase)));
+    try std.testing.expect(!std.meta.eql(out[0][0], out[1][0]));
+    // 접으면 안의 도는 것이 머리에 남고, 도는 것이 없으면 돌지 않는다.
+    var folded = [_]Line{.{ .head = .{ .label = "maru", .key = 5, .folded = true, .count = 3, .unread = 1, .running = true } }};
+    try f.rebuild(sample(&folded));
+    try std.testing.expect(f.spins());
+    folded[0].head.running = false;
+    try f.rebuild(sample(&folded));
+    try std.testing.expect(!f.spins());
 }
 
 test "task list UI: 길면 목록만 굴러가고 굴러 나간 줄은 눌리지 않는다" {

@@ -111,7 +111,7 @@ pub fn renameTargetsTerm(self: *const AppSession, term: *Term) bool {
     return switch (r) {
         .term => |t| t == term,
         .symbol => |t| t.surface_id == term.surface.id,
-        .untitled_save => |sid| sid == term.surface.id,
+        .untitled_save, .task => |sid| sid == term.surface.id,
         .workspace, .pane, .group, .file_tree => false,
     };
 }

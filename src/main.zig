@@ -14449,7 +14449,7 @@ fn runAgentHooks(
     while (args.next()) |a| try rest.append(allocator, a);
     if (rest.items.len != 0 and std.mem.eql(u8, rest.items[0], "guard")) {
         // Best-effort telemetry must never turn timeout, child failure or spawn failure into a provider hook error.
-        @import("platform/agent_hook_guard.zig").run(io, rest.items[1..]) catch {};
+        @import("platform/agent_hook_guard.zig").run(io, allocator, rest.items[1..]) catch {};
         return;
     }
     if (rest.items.len == 2 and std.mem.eql(u8, rest.items[0], "codex-receipt")) {

@@ -591,6 +591,46 @@ PYCODE
   env HOME="$cli_home" "$maru_bin" agent-hooks install --provider=claude --scope=remote --dir="$cli_home/.cache/maru/remote-agent-events" >/dev/null 2>&1 || fail "두 번째 설치가 실패했다"
   [ "$(cksum < "$cli_home/.claude/settings.json")" = "$before_sum" ] || fail "같은 바이트인데 두 번째 설치가 파일을 다시 썼다"
   pass "설치된 local/remote v1/v2 기록(HOME 규칙) · canonical CLI · XDG 무시 · 재설치 무변경"
+
+  echo "8b) guard 가 먼저 줄인 줄은 셸이 줄인 줄과 같다 — 다른 것은 셸이 포기하던 크기뿐이다"
+  python3 - "$cmd" "$maru_bin" "$evdir" "$inst" <<'FOLD_PY' || fail "guard 와 셸이 다르게 줄였다"
+import json, os, pathlib, subprocess, sys
+cmd, binary, directory, instance = sys.argv[1:]
+def record(argv, raw, pane):
+    path = pathlib.Path(directory, pane + ".ndjson"); path.unlink(missing_ok=True)
+    env = dict(os.environ, MARU_HOOK_INSTANCE=instance, MARU_HOOK_PANE=pane)
+    run = subprocess.run(argv, input=raw.encode() + b"\n", env=env, capture_output=True, timeout=2)
+    assert run.returncode == 0 and not run.stdout and not run.stderr, run
+    return path.read_bytes()
+def both(raw):
+    return record(["/bin/sh", "-c", cmd], raw, "31"), record([binary, "agent-hooks", "guard", cmd], raw, "32")
+def text(**fields): return json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+big = "x" * 40000
+diff = {"files": [{"lines": [big]}], "moreFiles": 2, "changedFiles": ["/r/a", "/r/b c"]}
+same = [
+    text(hook_event_name="Stop"), "{}", "", "not json",
+    text(session_id="s", hook_event_name="Stop", stop_hook_active=True, last_assistant_message=big),
+    text(tool_input={"agent_id": "FAKE", "c": big}, hook_event_name="PreToolUse", agent_id=None, tool_name="Write", tool_use_id="toolu_1"),
+    text(hook_event_name="SubagentStop", agent_id='a"b\\', prompt_id="p", turn_id="t", notification_type="n", t=big + "\\\"한\t"),
+    text(hook_event_name="PostToolUse", tool_use_id="a b", tool_response={"stdout": big}),
+    text(hook_event_name="PostToolUse", tool_response={"bashEditDiff": diff}, tool_use_id="toolu_2"),
+    text(hook_event_name="PostToolUse", tool_response={"bashEditDiff": dict(reversed(diff.items()))}, tool_use_id="toolu_3"),
+    text(hook_event_name="NewEvent", t=big), text(t=big), text(hook_event_name="Stop", agent_id={}, t=big),
+    text(hook_event_name="Stop", agent_id="a" * 65, t=big), text(hook_event_name="Stop", t=big) + " tail",
+    '{"hook_event_name":"Stop","hook_event_name":"Stop","t":"' + big + '"}', '{"hook_event_name":"Stop","t":"' + big + '",}',
+    '{"hook_event_name":"Stop","n":01,"t":"' + big + '"}', ' { "hook_event_name" : "Stop" , "n" : [ -1.5e+3 , { } , [ ] ] , "t" : "' + big + '" } ',
+]
+for raw in same:
+    shell, guard = both(raw)
+    assert shell == guard, (raw[:160], shell[:300], guard[:300])
+# 따옴표가 많은 명령 출력과 깊은 중첩. 셸은 한도에서 포기하지만 guard 는 무엇이 끝났는지 안다.
+code = 'const a = "x"; // 줄\n' * 40000
+for raw in (text(hook_event_name="PostToolUse", tool_response={"stdout": code}, tool_use_id="toolu_4"),
+            '{"hook_event_name":"PostToolUse","d":' + "[" * 40 + "]" * 40 + ',"t":"' + big + '","tool_use_id":"toolu_4"}'):
+    line = record([binary, "agent-hooks", "guard", cmd], raw, "32")
+    assert line == b'claude\t{"hook_event_name":"PostToolUse","tool_use_id":"toolu_4"}\n', line[:300]
+FOLD_PY
+  pass "guard 의 줄이기(셸과 같은 답 · 따옴표 많은 1 MB 출력)"
 else
   skip "원격 CLI 바이트 대조 — zig-out/bin/maru 가 없다(**안 쟀다**; \`zig build\` 뒤 다시 돌리면 잰다)"
 fi

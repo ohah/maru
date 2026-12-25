@@ -318,10 +318,14 @@ try:
                             extra=installed_env | {'MARU_HOOK_PANE': 'b'})
     assert b'MARU_SESSION_V1:' in codex_start.stdout, codex_start.stdout
     assert payload(installed_local / 'b.ndjson')[1].startswith(b'codex\t')
+    recorded = payload(installed_local / 'a.ndjson')[1]
     for size in (2_000_000, 8_000_000):
         huge = json.dumps(dict(hook_event_name='UserPromptSubmit', prompt='x' * size)).encode() + b'\n'
         _, elapsed = invoke(['/bin/sh', '-c', installed_command], huge, extra=installed_env, silent=True)
-        assert elapsed < 2, (size, elapsed)
+        # Finishing on time is not enough: before the guard folded the payload itself, the event was simply lost.
+        assert elapsed < 1, (size, elapsed)
+        assert payload(installed_local / 'a.ndjson')[1].splitlines()[-1] == b'claude\t{"hook_event_name":"UserPromptSubmit"}'
+    assert payload(installed_local / 'a.ndjson')[1] == recorded + b'claude\t{"hook_event_name":"UserPromptSubmit"}\n' * 2
     # A provider may leave stdin open after the first JSON line. Draining must still be bounded.
     pending = subprocess.Popen(['/bin/sh', '-c', installed_command], stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env | installed_env)

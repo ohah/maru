@@ -95,6 +95,7 @@ pub const agent_session_archive_view = @import("session/agent_session_archive_vi
 pub const agent_session_archive_detail = @import("session/agent_session_archive_detail.zig"); // 도크 inline disclosure의 최근 turn·action 요약 순수 투영
 pub const agent_statusline = @import("session/agent_statusline.zig"); // claude 상태줄 훅(§7.2.2 — 옵션 보강)
 pub const agent_hook_command = @import("session/agent_hook_command.zig"); // provider 훅 인라인 커맨드(docs/agent-hooks.md §4.1, 순수)
+pub const agent_hook_fold = @import("session/agent_hook_fold.zig"); // 상한을 넘는 훅 payload 줄이기 — `agent-hooks guard` 가 셸보다 먼저 한다(§4.1, 순수)
 pub const agent_log_generation = @import("session/agent_log_generation.zig"); // OS-neutral log generation and resume contract
 pub const agent_hook_event = @import("session/agent_hook_event.zig"); // 훅 이벤트 로그 파서·tail 커서(§4, 순수)
 pub const agent_hook_install = @import("session/agent_hook_install.zig"); // 훅 설치 계획 판정(§5, 순수)

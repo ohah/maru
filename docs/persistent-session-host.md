@@ -181,7 +181,9 @@ prefix key, status line, copy mode, 설정 언어, command language, tmux wire �
   「재부팅 뒤 부활(RB)」이 단일 출처).
 - Claude/Codex transcript·argv를 저장해 resume/fork하는 것. 영속성은 provider 복원이 아니라
   **같은 살아 있는 PTY/process를 계속 소유**하는 데서만 나온다. **예외: 재부팅이 증명된 복원**은 Term마다 저장한
-  provider·세션 id 한 쌍으로 그 대화를 이어간다(같은 절).
+  provider·세션 id 한 쌍으로 그 대화를 이어간다(같은 절). **예외 둘: 끊긴 `maru ssh`의 재접속**은 서버에서 돌던
+  Claude/Codex 대화를 세션 id로 잇는다(사용자 결정 2026-12-26). 서버의 PTY는 우리가 소유하지 않으므로 끊기면 되살릴
+  방법이 이것뿐이다([ssh-integration.md](ssh-integration.md#11-재접속하면-끊기기-전-자리로-maru-ssh) §11이 단일 출처).
 - tmux server/socket/control-mode 프로토콜과 호환되는 것.
 - v1에서 여러 writable client가 동시에 한 PTY에 입력하는 것. 여러 사람이 함께 쓰는 collaborative input, 사용자별 cursor,
   입력 병합·귀속·승인/revoke UX는 실제 수요가 확인될 때 별도 설계한다.

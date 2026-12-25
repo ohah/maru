@@ -173,6 +173,17 @@ jobs:
           else
             echo "이 job이 소유한 게이트를 건드리지 않은 변경(web 전용 등) — 실행할 검사가 없다"
           fi
+      # 끊긴 `maru ssh` 가 끊기기 전 tmux·대화·폴더로 돌아가는가(docs/ssh-integration.md §11). 서버에서 도는 스크립트가
+      # `ps`·`/proc` 를 읽으므로 맥과 리눅스가 다른 길을 탄다. 맥은 손으로 돌리고 리눅스 쪽은 여기가 지킨다.
+      # 앞 스텝이 지은 zig-out/bin/maru 를 그대로 쓴다.
+      - name: maru ssh 재접속 자리 복귀 (실제 sshd·tmux)
+        if: needs.changes.outputs.code == 'true' || needs.changes.result != 'success'
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq tmux openssh-server
+          python3 tools/ssh/resume_e2e.py --cli zig-out/bin/maru --shell /bin/bash --drop freeze folder tmux claude codex codex_twins opened_together claim_rules
+          python3 tools/ssh/resume_e2e.py --cli zig-out/bin/maru --shell /bin/bash --drop cut tmux claude
       # 측정 자료나 SDK 없이 판정기의 타입·계수 계약을 지킨다. native 수집은 로컬 별도 실행이다.
       - name: Native parser evidence contracts
         run: python3 -m unittest discover -s tools/editor-native-parse-measure -p 'test_*.py'

@@ -1833,14 +1833,20 @@ pub const SshConfig = struct {
     /// 세션이 끊겼을 때(ssh exit 255) 자동으로 다시 붙을지. 기본 true.
     ///
     /// **재접속은 새 세션이다** — SSH 에 재개(resume)가 없으므로 끊긴 시점의 원격 셸·실행 중이던 CLI 는
-    /// 돌아오지 않는다(docs/ssh-client.md §4.1). 원격에 상태를 남기는 것(세션 호스트·tmux)이 있을 때만
-    /// 이어진다. 그래도 기본 on 인 이유는, 그 경우조차 **다시 붙는 일을 사람이 하지 않아도 되기** 때문이다.
+    /// 돌아오지 않는다(docs/ssh-client.md §4.1). 그 새 세션이 어디서 시작하는지는 `reconnect_resume` 이 정한다.
+    /// 기본 on 인 이유는 **다시 붙는 일을 사람이 하지 않아도 되기** 때문이다.
     reconnect: bool = true,
+    /// 다시 붙을 때 끊기기 전 자리로 돌아갈지. 기본 true. tmux 안이었으면 그 세션, Claude/Codex 가 돌고 있었으면 그
+    /// 대화, 아니면 그 폴더다(docs/ssh-integration.md §11). 이 기능은 서버의 `~/.cache/maru/ssh-resume` 에 작은 파일을
+    /// 적고 접속해 있는 동안 서버의 프로세스 표를 5초마다 읽는다. 그것이 싫은 서버를 쓰는 사람을 위한 스위치다.
+    /// `reconnect` 가 꺼져 있으면 쓰이지 않는다.
+    reconnect_resume: bool = true,
 
-    pub const schema = .{ // namespace ssh. 키: ssh.server-alive-interval / ssh.server-alive-count-max / ssh.reconnect
+    pub const schema = .{ // namespace ssh. 키: ssh.server-alive-interval / ssh.server-alive-count-max / ssh.reconnect / ssh.reconnect-resume
         .server_alive_interval = Meta{ .doc = .cfg_ssh_server_alive_interval, .range = .{ 0, 3600 }, .widget = .number, .section = .terminal },
         .server_alive_count_max = Meta{ .doc = .cfg_ssh_server_alive_count_max, .range = .{ 1, 10 }, .widget = .number, .section = .terminal },
         .reconnect = Meta{ .doc = .cfg_ssh_reconnect, .widget = .toggle, .section = .terminal },
+        .reconnect_resume = Meta{ .doc = .cfg_ssh_reconnect_resume, .widget = .toggle, .section = .terminal },
     };
 };
 

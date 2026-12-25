@@ -7,6 +7,8 @@
 //! 구조는 docs/project-structure.md의 `src/cli/` 항목을 단일 출처로 둔다.
 pub const editor = @import("cli/editor.zig");
 pub const ssh = @import("cli/ssh.zig");
+pub const ssh_resume = @import("cli/ssh_resume.zig"); // `maru ssh` 가 끊겼다 다시 붙을 때 끊기기 전 자리(tmux·폴더·Claude/Codex 대화)로 돌아가는 순수 절반
+pub const ssh_resume_watch = @import("cli/ssh_resume_watch.zig"); // 위 순수 절반의 impure 짝 — 서버 쪽 기록을 돌리는 감시 프로세스
 pub const install = @import("cli/install.zig");
 pub const terminfo = @import("cli/terminfo.zig");
 pub const sessions = @import("cli/sessions.zig"); // Track C 1d: `maru sessions list`/`session get` read-only 메타데이터 CLI(파서·--help·client wire)

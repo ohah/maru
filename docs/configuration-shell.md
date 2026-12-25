@@ -289,6 +289,7 @@ shell-integration.ssh = true    # 평범한 ssh를 maru ssh로 자동 라우팅 
 ssh.server-alive-interval = 15   # keepalive 간격(초). 0이면 -o를 안 붙인다 (기본 15)
 ssh.server-alive-count-max = 3   # 응답 없는 keepalive 몇 번까지 견딜지 (기본 3)
 ssh.reconnect = true             # 끊기면(ssh exit 255) 자동으로 다시 붙기 (기본 true)
+ssh.reconnect-resume = true      # 다시 붙으면 끊기기 전 자리로 돌아가기 (기본 true)
 ```
 
 **`maru ssh`로 연 세션에만 적용된다.** 평범한 `ssh`는 건드리지 않는다(그쪽은 `~/.ssh/config`가 소유한다).
@@ -302,9 +303,13 @@ ssh.reconnect = true             # 끊기면(ssh exit 255) 자동으로 다시 �
 와이파이가 끊겨도 로컬 `ssh`는 OS의 TCP 타임아웃까지 살아 있어서, 화면은 멀쩡한데 입력만 안 먹는 상태가
 수 분 이상 간다.
 
-> **재접속은 새 세션이다.** SSH에 재개(resume)가 없어 끊긴 시점의 원격 셸과 거기서 돌던 CLI는 돌아오지
-> 않는다. 원격에 상태를 남기는 것(원격 세션 호스트·tmux)이 있을 때만 이어진다. `ssh.reconnect`가 없애는
-> 것은 **다시 붙는 수고**이지 세션의 소실이 아니다.
+**다시 붙으면 끊기기 전 자리로 간다**(`ssh.reconnect-resume`). tmux 안이었으면 그 세션, Claude Code나 Codex가 돌고
+있었으면 그 폴더의 같은 대화, 아니면 그 폴더의 새 셸이다. 이 기능은 서버의 `~/.cache/maru/ssh-resume/`에 작은 파일을
+적고, 접속해 있는 동안 서버의 프로세스 표를 5초마다 읽는다. 원하지 않으면 `false`로 끈다. 자세한 규칙과 한계는
+[ssh-integration.md §11](ssh-integration.md#11-재접속하면-끊기기-전-자리로-maru-ssh)이 소유한다.
+
+> **셸 자체는 돌아오지 않는다.** SSH에 재개(resume)가 없어 끊긴 시점의 원격 셸과 거기서 돌던 프로그램은 사라진다.
+> tmux 안에 있던 것만 살아남고, Claude·Codex는 저장된 대화를 새 프로세스로 잇는다.
 
 재접속은 exit 255(ssh 자신의 연결 오류)에만 걸리고, 1→2→4→8→16→30초로 늘어나는 백오프로 다시 시도한다.
 대기 중 **Enter를 누르면 즉시** 다시 시도하고(bash·tty에서), **Ctrl-C면 중단**한다. 원격 command를 붙인

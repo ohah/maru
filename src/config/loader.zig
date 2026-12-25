@@ -2986,13 +2986,15 @@ test "parse: ssh.* (maru ssh 끊김 감지·재접속) 기본값·범위·forgiv
         try std.testing.expectEqual(@as(u32, 15), p.config.ssh.server_alive_interval);
         try std.testing.expectEqual(@as(u32, 3), p.config.ssh.server_alive_count_max);
         try std.testing.expectEqual(true, p.config.ssh.reconnect);
+        try std.testing.expectEqual(true, p.config.ssh.reconnect_resume);
     }
     {
-        var p = try parse(std.testing.allocator, "ssh.server-alive-interval = 30\nssh.server-alive-count-max = 5\nssh.reconnect = false\n");
+        var p = try parse(std.testing.allocator, "ssh.server-alive-interval = 30\nssh.server-alive-count-max = 5\nssh.reconnect = false\nssh.reconnect-resume = false\n");
         defer p.deinit();
         try std.testing.expectEqual(@as(u32, 30), p.config.ssh.server_alive_interval);
         try std.testing.expectEqual(@as(u32, 5), p.config.ssh.server_alive_count_max);
         try std.testing.expectEqual(false, p.config.ssh.reconnect);
+        try std.testing.expectEqual(false, p.config.ssh.reconnect_resume);
     }
     {
         // **0은 유효값이다** — "keepalive를 붙이지 마라"는 뜻이고, 그것이 사용자 `~/.ssh/config`를

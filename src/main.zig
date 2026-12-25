@@ -297,6 +297,12 @@ fn dispatch(
         return;
     }
 
+    // hidden: `maru ssh` 의 래퍼가 세션 옆에 띄우는 감시 프로세스(docs/ssh-integration.md §11). 사용자가 부르지 않는다.
+    if (std.mem.eql(u8, command, maru.cli.ssh_resume.subcommand)) {
+        try runSshResumeWatch(io, allocator, &args);
+        return;
+    }
+
     if (std.mem.eql(u8, command, "editor")) {
         try runEditorCli(io, allocator, &args, stdout, stderr);
         return;
@@ -15631,6 +15637,24 @@ fn runEditorCli(io: std.Io, allocator: std.mem.Allocator, args: anytype, stdout:
     return error.UnknownCommand;
 }
 
+/// `maru __ssh-resume-watch <control socket> <목적지> <토큰> <pane 신원>`. 말없이 끝난다 — 표준 출력도 오류도
+/// 래퍼가 /dev/null 로 돌려 두었고, 실패의 결과는 «재접속하면 새 셸» 뿐이다.
+fn runSshResumeWatch(io: std.Io, allocator: std.mem.Allocator, args: anytype) !void {
+    if (gate_ssh != null) return error.UnknownCommand;
+    var collected: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (collected.items) |s| allocator.free(s);
+        collected.deinit(allocator);
+    }
+    while (args.next()) |a| {
+        const owned = try allocator.dupe(u8, a);
+        errdefer allocator.free(owned);
+        try collected.append(allocator, owned);
+    }
+    const parsed = maru.cli.ssh_resume.WatchArgs.parse(collected.items) orelse return error.UnknownCommand;
+    maru.cli.ssh_resume_watch.run(io, allocator, parsed);
+}
+
 fn runSsh(io: std.Io, allocator: std.mem.Allocator, args: anytype, stderr: *std.Io.Writer) !void {
     // Windows 미지원(백로그 W9) — 이유는 `HostGatedFeature.ssh`. 여기서 접지 않으면 W2의 목표(Windows에서
     // maru가 빌드된다)가 성립하지 않는다. comptime 참이라 아래 POSIX 본문은 의미 분석되지 않는다(실측 확인).
@@ -15676,6 +15700,7 @@ fn runSsh(io: std.Io, allocator: std.mem.Allocator, args: anytype, stderr: *std.
     // 그때는 스키마 기본값과 같은 `SessionOpts` 기본값으로 간다(설정 파일이 없는 새 사용자와 같은 자리).
     // 여기서 읽는 이유는 이 값이 wrapper 스크립트의 인자이고, 스크립트는 execve 뒤에 config를 못 읽기 때문이다.
     var session_opts: maru.cli.ssh.SessionOpts = .{};
+    var resume_place = true;
     var remote_hooks_enabled = false;
     if (maru.config.loader.loadDefault(io, allocator)) |loaded_config| {
         var loaded = loaded_config;
@@ -15686,6 +15711,7 @@ fn runSsh(io: std.Io, allocator: std.mem.Allocator, args: anytype, stderr: *std.
             .server_alive_count_max = loaded.config.ssh.server_alive_count_max,
             .reconnect = loaded.config.ssh.reconnect,
         };
+        resume_place = loaded.config.ssh.reconnect_resume;
     } else |_| {}
 
     // **pane 신원을 실어 보낸다**([계획](docs/plans/remote-agent-state.md) RA2). 값을 여기서 새로 짓지
@@ -15710,6 +15736,19 @@ fn runSsh(io: std.Io, allocator: std.mem.Allocator, args: anytype, stderr: *std.
             native_cli = try std.process.executablePathAlloc(io, allocator);
             session_opts.remote_native_cli = native_cli;
         }
+    }
+    // 끊기기 전 자리로 돌아가기(§11). 토큰은 이 실행의 이름이라 여기서 한 번 짓고, 재접속하는 동안 래퍼가 계속 쓴다.
+    var token_random: [maru.cli.ssh_resume.token_len / 2]u8 = undefined;
+    io.random(&token_random);
+    const token = maru.cli.ssh_resume.formatToken(token_random);
+    var place_self: ?[]u8 = null;
+    defer if (place_self) |path| allocator.free(path);
+    var place_command: ?[]u8 = null;
+    defer if (place_command) |command| allocator.free(command);
+    if (resume_place and session_opts.reconnect and !parsed.terminfo_only) {
+        place_self = try std.process.executablePathAlloc(io, allocator);
+        place_command = try maru.cli.ssh_resume.commandAlloc(allocator, .@"resume", &.{&token});
+        session_opts.place = .{ .token = &token, .self_path = place_self.?, .command = place_command.? };
     }
     var scratch: maru.cli.ssh.ArgvScratch = .{};
     const argv = try maru.cli.ssh.buildArgv(allocator, parsed, ctl, session_opts, &scratch);

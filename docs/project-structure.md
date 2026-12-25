@@ -623,6 +623,8 @@ tools/
 L2 `session/editor/search/request.zig`는 요청 전체 예산과 행의 root 귀속을 소유한다.
 [여러 root 연결](plans/editor-project-search-roots.md)의 worker·제품 검증 경계를 따른다.
 
+`src/cli/ssh_resume.zig`는 끊긴 `maru ssh`가 끊기기 전 자리로 돌아가는 규칙(원격 스크립트 포장·감시 인자·답 해석)을,
+`src/cli/ssh_resume/remote.sh`는 서버에서 도는 본문을, `src/cli/ssh_resume_watch.zig`는 그 둘을 돌리는 로컬 프로세스를 소유한다.
 `src/cli/editor.zig`는 editor 명령 namespace와 도움말 선택을 소유한다.
 `src/cli/editor/open.zig`는 `maru editor open`의 인자 해석과 앱 URL 생성만 소유한다. 현재 디렉터리 조회와
 `/usr/bin/open`의 직접 exec는 `main.zig`가 맡는다. 기존 CLI 순수 경계를 유지한다.

@@ -89,6 +89,11 @@ const inventory = [_]Entry{
         .why = "cli/의 의도된 impure 예외 — incidents.zig(순수)의 짝으로 incident 디렉터리 열거와 봉투 읽기를 갖는다(browser.zig ↔ browser/run.zig와 같은 분할). 파싱·포맷은 순수 절반이 갖고 여긴 디스크 접착만 남는다.",
     },
     .{
+        .path = "ssh_resume_watch.zig",
+        .expect = .exempt,
+        .why = "cli/의 의도된 impure 예외 — ssh_resume.zig(순수)의 짝으로 감시 프로세스 그 자체다. ssh 자식을 띄워 거두고, 목적지마다 하나만 돌게 flock을 쥐고, 부모가 죽었는지 본다. 원격 스크립트 포장·인자·답 해석은 순수 절반이 갖는다.",
+    },
+    .{
         .path = "ssh.zig",
         .expect = .{ .exact = 36 },
         .why = "테스트 전용 fork/pipe 헬퍼(spawnShell·drainShell과 그 호출자 expectNotifyLifecycle·runSessionLoop)가 top-level fn이라 test 마스크에 안 걸린다. 제품 경로는 순수하다. 20→24는 재접속 루프를 실제 /bin/sh로 돌리는 하네스가 붙은 몫이고, fork 절차 자체는 spawnShell 하나로 합쳐 뒀다(따로 들면 33이었다). 24→36은 셸이 신호를 받고도 안 죽어 waitpid가 영영 안 끝나던 hang(2026-08-26 실측: 멈춘 test 바이너리 5개, 고아 스핀 셸 26개)을 닫은 몫이다 — restoreDefaultSignals(+5, exec 직전 disposition 복원)·waitpidWithin(+5, WNOHANG 폴링 데드라인)·reapRunaway(+4, 데드라인 초과 자식 수거)에서 늘고 무한 waitpid 두 자리가 사라져 -2 다.",

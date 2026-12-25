@@ -2343,6 +2343,12 @@ pub fn build(b: *std.Build) void {
     ssh_failure_carrier.setCwd(b.path("."));
     b.step("test-ssh-reconnect-failure-process", "Product CLI refusal and SIGINT during backoff with owned fault injector").dependOn(&ssh_failure_carrier.step);
 
+    // 끊긴 `maru ssh` 가 끊기기 전 자리로 돌아가는지 — 진짜 sshd·tmux 와 가짜 claude/codex (docs/ssh-integration.md §11).
+    const ssh_resume_carrier = b.addSystemCommand(&.{ "python3", "tools/ssh/resume_e2e.py", "--cli" });
+    ssh_resume_carrier.addArtifactArg(exe);
+    ssh_resume_carrier.setCwd(b.path("."));
+    b.step("test-ssh-resume-process", "Reconnect returns to the same tmux session, agent conversation or folder over a private sshd").dependOn(&ssh_resume_carrier.step);
+
     const past_sessions_tests = addProjectTest(b, .{
         .root_module = macos_app_host_abi_tests.root_module,
         .filters = &.{"past conversations"},

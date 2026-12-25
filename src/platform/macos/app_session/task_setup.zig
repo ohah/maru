@@ -6,6 +6,7 @@
 const std = @import("std");
 const maru = @import("maru");
 const root = @import("../app_session.zig");
+const trust_store = @import("editor/trust_store.zig");
 const lsp_client = @import("editor/lsp.zig");
 const task_launch = @import("task_launch.zig");
 const rules = maru.session.task_setup;
@@ -47,3 +48,15 @@ fn small(self: *AppSession, a: std.mem.Allocator, repo: []const u8, name: []cons
     const text = task_launch.readFile(self, a, path, rules.max_file_bytes) orelse return null;
     return if (std.mem.indexOfScalar(u8, text, 0) == null and std.unicode.utf8ValidateSlice(text)) text else null;
 }
+
+/// 앱 시험이 신뢰 표를 격리된 폴더에 두고 저장소 하나를 허용한다. `app_session.zig` 는 표를 직접 만지지 않는다 — 신뢰를 주는 자리를 세는
+/// 판정자(LSPB23)가 그 파일의 글자를 센다.
+pub const testing_api = if (@import("builtin").is_test) struct {
+    pub fn setDir(dir: ?[]const u8) void {
+        trust_store.setDirForTest(dir);
+    }
+    pub fn allow(io: std.Io, repo: []const u8) !void {
+        var key_buf: [std.fs.max_path_bytes]u8 = undefined;
+        _ = trust_store.decide(io, .{ .source = .sheet }, trust_store.keyFor(repo, &key_buf) orelse return error.TrustKeyMissing, .allow);
+    }
+} else struct {};

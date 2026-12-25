@@ -99663,13 +99663,13 @@ test "task launch: 새 폴더에 .env 를 가져오고, 준비 명령은 신뢰�
     const io = std.testing.io;
     const leftover_ops = @import("app_session/task_leftover.zig");
     const task_list_ops = @import("app_session/task_list.zig");
-    const trust_store = @import("app_session/editor/trust_store.zig");
+    const trusting = @import("app_session/task_setup.zig").testing_api;
     var fx: TaskLaunchFixture = undefined;
     try fx.init(a);
     defer fx.deinit();
     var state_buf: [std.fs.max_path_bytes]u8 = undefined;
-    trust_store.setDirForTest(try fx.path(&state_buf, "state"));
-    defer trust_store.setDirForTest(null);
+    trusting.setDir(try fx.path(&state_buf, "state"));
+    defer trusting.setDir(null);
     try fx.tmp.dir.writeFile(io, .{ .sub_path = "bin/claude", .data = "#!/bin/sh\nprintf '%s ' \"$@\" > ../args\n" });
     try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo/.gitignore", .data = ".env\nran\n" });
     try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo/.env", .data = "TOKEN=1" });
@@ -99718,8 +99718,7 @@ test "task launch: 새 폴더에 .env 를 가져오고, 준비 명령은 신뢰�
     try std.testing.expect(fx.exists("my repo.tasks/one-task/.env"));
     try std.testing.expect(!fx.exists("my repo.tasks/one-task/ran")); // 아직 신뢰하지 않았다
 
-    var key_buf: [std.fs.max_path_bytes]u8 = undefined;
-    _ = trust_store.decide(io, .{ .source = .sheet }, trust_store.keyFor(repo, &key_buf) orelse return error.TrustKeyMissing, .allow);
+    try trusting.allow(io, repo);
     const second = try launched.start(home, "two task");
     try std.testing.expect(fx.exists("my repo.tasks/two-task/ran"));
 

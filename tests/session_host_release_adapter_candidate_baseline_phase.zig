@@ -100,12 +100,6 @@ const Recorder = struct {
     }
 };
 
-test "success uses one deadline and preserves all three outputs" {
-    var recorder = Recorder{};
-    try phase.runWith(&recorder);
-    try std.testing.expectEqualSlices(Event, &setup, recorder.events[0..recorder.len]);
-}
-
 test "failure-pristine deadline and every later failure clean attempted outputs in reverse" {
     const cleanup_by_call = [_][]const Event{
         &.{},

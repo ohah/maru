@@ -92,26 +92,8 @@ def read_all(d, window):
     raise AssertionError('task list never reached its end')
 
 
-def exercise(root, runtime, d, panes, args, app, launch):
-    window = panes[0]['window']
-    settings = {}
-    for provider_name in ['claude', 'codex']:
-        key = f'agent.{provider_name}-dangerous-mode'
-        setting = d.ask('settings', 'get', '--key', key)
-        expected_value = not (args.standard_mode and provider_name == args.provider)
-        assert setting['type'] == 'boolean' and setting['value'] is expected_value and setting['description'], setting
-        settings[key] = setting
-    base.publish_json(root / 'settings-observed.json', settings)
-    base.publish_json(root / 'policy-expectation.json', dict(dangerous=not args.standard_mode, provider=args.provider, observer=panes[0]['surface']))
-    d.ask('hub', 'start', 'supervisor', '--window', window, '--provider', args.provider)
-    d.ask('hub', 'start', 'controller', '--window', window, '--provider', args.provider)
-    base.wait((root / 'submitted.json').exists)
-    def finished():
-        state = d.ask('hub', 'status', '--window', window)
-        return state if len(state['tasks']) == 14 and all(t['status'] == 'succeeded' for t in state['tasks']) and state['active_workers'] == 0 else None
-    base.publish_json(root / 'hub.json', base.wait(finished, 90))
-    observer = panes[0]['surface']
-    controller = d.ask('hub', 'status', '--window', window)['controller']['surface']
+def exercise_list(root, runtime, d, window, observer, controller):
+    """줄·순서·굴리기·화면 전환·창 크기. 권한 설정이 닿지 않으므로 provider 마다 한 번만 본다."""
     rows = spawn_rows(root, runtime, d, window, observer)
 
     def listed():
@@ -164,6 +146,30 @@ def exercise(root, runtime, d, panes, args, app, launch):
         assert holds_order(controls), (width, height, controls)
         resized.append(dict(width=width, height=height, controls=controls))
     base.publish_json(root / 'resize-controls.json', resized)
+    return len(order)
+
+
+def exercise(root, runtime, d, panes, args, app, launch):
+    window = panes[0]['window']
+    settings = {}
+    for provider_name in ['claude', 'codex']:
+        key = f'agent.{provider_name}-dangerous-mode'
+        setting = d.ask('settings', 'get', '--key', key)
+        expected_value = not (args.standard_mode and provider_name == args.provider)
+        assert setting['type'] == 'boolean' and setting['value'] is expected_value and setting['description'], setting
+        settings[key] = setting
+    base.publish_json(root / 'settings-observed.json', settings)
+    base.publish_json(root / 'policy-expectation.json', dict(dangerous=not args.standard_mode, provider=args.provider, observer=panes[0]['surface']))
+    d.ask('hub', 'start', 'supervisor', '--window', window, '--provider', args.provider)
+    d.ask('hub', 'start', 'controller', '--window', window, '--provider', args.provider)
+    base.wait((root / 'submitted.json').exists)
+    def finished():
+        state = d.ask('hub', 'status', '--window', window)
+        return state if len(state['tasks']) == 14 and all(t['status'] == 'succeeded' for t in state['tasks']) and state['active_workers'] == 0 else None
+    base.publish_json(root / 'hub.json', base.wait(finished, 90))
+    observer = panes[0]['surface']
+    controller = d.ask('hub', 'status', '--window', window)['controller']['surface']
+    rows = 0 if args.standard_mode else exercise_list(root, runtime, d, window, observer, controller)
     assert len(d.ask('hub', 'status', '--window', window)['tasks']) == 14
     assert (root / 'delegation-denied.json').exists()
     assert len(list(root.glob('policy-[0-9]*.json'))) == 15
@@ -176,7 +182,7 @@ def exercise(root, runtime, d, panes, args, app, launch):
     base.wait(lambda: d.ask('settings', 'get', '--key', key)['value'] is updated)
     assert f"{key} = {'true' if updated else 'false'}" in (root / 'config').read_text()
     base.publish_json(root / 'settings-persisted.json', d.ask('settings', 'get', '--key', key))
-    base.publish_json(root / 'result.json', dict(passed=True, tasks=14, rows=len(order), provider=args.provider, dangerous=not args.standard_mode, direct_mutation_denied=True, scope='actual task list capture and provider argv; pixel review separate'))
+    base.publish_json(root / 'result.json', dict(passed=True, tasks=14, rows=rows, provider=args.provider, dangerous=not args.standard_mode, direct_mutation_denied=True, scope='actual task list capture and provider argv; pixel review separate'))
 
 
 if __name__ == '__main__':

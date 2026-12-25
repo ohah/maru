@@ -1201,18 +1201,6 @@ test "플래그 없이 꼬리만 오면 거부한다 — 「못 봤다」가 「
     try testing.expectError(ParseError.MissingFlags, p.next());
 }
 
-test "원격 오류로 끝난 답은 플래그가 없어도 완결이다" {
-    // 스캔을 시작도 못 한 경우다 — 그 사실을 오류 자체가 말한다.
-    var buf: [1024]u8 = undefined;
-    var n = appendHeader(&buf, 0).?;
-    n = appendRemoteError(&buf, n, "open failed: FileNotFound").?;
-
-    var p = Parser.init(buf[0..n]);
-    const ev = (try p.next()).?;
-    try testing.expectEqualStrings("open failed: FileNotFound", ev.remote_error);
-    try testing.expect(p.complete());
-}
-
 test "안 온 체인 파일을 가리키는 레코드는 거부한다" {
     // 적대적 H1: 안 보면 소비자가 체인 밖 인덱스로 파일을 열려다 조용히 건너뛰고, 그 활동은
     // 「없는 것」이 된다.

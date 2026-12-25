@@ -294,7 +294,7 @@ AppKit 응답 지연·첫 표시 시간·느린 디스크는 이 판정의 범�
 - 독립 artifact 검증은 `tools/inspector-picker-app/verify_sidebar.py`가 CLI 선택·목록 보존,
   정상 입력 대조군, native cursor/배치, 실제 PPM 경계 픽셀과 분리 창 PNG를 다시 판정한다.
   판정자 자체 정상·복구/결함 대조군: `python3 -m unittest discover -s tools/inspector-picker-app -p test_verify_sidebar.py` (**3개 test, 결함 9개 subcase**).
-- `python3 tools/test-sidebar-publication-adversarial.py`: clip 무시·scroll 제거·부모 누락·epoch 무시·
+- `python3 tools/test-sidebar-close-adversarial.py`(앞선 발행·세션 도구를 품는다): clip 무시·scroll 제거·부모 누락·epoch 무시·
   OOM 발행 유지 **5종**을 실제 컴파일해 행동 실패로 거부했다. 정상·동등·복구 대조군 통과.
   `/tmp/maru-sidebar-mutants-q7ijf98q/manifest.json`.
 - Debug Inspector **66+11**, Chrome UI **1,188**, ReleaseFast Inspector **66+11**.
@@ -1437,7 +1437,7 @@ renderer capability의 현재 검증 계약은 `editor_epoch`를 포함한 `Rend
 - **b6 RED inventory:** `test-session-host-2c3d-c3-3b6`는 Debug·ReleaseFast 각각 shutdown 중립 계약 8개,
   attempt/outcome 권위 10개, 종료 manifest snapshot 2개, app-quit transaction owner 2개,
   current admin connector 3개, current-host admin 조정 9개, 이전 wire 회귀 profile/at-most-once 7개,
-  진단 sink/bridge 8개, AppSession app-quit/graph-last teardown 8개인 unique component 57개와
+  진단 sink/bridge 8개, AppSession app-quit/graph-last teardown 5개인 unique component 54개와
   actual-socket product replay 4개, fresh proof-loss subprocess 3개, boundary 1개를 실행한다.
   actual replay는 current confirmed, current sent-ambiguous 뒤 barrier/inventory, 보존한 C3-3b5 base+patch universal 바이너리의
   sent-ambiguous at-most-once(배포 호환성 주장이 아닌 회귀 오라클),
@@ -5167,7 +5167,7 @@ PNG **64**장, 경계 변경 **23,277** pixels. 독립 `verify_sidebar_sessions.
 실제 native cursor, PPM 경계 변화·선택 유지·취소 복구와 fixture 원본 bytes를 대조한다.
 24개 결함 artifact는 거부되고 정상·JSON 등가·복원 대조군은 통과한다.
 `python3 -m unittest discover -s tools/inspector-picker-app -p 'test_*.py'`: 총 **17** test methods 통과.
-`tools/test-sidebar-session-adversarial.py`: 컴파일한 결함 **9/9** 거부 + 정상/동등/복원 통과,
+`tools/test-sidebar-close-adversarial.py`(당시의 세션 도구를 품는다): 컴파일한 결함 **9/9** 거부 + 정상/동등/복원 통과,
 각 정상 실행 **21** tests. 결과 `/tmp/maru-sidebar-session-mutants-lij3e0hy/manifest.json`.
 
 로컬 Debug Inspector **76+17**, Chrome UI **1,203**, 기존 헤더 회귀 **14**, 기존 사이드바 회귀 **14** 통과.

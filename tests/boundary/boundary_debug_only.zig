@@ -31,7 +31,18 @@ const behavior_runs = [_][]const u8{
     "run_live_workflow_aggregate_event_tests",
 };
 
-const loop_prefix = "for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |";
+const loop_prefixes = [_][]const u8{
+    "for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |",
+    // 목록을 상수로 뺀 루프. 이 글자를 몰라 그 안의 등록 30 개가 ReleaseFast 로도 돌았다(2026-12-25).
+    "for (b3_debug_release_modes) |",
+};
+/// 도우미로 붙이는 꼴(`B3SettlementTest.add(b, boundary_step, …)`).
+const helper_prefix = ".add(b, boundary_step, ";
+
+fn loopRest(trimmed: []const u8) ?[]const u8 {
+    for (loop_prefixes) |prefix| if (std.mem.indexOf(u8, trimmed, prefix)) |at| return trimmed[at + prefix.len ..];
+    return null;
+}
 const attach_prefix = "boundary_step.dependOn(&";
 
 fn indentOf(line: []const u8) usize {
@@ -63,8 +74,7 @@ test "두 모드 루프 안의 boundary 등록은 Debug 로 거르거나 동작 
     while (it.next()) |line| {
         const trimmed = std.mem.trim(u8, line, " ");
         // 루프 머리는 줄 맨 앞(`for (…`)일 수도, 조건 뒤(`if (macos_host_tests) for (…`)일 수도 있다.
-        if (std.mem.indexOf(u8, trimmed, loop_prefix)) |loop_at| {
-            const rest = trimmed[loop_at + loop_prefix.len ..];
+        if (loopRest(trimmed)) |rest| {
             const bar = std.mem.indexOfScalar(u8, rest, '|') orelse return error.MalformedLoop;
             try loop_vars.append(arena, rest[0..bar]);
             try loop_indents.append(arena, indentOf(line));
@@ -80,10 +90,10 @@ test "두 모드 루프 안의 boundary 등록은 Debug 로 거르거나 동작 
             continue;
         }
         if (loop_vars.items.len == 0) continue;
-        const at = std.mem.indexOf(u8, trimmed, attach_prefix) orelse continue;
-        const after = trimmed[at + attach_prefix.len ..];
-        const end = std.mem.indexOf(u8, after, ".step)") orelse return error.MalformedAttach;
-        const run = after[0..end];
+        const run = if (std.mem.indexOf(u8, trimmed, attach_prefix)) |at| blk: {
+            const after = trimmed[at + attach_prefix.len ..];
+            break :blk after[0 .. std.mem.indexOf(u8, after, ".step)") orelse return error.MalformedAttach];
+        } else if (std.mem.indexOf(u8, trimmed, helper_prefix)) |at| trimmed[at + helper_prefix.len ..] else continue;
         const loop_var = loop_vars.items[loop_vars.items.len - 1];
         const guard = try std.fmt.allocPrint(arena, "if ({s} == .debug) ", .{loop_var});
         if (std.mem.startsWith(u8, trimmed, guard)) {

@@ -1495,16 +1495,6 @@ test "argv 상한이 모든 kind를 담는다(넘치면 범위를 벗어난다)"
     }
 }
 
-test "브랜치 범위는 삼점(...)으로 물어 기본 브랜치의 새 커밋을 섞지 않는다" {
-    // 이 규율의 소비자는 이제 `ahead_behind` **하나**다(브랜치 범위 파일 목록 둘은 2026-08-27 에 걷혔다 —
-    // 화면이 2026-08-14 에 사라졌는데 배관만 남아 있었다). 규율 자체는 그대로 지켜야 한다: 두 점으로 물으면
-    // 기본 브랜치에 새로 들어온 커밋까지 `↑N` 에 잡혀 "내가 안 보낸 커밋"이 부풀어 오른다.
-    var buf: [max_argv][]const u8 = undefined;
-    const argv = build(.ahead_behind, "/usr/bin/git", "/repo", null, &buf);
-    try testing.expect(has(argv, "origin/HEAD...HEAD"));
-    try testing.expect(!has(argv, "origin/HEAD..HEAD"));
-}
-
 test "commitBlobSpec은 hex 해시만 받는다(임의 문자열을 인자로 넘기지 않는다)" {
     var buf: [256]u8 = undefined;
     try testing.expectEqualStrings(
@@ -1535,7 +1525,8 @@ test "ahead/behind는 기본 브랜치 기준 삼점 rev-list다 (`@{u}`가 아�
     try testing.expect(has(argv, "rev-list"));
     try testing.expect(has(argv, "--count"));
     try testing.expect(has(argv, "--left-right"));
-    // **삼점이어야 한다.** 두 점이면 기준이 갈린 뒤 기본 브랜치에 쌓인 커밋이 behind에 안 잡힌다.
+    // **삼점이어야 한다.** 두 점이면 기준이 갈린 뒤 기본 브랜치에 쌓인 커밋이 behind에 안 잡히고, 그 커밋까지 `↑N` 에 들어 "내가 안
+    // 보낸 커밋"이 부풀어 오른다.
     try testing.expect(has(argv, "origin/HEAD...HEAD"));
     try testing.expect(!has(argv, "origin/HEAD..HEAD"));
     // 읽기 전용 계약(외부 프로세스 차단)은 여기에도 붙는다.

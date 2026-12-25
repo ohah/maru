@@ -3871,7 +3871,7 @@ absolute deadline 안에서 direct controller grant만 기다린다. runtime별 
    C3-3b6의 첫 RED는 최적화 모드마다 shutdown 중립 계약 8개, attempt/outcome 권위 10개,
    종료 manifest snapshot 2개, app-quit transaction owner 2개, current admin connector 3개,
    current-host admin 조정 9개, N-1 profile/at-most-once 7개, 진단 sink/bridge 8개,
-   AppSession app-quit/graph-last teardown 8개인 unique component 57개와 actual-socket product replay 4개,
+   AppSession app-quit/graph-last teardown 5개인 unique component 54개와 actual-socket product replay 4개,
    fresh proof-loss subprocess 3개, boundary 1개를 고정한다. 각 범주는 다음 증거를 독립적으로 소유하며
    다른 범주의 hand-mint fixture나 digest 일치만으로 대체하지 않는다.
 

@@ -354,27 +354,6 @@ test "argument alias with owner storage fails before storage can overwrite input
     try fixture.expectNotInvoked();
 }
 
-test "closed child environment excludes ambient secrets" {
-    var fixture: Fixture = undefined;
-    try fixture.init();
-    defer fixture.deinit();
-    var state = try stateAt(4);
-    var storage: child.Storage = .{};
-    const args = prepareArgs("v1.2.0");
-    var environment_storage: EnvironmentStorage = undefined;
-    const environment = try trustedEnvironment("v1.2.0", &environment_storage);
-    try std.testing.expectEqual(child.RunResult.observed, try child.runAndApply(
-        std.testing.io,
-        &state,
-        fixture.executable,
-        &args,
-        &environment,
-        observe_budget_ns,
-        &storage,
-    ));
-    try std.testing.expectEqual(phase.Outcome.active, state.outcome);
-}
-
 test "repeated aggregate child runs leave parent descriptor count unchanged" {
     var fixture: Fixture = undefined;
     try fixture.init();

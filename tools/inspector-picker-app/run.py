@@ -58,7 +58,7 @@ def run(app, output, n, sidebar=False, pane_tabs=False, dock_header=False, file_
         file_path=root/'work'/'sample.zig'
         file_bytes=b'<<<<<<< ours\nconst a = 1;\n=======\nconst b = 2;\n>>>>>>> theirs\n'
     if file_header or file_details:file_path.write_bytes(file_bytes)
-    config=root/'config';config.write_text(f'session.keep-alive-after-quit=false\nworkspace.restore=false\nworkspace.root={root}/work\nshell.command=/bin/sh\nshell.args={root}/demo.sh\nui.language={"en" if n%2 else "ko"}\n')
+    config=root/'config';config.write_text(f'sidebar.view=workspaces\nsession.keep-alive-after-quit=false\nworkspace.restore=false\nworkspace.root={root}/work\nshell.command=/bin/sh\nshell.args={root}/demo.sh\nui.language={"en" if n%2 else "ko"}\n')
     fixture=dest/'point.json';gate=dest/'hover-ok';end=dest/'selected-ok'
     placement=(n-1)%5
     lines=['sleep 1000',f'inspect-click {40+placement}','sleep 500',f'inspect-main-capture {dest}/baseline.ppm','inspect-report ready',f'waitfile {fixture}']

@@ -118,7 +118,7 @@ run = "zig build perf-compile -Doptimize=ReleaseFast"
 # `check` 가 거는 얼굴. macOS 에서는 앱 호스트를 실제로 컴파일하고, 다른 OS 에서는 **왜 건너뛰는지 찍고**
 # 통과한다. 조용한 skip 이 아니다 — 로그에 한 줄이 남아야 "돌았다"와 "못 돈다"를 구분할 수 있다.
 # 다른 OS 를 통과시키는 근거: 이 라이브러리는 macOS 스텁 구조상 Linux 에서 빌드 자체가 불가능하다.
-# CI 쪽은 macOS job 이 `macos-app-host-abi-lib` 를 직접 돈다 — `test-macos-app-host-abi` 로는 대신할 수
+# CI 쪽은 macOS-only 샤드의 편집기 스모크가 같은 라이브러리를 컴파일해 링크한다 — `test-macos-app-host-abi` 로는 대신할 수
 # 없다. 그 둘은 `build.zig` 에서 **각자 imports 를 가진 별개 모듈**이라(1139행 대 1399행), 라이브러리
 # 쪽 배선만 깨지면 테스트 빌드는 초록이다.
 description = "Compile the macOS app host on macOS; explain the skip elsewhere"

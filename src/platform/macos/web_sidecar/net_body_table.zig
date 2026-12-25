@@ -8246,13 +8246,8 @@ test "W9d② v20g A fuzz: model-based ground truth inside the table's assumption
     g_stall_pm = 0;
     g_io_mix = 2;
     var on: GStats = .{};
-    var off: GStats = .{};
-    for (0..400) |s| {
-        try gScenario(0x20a0000 + s, false, true, &on);
-        try gScenario(0x20a0000 + s, false, false, &off);
-    }
+    for (0..400) |s| try gScenario(0x20a0000 + s, false, true, &on);
     gPrint("doc notices ON (product)", &on);
-    gPrint("doc notices OFF (control)", &off);
     try testing.expectEqual(@as(usize, 0), on.wrong);
     try testing.expectEqual(@as(usize, 0), on.missing_end);
     try testing.expectEqual(@as(usize, 0), on.not_idle);
@@ -8680,30 +8675,6 @@ test "W9d② v20g A fuzz debug: V20G_SEED=<seed> [V20G_GAP=1] prints one scenari
     gPrint("debug", &st);
 }
 
-test "W9d② v20g A fuzz knobs (observation, outside the assumptions): renderer stalls (none / ≤ 1.9 s / ≤ 3.5 s) × IO jitter mix (IO up to 1.9 s after the CDP start), doc notices on and off — wrong bodies are printed, not asserted" {
-    defer {
-        g_stall_pm = 15;
-        g_stall_max = 3_500_000;
-        g_io_mix = 0;
-    }
-    inline for (.{ .{ 0, 3_500_000 }, .{ 15, 1_900_000 }, .{ 15, 3_500_000 }, .{ 60, 3_500_000 } }) |sk| {
-        inline for (.{ 0, 1, 2 }) |mix| {
-            g_stall_pm = sk[0];
-            g_stall_max = sk[1];
-            g_io_mix = mix;
-            var on: GStats = .{};
-            var off: GStats = .{};
-            for (0..60) |s| {
-                try gScenario(0x20c0000 + s, false, true, &on);
-                try gScenario(0x20c0000 + s, false, false, &off);
-            }
-            std.debug.print("\n[v20g knobs stall_pm={d} stall_max={d} io_mix={d}] doc ON: own {d} WRONG {d} end!=1 {d} not idle {d} · doc OFF: own {d} WRONG {d}", .{ sk[0], sk[1], mix, on.own, on.wrong, on.missing_end, on.not_idle, off.own, off.wrong });
-            if (on.first_wrong_len > 0) std.debug.print("\n   first: {s}", .{on.first_wrong[0..on.first_wrong_len]});
-        }
-    }
-    std.debug.print("\n", .{});
-}
-
 test "W9d② v20g A fuzz factors: no stalls, IO −2..+6 ms — workers {0,14 %} × aborts {0,14 %} × navigations {off,on}: no wrong body in any combination" {
     defer {
         g_stall_pm = 15;
@@ -8756,12 +8727,8 @@ test "W9d② v20g A fuzz attribution: IO strictly after the CDP start, no stalls
         g_abort_precef = c[4];
         g_nav_drop_record = c[5];
         var on: GStats = .{};
-        var off: GStats = .{};
-        for (0..400) |s| {
-            try gScenario(0x20e0000 + s, false, true, &on);
-            try gScenario(0x20e0000 + s, false, false, &off);
-        }
-        std.debug.print("\n[v20g attribution {s}] doc ON: own {d} WRONG {d} end!=1 {d} not idle {d} · doc OFF: own {d} WRONG {d}", .{ c[0], on.own, on.wrong, on.missing_end, on.not_idle, off.own, off.wrong });
+        for (0..400) |s| try gScenario(0x20e0000 + s, false, true, &on);
+        std.debug.print("\n[v20g attribution {s}] doc ON: own {d} WRONG {d} end!=1 {d} not idle {d}", .{ c[0], on.own, on.wrong, on.missing_end, on.not_idle });
         if (on.first_wrong_len > 0) std.debug.print("\n   first: {s}", .{on.first_wrong[0..on.first_wrong_len]});
         // doc notices ON is the product; OFF is printed only (without the notice an old-doc request that never reached CEF stays a gap).
         try testing.expectEqual(@as(usize, 0), on.wrong);
@@ -14767,148 +14734,6 @@ test "v20q R8-a(변이 S4 의 동등 주장): 맞추기 밖(세션 경계 뒤 5 
     const got = fetchedFor(&h, "p.a");
     std.debug.print("\n[v20q R8-a] p.a -> {?d}\n", .{got});
     try testing.expectEqual(@as(?u64, null), got);
-}
-
-// ── 검증 v20q 2 회차: 9 차 시험의 본문 단언만 남긴 사본(겹친 방어 평가 — 중간 상태 단언 없이) ──
-test "v20q R2-copy0" {
-    // 원본: 재검증 9 차 기준 · v20o R2-a(D-v20o-1)
-    var h: H = .{};
-    defer h.deinit();
-    try swSetup(&h, 5, true);
-    try swSetup(&h, 6, true);
-    const u = sw_origin ++ "/lateblind2";
-    const b: i64 = 10_000_000;
-    h.table.markStarted(5, b);
-    h.table.markStarted(6, b);
-    // 타깃 2(새로 뜬 워커)의 W_b — 사건이 하나도 오지 않는다. 그 기록 7401 은 두 탭에 붙는다(문은 그 출처의 지켜보는 탭 모두에).
-    _ = try h.cand(5, 7401, u, b + 27_800, .{ .sw = true });
-    _ = try h.cand(6, 7401, u, b + 27_800, .{ .sw = true });
-    h.table.cefEndReceived(5, 7401, b + 34_000, true, 9);
-    h.table.cefEndReceived(6, 7401, b + 34_000, true, 9);
-    // 타깃 1 의 W_a — 탭 5 의 세션만 본다, 제 기록은 표에 없다(알지 못하는 길 — 퍼즈 씨앗 10293 의 꼴). 탭 5 에서 7401 과 짝.
-    try wFetch(&h, 5, 1, "a.1", u, b + 24_000, b + 40_700, .{});
-    try swRun(&h, b + 41_000, b + 41_100);
-    // 두 탭 모두에 타깃 2 의 붙은 알림이 늦게 닿는다.
-    try h.table.workerAttached(gpa_t, 5, 2, b + 42_200);
-    // 탭 5 가 되돌리면 W_a 는 나쁜 것이고 탭 6 의 사본도 그때 끝난다(그 탭의 붙은 알림·P 를 기다리지 않는다).
-    try h.drain();
-    // (removed) try testing.expect(h.table.link.ws.get(.{ .target = 1, .rid = sw_mod.hashId("a.1") }).?.bad);
-    // (removed) try testing.expectEqual(@as(?u32, 2), h.end_counts.get(7401));
-    try h.table.workerAttached(gpa_t, 6, 2, b + 42_300);
-    try h.drain();
-    h.table.workerEnabled(5, 2, b + 47_800);
-    h.table.workerEnabled(6, 2, b + 47_900);
-    // 탭 6 의 페이지 fetch — 워커가 W_a 의 응답을 같이 썼다(같은 τ). 그 본문은 W_a 의 것, 7401 의 본문은 W_b 의 것.
-    try pFetch(&h, 6, "p.b6", u, b + 30_000, b + 450_000, b + 40_700 + sw_wall_off, .{});
-    try pFetch(&h, 5, "p.a", u, b + 23_900, b + 451_000, b + 40_700 + sw_wall_off, .{});
-    try swRun(&h, b + 452_000, b + 3_000_000);
-    std.debug.print("\n[v20q R2-copy0] p.a -> {?d}\n", .{fetchedFor(&h, "p.a")});
-    try testing.expectEqual(@as(?u64, null), fetchedFor(&h, "p.a"));
-    std.debug.print("\n[v20q R2-copy0] p.b6 -> {?d}\n", .{fetchedFor(&h, "p.b6")});
-    try testing.expectEqual(@as(?u64, null), fetchedFor(&h, "p.b6"));
-    // 끝은 사본마다 하나(두 탭 모두 본문 없이).
-    // (removed) try testing.expectEqual(@as(?u32, 2), h.end_counts.get(7401));
-    // (removed) try testing.expectEqual(@as(?State, .ambiguous), h.ended.get(7401));
-}
-test "v20q R2-copy1" {
-    // 원본: 재검증 9 차 기준 · v20o R2-b(D-v20o-1)
-    var h: H = .{};
-    defer h.deinit();
-    try swSetup(&h, 5, true);
-    try swSetup(&h, 6, true);
-    const u = sw_origin ++ "/lateblind3";
-    const b: i64 = 10_000_000;
-    h.table.markStarted(5, b);
-    h.table.markStarted(6, b + 26_000);
-    _ = try h.cand(5, 7401, u, b + 27_800, .{ .sw = true });
-    _ = try h.cand(6, 7401, u, b + 27_800, .{ .sw = true });
-    h.table.cefEndReceived(5, 7401, b + 34_000, true, 9);
-    h.table.cefEndReceived(6, 7401, b + 34_000, true, 9);
-    // W_a 는 두 탭의 세션이 모두 본다(같은 워커 타깃 1).
-    try wev(&h, 5, 1, .{ .sent = .{ .rid = "a.1", .url_hash = hashUrl8(u), .method_hash = hashMethod("GET"), .ts_us = b + 24_000 } }, b + 24_050);
-    try wev(&h, 6, 1, .{ .sent = .{ .rid = "a.1", .url_hash = hashUrl8(u), .method_hash = hashMethod("GET"), .ts_us = b + 24_000 } }, b + 26_100);
-    try wev(&h, 5, 1, .{ .response = .{ .rid = "a.1", .ts_us = b + 40_700, .tau = b + 40_700 + sw_wall_off, .status = 200, .start_us = b + 24_000, .url_hash = hashUrl8(u) } }, b + 40_750);
-    try wev(&h, 6, 1, .{ .response = .{ .rid = "a.1", .ts_us = b + 40_700, .tau = b + 40_700 + sw_wall_off, .status = 200, .start_us = b + 24_000, .url_hash = hashUrl8(u) } }, b + 40_760);
-    try swRun(&h, b + 41_000, b + 41_100);
-    try h.table.workerAttached(gpa_t, 5, 2, b + 42_200);
-    try h.table.workerAttached(gpa_t, 6, 2, b + 42_300);
-    try h.drain();
-    h.table.workerEnabled(5, 2, b + 47_800);
-    h.table.workerEnabled(6, 2, b + 47_900);
-    try pFetch(&h, 6, "p.b6", u, b + 30_000, b + 450_000, b + 40_700 + sw_wall_off, .{});
-    try swRun(&h, b + 452_000, b + 3_000_000);
-    std.debug.print("\n[v20q R2-copy1] p.b6 -> {?d}\n", .{fetchedFor(&h, "p.b6")});
-    try testing.expectEqual(@as(?u64, null), fetchedFor(&h, "p.b6"));
-    // (removed) try testing.expectEqual(@as(?u32, 2), h.end_counts.get(7401));
-}
-test "v20q R2-copy2" {
-    // 원본: 재검증 9 차(D-v20o-1): 되돌린 기록의 다른 탭 사본
-    var h: H = .{};
-    defer h.deinit();
-    try swSetup(&h, 5, true);
-    try swSetup(&h, 6, true);
-    const u = sw_origin ++ "/lateblind4";
-    const b: i64 = 10_000_000;
-    h.table.markStarted(5, b);
-    h.table.markStarted(6, b);
-    _ = try h.cand(5, 7411, u, b + 27_800, .{ .sw = true });
-    _ = try h.cand(6, 7411, u, b + 27_800, .{ .sw = true });
-    h.table.cefEndReceived(5, 7411, b + 34_000, true, 9);
-    h.table.cefEndReceived(6, 7411, b + 34_000, true, 9);
-    // 탭 6 은 W_c(타깃 3 — 탭 6 의 세션만 본다)와 7411 의 짝을 맺고(제 기록이 없다), 탭 6 의 P 가 W_c 의 응답으로 그 사본을 이었다(받으러 갔다).
-    try wFetch(&h, 6, 3, "c.1", u, b + 25_000, b + 41_700, .{});
-    try swRun(&h, b + 42_000, b + 42_100);
-    try pFetch(&h, 6, "p.c6", u, b + 24_900, b + 42_300, b + 41_700 + sw_wall_off, .{});
-    std.debug.print("\n[v20q R2-copy2] p.c6 -> {?d}\n", .{fetchedFor(&h, "p.c6")});
-    try testing.expectEqual(@as(?u64, 7411), fetchedFor(&h, "p.c6"));
-    // 그 뒤에야 탭 5 가 W_a(타깃 1 — 시작·응답 사건이 늦게 닿았다)와 7411 의 짝을 맺는다(제 기록이 없다). 재검증 10 차: 이 차례를 거꾸로 하면(탭 5 가
-    // 먼저 W_a 를 본다) 탭 6 의 P 는 잇는 때 W_a 의 자리를 보고 잇지 않는다(`pairStale` — 아래 「재검증 10 차」 시험).
-    try wev(&h, 5, 1, .{ .sent = .{ .rid = "a.1", .url_hash = hashUrl8(u), .method_hash = hashMethod("GET"), .ts_us = b + 24_000 } }, b + 42_350);
-    try wev(&h, 5, 1, .{ .response = .{ .rid = "a.1", .ts_us = b + 40_700, .tau = b + 40_700 + sw_wall_off, .status = 200, .start_us = b + 24_000, .url_hash = hashUrl8(u) } }, b + 42_400);
-    try h.drain();
-    // (removed) try testing.expect(h.table.tabOf(5).?.cands.items.len == 1 and h.table.tabOf(5).?.cands.items[0].link_until != 0);
-    // 탭 5 에 새로 뜬 워커의 붙은 알림이 늦게 — 탭 5 의 짝을 되돌린다. 탭 6 의 사본은 이미 이었으니 그대로, W_c 는 나쁜 것.
-    try h.table.workerAttached(gpa_t, 5, 2, b + 42_500);
-    try h.drain();
-    // (removed) try testing.expect(h.table.link.ws.get(.{ .target = 1, .rid = sw_mod.hashId("a.1") }).?.bad);
-    // (removed) try testing.expect(h.table.link.ws.get(.{ .target = 3, .rid = sw_mod.hashId("c.1") }).?.bad);
-    h.table.workerEnabled(5, 2, b + 47_800);
-    try swRun(&h, b + 48_000, b + 3_000_000);
-    // (removed) try testing.expectEqual(@as(?u32, 2), h.end_counts.get(7411)); // 사본마다 하나(이은 사본은 그 본문의 끝)
-}
-test "v20q R2-copy3" {
-    // 원본: 재검증 9 차(D-v20o-1 — 7 차 겹침 규칙의 같은 꼴)
-    var h: H = .{};
-    defer h.deinit();
-    try swSetup(&h, 5, true);
-    try swSetup(&h, 6, true);
-    const u = sw_origin ++ "/lostpair";
-    const b: i64 = 10_000_000;
-    h.table.markStarted(5, b);
-    h.table.markStarted(6, b + 26_000);
-    // 기록 7501 의 주인은 시작을 잃은 W2(requestTime b + 27.5 ms — 탭 6 의 맞추기 경계 + 5 ms 앞이라 탭 6 은 W2 를 맞추지 않는다).
-    _ = try h.cand(5, 7501, u, b + 27_800, .{ .sw = true });
-    _ = try h.cand(6, 7501, u, b + 27_800, .{ .sw = true });
-    h.table.cefEndReceived(5, 7501, b + 34_000, true, 9);
-    h.table.cefEndReceived(6, 7501, b + 34_000, true, 9);
-    // W1 — 제 기록이 없다(알지 못하는 길). 탭 5 가 7501 과 짝을 맺는다(그때 W2 는 보이지 않았다). 탭 6 은 W1 을 맞추지 않는다(경계 앞 시작).
-    try wev(&h, 5, 1, .{ .sent = .{ .rid = "w.1", .url_hash = hashUrl8(u), .method_hash = hashMethod("GET"), .ts_us = b + 24_000 } }, b + 24_050);
-    try wev(&h, 5, 1, .{ .response = .{ .rid = "w.1", .ts_us = b + 40_700, .tau = b + 40_700 + sw_wall_off, .status = 200, .start_us = b + 24_000, .url_hash = hashUrl8(u) } }, b + 40_750);
-    try wev(&h, 6, 1, .{ .response = .{ .rid = "w.1", .ts_us = b + 40_700, .tau = b + 40_700 + sw_wall_off, .status = 200, .start_us = b + 24_000, .url_hash = hashUrl8(u) } }, b + 40_760);
-    try swRun(&h, b + 41_000, b + 41_100);
-    // (removed) try testing.expect(h.table.tabOf(5).?.cands.items.len == 1 and h.table.tabOf(5).?.cands.items[0].link_until != 0); // 짝을 맺고 P 를 기다린다
-    // W2 의 응답 — 시작을 잃었다. 탭 5 는 겹침 규칙으로 7501 을 끝낸다.
-    try wev(&h, 5, 1, .{ .response = .{ .rid = "w.2", .ts_us = b + 45_000, .tau = b + 45_000 + sw_wall_off, .status = 200, .start_us = b + 27_500, .url_hash = hashUrl8(u) } }, b + 45_050);
-    // 그 짝의 W1 은 나쁜 것이고 탭 6 의 사본도 함께 끝났다.
-    // (removed) try testing.expect(h.table.link.ws.get(.{ .target = 1, .rid = sw_mod.hashId("w.1") }).?.bad);
-    // (removed) try testing.expectEqual(@as(?u32, 2), h.end_counts.get(7501));
-    try wev(&h, 6, 1, .{ .response = .{ .rid = "w.2", .ts_us = b + 45_000, .tau = b + 45_000 + sw_wall_off, .status = 200, .start_us = b + 27_500, .url_hash = hashUrl8(u) } }, b + 45_060);
-    // 탭 6 의 페이지가 W1 의 응답 사본을 받았다(본문은 W1 의 것 — 7501 의 본문은 W2 의 것).
-    try pFetch(&h, 6, "p.6", u, b + 30_000, b + 450_000, b + 40_700 + sw_wall_off, .{});
-    try swRun(&h, b + 452_000, b + 3_000_000);
-    std.debug.print("\n[v20q R2-copy3] p.6 -> {?d}\n", .{fetchedFor(&h, "p.6")});
-    try testing.expectEqual(@as(?u64, null), fetchedFor(&h, "p.6"));
-    // (removed) try testing.expectEqual(@as(?u32, 2), h.end_counts.get(7501));
 }
 
 // ── 검증 v20q-B 탐침(기록용 — 고침 아님) ─────────────────────────────────────────────────────────────────────────

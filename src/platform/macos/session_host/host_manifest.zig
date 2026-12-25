@@ -1243,49 +1243,6 @@ fn countManifestTempsForTest(session_dir: [:0]const u8, host_id: u128) !usize {
     return count;
 }
 
-test "PROBE 경로 갱신 뒤 withdraw 는 무엇을 내는가" {
-    var dir_buf: [192]u8 = undefined;
-    const dir = try test_scratch.open(std.testing.io, &dir_buf, "probe-withdraw");
-    defer test_scratch.close(std.testing.io, dir);
-    var endpoint_buf: [128]u8 = undefined;
-    const host_id: u128 = 0xBEEF;
-    const endpoint = try short_endpoint.currentSocketPathIn(&endpoint_buf, host_id);
-    const exact: Descriptor = .{
-        .host_id = host_id,
-        .build_id = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-        .protocol_major = 2,
-        .screen_codec_version = 2,
-        .upgrade_epoch = 1,
-        .lifecycle = .ready,
-        .endpoint = endpoint,
-    };
-    var published = try publish(std.testing.allocator, dir, exact);
-    defer published.deinitMemory();
-
-    // ① 손 안 대고 거두면?
-    var untouched = try publish(std.testing.allocator, dir, .{
-        .host_id = 0xBEE2,
-        .build_id = exact.build_id,
-        .protocol_major = 2,
-        .screen_codec_version = 2,
-        .upgrade_epoch = 1,
-        .lifecycle = .ready,
-        .endpoint = try short_endpoint.currentSocketPathIn(&endpoint_buf, 0xBEE2),
-    });
-    defer untouched.deinitMemory();
-    std.debug.print("PROBE 손 안 댐 withdraw = {s}\n", .{@tagName(try untouched.withdraw())});
-
-    // ② 경로로 utimensat 한 뒤 거두면?
-    var mpath_buf: [832]u8 = undefined;
-    const mpath = try manifestPathIn(&mpath_buf, dir, host_id);
-    if (c.utimensat(c.AT.FDCWD, mpath.ptr, null, 0) != 0) return error.TestUnexpectedResult;
-    const outcome = try published.withdraw();
-    std.debug.print("PROBE 경로 갱신 뒤 withdraw = {s}\n", .{@tagName(outcome)});
-    var stat: StatInfo = undefined;
-    const still = statAtNoFollow(posix.AT.FDCWD, mpath, &stat) == .SUCCESS;
-    std.debug.print("PROBE 파일이 남았나 = {}\n", .{still});
-}
-
 test "경로로 시각을 찍으면 withdraw 가 그 세대를 «남의 것» 으로 보고 거부한다" {
     // **이 위험은 여기서 태어난다.** `FileIdentity` 가 `ctime_ns` 를 담으므로, 우리 매니페스트를
     // `utimensat` 으로 한 번만 찍어도 identity 가 어긋나고 `withdrawExact` 가 `.replaced` 로 물러난다

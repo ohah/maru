@@ -9394,7 +9394,10 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             return
         }
         // macOS buttonNumber(0=L,1=R,2=M) → xterm(0=L,1=M,2=R).
-        let button: Int32 = event.buttonNumber == 1 ? 2 : (event.buttonNumber == 2 ? 1 : 0)
+        // 만들어 낸 이벤트(`maru app click --button=right`)는 buttonNumber 가 0 이라 종류도 본다.
+        let right = event.buttonNumber == 1 || [.rightMouseDown, .rightMouseUp, .rightMouseDragged].contains(event.type)
+        let middle = event.buttonNumber == 2 || [.otherMouseDown, .otherMouseUp, .otherMouseDragged].contains(event.type)
+        let button: Int32 = right ? 2 : (middle ? 1 : 0)
         _ = maru_macos_app_session_mouse(session, kind, xPx, yPx, button, modsBits(event))
         if [1, 4, 5].contains(kind) { _ = (view as? MaruMetalTerminalView)?.inputContext }
         markMetalNeedsRedraw()

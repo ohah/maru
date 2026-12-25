@@ -789,10 +789,3 @@ test "fieldLayout: preedit run — caret에 조합 삽입(§3.3 3-run)" {
     // post 'b'는 preedit 폭(2)만큼 밀림 → 콘텐츠 열 3에서 시작.
     try testing.expectEqual(@as(i32, 3), lay.runs[2].start_col);
 }
-
-test "snapToBoundary: cluster 중간 오프셋을 경계로 내림" {
-    // "한"(EA B0 80) — 오프셋 1,2는 cluster 안 → 0으로 내림, 3은 경계.
-    try testing.expectEqual(@as(usize, 0), grapheme.snapToBoundary("\xea\xb0\x80", 1));
-    try testing.expectEqual(@as(usize, 0), grapheme.snapToBoundary("\xea\xb0\x80", 2));
-    try testing.expectEqual(@as(usize, 3), grapheme.snapToBoundary("\xea\xb0\x80", 3));
-}

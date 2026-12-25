@@ -413,12 +413,7 @@ jobs:
       # 확인해 왔고, 그 방식이 실제로 회귀를 놓쳤다(부분적으로 보이는 행이 "잘린" 것과 "눌린" 것을
       # 구분하지 못했다). Chrome Lab이 제품 lowering을 Metal 오프스크린으로 태운 캡처를 골든과 픽셀
       # 비교한다 — 앱 번들이 필요 없어 이 job의 비용을 늘리지 않는다.
-      # 골든 비교 **전에** Lab 하네스 자신의 계약을 고정한다. 그 계약이 깨지면 골든은 「무엇이
-      # 틀렸는지」가 아니라 「그림이 다르다」만 말한다 — 실제로 2026-08-31 에 구문 파싱을 이어 파지
-      # 않는 결함이 editor 골든 여럿을 **러너 속도에 따라** 깨뜨렸고, 원인이 폰트로 오인됐다.
-      # 이 스텝은 지금까지 CI 어디에서도 안 돌았다.
-      - name: Pin Chrome Lab harness contracts
-        run: mise run test-macos-chrome-lab-smoke
+      # Lab 하네스 자신의 계약(`test-macos-chrome-lab-smoke`)은 macOS-only 샤드가 돈다.
       - name: Gate Session Dock visuals against golden images
         run: mise run macos-dock-visual-golden
       - name: Upload dock visual captures
@@ -436,10 +431,7 @@ jobs:
       # 여기 두는 이유: `mise run check` 는 ubuntu 라 `.m` 을 컴파일조차 하지 않는다.
       - name: Gate CoreText shaping against memory leaks
         run: mise run macos-coretext-smoke
-      # 위 스모크의 판정은 summary 필드가 존재할 때만 의미가 있다. 그 필드들을 고정하는 계약 테스트가
-      # CI 어디에서도 안 돌면, 필드를 지우는 변경이 스모크를 **통과시키면서** 게이트만 조용히 없앤다.
-      - name: Pin the CoreText smoke summary contract
-        run: mise run test-macos-coretext-smoke
+      # 위 스모크가 읽는 summary 필드의 계약(`test-macos-coretext-smoke`)은 macOS-only 샤드가 돈다.
       - name: Upload CoreText smoke artifacts
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -470,13 +462,8 @@ jobs:
       # socket/WebKit flaky에 묻히지 않게 격리하는 전용 게이트이고(위 주석), 이 스텝은 전수 그물이다.
       - name: Run the macOS AppSession test suite
         run: mise run test-macos-app-host-abi
-      # Swift 앱 호스트가 링크하는 **바로 그 정적 라이브러리**를 컴파일한다. 위 스텝이 이걸 대신하지
-      # 못한다 — `build.zig` 에서 테스트 바이너리(1139행)와 이 라이브러리(1399행)는 각자 `imports` 를
-      # 가진 별개 모듈이라, 라이브러리 쪽 배선만 빠지면 테스트 빌드는 초록인 채 앱만 안 빌드된다.
-      # ubuntu 의 check job 은 이걸 못 돈다: `session_host` 가 비-macOS 에서 `struct {}` 스텁이라
-      # 앱 호스트는 Linux 에서 컴파일이 불가능하다(2026-08-28 PR #2803 에서 실측 — 8개 컴파일 오류).
-      - name: Compile the static library the Swift app host links
-        run: mise run macos-app-host-abi-lib
+      # Swift 앱 호스트가 링크하는 정적 라이브러리(`macos-app-host-abi-lib`)는 macOS-only 샤드가 컴파일하고 링크까지 한다
+      # (`test-macos-editor-smoke`·`test-macos-editor-resources`). 테스트 바이너리와는 별개 모듈이라 그쪽 컴파일이 대신하지 못한다.
 
   # session-host live-upgrade fixture는 macOS에서만 활성화되고, Debug와 ReleaseFast는 서로 다른 결함을
   # 잡는 독립 컴파일이다(Debug는 safety check, ReleaseFast는 no-fail 경로). 둘을 한 job에 직렬로 두면
@@ -774,6 +761,10 @@ jobs:
     # 세 잡이 각 20분이었다. 합친 실측 예상은 11~12분(콜드 번들 빌드 한 번 + 스모크 합)이라 30분이면
     # 여유가 있고, hang 은 계속 유한하게 닫는다. 2026-12-22 실측은 23~26분이라 35분으로 올렸다.
     timeout-minutes: 35
+    env:
+      # 첫 스모크(recovery)가 만든 `zig-out/Maru.app` 을 뒤 스모크가 그대로 쓴다. 스모크마다 `zig build` 를 따로 불러 같은 앱을 일곱 번
+      # 만들었다(2026-12-25 로그). recovery 와 편집기 저장 충돌은 이 값을 보지 않고 만든다.
+      MARU_REUSE_APP_BUNDLE: "1"
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -844,10 +835,12 @@ jobs:
 
       # 단위 시험(빌드 포함 3~4분)과 실제 앱 시험(4~5분)이 한 단계의 8분을 나눠 쓰면 느린 러너에서 넘긴다
       # (2026-12-22 — 성공 7분 59초 바로 다음 실행이 8분 초과). 각자 제한을 갖는다.
+      # 앱 호스트 모듈을 쓰는 `test-agent-hub-native`·`-viewport` 는 file explorer 잡의 앱 스위트가, `mailbox-exec`·`wait-transport`·
+      # `ended-retirement` 는 macOS-only 샤드가 같은 Debug 로 돈다 — 여기서 다시 컴파일하지 않는다.
       - name: Agent hub unit suites
         if: ${{ !cancelled() }}
         timeout-minutes: 8
-        run: mise exec -- zig build test-agent-hub test-agent-hub-native test-agent-view-state test-agent-hub-viewport test-agent-mailbox test-agent-mailbox-exec test-agent-wait-transport test-session-host-ended-retirement test-session-host-ended-tracker-diagnostics -j2
+        run: mise exec -- zig build test-agent-hub test-agent-view-state test-agent-mailbox test-session-host-ended-tracker-diagnostics -j2
       - name: Agent hub external CLI wiring (Codex and Claude fixtures)
         if: ${{ !cancelled() }}
         timeout-minutes: 8
@@ -860,10 +853,6 @@ jobs:
               --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
               --output "$PWD/zig-out/agent-hub-$provider" --provider "$provider" --launch ui --supervisor-provider "$supervisor"
           done
-          python3 tools/test-agent-hub-native-app.py \
-            --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
-            --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
-            --output "$PWD/zig-out/agent-hub-default" --provider claude --launch default
           python3 tools/test-agent-hub-native-app.py \
             --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
             --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \

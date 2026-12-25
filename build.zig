@@ -2003,54 +2003,6 @@ pub fn build(b: *std.Build) void {
     });
     const run_exe_tests = b.addRunArtifact(exe_tests);
 
-    const macos_coretext_font_tests = addProjectTest(b, .{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/platform/macos/coretext_font.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "maru", .module = maru_mod },
-            },
-        }),
-    });
-    const run_macos_coretext_font_tests = b.addRunArtifact(macos_coretext_font_tests);
-
-    const macos_coretext_probe_tests = addProjectTest(b, .{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/platform/macos/coretext_probe.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "maru", .module = maru_mod },
-            },
-        }),
-    });
-    const run_macos_coretext_probe_tests = b.addRunArtifact(macos_coretext_probe_tests);
-
-    const macos_coretext_shaper_tests = addProjectTest(b, .{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/platform/macos/coretext_shaper.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "maru", .module = maru_mod },
-            },
-        }),
-    });
-    const run_macos_coretext_shaper_tests = b.addRunArtifact(macos_coretext_shaper_tests);
-
-    const macos_coretext_raster_tests = addProjectTest(b, .{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/platform/macos/coretext_raster.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "maru", .module = maru_mod },
-            },
-        }),
-    });
-    const run_macos_coretext_raster_tests = b.addRunArtifact(macos_coretext_raster_tests);
-
     const macos_coretext_frame_builder_tests = addProjectTest(b, .{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/platform/macos/coretext_frame_builder.zig"),
@@ -3578,6 +3530,9 @@ pub fn build(b: *std.Build) void {
             .{notification_helper_arg},
         );
 
+        // CI 의 AppKit 잡은 첫 스모크가 만든 `zig-out/Maru.app` 을 뒤 스모크들이 그대로 쓴다. 단계마다 `zig build` 를 따로 불러 같은 앱을
+        // 일곱 번 만들었다. 로컬은 늘 새로 만든다 — 옛 앱을 재는 사고를 막는다.
+        const reuse_app_bundle = if (b.graph.environ_map.get("MARU_REUSE_APP_BUNDLE")) |v| std.mem.eql(u8, v, "1") else false;
         const macos_app_bundle = b.addSystemCommand(&.{
             "sh", "-eu", "-c",
             b.fmt("{s}{s}{s}{s}{s}{s}{s}{s}{s}", .{
@@ -4088,8 +4043,8 @@ pub fn build(b: *std.Build) void {
         );
         isolateMacosProductTest(b, run_session_host_r1_tombstone, rootPath(b, "zig-out/maru-macos-app/session-host-r1-home"), "r1");
         run_session_host_r1_tombstone.setEnvironmentVariable("MARU_WEB_APP_ROOT", rootPath(b, "web/dist"));
-        run_session_host_r1_tombstone.step.dependOn(&macos_app_bundle.step);
-        run_session_host_r1_tombstone.step.dependOn(&file_panel_web_build.step);
+        if (!reuse_app_bundle) run_session_host_r1_tombstone.step.dependOn(&macos_app_bundle.step);
+        if (!reuse_app_bundle) run_session_host_r1_tombstone.step.dependOn(&file_panel_web_build.step);
         run_session_host_r1_tombstone.step.dependOn(&session_host_r1_tombstone_fixture.step);
         session_host_r1_tombstone_step.dependOn(&run_session_host_r1_tombstone.step);
 
@@ -4180,8 +4135,8 @@ pub fn build(b: *std.Build) void {
         run_session_host_c4_quit_cancel.setEnvironmentVariable("MARU_WEB_APP_ROOT", rootPath(b, "web/dist"));
         // 두 root 를 셸 안에서 따로 주느라 `isolateMacosProductTestAtRoot` 를 못 타는 단계다 — 지우기만 같은 것을 쓴다.
         dropInheritedHomeOverrides(run_session_host_c4_quit_cancel);
-        run_session_host_c4_quit_cancel.step.dependOn(&macos_app_bundle.step);
-        run_session_host_c4_quit_cancel.step.dependOn(&file_panel_web_build.step);
+        if (!reuse_app_bundle) run_session_host_c4_quit_cancel.step.dependOn(&macos_app_bundle.step);
+        if (!reuse_app_bundle) run_session_host_c4_quit_cancel.step.dependOn(&file_panel_web_build.step);
         run_session_host_c4_quit_cancel.step.dependOn(&session_host_c4_quit_cancel_fixture.step);
         session_host_c4_quit_cancel_step.dependOn(&run_session_host_c4_quit_cancel.step);
 
@@ -4278,8 +4233,8 @@ pub fn build(b: *std.Build) void {
             rootPath(b, "zig-out/maru-macos-app/session-host-r7-home/.config/maru/config"),
         );
         run_session_host_r7_integration.setEnvironmentVariable("MARU_WEB_APP_ROOT", rootPath(b, "web/dist"));
-        run_session_host_r7_integration.step.dependOn(&macos_app_bundle.step);
-        run_session_host_r7_integration.step.dependOn(&file_panel_web_build.step);
+        if (!reuse_app_bundle) run_session_host_r7_integration.step.dependOn(&macos_app_bundle.step);
+        if (!reuse_app_bundle) run_session_host_r7_integration.step.dependOn(&file_panel_web_build.step);
         run_session_host_r7_integration.step.dependOn(&session_host_r7_fixture.step);
         session_host_r7_integration_step.dependOn(&run_session_host_r7_integration.step);
 
@@ -5091,7 +5046,7 @@ pub fn build(b: *std.Build) void {
         // Declaring no side effects lets `zig build` reuse an old successful step, silently
         // leaving stale screenshots and summary assertions after the smoke driver changes.
         macos_agent_session_archive_smoke.has_side_effects = true;
-        macos_agent_session_archive_smoke.step.dependOn(&macos_app_bundle.step);
+        if (!reuse_app_bundle) macos_agent_session_archive_smoke.step.dependOn(&macos_app_bundle.step);
         macos_agent_session_archive_smoke_step.dependOn(&macos_agent_session_archive_smoke.step);
 
         // 사이드바 헤더·접힌 ◧·도크 토글 hover 판을 실제 앱으로 1x·2x 찍는다 — `test-header-hover-visual-golden` 이 비교한다.
@@ -5104,7 +5059,7 @@ pub fn build(b: *std.Build) void {
         macos_header_hover_capture.setCwd(b.path("."));
         // AppKit 프로세스를 띄우고 캡처 디렉터리를 다시 쓴다 — 캐시된 성공을 재사용하면 낡은 그림이 남는다.
         macos_header_hover_capture.has_side_effects = true;
-        macos_header_hover_capture.step.dependOn(&macos_app_bundle.step);
+        if (!reuse_app_bundle) macos_header_hover_capture.step.dependOn(&macos_app_bundle.step);
         b.step(
             "macos-header-hover-capture",
             "Capture sidebar header, collapsed toggle, and dock toggle hover plates at 1x and 2x with the real app",
@@ -5194,7 +5149,6 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&activity_ime_artifact_controls.step);
     test_step.dependOn(&inspector_ime_artifact_controls.step);
 
-    test_step.dependOn(&run_inspector_rules.step);
     inline for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {
         const trust_model_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{ .root_source_file = b.path("src/chrome.zig"), .target = target, .optimize = mode }),
@@ -5203,7 +5157,7 @@ pub fn build(b: *std.Build) void {
         const run_trust_models = b.addRunArtifact(trust_model_tests);
         run_trust_models.addArg("--maru-expect-tests=13");
         trust_picker_ime_step.dependOn(&run_trust_models.step);
-        test_step.dependOn(&run_trust_models.step);
+        if (mode == .fast) test_step.dependOn(&run_trust_models.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
 
         const recovery_model_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{ .root_source_file = b.path("src/chrome.zig"), .target = target, .optimize = mode }),
@@ -5212,7 +5166,7 @@ pub fn build(b: *std.Build) void {
         const run_recovery_models = b.addRunArtifact(recovery_model_tests);
         run_recovery_models.addArg("--maru-expect-tests=11");
         recovery_picker_ime_step.dependOn(&run_recovery_models.step);
-        test_step.dependOn(&run_recovery_models.step);
+        if (mode == .fast) test_step.dependOn(&run_recovery_models.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
         const address_model_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{ .root_source_file = b.path("src/chrome.zig"), .target = target, .optimize = mode }),
             .filters = &.{"address IME"},
@@ -5220,7 +5174,7 @@ pub fn build(b: *std.Build) void {
         const run_address_model = b.addRunArtifact(address_model_tests);
         run_address_model.addArg("--maru-expect-tests=15");
         address_field_ime_step.dependOn(&run_address_model.step);
-        test_step.dependOn(&run_address_model.step);
+        if (mode == .fast) test_step.dependOn(&run_address_model.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
     }
     inline for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {
         const activity_models = addProjectTest(b, .{
@@ -5230,7 +5184,7 @@ pub fn build(b: *std.Build) void {
         const run_activity_models = b.addRunArtifact(activity_models);
         run_activity_models.addArg("--maru-expect-tests=15");
         activity_search_ime_step.dependOn(&run_activity_models.step);
-        test_step.dependOn(&run_activity_models.step);
+        if (mode == .fast) test_step.dependOn(&run_activity_models.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
     }
     const inline_input_step = b.step("test-inline-text-input", "Validate bounded UTF-16 inline IME projections and failure atomicity");
     const owned_inline_step = b.step("test-inline-text-input-owned", "Validate dynamic IME storage, deep snapshots and allocation failure");
@@ -5242,7 +5196,7 @@ pub fn build(b: *std.Build) void {
         const run_inspector_ime_model = b.addRunArtifact(inspector_ime_model_tests);
         run_inspector_ime_model.addArg("--maru-expect-tests=18");
         inspector_search_ime_step.dependOn(&run_inspector_ime_model.step);
-        test_step.dependOn(&run_inspector_ime_model.step);
+        if (mode == .fast) test_step.dependOn(&run_inspector_ime_model.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
 
         const find_model_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{ .root_source_file = b.path("src/chrome.zig"), .target = target, .optimize = mode }),
@@ -5251,7 +5205,7 @@ pub fn build(b: *std.Build) void {
         const run_find_model = b.addRunArtifact(find_model_tests);
         run_find_model.addArg("--maru-expect-tests=24");
         find_input_ime_step.dependOn(&run_find_model.step);
-        test_step.dependOn(&run_find_model.step);
+        if (mode == .fast) test_step.dependOn(&run_find_model.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
         const scm_commit_text_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{ .root_source_file = b.path("src/session/scm_commit_text.zig"), .target = target, .optimize = mode }),
             .filters = &.{"scm commit IME model"},
@@ -5259,7 +5213,7 @@ pub fn build(b: *std.Build) void {
         const run_scm_commit_text = b.addRunArtifact(scm_commit_text_tests);
         run_scm_commit_text.addArg("--maru-expect-tests=4");
         scm_commit_ime_step.dependOn(&run_scm_commit_text.step);
-        test_step.dependOn(&run_scm_commit_text.step);
+        if (mode == .fast) test_step.dependOn(&run_scm_commit_text.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
         const scm_commit_paint_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{ .root_source_file = b.path("src/chrome.zig"), .target = target, .optimize = mode }),
             .filters = &.{"scm commit IME model"},
@@ -5267,7 +5221,7 @@ pub fn build(b: *std.Build) void {
         const run_scm_commit_paint = b.addRunArtifact(scm_commit_paint_tests);
         run_scm_commit_paint.addArg("--maru-expect-tests=10");
         scm_commit_ime_step.dependOn(&run_scm_commit_paint.step);
-        test_step.dependOn(&run_scm_commit_paint.step);
+        if (mode == .fast) test_step.dependOn(&run_scm_commit_paint.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
         const sidebar_ime_model_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{ .root_source_file = b.path("src/chrome.zig"), .target = target, .optimize = mode }),
             .filters = &.{"sidebar search IME model"},
@@ -5275,7 +5229,7 @@ pub fn build(b: *std.Build) void {
         const run_sidebar_ime_model = b.addRunArtifact(sidebar_ime_model_tests);
         sidebar_search_ime_step.dependOn(&run_sidebar_ime_model.step);
         run_sidebar_ime_model.addArg("--maru-expect-tests=12");
-        test_step.dependOn(&run_sidebar_ime_model.step);
+        if (mode == .fast) test_step.dependOn(&run_sidebar_ime_model.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
         const project_ime_model_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{ .root_source_file = b.path("src/chrome.zig"), .target = target, .optimize = mode }),
             .filters = &.{"project search IME model"},
@@ -5283,7 +5237,7 @@ pub fn build(b: *std.Build) void {
         const run_project_ime_model = b.addRunArtifact(project_ime_model_tests);
         run_project_ime_model.addArg("--maru-expect-tests=10");
         project_search_ime_step.dependOn(&run_project_ime_model.step);
-        test_step.dependOn(&run_project_ime_model.step);
+        if (mode == .fast) test_step.dependOn(&run_project_ime_model.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
         const settings_search_model_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{ .root_source_file = b.path("src/chrome.zig"), .target = target, .optimize = mode }),
             .filters = &.{"settings search IME"},
@@ -5291,7 +5245,7 @@ pub fn build(b: *std.Build) void {
         const run_settings_search_model = b.addRunArtifact(settings_search_model_tests);
         run_settings_search_model.addArg("--maru-expect-tests=18");
         settings_search_ime_step.dependOn(&run_settings_search_model.step);
-        test_step.dependOn(&run_settings_search_model.step);
+        if (mode == .fast) test_step.dependOn(&run_settings_search_model.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
         const rename_model_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{ .root_source_file = b.path("src/chrome.zig"), .target = target, .optimize = mode }),
             .filters = &.{"inline rename IME"},
@@ -5300,7 +5254,7 @@ pub fn build(b: *std.Build) void {
         project_search_ime_step.dependOn(&run_rename_model.step);
         run_rename_model.addArg("--maru-expect-tests=13");
         rename_ime_step.dependOn(&run_rename_model.step);
-        test_step.dependOn(&run_rename_model.step);
+        if (mode == .fast) test_step.dependOn(&run_rename_model.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
         const inline_input_tests = addProjectTest(b, .{ .root_module = b.createModule(.{
             .root_source_file = b.path("src/inline_text_input.zig"),
             .target = target,
@@ -5316,9 +5270,9 @@ pub fn build(b: *std.Build) void {
         const run_owned_inline = b.addRunArtifact(owned_inline_tests);
         run_owned_inline.addArg("--maru-expect-tests=15");
         owned_inline_step.dependOn(&run_owned_inline.step);
-        test_step.dependOn(&run_owned_inline.step);
+        if (mode == .fast) test_step.dependOn(&run_owned_inline.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
         inline_input_step.dependOn(&run_inline_input.step);
-        test_step.dependOn(&run_inline_input.step);
+        if (mode == .fast) test_step.dependOn(&run_inline_input.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
     }
 
     const agent_log_record_tests = addProjectTest(b, .{ .root_module = b.createModule(.{
@@ -5397,7 +5351,6 @@ pub fn build(b: *std.Build) void {
     }) });
     const run_agent_log_generation_tests = b.addRunArtifact(agent_log_generation_tests);
     b.step("test-agent-log-generations", "Run portable log generation codec and cursor reconciliation tests").dependOn(&run_agent_log_generation_tests.step);
-    test_step.dependOn(&run_agent_log_generation_tests.step);
     // Exercise grammar/ownership effects, not source-string presence. OS delivery
     // remains a separate opt-in product test.
     const editor_open_tests = addProjectTest(b, .{ .root_module = b.createModule(.{
@@ -5407,7 +5360,6 @@ pub fn build(b: *std.Build) void {
     }) });
     const run_editor_open_tests = b.addRunArtifact(editor_open_tests);
     b.step("test-editor-open-cli", "Run one-file CLI arguments, URL encoding and allocation failure tests").dependOn(&run_editor_open_tests.step);
-    test_step.dependOn(&run_editor_open_tests.step);
     const automation_control_tests = addProjectTest(b, .{ .root_module = maru_mod, .filters = &.{"automation "} });
     if (target.result.os.tag == .macos) {
         test_step.dependOn(&run_automation_native.step);
@@ -5498,7 +5450,6 @@ pub fn build(b: *std.Build) void {
     });
     const run_cli_failure_tests = b.addRunArtifact(cli_failure_tests);
     b.step("test-cli-failure-contract", "Run CLI argument and response outcome regression tests").dependOn(&run_cli_failure_tests.step);
-    test_step.dependOn(&run_cli_failure_tests.step);
     // CI's native Ubuntu check runs this separately from pure tests. Keep it opt-in
     // for cross-target/local test builds, and always execute even with a warm cache.
     const cli_failure_process = b.addSystemCommand(&.{ "python3", "tools/test-cli-failure-contract.py", "--output-dir", "tests/artifacts/cli-failure", "--cli" });
@@ -6268,7 +6219,6 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const run_ppm_golden_tests = b.addRunArtifact(ppm_golden_tests);
-    test_step.dependOn(&run_ppm_golden_tests.step);
     const ppm_golden_step = b.step("test-ppm-golden", "Run the visual golden image comparison core tests");
     ppm_golden_step.dependOn(&run_ppm_golden_tests.step);
 
@@ -8004,35 +7954,9 @@ pub fn build(b: *std.Build) void {
         b.step("test-macos-control-socket", "Run native control socket and CLI response round-trip tests").dependOn(&run_control_socket_tests.step);
         test_step.dependOn(&run_control_socket_tests.step);
         macos_only_test_step.dependOn(&run_control_socket_tests.step);
-        // control_server.zig(Track C A2b)는 앱 전역 라이브 컨트롤 소켓 + accept 스레드 + 메인 marshal 큐다.
-        // control_socket과 같은 이유로 **macOS에서만** test step에 배선한다(실 unix socket·스레드·peer-cred).
-        const control_server_tests = addProjectTest(b, .{
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("src/platform/macos/control_server.zig"),
-                .target = target,
-                .optimize = optimize,
-                .link_libc = true,
-                .imports = &.{.{ .name = "maru", .module = maru_mod }},
-            }),
-        });
-        const run_control_server_tests = b.addRunArtifact(control_server_tests);
-        test_step.dependOn(&run_control_server_tests.step);
-        macos_only_test_step.dependOn(&run_control_server_tests.step);
+        // control_server.zig 의 시험은 앱 스위트(`test-macos-app-host-abi`)가 돈다.
     }
-    // coretext_font.zig는 Objective-C/CoreText runtime을 직접 호출하지 않는 제품 후보
-    // adapter다. 그래서 macOS smoke opt-in에 숨기지 말고 기본 Zig test에서 돌린다.
-    test_step.dependOn(&run_macos_coretext_font_tests.step);
-    // coretext_probe.zig는 native smoke ABI record를 제품 후보 CoreText record로 바꾸는
-    // probe 전용 경계다. Objective-C 없이 돌려서 smoke 파일이 변환 규칙을 다시 소유하지
-    // 않는지 기본 테스트에서 고정한다.
-    test_step.dependOn(&run_macos_coretext_probe_tests.step);
-    // coretext_shaper.zig도 native CoreText runtime을 직접 호출하지 않고, 이미 shape된
-    // CoreText glyph record를 renderer GlyphRunList로 넘기는 제품 후보 경계만 검증한다.
-    test_step.dependOn(&run_macos_coretext_shaper_tests.step);
-    // coretext_raster.zig는 Objective-C bridge를 함수 포인터로 주입받는 제품 후보
-    // rasterizer 경계다. 기본 테스트에서는 native CoreText 없이 FontId -> PostScript name
-    // 조회와 renderer RasterizerFailed 매핑 계약만 고정한다.
-    test_step.dependOn(&run_macos_coretext_raster_tests.step);
+    // `coretext_font`·`probe`·`shaper`·`raster` 의 시험은 아래 `frame_builder` 바이너리가 끌고 와 함께 돈다.
     // coretext_frame_builder.zig는 active surface를 CoreText shaper/rasterizer가 들어간
     // AppHostFrame으로 조립하는 제품 후보 경계다. native bridge는 함수 포인터로 주입하므로
     // 기본 테스트에서는 Objective-C 없이 FrameLoop가 호출할 builder 계약을 고정한다.
@@ -9652,7 +9576,6 @@ pub fn build(b: *std.Build) void {
         wait_transport.addArgs(&.{ "--output", "zig-out/agent-wait-transport" });
         const wait_transport_step = b.step("test-agent-wait-transport", "Verify bounded agent waits against silent, fragmented and retrying synthetic peers");
         wait_transport_step.dependOn(&wait_transport.step);
-        agent_mailbox_step.dependOn(wait_transport_step);
         test_step.dependOn(wait_transport_step);
         macos_only_test_step.dependOn(wait_transport_step);
 
@@ -9689,7 +9612,6 @@ pub fn build(b: *std.Build) void {
         run_mailbox_exec.addArtifactArg(mailbox_images[1]);
         const mailbox_exec_step = b.step("test-agent-mailbox-exec", "Verify receipt and live PTY restoration through a real development same-PID exec");
         mailbox_exec_step.dependOn(&run_mailbox_exec.step);
-        agent_mailbox_step.dependOn(mailbox_exec_step);
         test_step.dependOn(mailbox_exec_step);
         macos_only_test_step.dependOn(mailbox_exec_step);
     }
@@ -9704,7 +9626,7 @@ pub fn build(b: *std.Build) void {
     run_agent_mailbox_handoff.addArg("--maru-expect-tests=1");
     run_agent_mailbox_handoff.addArg("--maru-expect-passed=1");
     agent_mailbox_step.dependOn(&run_agent_mailbox_handoff.step);
-    session_host_step.dependOn(agent_mailbox_step);
+    if (optimize != .debug) session_host_step.dependOn(agent_mailbox_step); // Debug 는 AppKit 잡이 같은 단계를 돈다
 
     const session_host_handoff_exhaustive_step = b.step(
         "test-session-host-handoff-exhaustive",
@@ -11081,8 +11003,6 @@ pub fn build(b: *std.Build) void {
     run_remote_watch_contract.setCwd(b.path("."));
     remote_watch_contract_step.dependOn(&run_remote_watch_contract.step);
     boundary_step.dependOn(&run_remote_watch_contract.step);
-    // 전 타깃 컴파일도 경계에 건다 — 한 타깃만 깨지면 그 원격만 조용히 감시가 안 된다.
-    boundary_step.dependOn(remote_watch_step);
     // 전 타깃 컴파일도 경계에 건다 — 한 타깃만 깨지면 그 원격만 조용히 감시가 안 된다.
     boundary_step.dependOn(remote_watch_step);
 
@@ -12771,8 +12691,6 @@ pub fn build(b: *std.Build) void {
         .maru_mod = maru_mod,
         .exe = exe,
         .run_session_host_tests = run_session_host_tests,
-        .run_session_host_ssh_upload_boundary_tests = run_session_host_ssh_upload_boundary_tests,
-        .run_session_host_ssh_reconnect_isolation_boundary_tests = run_session_host_ssh_reconnect_isolation_boundary_tests,
         .macos_app_bundle_command = macos_app_bundle_command,
         .macos_host_tests = macos_host_tests,
         .posix_host_tests = posix_host_tests,

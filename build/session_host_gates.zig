@@ -3373,7 +3373,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         session_host_2c3d_c3_3b2b0_step.dependOn(
             &run_event_c3_3b2b0_boundary_tests.step,
         );
-        boundary_step.dependOn(&run_event_c3_3b2b0_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_3b2b0_boundary_tests.step);
 
         const event_c3_3b2b1_seal_module = b.createModule(.{
             .root_source_file = b.path(
@@ -3458,7 +3458,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         session_host_2c3d_c3_3b2b1_step.dependOn(
             &run_event_c3_3b2b1_boundary_tests.step,
         );
-        boundary_step.dependOn(&run_event_c3_3b2b1_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_3b2b1_boundary_tests.step);
 
         const event_c3_3b2b2_preparation_module = b.createModule(.{
             .root_source_file = b.path(
@@ -3536,7 +3536,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         session_host_2c3d_c3_3b2b2_step.dependOn(
             &run_event_c3_3b2b2_boundary_tests.step,
         );
-        boundary_step.dependOn(&run_event_c3_3b2b2_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_3b2b2_boundary_tests.step);
 
         const event_c3_3b2b3_control_types_module = b.createModule(.{
             .root_source_file = b.path("src/platform/macos/session_host/runtime_control_types.zig"),
@@ -3675,7 +3675,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c3_3b2b3_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_c3_3b2b3_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c3_3b2b3_step.dependOn(&run_event_c3_3b2b3_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c3_3b2b3_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_3b2b3_boundary_tests.step);
 
         const event_c3_3b3_module = b.createModule(.{
             .root_source_file = b.path("src/platform/macos/session_host/pending_event_settlement.zig"),
@@ -3801,7 +3801,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c3_3b3_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_c3_3b3_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c3_3b3_step.dependOn(&run_event_c3_3b3_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c3_3b3_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_3b3_boundary_tests.step);
 
         const event_c3_3b5_module = b.createModule(.{
             .root_source_file = b.path("tests/session_host_close_progress_contract.zig"),
@@ -3896,7 +3896,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c3_3b5_boundary_tests.addArg("--maru-expect-tests=" ++ "1");
         run_event_c3_3b5_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c3_3b5_step.dependOn(&run_event_c3_3b5_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c3_3b5_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_3b5_boundary_tests.step);
 
         const event_c3_3b4_proof_loss_module = b.createModule(.{
             .root_source_file = b.path("src/platform/macos/session_host/remote_runtime.zig"),
@@ -4026,7 +4026,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c3_3b4_boundary_tests.addArg("--maru-expect-tests=" ++ "1");
         run_event_c3_3b4_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c3_3b4_step.dependOn(&run_event_c3_3b4_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c3_3b4_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_3b4_boundary_tests.step);
 
         // S11-6: 「남이 좁혔나」의 판정 자리를 센다. 값은 판정자가, **자리**는 여기가 지킨다 —
         // 게시 경로 한쪽에만 적어 제품에서 표시가 통째로 안 뜬 적이 있다.
@@ -4042,7 +4042,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_s11_6_narrowed_boundary_tests.addArg("--maru-expect-tests=" ++ "1");
         run_s11_6_narrowed_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c3_3b4_step.dependOn(&run_s11_6_narrowed_boundary_tests.step);
-        boundary_step.dependOn(&run_s11_6_narrowed_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_s11_6_narrowed_boundary_tests.step);
 
         // 컨트롤 축의 **정책이 코어에 있다**는 것을 구조로 지킨다. 그 정책이 두 host 의 tick 에
         // 있을 때 순서가 뒤집혀 「열고 그 자리에서 닫기」를 무한히 되풀이했는데, 헤드리스로 잴 수
@@ -4058,7 +4058,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         const run_mobile_control_policy_boundary_tests = b.addRunArtifact(mobile_control_policy_boundary_tests);
         run_mobile_control_policy_boundary_tests.addArg("--maru-expect-tests=" ++ "9");
         run_mobile_control_policy_boundary_tests.setCwd(b.path("."));
-        boundary_step.dependOn(&run_mobile_control_policy_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_mobile_control_policy_boundary_tests.step);
 
         // 회전(M5)의 결정 셋. 증상이 **Vulkan 스왑체인 기하**라 CI 에는 그것을 돌릴 GPU 도 창도
         // 없다 — 실제 그림은 에뮬레이터에서 눈으로 봤고, 여기서는 그 결정이 코드에 남아 있는지만
@@ -4074,7 +4074,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         const run_mobile_rotation_boundary_tests = b.addRunArtifact(mobile_rotation_boundary_tests);
         run_mobile_rotation_boundary_tests.addArg("--maru-expect-tests=" ++ "3");
         run_mobile_rotation_boundary_tests.setCwd(b.path("."));
-        boundary_step.dependOn(&run_mobile_rotation_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_mobile_rotation_boundary_tests.step);
 
         // 접근성 어댑터(M9 둘째 슬라이스)의 결정들. 증상이 `UIAccessibility` 안에서만 나므로
         // CI 에서는 결정이 코드에 남아 있는지만 센다 — 실제 트리는 시뮬레이터에서 읽어 대조했다.
@@ -4089,7 +4089,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         const run_mobile_a11y_boundary_tests = b.addRunArtifact(mobile_a11y_boundary_tests);
         run_mobile_a11y_boundary_tests.addArg("--maru-expect-tests=" ++ "8");
         run_mobile_a11y_boundary_tests.setCwd(b.path("."));
-        boundary_step.dependOn(&run_mobile_a11y_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_mobile_a11y_boundary_tests.step);
 
         const event_c3_3b6_screen_stream_module = b.createModule(.{
             .root_source_file = b.path("src/session/screen_stream.zig"),
@@ -4452,13 +4452,13 @@ pub fn register(b: *std.Build, ctx: Context) void {
             event_c3_3b6_app_session_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
             event_c3_3b6_app_session_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver) — main 기준 rebase 적대 리뷰 4 회차
         }
-        // app_session root의 무명 module sentinel 3개와 b6 제품 행 8개가 함께 materialize된다.
+        // app_session root의 무명 module sentinel 3개와 b6 제품 행 5개가 함께 materialize된다.
         B3SettlementTest.add(
             b,
             session_host_2c3d_c3_3b6_step,
             event_c3_3b6_app_session_module,
             "C3-3b6 AppSession은",
-            11,
+            8,
         );
         const event_c3_3b6_boundary_module = b.createModule(.{
             .root_source_file = b.path("tests/session_host_shutdown_layering_boundary.zig"),
@@ -4500,7 +4500,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_2d1_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_2d1_boundary_tests.setCwd(b.path("."));
         session_host_2d1_step.dependOn(&run_event_2d1_boundary_tests.step);
-        boundary_step.dependOn(&run_event_2d1_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_2d1_boundary_tests.step);
 
         const event_2d2_contract_module = b.createModule(.{
             .root_source_file = b.path("src/platform/macos/session_host/terminal_cleanup_handoff_contract.zig"),
@@ -4549,7 +4549,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_2d2_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_2d2_boundary_tests.setCwd(b.path("."));
         session_host_2d2_step.dependOn(&run_event_2d2_boundary_tests.step);
-        boundary_step.dependOn(&run_event_2d2_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_2d2_boundary_tests.step);
 
         B3SettlementTest.add(b, session_host_2d3_step, event_2d2_contract_module, "CR3a-2d3 terminal drain", 3);
         B3SettlementTest.add(b, session_host_2d3_step, event_c3_3b3_client_slot_module, "CR3a-2d3 component", 8);
@@ -4600,7 +4600,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_2d3_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_2d3_boundary_tests.setCwd(b.path("."));
         session_host_2d3_step.dependOn(&run_event_2d3_boundary_tests.step);
-        boundary_step.dependOn(&run_event_2d3_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_2d3_boundary_tests.step);
 
         const event_2e_batch_module = b.createModule(.{
             .root_source_file = b.path("src/platform/macos/session_host/generation_batch_adapter.zig"),
@@ -4658,7 +4658,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             .optimize = b3_optimize,
         });
         B3SettlementTest.add(b, session_host_cr3b_r1_step, cr3b_r1_boundary_module, "CR3b R1 경계는", 1);
-        B3SettlementTest.add(b, boundary_step, cr3b_r1_boundary_module, "CR3b R1 경계는", 1);
+        if (b3_optimize == .debug) B3SettlementTest.add(b, boundary_step, cr3b_r1_boundary_module, "CR3b R1 경계는", 1);
 
         const control_c1_runtime_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{
@@ -4689,30 +4689,30 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_control_c1_boundary_tests.addArg("--maru-expect-tests=1");
         run_control_c1_boundary_tests.setCwd(b.path("."));
         session_host_2c3c_c1_step.dependOn(&run_control_c1_boundary_tests.step);
-        boundary_step.dependOn(&run_control_c1_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_control_c1_boundary_tests.step);
 
-        // 새 decoder 경계도 전체 boundary 명령에서 빠지지 않게 각 최적화 모드로 다시 실행한다.
+        // 새 decoder 경계도 전체 boundary 명령에서 빠지지 않는다 — 소스를 세는 판정자라 집계에는 Debug 만 붙인다.
         const run_event_2c3e_c1_boundary = b.addRunArtifact(addProjectTest(b, .{
             .root_module = event_2c3e_c1_boundary_module,
             .filters = &.{"2c3e C1 경계는"},
         }));
         run_event_2c3e_c1_boundary.addArg("--maru-expect-tests=1");
         run_event_2c3e_c1_boundary.setCwd(b.path("."));
-        boundary_step.dependOn(&run_event_2c3e_c1_boundary.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_2c3e_c1_boundary.step);
         const run_event_2c3e_c2_boundary = b.addRunArtifact(addProjectTest(b, .{
             .root_module = event_2c3e_c2_boundary_module,
             .filters = &.{"2c3e C2 경계는"},
         }));
         run_event_2c3e_c2_boundary.addArg("--maru-expect-tests=1");
         run_event_2c3e_c2_boundary.setCwd(b.path("."));
-        boundary_step.dependOn(&run_event_2c3e_c2_boundary.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_2c3e_c2_boundary.step);
         const run_event_2c3e_c3_boundary = b.addRunArtifact(addProjectTest(b, .{
             .root_module = event_2c3e_c3_boundary_module,
             .filters = &.{"2c3e C3 경계는"},
         }));
         run_event_2c3e_c3_boundary.addArg("--maru-expect-tests=1");
         run_event_2c3e_c3_boundary.setCwd(b.path("."));
-        boundary_step.dependOn(&run_event_2c3e_c3_boundary.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_2c3e_c3_boundary.step);
 
         const event_c1_runtime_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{
@@ -4743,7 +4743,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c1_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_c1_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c1_step.dependOn(&run_event_c1_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c1_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c1_boundary_tests.step);
 
         const event_c2_runtime_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{
@@ -4790,7 +4790,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c2_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_c2_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c2_step.dependOn(&run_event_c2_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c2_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c2_boundary_tests.step);
 
         const event_c3_1_runtime_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{
@@ -4821,7 +4821,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c3_1_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_c3_1_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c3_1_step.dependOn(&run_event_c3_1_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c3_1_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_1_boundary_tests.step);
 
         const event_c3_2_runtime_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{
@@ -4869,7 +4869,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c3_2_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_c3_2_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c3_2_step.dependOn(&run_event_c3_2_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c3_2_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_2_boundary_tests.step);
 
         const event_c3_3_runtime_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{
@@ -4900,7 +4900,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c3_3_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_c3_3_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c3_3_step.dependOn(&run_event_c3_3_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c3_3_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_3_boundary_tests.step);
 
         const event_c3_3a1_runtime_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{
@@ -4931,7 +4931,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c3_3a1_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_c3_3a1_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c3_3a1_step.dependOn(&run_event_c3_3a1_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c3_3a1_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_3a1_boundary_tests.step);
 
         const event_c3_3a2_runtime_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{
@@ -4962,7 +4962,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c3_3a2_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_c3_3a2_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c3_3a2_step.dependOn(&run_event_c3_3a2_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c3_3a2_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_3a2_boundary_tests.step);
 
         const event_c3_3a3_boundary_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{
@@ -4976,7 +4976,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c3_3a3_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_c3_3a3_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c3_3a3_step.dependOn(&run_event_c3_3a3_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c3_3a3_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_3a3_boundary_tests.step);
 
         inline for (.{
             .{ "src/platform/macos/session_host/client_slot.zig", 5, "C3-3a3 product client slot" },
@@ -5032,7 +5032,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c3_3b1_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_c3_3b1_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c3_3b1_step.dependOn(&run_event_c3_3b1_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c3_3b1_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_3b1_boundary_tests.step);
 
         const event_c3_3b1_runtime_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{
@@ -5204,7 +5204,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_event_c3_3b2a_boundary_tests.addArg("--maru-expect-tests=1");
         run_event_c3_3b2a_boundary_tests.setCwd(b.path("."));
         session_host_2c3d_c3_3b2a_step.dependOn(&run_event_c3_3b2a_boundary_tests.step);
-        boundary_step.dependOn(&run_event_c3_3b2a_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_event_c3_3b2a_boundary_tests.step);
 
         inline for (.{
             "own buffered revoke suppresses newly arriving input before role cache catches up",
@@ -5338,7 +5338,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_b3_6_boundary_tests.addArg("--maru-expect-tests=1");
         run_b3_6_boundary_tests.setCwd(b.path("."));
         session_host_b3_6_step.dependOn(&run_b3_6_boundary_tests.step);
-        boundary_step.dependOn(&run_b3_6_boundary_tests.step);
+        if (b3_optimize == .debug) boundary_step.dependOn(&run_b3_6_boundary_tests.step);
 
         const b3_1_leaf_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{

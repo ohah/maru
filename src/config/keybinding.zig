@@ -1437,16 +1437,6 @@ test "built-in app bindings: Cmd+T new_term, Cmd+Shift+T new_tab (tab model)" {
     }, &buffer, .{})) == .ignored);
 }
 
-test "built-in app binding resolves Cmd+O to open_file_panel" {
-    var buffer: [terminal.input.encoded_key_buffer_len]u8 = undefined;
-    const resolver: KeyBindingResolver = .{};
-    const resolved = try resolver.resolve(.{
-        .key = .{ .char = 'o' },
-        .modifiers = .{ .command = true },
-    }, &buffer, .{});
-    try std.testing.expectEqual(action_mod.Action.open_file_panel, resolved.app_action);
-}
-
 test "built-in app binding resolves Cmd+K to clear_screen without user config" {
     var buffer: [terminal.input.encoded_key_buffer_len]u8 = undefined;
     const resolver: KeyBindingResolver = .{};

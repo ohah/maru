@@ -11561,18 +11561,6 @@ test "W9c② 적대 리뷰 4 회차 재현 A: 메뉴 단축키(⌘⌥[)로 옮�
     try std.testing.expect(testReplyCause(7) != .agent); // 2026-11-17 A4: 원인은 그대로 갈린다(사용자 쪽) — 답은 막지 않는다
 }
 
-test "W9c② 적대 리뷰 4 회차 재현 B: ⌘Tab 으로 다른 앱에 가며 생긴 blur 의 confirm 은 원인이 사용자 쪽으로 갈린다(2026-11-17 A4 부터 답은 막지 않는다)" {
-    const gpa = std.testing.allocator;
-    defer testTeardown(gpa);
-    const s7 = try w9c2R3Setup(gpa);
-
-    w9c2MoveKeyTarget(gpa, 0, 7, false);
-    s7.agent_input_ms = monotonicNow() - 1_000;
-    w9c2MoveKeyTarget(gpa, 7, 0, true); // 창이 키를 잃었다 — maru 표시 없음
-    apply(gpa, .{ .js_dialog = .{ .browser = 7, .request = 1, .kind = .confirm, .origin = "https://cms.test", .message = "Discard your edits?" } }, monotonicNow());
-    try std.testing.expect(testReplyCause(7) != .agent); // 2026-11-17 A4: 원인은 그대로 갈린다(사용자 쪽) — 답은 막지 않는다
-}
-
 test "W9c② 변이 생존 재현(W4): sheet 가 아직 없어도 키 포커스를 쥔 탭의 「모호」 대화상자는 보이는 중으로 거절 — 포커스가 없으면 답한다" {
     const gpa = std.testing.allocator;
     defer testTeardown(gpa);

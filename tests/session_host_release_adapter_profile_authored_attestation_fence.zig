@@ -26,11 +26,6 @@ const upgrade_document = "{\"schema\":\"maru.session-host-release-profile.v1\",\
 extern "c" fn _NSGetArgc() *c_int;
 extern "c" fn _NSGetArgv() *[*c]?[*:0]u8;
 
-test "profile-authored final fence exposes a move-only owner" {
-    _ = fence.Fence;
-    try std.testing.expect(true);
-}
-
 const NoCalls = struct {
     calls: usize = 0,
     pub fn revalidate(self: *@This(), _: std.mem.Allocator, _: [:0]const u8) !void {

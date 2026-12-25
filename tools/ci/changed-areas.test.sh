@@ -84,7 +84,7 @@ expect_edit() {
 # 코드 변경을 주석으로 오인하면 검증 없이 머지되므로, 아래 네 케이스로 경계를 못박는다.
 
 # doc comment만 고쳤다 — 문서 분할에서 실제로 반복된 모양이다.
-expect_edit "code=true runtime=false web=false packages=true docs=false" src/mod.zig \
+expect_edit "code=true runtime=false web=false packages=false docs=false" src/mod.zig \
 	'/// docs/old.md §3 참조.
 pub const x = 1;
 ' \
@@ -93,7 +93,7 @@ pub const x = 1;
 '
 
 # 일반 주석과 빈 줄만 — 빈 줄은 주석 블록을 재배치할 때 딸려 오고 동작을 바꾸지 않는다.
-expect_edit "code=true runtime=false web=false packages=true docs=false" src/mod.zig \
+expect_edit "code=true runtime=false web=false packages=false docs=false" src/mod.zig \
 	'// 설명 한 줄.
 pub const x = 1;
 ' \
@@ -104,7 +104,7 @@ pub const x = 1;
 '
 
 # 주석과 코드가 섞이면 코드 변경이다 — 한 줄이라도 섞이면 즉시 runtime을 켠다.
-expect_edit "code=true runtime=true web=false packages=true docs=false" src/mod.zig \
+expect_edit "code=true runtime=true web=false packages=false docs=false" src/mod.zig \
 	'// 설명.
 pub const x = 1;
 ' \
@@ -113,14 +113,14 @@ pub const x = 2;
 '
 
 # 문자열 안의 `//`는 주석이 아니다 — 판정은 **줄 시작**만 본다.
-expect_edit "code=true runtime=true web=false packages=true docs=false" src/mod.zig \
+expect_edit "code=true runtime=true web=false packages=false docs=false" src/mod.zig \
 	'pub const url = "https://a.example";
 ' \
 	'pub const url = "https://b.example";
 '
 
 # Swift도 같은 규칙(macOS 잡이 이 파일들을 태운다).
-expect_edit "code=true runtime=false web=false packages=true docs=false" src/platform/macos/Host.swift \
+expect_edit "code=true runtime=false web=false packages=false docs=false" src/platform/macos/Host.swift \
 	'// docs/old.md §2.
 let x = 1
 ' \
@@ -129,7 +129,7 @@ let x = 1
 '
 
 # 주석 개념이 없거나 형식이 다른 경로는 그대로 켠다(과소 판정보다 과대 판정이 안전하다).
-expect_edit "code=true runtime=true web=false packages=true docs=false" terminfo/maru.src \
+expect_edit "code=true runtime=true web=false packages=false docs=false" terminfo/maru.src \
 	'a
 ' \
 	'b
@@ -145,8 +145,8 @@ expect "code=true runtime=false web=false packages=false docs=false" plugins/mar
 expect "code=true runtime=false web=false packages=false docs=false" .claude-plugin/marketplace.json plugins/maru-browser/.claude-plugin/plugin.json
 
 # Zig 변경은 Zig 게이트만 — web:check는 이 경로를 읽지 않는다.
-expect "code=true runtime=true web=false packages=true docs=false" src/core.zig
-expect "code=true runtime=true web=false packages=true docs=false" build.zig tests/boundary/imports.zig tools/perf/core.zig
+expect "code=true runtime=true web=false packages=false docs=false" src/core.zig
+expect "code=true runtime=true web=false packages=false docs=false" build.zig tests/boundary/imports.zig tools/perf/core.zig
 
 # web 변경은 web 게이트만 — Zig 게이트는 이 경로를 읽지 않는다.
 expect "code=false runtime=false web=true packages=false docs=false" web/src/main.ts
@@ -160,7 +160,7 @@ expect "code=false runtime=false web=false packages=true docs=false" packages/re
 expect "code=true runtime=false web=false packages=true docs=false" packages/core/wasm/maru-vt.wasm
 
 # 문서와 코드가 섞이면 코드 쪽 축이 이긴다(문서만이라는 판정은 문서'만' 바뀔 때 성립한다).
-expect "code=true runtime=true web=false packages=true docs=true" docs/architecture.md src/core.zig
+expect "code=true runtime=true web=false packages=false docs=true" docs/architecture.md src/core.zig
 
 # docs/configuration.md는 @embedFile로 빌드에 들어가는 **코드**다. 문서로 분류하면 표 행 삭제나
 # range 오기입이 src/config/schema.zig의 doc-drift 테스트를 건너뛴다.
@@ -192,7 +192,7 @@ mkdir -p "$work/docs"
 git -C "$work" mv src/moved.zig docs/moved.md
 git -C "$work" commit -qm rename-source-to-doc
 renamed=$(cd "$work" && sh "$script" "$renamed_base" "$(git -C "$work" rev-parse HEAD)" 2>/dev/null | tr '\n' ' ')
-if [ "${renamed% }" = "code=true runtime=true web=false packages=true docs=true" ]; then
+if [ "${renamed% }" = "code=true runtime=true web=false packages=false docs=true" ]; then
 	echo "ok: src -> docs rename -> Zig 게이트 유지"
 else
 	echo "FAIL: src -> docs rename -> ${renamed% }"

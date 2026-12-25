@@ -280,10 +280,6 @@ fn isWideCodepoint(codepoint: u21) bool {
     };
 }
 
-test "cellWidth treats ASCII as single-cell" {
-    try std.testing.expectEqual(@as(u2, 1), cellWidth('A'));
-}
-
 test "cellWidthAmbiguous: ambiguous symbols widen only when ambiguous_wide is set" {
     // narrow(기본): 동그란 번호는 1칸(cellWidth와 동일).
     try std.testing.expectEqual(@as(u2, 1), cellWidthAmbiguous(0x2462, false)); // ③

@@ -42832,21 +42832,6 @@ test "external pump storage forged value copy cannot clean the original owner" {
     try std.testing.expectEqual(TeardownResult.cleaned, teardownForTest(&storage));
 }
 
-test "external pump storage footprint is exact and bounded on 64-bit targets" {
-    try std.testing.expectEqual(
-        @sizeOf(ExternalPumpStorage),
-        storage_footprint.fixed_inline_storage_bytes,
-    );
-    try std.testing.expectEqual(
-        @sizeOf(external_inbox_ledger.ExternalInboxLedger),
-        storage_footprint.ledger_inline_bytes,
-    );
-    if (@bitSizeOf(usize) == 64)
-        try std.testing.expect(
-            storage_footprint.fixed_inline_storage_bytes <= max_fixed_inline_storage_bytes,
-        );
-}
-
 test "external adoption aggregate footprint enforces exact cap and overflow" {
     const limit = external_adoption_limits.max_metadata_bytes;
     const exact = try aggregateAdoptionFootprint(

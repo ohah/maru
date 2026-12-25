@@ -1139,7 +1139,7 @@ restore, host spawn, same-PID exec upgrade와는 별도 state machine이다.
          `quit_decision=accepted`를 게시한다. detach-only target 0은 기존처럼 즉시 승인한다.
          focused gate `test-session-host-2c3d-c3-3b6`는 최적화 모드마다 중립 계약 8개, attempt/outcome 권위 10개,
          종료 manifest snapshot 2개, app-quit transaction owner 2개, current admin connector 3개,
-         current-host admin 9개, N-1 profile 7개, 진단 sink/bridge 8개, AppSession app-quit 8개인 unique component 57개,
+         current-host admin 9개, N-1 profile 7개, 진단 sink/bridge 8개, AppSession app-quit 5개인 unique component 54개,
          actual-socket product replay 4개, fresh proof-loss subprocess 3개, boundary 1개를 exact-count한다.
          세부 행과 actual replay·subprocess·source-boundary의 증거 범위는 persistent-session-host의 C3-3b6 첫 RED 인벤토리를
          단일 출처로 삼는다.

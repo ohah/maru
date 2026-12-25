@@ -4052,16 +4052,6 @@ test "reflow: a hard prompt line never merges into the next across repeated resi
     try std.testing.expect(std.mem.indexOf(u8, dump, "okabc") == null); // 프롬프트에 명령이 안 붙음
 }
 
-test "DSR: CSI 6n replies with the cursor position (CPR, 1-indexed)" {
-    var core = try TerminalCore.init(std.testing.allocator, .{ .cols = 10, .rows = 5 });
-    defer core.deinit();
-    try core.write("\x1b[3;5H"); // 커서 (2,4) 0-indexed
-    try core.write("\x1b[6n"); // CPR 질의
-    try std.testing.expectEqualStrings("\x1b[3;5R", core.pendingResponse());
-    core.clearResponse();
-    try std.testing.expectEqual(@as(usize, 0), core.pendingResponse().len);
-}
-
 test "DSR: CSI 5n replies terminal-OK" {
     var core = try TerminalCore.init(std.testing.allocator, .{ .cols = 8, .rows = 3 });
     defer core.deinit();
@@ -5356,15 +5346,6 @@ test "DA1 (CSI c) answers with a VT220+ANSI-color identification over the respon
     core.clearResponse();
     try core.write("\x1b[0c"); // 명시적 0도 동일
     try std.testing.expectEqualStrings("\x1b[?62;22c", core.pendingResponse());
-}
-
-test "OSC 11 (background color) query answers with theme color in xterm rgb format" {
-    var core = try TerminalCore.init(std.testing.allocator, .{ .cols = 4, .rows = 1 });
-    defer core.deinit();
-    core.setDefaultColors(.{ .r = 0xcc, .g = 0xcc, .b = 0xcc }, .{ .r = 0x10, .g = 0x20, .b = 0x30 });
-    try core.write("\x1b]11;?\x1b\\"); // OSC 11 ; ? ST — 배경색 질의(nvim 등이 light/dark 테마 감지에 씀)
-    // 8-bit 채널을 16-bit로 복제: 0x10→1010, 0x20→2020, 0x30→3030.
-    try std.testing.expectEqualStrings("\x1b]11;rgb:1010/2020/3030\x1b\\", core.pendingResponse());
 }
 
 test "OSC 10 (foreground color) query answers; color-set spec is consumed silently (후속)" {

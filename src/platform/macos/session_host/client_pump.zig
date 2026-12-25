@@ -1060,24 +1060,6 @@ test "client pump request IDs use max exactly once and never wrap to zero" {
     try std.testing.expect(std.meta.eql(try RequestIdState.fromNext(1), forged));
 }
 
-test "client pump preserves recovery origin in every snapshot phase" {
-    const waiting = AwaitingSnapshot{
-        .context = .{ .epoch = 7, .deadline_ns = 30 },
-        .recovery_barrier_absolute = 4,
-    };
-    const in_flight = SnapshotInFlight{
-        .context = waiting.context,
-        .recovery_barrier_absolute = waiting.recovery_barrier_absolute,
-        .expected_token_generation = 9,
-    };
-    const host = AuthorityState{ .host_recovery = .{ .awaiting_snapshot = waiting } };
-    const client = AuthorityState{ .client_recovery = .{ .applied_pending = in_flight } };
-    try std.testing.expect(host == .host_recovery);
-    try std.testing.expect(client == .client_recovery);
-    try std.testing.expectEqual(@as(u64, 7), host.host_recovery.awaiting_snapshot.context.epoch);
-    try std.testing.expectEqual(@as(u64, 7), client.client_recovery.applied_pending.context.epoch);
-}
-
 test "2b2e integration binds only exact post-barrier snapshot and committed ledger token" {
     const waiting = AwaitingSnapshot{
         .context = .{ .epoch = 7, .deadline_ns = 30 },

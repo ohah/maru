@@ -216,14 +216,6 @@ test "collectVisibleSurfaces: out 버퍼가 모자라면 문서화된 대로 앞
     try std.testing.expectEqualSlices(u64, &.{ 10, 11, 20 }, visible);
 }
 
-test "window_kind: normal과 quick 분류(값에 라우팅 의미 없이 분류만)" {
-    const normal_win = WindowMembershipSnapshot{ .window_id = 1, .window_kind = .normal, .surface_ids = &fx_a_ids };
-    const quick_win = WindowMembershipSnapshot{ .window_id = 3, .window_kind = .quick, .surface_ids = &fx_q_ids };
-    try std.testing.expectEqual(WindowKind.normal, normal_win.window_kind);
-    try std.testing.expectEqual(WindowKind.quick, quick_win.window_kind);
-    try std.testing.expect(normal_win.window_kind != quick_win.window_kind);
-}
-
 // ── 커버리지 보강(test/foundation-coverage-gaps) ──────────────────────────────────────────────────────────
 
 // 문서화된 결정론 계약(line 58~59): 앱 전역 surface_id는 정상적으로 한 window에만 나타나지만, fake/조립 입력이

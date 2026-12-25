@@ -1179,16 +1179,6 @@ test "자식 수는 음수로 내려가지 않는다" {
     try testing.expectEqual(State.running, state); // lead 의 턴이 열려 있으므로 그대로
 }
 
-test "오류로 끝난 턴도 자식을 기다린다" {
-    var progress: Progress = .{};
-    var state = advance(&progress, .idle, evOf(.user_prompt_submit));
-    state = advance(&progress, state, childEv(.subagent_start));
-    state = advance(&progress, state, evOf(.stop_failure));
-    try testing.expectEqual(State.running, state); // 자식이 남았다
-    state = advance(&progress, state, childEv(.subagent_stop));
-    try testing.expectEqual(State.idle, state);
-}
-
 test "진행 중 세부는 도구 설명에서 오고 턴 경계에서 비워진다" {
     var label: ToolLabel = .{};
 

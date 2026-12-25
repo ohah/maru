@@ -96,22 +96,14 @@ const cmd_shift = Mods{ .command = true, .shift = true };
 const none_mods = Mods{};
 
 test "정상: 단독 트리거 → arm, 만료 → show, 해제 → hide" {
+    // 만료 때 글로벌 modifier 를 다시 읽지 않는다 — 옛 Swift 가 `NSEvent.modifierFlags` 를 재확인하다 stale 값으로 「가끔만 뜸」을
+    // 만들었다. arm 뒤 취소 이벤트가 없었으면 `onTimerFire` 는 반드시 show 다.
     var h = KeyHintHold{};
     try std.testing.expectEqual(Action.arm_timer, h.onFlags(cmd, true, .command));
     try std.testing.expectEqual(Action.show, h.onTimerFire(true));
     try std.testing.expect(h.shown);
     try std.testing.expectEqual(Action.hide, h.onFlags(none_mods, true, .command)); // 해제 → hide
     try std.testing.expect(!h.shown);
-}
-
-test "루트커즈 회귀: armed가 만료까지 살아남으면(취소 flagsChanged 없음) 글로벌 재읽기 없이 **무조건** show" {
-    // 옛 Swift는 만료 콜백에서 NSEvent.modifierFlags(2번째 출처)를 다시 읽어 트리거 단독을 재확인했는데, 그 정적
-    // 읽기가 stale/빈 값을 주면 트리거를 쥐고 있어도 재확인 false → 미표시("가끔만 뜸")였다. 권위 출처는 이벤트
-    // 스트림 하나다: arm 후 어떤 flagsChanged도 없었다(취소 안 됨) → onTimerFire는 armed만 보고 반드시 show.
-    var h = KeyHintHold{};
-    try std.testing.expectEqual(Action.arm_timer, h.onFlags(cmd, true, .command));
-    // arm과 fire 사이에 어떤 이벤트도 없다(트리거 유지). 옛 코드라면 여기서 글로벌 재읽기에 의존했다.
-    try std.testing.expectEqual(Action.show, h.onTimerFire(true));
 }
 
 test "race 안전: 해제 flagsChanged로 취소된 뒤 늦게 도착한 타이머 fire는 표시 안 함" {

@@ -150,7 +150,7 @@ payload 0으로 돌아간다. 실제 seek는 고정 헤더 길이+offset의 over
 
 `session.agent_log_generation`이 Generation/Header/ResumeEntry codec, payload seek
 overflow 검사, generation-aware reconciliation 및 snapshot 회전 eligibility를
-소유한다. `test-agent-log-generations`는 기본 test 그래프에 포함된다. 단위 검사에는
+소유한다. `test-agent-log-generations`의 시험은 기본 `test` 의 코어 묶음이 돈다. 단위 검사에는
 독립 golden header와 std hex formatter oracle, 모든 byte 값/ID byte 위치,
 최대 이름·u64·작은 buffer·헤더 절단 위치·legacy 구분이 포함된다.
 

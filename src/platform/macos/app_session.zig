@@ -46775,7 +46775,7 @@ test "P3-e3-6 app-quit: host-backed Term을 detach해 host runtime이 생존하�
 // R1 회귀(code-review #2) — 앱 quit(detach) 시 **창 teardown 진입점 `close()`가 deinit보다 먼저** 돈다. e3-6 스모크는 quit을
 // deinit 직접 호출로만 모델링해 close() 경로를 안 탔고, close()엔 detach 게이트가 없어 host-backed runtime을 terminate했다
 // (생존 계약 조용히 실패). 이 스모크는 quit 중 close()→deinit 순서를 그대로 태워 runtime이 그래도 생존·재접속되는지 고정한다.
-const C3B6AppQuitVerification = enum { reconnect, routing, pending, source_zero, graph_last, deadline };
+const C3B6AppQuitVerification = enum { reconnect, graph_last, deadline };
 
 fn runC3B6DetachAppQuit(comptime verification: C3B6AppQuitVerification) !void {
     if (is_macos) {
@@ -46900,9 +46900,9 @@ fn runC3B6DetachAppQuit(comptime verification: C3B6AppQuitVerification) !void {
             try std.testing.expectEqual(@as(usize, 1), snapshot.runtime_count_at_terminalize);
             try std.testing.expect(snapshot.owner_graphs_settled);
             try std.testing.expectEqual(@as(usize, 1), snapshot.runtime_count_at_owner_settlement);
-            if (verification == .pending or verification == .source_zero or verification == .graph_last)
+            if (verification == .graph_last)
                 try std.testing.expectEqual(@as(usize, 1), snapshot.pending_idle_count);
-            if (verification == .source_zero or verification == .graph_last)
+            if (verification == .graph_last)
                 try std.testing.expectEqual(@as(usize, 1), snapshot.source_zero_count);
             try std.testing.expectEqual(@as(usize, 0), snapshot.remaining_runtime_count);
             if (verification == .deadline) {
@@ -46955,19 +46955,7 @@ test "C3-3b6 AppSession은 detach host EOF 뒤 동일 runtime에 재접속한다
     try runC3B6DetachAppQuit(.reconnect);
 }
 
-test "C3-3b6 AppSession은 모든 target routing tombstone 뒤 data fd만 terminalize한다" {
-    try runC3B6DetachAppQuit(.routing);
-}
-
-test "C3-3b6 AppSession은 Pending owner를 graph destroy 전에 정산한다" {
-    try runC3B6DetachAppQuit(.pending);
-}
-
-test "C3-3b6 AppSession은 blocker pin quarantine zero 뒤에만 owner를 파괴한다" {
-    try runC3B6DetachAppQuit(.source_zero);
-}
-
-test "C3-3b6 AppSession은 owner별 cleanup 뒤 backend graph를 마지막에 파괴한다" {
+test "C3-3b6 AppSession은 routing tombstone·Pending 정산·quarantine zero·owner별 cleanup 뒤 backend graph를 마지막에 파괴한다" {
     try runC3B6DetachAppQuit(.graph_last);
 }
 

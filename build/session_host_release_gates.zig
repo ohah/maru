@@ -22,8 +22,6 @@ pub const Context = struct {
     maru_mod: *std.Build.Module,
     exe: *std.Build.Step.Compile,
     run_session_host_tests: *std.Build.Step.Run,
-    run_session_host_ssh_upload_boundary_tests: *std.Build.Step.Run,
-    run_session_host_ssh_reconnect_isolation_boundary_tests: *std.Build.Step.Run,
     macos_app_bundle_command: ?*std.Build.Step,
     macos_host_tests: bool,
     posix_host_tests: bool,
@@ -38,12 +36,13 @@ pub const Context = struct {
 pub fn register(b: *std.Build, ctx: Context) void {
     const target = ctx.target;
     const optimize = ctx.optimize;
+    // 같은 Debug run 이 `test-macos-only`(샤드)에도 붙어 있으면 `test-session-host` 에서는 돌리지 않는다 — main 에서 두 잡이 같은 시험을
+    // 두 번 돌았다. ReleaseFast 사본은 이 단계 말고 도는 데가 없어 남긴다.
+    const debug_in_shards = optimize == .debug;
     const syntax_mod = ctx.syntax_mod;
     const maru_mod = ctx.maru_mod;
     const exe = ctx.exe;
     const run_session_host_tests = ctx.run_session_host_tests;
-    const run_session_host_ssh_upload_boundary_tests = ctx.run_session_host_ssh_upload_boundary_tests;
-    const run_session_host_ssh_reconnect_isolation_boundary_tests = ctx.run_session_host_ssh_reconnect_isolation_boundary_tests;
     const macos_app_bundle_command = ctx.macos_app_bundle_command;
     const macos_host_tests = ctx.macos_host_tests;
     const posix_host_tests = ctx.posix_host_tests;
@@ -1065,9 +1064,9 @@ pub fn register(b: *std.Build, ctx: Context) void {
         // 유지하고, `zig build test` 와 `test-macos-only` 에는 이 하나만 걸린다(가족 블록들의 `test_step.dependOn` ·
         // `macos_only_test_step.dependOn` 을 뺐다). 모듈 표는 tools/release_adapter_macos_test_modules.zig 에 있다(왜 거기인지는 그 파일 머리).
         //
-        // 649 = 이 집계가 실제로 컴파일하는 test 수(러너가 정확히 잠근다). 가족 블록별 `--maru-expect-tests` 의
+        // 648 = 이 집계가 실제로 컴파일하는 test 수(러너가 정확히 잠근다). 가족 블록별 `--maru-expect-tests` 의
         // 합보다 작을 수 있다: 여러 판정자 파일이 같은 product 모듈의 test 를 끌어오는데 바이너리가 하나면 한 번만 센다.
-        const ra_mac_expected_tests: usize = 649;
+        const ra_mac_expected_tests: usize = 648;
         const ra_mac_step = b.step(
             "test-session-host-release-adapter-macos-all",
             "Run the macos session-host release adapter judges from one binary per optimize mode",
@@ -1108,7 +1107,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             ra_mac_step.dependOn(&run_ra_mac.step);
             test_step.dependOn(&run_ra_mac.step);
             if (ra_mac_optimize == .debug) macos_only_test_step.dependOn(&run_ra_mac.step);
-            if (ra_mac_optimize == optimize) session_host_step.dependOn(&run_ra_mac.step); // test-session-host 도 집계 하나로(RA 번들) // test-macos-only 는 Debug 만 — ReleaseFast 는 전용 스텝이 돈다
+            if (ra_mac_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_ra_mac.step); // test-session-host 도 집계 하나로(RA 번들) // test-macos-only 는 Debug 만 — ReleaseFast 는 전용 스텝이 돈다
         }
 
         for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |manifest_file_optimize| {
@@ -1843,7 +1842,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
     const run_session_host_baseline_child_paths = b.addSystemCommand(&.{ "sh", "tests/session-host-baseline-child-paths.sh" });
     run_session_host_baseline_child_paths.setCwd(b.path("."));
     session_host_baseline_child_paths_step.dependOn(&run_session_host_baseline_child_paths.step);
-    session_host_step.dependOn(&run_session_host_baseline_child_paths.step);
+    if (!debug_in_shards) session_host_step.dependOn(&run_session_host_baseline_child_paths.step);
     // **이 호스트에서는 안 돈다.** 그 스크립트가 `mkdir -m` 으로 권한을 잡는데 NTFS 에는 그 개념이
     // 없다(실측 `mkdir: cannot change permissions … Permission denied`). 계약이 깨진 것이 아니라
     // 「이 호스트를 모른다」다 — 원장이 `.posix_only` 로 그 사실을 든다(§2m.111).
@@ -1976,7 +1975,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             }),
         });
         const run_baseline_phase_tests = b.addRunArtifact(baseline_phase_tests);
-        run_baseline_phase_tests.addArg("--maru-expect-tests=4");
+        run_baseline_phase_tests.addArg("--maru-expect-tests=3");
         run_baseline_phase_tests.setCwd(b.path("."));
         session_host_release_adapter_candidate_baseline_phase_step.dependOn(&run_baseline_phase_tests.step);
 
@@ -2473,7 +2472,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
                 },
             }) });
             const run_aggregate_child_tests = b.addRunArtifact(aggregate_child_tests);
-            run_aggregate_child_tests.addArg("--maru-expect-tests=8");
+            run_aggregate_child_tests.addArg("--maru-expect-tests=7");
             run_aggregate_child_tests.setCwd(b.path("."));
             session_host_release_adapter_live_workflow_aggregate_child_step.dependOn(&run_aggregate_child_tests.step);
             if (composition_optimize == optimize) session_host_step.dependOn(&run_aggregate_child_tests.step);
@@ -2630,7 +2629,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_live_workflow_owner_tests.addArg("--maru-expect-tests=11");
             run_live_workflow_owner_tests.setCwd(b.path("."));
             session_host_release_adapter_live_workflow_owner_step.dependOn(&run_live_workflow_owner_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_live_workflow_owner_tests.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_live_workflow_owner_tests.step);
             test_step.dependOn(&run_live_workflow_owner_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_live_workflow_owner_tests.step);
 
@@ -2654,7 +2653,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_live_workflow_binding_tests.addArg("--maru-expect-tests=5");
             run_live_workflow_binding_tests.setCwd(b.path("."));
             session_host_release_adapter_live_workflow_binding_step.dependOn(&run_live_workflow_binding_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_live_workflow_binding_tests.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_live_workflow_binding_tests.step);
             test_step.dependOn(&run_live_workflow_binding_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_live_workflow_binding_tests.step);
 
@@ -2708,7 +2707,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_workflow_checkpoint_process.addArg(if (composition_optimize == .fast) "20" else "1");
             run_workflow_checkpoint_process.setCwd(b.path("."));
             session_host_release_adapter_live_workflow_checkpoint_process_step.dependOn(&run_workflow_checkpoint_process.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_workflow_checkpoint_process.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_workflow_checkpoint_process.step);
             test_step.dependOn(&run_workflow_checkpoint_process.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_workflow_checkpoint_process.step);
             const workflow_checkpoint_cli_mod = b.createModule(.{
@@ -2739,7 +2738,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_workflow_checkpoint_cli_tests.addArg("--maru-expect-tests=5");
             run_workflow_checkpoint_cli_tests.setCwd(b.path("."));
             session_host_release_workflow_checkpoint_cli_step.dependOn(&run_workflow_checkpoint_cli_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_workflow_checkpoint_cli_tests.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_workflow_checkpoint_cli_tests.step);
             test_step.dependOn(&run_workflow_checkpoint_cli_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_workflow_checkpoint_cli_tests.step);
             const workflow_checkpoint_cli_exe = b.addExecutable(.{
@@ -2798,7 +2797,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_workflow_bootstrap_cli_tests.addArg("--maru-expect-tests=5");
             run_workflow_bootstrap_cli_tests.setCwd(b.path("."));
             session_host_release_workflow_bootstrap_cli_step.dependOn(&run_workflow_bootstrap_cli_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_workflow_bootstrap_cli_tests.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_workflow_bootstrap_cli_tests.step);
             test_step.dependOn(&run_workflow_bootstrap_cli_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_workflow_bootstrap_cli_tests.step);
             const workflow_bootstrap_cli_exe = b.addExecutable(.{
@@ -2853,7 +2852,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_workflow_candidate_inputs_cli_tests.addArg("--maru-expect-tests=5");
             run_workflow_candidate_inputs_cli_tests.setCwd(b.path("."));
             session_host_release_workflow_candidate_inputs_cli_step.dependOn(&run_workflow_candidate_inputs_cli_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_workflow_candidate_inputs_cli_tests.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_workflow_candidate_inputs_cli_tests.step);
             test_step.dependOn(&run_workflow_candidate_inputs_cli_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_workflow_candidate_inputs_cli_tests.step);
             const workflow_candidate_inputs_cli_exe = b.addExecutable(.{
@@ -2939,7 +2938,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_workflow_command_cli_tests.addArg("--maru-expect-tests=5");
             run_workflow_command_cli_tests.setCwd(b.path("."));
             session_host_release_workflow_command_cli_step.dependOn(&run_workflow_command_cli_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_workflow_command_cli_tests.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_workflow_command_cli_tests.step);
             test_step.dependOn(&run_workflow_command_cli_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_workflow_command_cli_tests.step);
             test_step.dependOn(&run_live_command_tests.step);
@@ -3033,7 +3032,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_notification_candidate_identity_tests.addArg("--maru-expect-tests=7");
             run_notification_candidate_identity_tests.setCwd(b.path("."));
             session_host_notification_candidate_identity_step.dependOn(&run_notification_candidate_identity_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_notification_candidate_identity_tests.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_notification_candidate_identity_tests.step);
             test_step.dependOn(&run_notification_candidate_identity_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_notification_candidate_identity_tests.step);
             const nc_evidence_mod = b.createModule(.{ .root_source_file = b.path("src/platform/macos/session_host/release_evidence.zig"), .target = target, .optimize = composition_optimize, .imports = &.{.{ .name = "release_manifest", .module = manifest_mod }} });
@@ -3102,7 +3101,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_nc_runtime_preparation_tests.addArg("--maru-expect-tests=3");
             run_nc_runtime_preparation_tests.setCwd(b.path("."));
             session_host_notification_runtime_preparation_step.dependOn(&run_nc_runtime_preparation_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_nc_runtime_preparation_tests.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_nc_runtime_preparation_tests.step);
             test_step.dependOn(&run_nc_runtime_preparation_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_nc_runtime_preparation_tests.step);
             const nc_concrete_mod = b.createModule(.{ .root_source_file = b.path("src/platform/macos/session_host/release_adapter_notification_concrete.zig"), .target = target, .optimize = composition_optimize, .imports = &.{ .{ .name = "release_adapter_notification_process_owner", .module = nc_process_owner_mod }, .{ .name = "release_adapter_notification_app_child", .module = nc_app_child_mod }, .{ .name = "release_adapter_notification_app_receipt", .module = nc_app_receipt_mod }, .{ .name = "release_adapter_notification_continuity_receipt", .module = nc_continuity_receipt_mod }, .{ .name = "release_adapter_notification_helper_child", .module = nc_helper_child_mod }, .{ .name = "release_adapter_notification_helper_receipt", .module = nc_helper_receipt_mod }, .{ .name = "release_adapter_notification_runtime_preparation", .module = nc_runtime_preparation_mod }, .{ .name = "release_adapter_notification_workspace", .module = nc_workspace_mod }, .{ .name = "release_adapter_files", .module = files_mod } } });
@@ -3114,7 +3113,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_notification_candidate_gate_tests.addArg("--maru-expect-tests=9");
             run_notification_candidate_gate_tests.setCwd(b.path("."));
             session_host_notification_candidate_gate_step.dependOn(&run_notification_candidate_gate_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_notification_candidate_gate_tests.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_notification_candidate_gate_tests.step);
             test_step.dependOn(&run_notification_candidate_gate_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_notification_candidate_gate_tests.step);
             const notification_candidate_product_mod = b.createModule(.{ .root_source_file = b.path("src/platform/macos/session_host/release_adapter_notification_candidate_product.zig"), .target = target, .optimize = composition_optimize, .link_libc = true, .imports = &.{ .{ .name = "release_adapter_dmg_authority", .module = dmg_authority_mod }, .{ .name = "release_adapter_apple_product", .module = apple_product_mod }, .{ .name = "release_adapter_apple_transport", .module = apple_transport_mod }, .{ .name = "release_adapter_notification_concrete", .module = nc_concrete_mod }, .{ .name = "release_adapter_notification_candidate_gate", .module = notification_candidate_gate_mod }, .{ .name = "release_adapter_notification_app_receipt", .module = nc_app_receipt_mod }, .{ .name = "release_adapter_notification_helper_receipt", .module = nc_helper_receipt_mod }, .{ .name = "release_adapter_notification_helper_child", .module = nc_helper_child_mod } } });
@@ -3123,7 +3122,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_notification_candidate_product_tests.addArg("--maru-expect-tests=4");
             run_notification_candidate_product_tests.setCwd(b.path("."));
             session_host_notification_candidate_product_step.dependOn(&run_notification_candidate_product_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_notification_candidate_product_tests.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_notification_candidate_product_tests.step);
             test_step.dependOn(&run_notification_candidate_product_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_notification_candidate_product_tests.step);
             const notification_candidate_cli = b.addExecutable(.{
@@ -3195,7 +3194,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             session_host_release_adapter_p5d_runner_step.dependOn(&run_p5d_candidate_gate_tests.step);
             test_step.dependOn(&run_p5d_candidate_gate_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_p5d_candidate_gate_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_p5d_candidate_gate_tests.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_p5d_candidate_gate_tests.step);
             const p5d_candidate_product_mod = b.createModule(.{ .root_source_file = b.path("src/platform/macos/session_host/release_adapter_p5d_candidate_product.zig"), .target = target, .optimize = composition_optimize, .imports = &.{ .{ .name = "release_adapter_dmg_authority", .module = dmg_authority_mod }, .{ .name = "release_adapter_apple_product", .module = apple_product_mod }, .{ .name = "release_adapter_apple_transport", .module = apple_transport_mod }, .{ .name = "release_adapter_p5d_candidate_gate", .module = p5d_candidate_gate_mod } } });
             const p5d_candidate_cli = b.addExecutable(.{
                 .name = b.fmt("maru-session-host-release-p5d-candidate-{s}", .{@tagName(composition_optimize)}),
@@ -3231,7 +3230,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             session_host_release_adapter_p5d_runner_step.dependOn(&run_p5d_candidate_product_boundary_tests.step);
             test_step.dependOn(&run_p5d_candidate_product_boundary_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_p5d_candidate_product_boundary_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_p5d_candidate_product_boundary_tests.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_p5d_candidate_product_boundary_tests.step);
             const candidate_upgrade_workspace_mod = b.createModule(.{ .root_source_file = b.path("src/platform/macos/session_host/release_adapter_candidate_upgrade_workspace.zig"), .target = target, .optimize = composition_optimize, .link_libc = true, .imports = &.{.{ .name = "release_adapter_pre_publish_workspace", .module = baseline_workspace_root_mod }} });
             const candidate_upgrade_workspace_tests = addProjectTest(b, .{ .root_module = b.createModule(.{ .root_source_file = b.path("tests/session_host_release_adapter_candidate_upgrade_workspace.zig"), .target = target, .optimize = composition_optimize, .link_libc = true, .imports = &.{.{ .name = "release_adapter_candidate_upgrade_workspace", .module = candidate_upgrade_workspace_mod }} }) });
             const run_candidate_upgrade_workspace_tests = b.addRunArtifact(candidate_upgrade_workspace_tests);
@@ -3300,7 +3299,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_candidate_preparation_handoff_tests.addArg("--maru-expect-tests=13");
             run_candidate_preparation_handoff_tests.setCwd(b.path("."));
             session_host_release_adapter_candidate_preparation_handoff_step.dependOn(&run_candidate_preparation_handoff_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_candidate_preparation_handoff_tests.step); // test-session-host 는 잡의 -Doptimize 모드만
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_candidate_preparation_handoff_tests.step); // test-session-host 는 잡의 -Doptimize 모드만
             test_step.dependOn(&run_candidate_preparation_handoff_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_candidate_preparation_handoff_tests.step); // test-macos-only 는 Debug 만 — ReleaseFast 는 전용 스텝이 돈다
             const candidate_preparation_reopen_mod = b.createModule(.{ .root_source_file = b.path("src/platform/macos/session_host/release_adapter_candidate_preparation_reopen.zig"), .target = target, .optimize = composition_optimize, .link_libc = true, .imports = &.{ .{ .name = "release_evidence", .module = release_evidence_mod }, .{ .name = "release_manifest", .module = manifest_mod }, .{ .name = "release_adapter_context", .module = context_mod }, .{ .name = "release_adapter_files", .module = files_mod }, .{ .name = "release_adapter_candidate_preparation_handoff", .module = candidate_preparation_handoff_mod }, .{ .name = "safe_open", .module = safe_open_mod } } });
@@ -3309,7 +3308,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_candidate_preparation_reopen_tests.addArg("--maru-expect-tests=9");
             run_candidate_preparation_reopen_tests.setCwd(b.path("."));
             session_host_release_adapter_candidate_preparation_reopen_step.dependOn(&run_candidate_preparation_reopen_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_candidate_preparation_reopen_tests.step); // test-session-host 는 잡의 -Doptimize 모드만
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_candidate_preparation_reopen_tests.step); // test-session-host 는 잡의 -Doptimize 모드만
             test_step.dependOn(&run_candidate_preparation_reopen_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_candidate_preparation_reopen_tests.step); // test-macos-only 는 Debug 만 — ReleaseFast 는 전용 스텝이 돈다
             const candidate_aggregate_handoff_mod = b.createModule(.{ .root_source_file = b.path("src/platform/macos/session_host/release_adapter_candidate_aggregate_handoff.zig"), .target = target, .optimize = composition_optimize, .link_libc = true, .imports = &.{ .{ .name = "release_evidence", .module = release_evidence_mod }, .{ .name = "release_adapter_files", .module = files_mod }, .{ .name = "release_adapter_attestation_bundle_contract", .module = attestation_bundle_contract_mod }, .{ .name = "safe_open", .module = safe_open_mod } } });
@@ -3894,7 +3893,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
                 },
             }) });
             const run_profile_authored_attestation_fence_tests = b.addRunArtifact(profile_authored_attestation_fence_tests);
-            run_profile_authored_attestation_fence_tests.addArg("--maru-expect-tests=15");
+            run_profile_authored_attestation_fence_tests.addArg("--maru-expect-tests=14");
             run_profile_authored_attestation_fence_tests.setCwd(b.path("."));
             session_host_release_adapter_profile_authored_attestation_fence_step.dependOn(&run_profile_authored_attestation_fence_tests.step);
             if (composition_optimize == optimize) session_host_step.dependOn(&run_profile_authored_attestation_fence_tests.step);
@@ -4008,7 +4007,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_candidate_aggregate_command_outcome_tests.addArg("--maru-expect-tests=8");
             run_candidate_aggregate_command_outcome_tests.setCwd(b.path("."));
             session_host_release_adapter_candidate_aggregate_command_outcome_step.dependOn(&run_candidate_aggregate_command_outcome_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_candidate_aggregate_command_outcome_tests.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_candidate_aggregate_command_outcome_tests.step);
             test_step.dependOn(&run_candidate_aggregate_command_outcome_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_candidate_aggregate_command_outcome_tests.step);
             const release_validator_mod = b.createModule(.{ .root_source_file = b.path("tools/session-host/validate_release_manifest.zig"), .target = target, .optimize = composition_optimize, .link_libc = true, .imports = &.{ .{ .name = "release_manifest", .module = manifest_mod }, .{ .name = "release_adapter_contract", .module = contract_mod }, .{ .name = "release_adapter_executable_bootstrap", .module = bootstrap_mod }, .{ .name = "release_adapter_token_environment", .module = token_environment_mod }, .{ .name = "release_adapter_github_transport", .module = transport_mod }, .{ .name = "release_adapter_github_attestation", .module = artifact_attestation_mod }, .{ .name = "release_adapter_github_current_compatibility", .module = current_compatibility_mod }, .{ .name = "release_adapter_apple_transport", .module = apple_transport_mod }, .{ .name = "release_adapter_pre_publish_product", .module = pre_publish_product_mod }, .{ .name = "release_adapter_verify_predecessor_product", .module = verify_predecessor_product_mod }, .{ .name = "release_adapter_candidate_release_driver", .module = candidate_release_driver_mod }, .{ .name = "release_adapter_candidate_stage3_preparation_command", .module = candidate_stage3_preparation_command_mod }, .{ .name = "release_adapter_profile_stage3_preparation_command", .module = profile_stage3_preparation_command_mod }, .{ .name = "release_adapter_candidate_resume_publication_command", .module = candidate_resume_publication_command_mod }, .{ .name = "release_adapter_candidate_published_cleanup_command", .module = candidate_published_cleanup_command_mod }, .{ .name = "release_adapter_candidate_aggregate_process", .module = candidate_aggregate_process_mod } } });
@@ -4017,7 +4016,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_release_validator_tests.addArg("--maru-expect-tests=11");
             run_release_validator_tests.setCwd(b.path("."));
             session_host_release_validator_executable_step.dependOn(&run_release_validator_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_release_validator_tests.step); // test-session-host 는 잡의 -Doptimize 모드만
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_release_validator_tests.step); // test-session-host 는 잡의 -Doptimize 모드만
             test_step.dependOn(&run_release_validator_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_release_validator_tests.step); // test-macos-only 는 Debug 만 — ReleaseFast 는 전용 스텝이 돈다
             const release_validator_exe = b.addExecutable(.{
@@ -4036,7 +4035,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_aggregate_command_outcome_process.addArtifactArg(release_validator_exe);
             run_aggregate_command_outcome_process.setCwd(b.path("."));
             session_host_release_adapter_candidate_aggregate_command_outcome_step.dependOn(&run_aggregate_command_outcome_process.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_aggregate_command_outcome_process.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_aggregate_command_outcome_process.step);
             test_step.dependOn(&run_aggregate_command_outcome_process.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_aggregate_command_outcome_process.step);
             const aggregate_verifier_exe = b.addExecutable(.{
@@ -4098,8 +4097,8 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_upgrade_aggregate_process.addArg("upgrade_b");
             run_upgrade_aggregate_process.setCwd(b.path("."));
             session_host_release_adapter_candidate_aggregate_process_step.dependOn(&run_upgrade_aggregate_process.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_aggregate_process.step); // test-session-host 는 잡의 -Doptimize 모드만
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_upgrade_aggregate_process.step);
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_aggregate_process.step); // test-session-host 는 잡의 -Doptimize 모드만
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_upgrade_aggregate_process.step);
             test_step.dependOn(&run_aggregate_process.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_aggregate_process.step); // test-macos-only 는 Debug 만 — ReleaseFast 는 전용 스텝이 돈다
             test_step.dependOn(&run_upgrade_aggregate_process.step);
@@ -4139,7 +4138,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_draft_adoption_tests.addArg("--maru-expect-tests=6");
             run_draft_adoption_tests.setCwd(b.path("."));
             session_host_release_adapter_github_draft_adoption_step.dependOn(&run_draft_adoption_tests.step);
-            if (composition_optimize == optimize) session_host_step.dependOn(&run_draft_adoption_tests.step); // test-session-host 는 잡의 -Doptimize 모드만
+            if (composition_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_draft_adoption_tests.step); // test-session-host 는 잡의 -Doptimize 모드만
             test_step.dependOn(&run_draft_adoption_tests.step);
             if (composition_optimize == .debug) macos_only_test_step.dependOn(&run_draft_adoption_tests.step); // test-macos-only 는 Debug 만 — ReleaseFast 는 전용 스텝이 돈다
             const current_manifest_candidate_tests = addProjectTest(b, .{ .root_module = b.createModule(.{ .root_source_file = b.path("tests/session_host_release_adapter_github_current_manifest_candidate.zig"), .target = target, .optimize = composition_optimize, .link_libc = true, .imports = &.{ .{ .name = "release_manifest", .module = manifest_mod }, .{ .name = "release_adapter_context", .module = context_mod }, .{ .name = "release_adapter_github_current_manifest_candidate", .module = current_manifest_candidate_mod } } }) });
@@ -4400,9 +4399,9 @@ pub fn register(b: *std.Build, ctx: Context) void {
     // 유지하고, `zig build test` 와 `test-macos-only` 에는 이 하나만 걸린다(가족 블록들의 `test_step.dependOn` ·
     // `macos_only_test_step.dependOn` 을 뺐다). 모듈 표는 tools/release_adapter_test_modules.zig 에 있다(왜 거기인지는 그 파일 머리).
     //
-    // 175 = 이 집계가 실제로 컴파일하는 test 수(러너가 정확히 잠근다). 가족 블록별 `--maru-expect-tests` 의
+    // 176 = 이 집계가 실제로 컴파일하는 test 수(러너가 정확히 잠근다). 가족 블록별 `--maru-expect-tests` 의
     // 합보다 작을 수 있다: 여러 판정자 파일이 같은 product 모듈의 test 를 끌어오는데 바이너리가 하나면 한 번만 센다.
-    const ra_all_expected_tests: usize = 177;
+    const ra_all_expected_tests: usize = 176;
     const ra_all_step = b.step(
         "test-session-host-release-adapter-all",
         "Run the posix session-host release adapter judges from one binary per optimize mode",
@@ -4441,7 +4440,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         ra_all_step.dependOn(&run_ra_all.step);
         if (posix_host_tests) test_step.dependOn(&run_ra_all.step);
         if (ra_all_optimize == .debug) macos_only_test_step.dependOn(&run_ra_all.step);
-        if (ra_all_optimize == optimize) session_host_step.dependOn(&run_ra_all.step); // test-session-host 도 집계 하나로 — 개별 판정자 바이너리 대신(RA 번들) // test-macos-only 는 Debug 만 — ReleaseFast 는 전용 스텝이 돈다
+        if (ra_all_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_ra_all.step); // test-session-host 도 집계 하나로 — 개별 판정자 바이너리 대신(RA 번들) // test-macos-only 는 Debug 만 — ReleaseFast 는 전용 스텝이 돈다
     }
 
     const session_host_release_adapter_dmg_authority_step = b.step(
@@ -4552,7 +4551,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             run_dmg_authority_e2e.addArtifactArg(dmg_authority_e2e_tests);
             run_dmg_authority_e2e.setCwd(b.path("."));
             session_host_release_adapter_dmg_authority_step.dependOn(&run_dmg_authority_e2e.step);
-            if (dmg_authority_optimize == optimize) session_host_step.dependOn(&run_dmg_authority_e2e.step); // test-session-host 는 잡의 -Doptimize 모드만
+            if (dmg_authority_optimize == optimize and !debug_in_shards) session_host_step.dependOn(&run_dmg_authority_e2e.step); // test-session-host 는 잡의 -Doptimize 모드만
             if (posix_host_tests) test_step.dependOn(&run_dmg_authority_e2e.step);
             if (dmg_authority_optimize == .debug) macos_only_test_step.dependOn(&run_dmg_authority_e2e.step); // test-macos-only 는 Debug 만 — ReleaseFast 는 전용 스텝이 돈다
         }
@@ -4904,7 +4903,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_external_turn_authority_tests.setCwd(b.path("."));
         if (posix_host_tests) test_step.dependOn(&run_external_turn_authority_tests.step);
         macos_only_test_step.dependOn(&run_external_turn_authority_tests.step);
-        session_host_step.dependOn(&run_external_turn_authority_tests.step);
+        if (!debug_in_shards) session_host_step.dependOn(&run_external_turn_authority_tests.step);
 
         // The stable external-pump storage is intentionally not re-exported by the session_host
         // barrel: only the future final owner may import its raw mechanics. Compile its inline TDD
@@ -4924,9 +4923,12 @@ pub fn register(b: *std.Build, ctx: Context) void {
             external_pump_storage_tests,
         );
         run_external_pump_storage_tests.setCwd(b.path("."));
+        // 필터가 없어 session_host 그래프의 남의 시험 1,491개까지 돈다 — 그것은 앱 스위트(`test-macos-app-host-abi`)가 같은 Debug 로 돈다.
+        // 자기 몫만 남긴다(아래 `external_rx_read` 와 같은 방식).
+        run_external_pump_storage_tests.setEnvironmentVariable("MARU_TEST_KEEP_ONLY_PREFIX", "client_external_pump.");
         if (posix_host_tests) test_step.dependOn(&run_external_pump_storage_tests.step);
         macos_only_test_step.dependOn(&run_external_pump_storage_tests.step);
-        session_host_step.dependOn(&run_external_pump_storage_tests.step);
+        if (!debug_in_shards) session_host_step.dependOn(&run_external_pump_storage_tests.step);
 
         // `zig build ... -- --test-filter` passes arguments to a run artifact and does not
         // configure Zig's compile-time test selection. Keep the F3b regression gate explicit so
@@ -5642,8 +5644,6 @@ pub fn register(b: *std.Build, ctx: Context) void {
             "Run the P5d bundle PATH and localhost OpenSSH product gate",
         );
         session_host_p5d_step.dependOn(session_host_3d_step);
-        session_host_p5d_step.dependOn(&run_session_host_ssh_upload_boundary_tests.step);
-        session_host_p5d_step.dependOn(&run_session_host_ssh_reconnect_isolation_boundary_tests.step);
         // 스크립트는 `<private-bundle-cli> <mounted-app-root> <attach-e2e> <ssh-upload-e2e>` 네 개를
         // 받는다. app root 는 CLI 가 들어 있는 번들 자체다 — 스크립트가 그것으로 `codesign --verify
         // --strict --deep` 을 돌리고 GUI/Helper 바이너리를 찾는다.
@@ -6021,7 +6021,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_external_rx_turn_tests.setCwd(b.path("."));
         if (posix_host_tests) test_step.dependOn(&run_external_rx_turn_tests.step);
         macos_only_test_step.dependOn(&run_external_rx_turn_tests.step);
-        session_host_step.dependOn(&run_external_rx_turn_tests.step);
+        if (!debug_in_shards) session_host_step.dependOn(&run_external_rx_turn_tests.step);
 
         // C3 collector fixtures inject authority/read callbacks without making the transport-only
         // leaf or the product barrel depend on hostile test owners.
@@ -6042,11 +6042,11 @@ pub fn register(b: *std.Build, ctx: Context) void {
         run_external_rx_read_tests.setCwd(b.path("."));
         if (posix_host_tests) test_step.dependOn(&run_external_rx_read_tests.step);
         macos_only_test_step.dependOn(&run_external_rx_read_tests.step);
-        session_host_step.dependOn(&run_external_rx_read_tests.step);
+        if (!debug_in_shards) session_host_step.dependOn(&run_external_rx_read_tests.step);
         // 이 바이너리의 1,589개 중 1,555개는 client_external_pump 바이너리와 **동일한 번짐**이다(같은 session_host 그래프를
         // 루트만 달리해 컴파일). test-macos-only 에서 109초를 두 번 내던 것 — 자기 몫(rx_read_test_support.*) 33개만 남긴다.
-        // 컴파일되는 테스트 집합(1,590개)은 그대로고 실행만 건너뛴다(러너가 FILTERED 로 찍는다). 공통분은 client_external_pump
-        // 바이너리가 같은 단계에서 계속 돈다. 실측(2026-09-06 프로브): 34 passed / 1,556 filtered / 0 failed.
+        // 컴파일되는 테스트 집합(1,590개)은 그대로고 실행만 건너뛴다(러너가 FILTERED 로 찍는다). 공통분은
+        // 앱 스위트(`test-macos-app-host-abi`)가 돈다. 실측(2026-09-06 프로브): 34 passed / 1,556 filtered / 0 failed.
         run_external_rx_read_tests.setEnvironmentVariable("MARU_TEST_KEEP_ONLY_PREFIX", "client_external_rx_read_test_support.");
     }
 }

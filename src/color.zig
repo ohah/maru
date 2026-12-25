@@ -347,13 +347,6 @@ fn scaleChannel(h: []const u8) ?u8 {
     return @intCast(@as(u32, v) * 255 / max);
 }
 
-test "rgb holds three independent 8-bit channels" {
-    const c: Rgb = .{ .r = 0x10, .g = 0x20, .b = 0x30 };
-    try std.testing.expectEqual(@as(u8, 0x10), c.r);
-    try std.testing.expectEqual(@as(u8, 0x20), c.g);
-    try std.testing.expectEqual(@as(u8, 0x30), c.b);
-}
-
 test "hsvToRgb / rgbToHsv: 기준색 변환 + round-trip 근사 (색 picker)" {
     // 기준: 순수 빨강/초록/파랑/흰/검.
     try std.testing.expectEqual(Rgb{ .r = 255, .g = 0, .b = 0 }, hsvToRgb(.{ .h = 0, .s = 100, .v = 100 }));

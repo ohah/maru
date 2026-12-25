@@ -9989,10 +9989,34 @@ pub const AppSession = struct {
 
     /// 닫기 진입점 게이트(in-app 경로). 닫힐 대상에 실행 중 명령이 있으면 확인 모달을 띄우고 보류, 없으면 즉시 실행.
     /// 창 닫기(빨간 버튼)는 Swift 핸드셰이크가 달라 requestWindowClose가 따로 맡는다.
-    pub fn requestClose(self: *AppSession, target: PendingClose) void {
+    /// 이 닫기가 한 터미널을 겨누면 그 자리. 탭·창을 통째로 닫거나 터미널이 아니면 null.
+    fn closingTerm(self: *AppSession, target: PendingClose) ?struct { tab: usize, term: *Term } {
+        if (self.tabs.items.len == 0) return null;
+        const tab, const term = switch (target) {
+            .agent_term => |a| blk: {
+                if (a.tab >= self.tabs.items.len or a.pane >= self.tabs.items[a.tab].panes.items.len) return null;
+                const terms = self.tabs.items[a.tab].panes.items[a.pane].terms.items;
+                break :blk .{ a.tab, if (a.term < terms.len) terms[a.term] else return null };
+            },
+            .active_term, .term_or_pane => .{ self.app_window.active_tab, pane_ops.activePane(self).activeTerm() },
+            .pane_or_tab, .tab_index, .window => return null,
+        };
+        return if (term.kind == .terminal) .{ .tab = tab, .term = term } else null;
+    }
+
+    pub fn requestClose(self: *AppSession, asked: PendingClose) void {
+        var target = asked;
         if (self.devtools_window) { // 닫기는 확인 없이 그 DevTools 를 끝낸다 — 창은 다음 tick 에 거둔다
             _ = web_ops.osrToggleDevtools(self);
             return;
+        }
+        const closing = self.closingTerm(target);
+        if (closing) |at| {
+            @import("app_session/review_pane.zig").closeWith(self, at.tab, at.term);
+            // 비교를 거두면 자리 번호가 밀릴 수 있다.
+            if (target == .agent_term) for (self.tabs.items[at.tab].panes.items, 0..) |pane, pane_index| {
+                if (std.mem.indexOfScalar(*Term, pane.terms.items, at.term)) |i| target = .{ .agent_term = .{ .tab = at.tab, .pane = pane_index, .term = i } };
+            };
         }
         const scope = self.resolveCloseScope(target); // cascade 단일 출처(판정·실행 공유). 아래 분기들이 이 범위를 함께 쓴다.
         // 허브가 붙들고 있는 실행은 전용 화면에서 숨기기만 한다(사용자 결정 2026-12-25). 끝난 실행의 화면은 사용자가
@@ -10047,6 +10071,9 @@ pub const AppSession = struct {
         // Sidebar close may target an inactive Term. Use the same explicit
         // target identity as teardown, rather than the active input owner.
         if (self.closeTargetHasRunningJob(target)) {
+            var said: [512]u8 = undefined;
+            if (closing) |at| if (@import("app_session/task_list.zig").closeQuestion(self, at.term, &said)) |question|
+                return self.showConfirmText(.{ .close = target }, question, .{ .confirm = .btn_close, .cancel = .common_cancel });
             self.showConfirm(switch (target) {
                 .window => .app_close_window_running,
                 else => .app_close_running,
@@ -98113,12 +98140,25 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
     try taskLaunchTickUntil(session, wait, Wait.merged);
     errdefer std.debug.print("notice: {s}\n", .{session.chrome_host.notice.message});
     try std.testing.expect(fx.exists("my repo/new.txt"));
-    try std.testing.expect(term.task.settled and session.chrome_host.notice.open);
+    try std.testing.expect(!term.task.settled and session.chrome_host.notice.open);
+    session.chrome_host.notice.dismiss();
+    try taskLaunchTickUntil(session, wait, Wait.quiet);
     try std.testing.expectEqual(@as(usize, 0), task_merge_ops.offers(session, key).len);
 
-    // 닫으면 폴더도 브랜치도 사라진다 — 합쳤으므로 `branch -d` 가 통한다.
-    session.chrome_host.notice.dismiss();
-    session.executeClose(.{ .tab_index = std.mem.indexOfScalar(*Tab, session.tabs.items, tab).? });
+    // 띠가 「main 에 합침 | 닫기」로 바뀐다. 누르면 곁의 비교까지 거두며 닫히고 폴더도 브랜치도 사라진다 — 합쳤으므로 `branch -d` 가 통한다.
+    const ended = (try task_merge_ops.line(session, arena.allocator(), key, false)).?.result;
+    try std.testing.expectEqual(chrome.components.task_list.Result.Next.close, ended.next);
+    try std.testing.expect(std.mem.indexOf(u8, ended.note, "main") != null);
+    try std.testing.expectEqual(@as(usize, 2), tab.panes.items.len);
+    term.surface.core.semantic_state = .input;
+    const count = session.tabs.items.len;
+    task_list.run(session, .{ .close = key });
+    if (session.anyOverlayOpen()) {
+        // 셸이 아직 자리를 안 잡았으면 어느 작업인지 적어 묻는다.
+        try std.testing.expect(std.mem.indexOf(u8, session.chrome_host.confirm.message, "Fix it, now!") != null);
+        session.executeClose(session.pending_confirm.close);
+    }
+    try std.testing.expectEqual(count - 1, session.tabs.items.len);
     try taskLaunchTickUntil(session, {}, struct {
         fn check(_: void) bool {
             return task_launch_ops.pendingCleanups() == 0;

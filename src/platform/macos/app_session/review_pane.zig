@@ -88,6 +88,20 @@ pub fn show(self: *AppSession, term: *Term) void {
     if (tab_ops.activeTab(self) == tab and spot.pane != from and task_merge.hasAgent(from.activeTerm())) _ = pane_ops.focusPaneByPtr(self, from);
 }
 
+/// 그 터미널을 닫으면 곁의 비교만 남는가 — 그러면 비교부터 거둔다. 주인 없는 비교 칸이 워크스페이스로 남지 않게.
+pub fn closeWith(self: *AppSession, tab_index: usize, closing: *const Term) void {
+    const tab = self.tabs.items[tab_index];
+    for (tab.panes.items) |pane| for (pane.terms.items) |term| {
+        if (term == closing) continue;
+        const entry = term.file_entry orelse return;
+        if (entry.kind != .diff or !entry.peek or entry.dirty or entry.dirty_sync_pending) return;
+    };
+    while (peekIn(tab)) |peek| {
+        const at = placeOf(tab, peek).?;
+        term_ops.closeTermAt(self, tab_index, at.pane, at.index);
+    }
+}
+
 fn keepPeek(term: *Term) void {
     if (term.file_entry) |entry| entry.peek = true;
 }

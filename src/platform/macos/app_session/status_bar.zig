@@ -442,7 +442,9 @@ pub fn collectStatusBarItems(self: *AppSession, collected: *std.ArrayList(Collec
         return;
     }
 
-    const term = pane_ops.activePane(self).activeTerm();
+    // 대화 곁의 비교를 누르고 있으면 그 대화의 브랜치와 폴더를 그대로 보인다.
+    const active = pane_ops.activePane(self).activeTerm();
+    const term = if (active.kind == .terminal) active else @import("task_list.zig").activeTask(self) orelse active;
     const bar_cols: u16 = @intCast(@min(self.backing_width_px / self.cell_width_px, std.math.maxInt(u16)));
     const fg: terminal.Color = .{ .rgb = self.appearance.theme.foreground };
     const icon_fg: terminal.Color = .{ .rgb = self.mutedForeground() };

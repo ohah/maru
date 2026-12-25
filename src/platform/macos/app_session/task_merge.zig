@@ -51,6 +51,10 @@ const Entry = struct {
     output: []u8 = &.{},
     /// 글은 `output` 을 빌린다.
     survey: ?pure.Survey = null,
+    /// 마지막 합치기가 어떻게 끝났나 — 띠가 다음 할 일을 보인다. 그 AI 가 다시 일하거나 바뀐 것이 달라지면 지운다.
+    ended: enum { none, landed, conflict } = .none,
+    /// 충돌했을 때 바뀐 것의 지문. 사용자가 손으로 풀면 달라진다.
+    ended_at: u64 = 0,
 
     fn clear(self: *Entry, a: std.mem.Allocator) void {
         for ([_]*[]u8{ &self.folder, &self.dock_name, &self.output }) |slot| {
@@ -63,6 +67,13 @@ const Entry = struct {
     fn result(self: *const Entry) ?*const pure.Survey {
         const survey = if (self.survey) |*value| value else return null;
         return if (survey.files > 0) survey else null;
+    }
+    fn shape(self: *const Entry) u64 {
+        const survey = self.result() orelse return 0;
+        var h = std.hash.Wyhash.init(0);
+        for ([_]u64{ survey.files, survey.added, survey.removed }) |v| h.update(std.mem.asBytes(&v));
+        h.update(survey.fork);
+        return h.final();
     }
 };
 
@@ -153,6 +164,7 @@ fn noteTerms(self: *AppSession) void {
         entry.seen = true;
         if (stopped and !entry.stopped and !term.task.settled) entry.due_ms = now + quiet_ms;
         entry.stopped = stopped;
+        if (!stopped) entry.ended = .none;
     };
     var i = state.entries.items.len;
     while (i > 0) {
@@ -245,6 +257,7 @@ fn takeSurvey(self: *AppSession) void {
     if (result.outcome != .exited or result.outcome.exited.code != 0) return;
     entry.output = self.allocator.dupe(u8, result.outcome.exited.stdout) catch return;
     entry.survey = pure.parse(entry.output);
+    if (entry.ended != .none and entry.shape() != entry.ended_at) entry.ended = .none;
     if (entry.result() == null) return;
     // 「합치기」를 처음 누를 때 셸 설정을 읽느라 기다리지 않게 미리 담아 둔다.
     _ = lsp_client.userEnvironment(self);
@@ -295,9 +308,28 @@ fn noteFor(self: *AppSession, key: u64) ?[]const u8 {
     return null;
 }
 
+/// 합치기가 끝난 뒤 바로 할 일. 정리는 그 AI 가 입력을 기다릴 때만 시킬 수 있다 — 아니면 보통 띠로 둔다.
+fn nextStep(self: *AppSession, key: u64) ?c.Result.Next {
+    const entry = entryOf(self, key) orelse return null;
+    if (!entry.stopped or entry.survey == null) return null;
+    const term = termOf(self, key) orelse return null;
+    return switch (entry.ended) {
+        .none => null,
+        .landed => .close,
+        .conflict => if (term.agent_kind != .none and term.agent_state == .idle) .tidy else null,
+    };
+}
+/// 「정리시키기」.
+pub fn tidy(self: *AppSession, key: u64) void {
+    const entry = entryOf(self, key) orelse return;
+    const survey = entry.survey orelse return;
+    sendTidy(self, termOf(self, key) orelse return, survey.base);
+}
+
 /// 결과 띠에 보일 것의 지문 — 다른 창의 목록이 견준다. 띠가 없으면 0.
 pub fn mark(self: *AppSession, key: u64) u64 {
     if (noteFor(self, key)) |note| return std.hash.Wyhash.hash(1, note);
+    if (nextStep(self, key)) |next| return std.hash.Wyhash.hash(3, @tagName(next));
     if (offers(self, key).len == 0) return 0;
     const survey = entryOf(self, key).?.result().?;
     return std.hash.Wyhash.hash(2, std.mem.sliceAsBytes(&[_]u64{ survey.files, survey.added, survey.removed }));
@@ -306,6 +338,11 @@ pub fn mark(self: *AppSession, key: u64) u64 {
 /// 작업 줄 아래에 붙을 결과 띠. 도는 중이거나 바뀐 것이 없으면 없다.
 pub fn line(self: *AppSession, a: std.mem.Allocator, key: u64, selected: bool) !?c.Line {
     if (noteFor(self, key)) |note| return .{ .result = .{ .key = key, .note = note, .selected = selected } };
+    if (nextStep(self, key)) |next| {
+        const base = entryOf(self, key).?.survey.?.base;
+        const said = if (next == .tidy) i18n.t(.task_merge_clashed) else format(a, .task_merge_landed, &.{.{ .s = base }});
+        return .{ .result = .{ .key = key, .note = said, .next = next, .selected = selected } };
+    }
     if (offers(self, key).len == 0) return null;
     const survey = entryOf(self, key).?.result().?;
     return .{ .result = .{
@@ -556,6 +593,7 @@ fn startFinish(self: *AppSession, menu: *const Menu, choice: pure.Choice) !void 
     };
     // 사용자의 훅과 서명 도구가 제 셸에서처럼 돌게 셸 환경으로 띄운다.
     const job = launch(repo, pure.finish_script, &args, &.{ "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1" }, if (view) |v| v.envp else null, finish_timeout_ms) orelse return error.NotStarted;
+    if (entryOf(self, menu.key)) |entry| entry.ended = .none;
     self.task_merge.finishing = .{ .job = job, .key = menu.key, .choice = choice, .base = base, .title = named, .repo = owned_repo };
     self.metal_dirty = true;
 }
@@ -578,7 +616,14 @@ fn takeFinish(self: *AppSession) void {
         .pr_made, .pr_updated => pure.reason(ended.extra, &reason_buf),
         else => said,
     };
-    if (ended.verdict.landed()) task_list.run(self, .{ .settle = done.key }); // 다시 움직이면 저절로 돌아온다
+    if (entryOf(self, done.key)) |entry| {
+        // 합친 작업은 치우지 않고 「닫기」를 보인다 — 치우면 폴더를 정리할 자리가 접힌 묶음 속으로 숨는다.
+        entry.ended = if (ended.verdict.landed()) .landed else switch (ended.verdict) {
+            .conflict, .task_busy => .conflict,
+            else => .none,
+        };
+        entry.ended_at = if (entry.ended == .landed) 0 else entry.shape();
+    }
     touch(self, done.key);
     git_ops.invalidateTermGitBranches(self);
     git_ops.refreshGitStatus(self);

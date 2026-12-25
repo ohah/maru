@@ -66,7 +66,7 @@ pub const Agent = enum {
         };
     }
 };
-pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, settled: bool, fold: u64, leftovers: bool, reopen: u64, past_sessions };
+pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, tidy: u64, settled: bool, fold: u64, leftovers: bool, reopen: u64, past_sessions };
 /// 줄 끝의 단추들. **칸이 따로다** — 같은 자리에서 ✓ 가 ✕ 로 바뀌면 치우려다 닫는다.
 pub const Buttons = struct {
     /// 확인하고 치우기.
@@ -109,7 +109,11 @@ pub const Result = struct {
     removed: []const u8 = "",
     /// 있으면 하는 중이다 — 도는 표시와 이 글만 보이고 누를 것이 없다(누르는 사이 단추의 뜻이 바뀌지 않게).
     note: []const u8 = "",
+    /// 합치기가 끝난 뒤의 다음 할 일. 있으면 왼쪽에 `note` 가, 오른쪽에 그 단추가 선다.
+    next: Next = .none,
     selected: bool = false,
+
+    pub const Next = enum { none, close, tidy };
 };
 /// 터미널이 없는 작업 폴더 하나. 누르면 그 폴더에서 이어 간다.
 pub const Leftover = struct { key: u64, agent: Agent, title: []const u8, meta: []const u8 };
@@ -138,6 +142,7 @@ pub const Labels = struct {
     resume_: []const u8 = "",
     changes: []const u8 = "",
     finish: []const u8 = "",
+    tidy: []const u8 = "",
 };
 pub const Props = struct {
     mode: Mode,
@@ -640,7 +645,7 @@ const Builder = struct {
         const look: tree.PaintStyle = .{ .background = .inset_bg, .border_widths_px = @splat(0), .corner_radii_px = @splat(4) };
         const bar = try self.a.alloc(tree.UiNode, 1);
         const nodes = try self.a.alloc(tree.UiNode, 2);
-        if (r.note.len > 0) {
+        if (r.note.len > 0 and r.next == .none) {
             const spin = @round(self.row * 1.1);
             var style = fixed(height);
             style.padding = .{ .left = inset };
@@ -650,9 +655,33 @@ const Builder = struct {
             return tree.card(.{ .id = self.id(), .style = outer, .paint = flat(r.selected) }, bar);
         }
         const em = @as(f32, @floatFromInt(typography.token(.metadata).point_size)) * @as(f32, @floatFromInt(scale_milli)) / 1000;
-        const button_w = @min(@ceil(textEms(labels.finish) * em) + inset * 1.5, inner_w);
+        const label = switch (r.next) {
+            .none => labels.finish,
+            .close => labels.close,
+            .tidy => labels.tidy,
+        };
+        const press: Intent = switch (r.next) {
+            .none => .{ .finish = r.key },
+            .close => .{ .close = r.key },
+            .tidy => .{ .tidy = r.key },
+        };
+        const button_w = @min(@ceil(textEms(label) * em) + inset * 1.5, inner_w);
         const left_w = inner_w - button_w;
         const room = @max(left_w - inset * 0.5, 0);
+
+        var right = fixed(height);
+        right.width = .{ .px = button_w };
+        var left = fixed(height);
+        left.width = .{ .px = left_w };
+        left.padding = .{ .left = inset * 0.5 };
+        if (r.next != .none) {
+            const said = try self.a.alloc(tree.UiNode, 1);
+            said[0] = try self.text(r.note, height, .{ .role = .metadata, .color = if (r.next == .tidy) .git_deleted_fg else .git_added_fg, .width = .{ .px = room } });
+            nodes[0] = tree.card(.{ .id = self.id(), .direction = .row, .style = left, .paint = look }, said);
+            nodes[1] = try self.button(label, label, press, right, false, .metadata, .{ .background = .tab_hover_bg, .foreground = .surface_fg, .border_widths_px = @splat(0), .corner_radii_px = @splat(4) });
+            bar[0] = tree.container(.{ .id = self.id(), .direction = .row, .style = fixed(height) }, nodes);
+            return tree.card(.{ .id = self.id(), .style = outer, .paint = flat(r.selected) }, bar);
+        }
 
         const node_id = self.id();
         const act = try self.action(node_id, .{ .changes = r.key });
@@ -668,9 +697,6 @@ const Builder = struct {
         const inside = try self.a.alloc(tree.UiNode, 1);
         inside[0] = try self.text(value.items, height, .{ .role = .metadata, .width = .{ .px = room } });
         self.texts.items[self.texts.items.len - 1].tint = tint;
-        var left = fixed(height);
-        left.width = .{ .px = left_w };
-        left.padding = .{ .left = inset * 0.5 };
         nodes[0] = tree.card(.{
             .id = node_id,
             .action = act,
@@ -680,9 +706,7 @@ const Builder = struct {
             .paint = look,
             .semantics = .{ .role = .button, .label = try std.fmt.allocPrint(self.a, "{s}: {s} · {s} {s}", .{ labels.changes, r.files, r.added, r.removed }), .focusable = true },
         }, inside);
-        var right = fixed(height);
-        right.width = .{ .px = button_w };
-        nodes[1] = try self.button(labels.finish, labels.finish, .{ .finish = r.key }, right, false, .metadata, .{ .background = .tab_hover_bg, .foreground = .surface_fg, .border_widths_px = @splat(0), .corner_radii_px = @splat(4) });
+        nodes[1] = try self.button(label, label, press, right, false, .metadata, .{ .background = .tab_hover_bg, .foreground = .surface_fg, .border_widths_px = @splat(0), .corner_radii_px = @splat(4) });
         bar[0] = tree.container(.{ .id = self.id(), .direction = .row, .style = fixed(height) }, nodes);
         return tree.card(.{ .id = self.id(), .style = outer, .paint = flat(r.selected) }, bar);
     }
@@ -721,7 +745,7 @@ fn pixelRect(r: layout.UiRect) draw.Rect {
 }
 
 fn sample(lines: []const Line) Props {
-    return .{ .mode = .tasks, .width = 220, .height = 600, .top = 60, .nav_height = 34, .row_height = 20, .labels = .{ .tasks = "작업", .workspaces = "워크스페이스", .new_task = "새 작업", .new_task_key = "⌘⇧N", .settle = "치우기", .close = "닫기", .changes = "변경 보기", .finish = "합치기" }, .lines = lines, .epoch = 1 };
+    return .{ .mode = .tasks, .width = 220, .height = 600, .top = 60, .nav_height = 34, .row_height = 20, .labels = .{ .tasks = "작업", .workspaces = "워크스페이스", .new_task = "새 작업", .new_task_key = "⌘⇧N", .settle = "치우기", .close = "닫기", .changes = "변경 보기", .finish = "합치기", .tidy = "Ask AI" }, .lines = lines, .epoch = 1 };
 }
 fn center(f: *const Frame, want: Intent) !struct { x: f64, y: f64 } {
     for (f.actions) |entry| if (std.meta.eql(entry.intent, want)) {
@@ -837,6 +861,16 @@ test "task list UI: 결과 띠는 왼쪽이 변경 보기, 오른쪽이 합치�
     try f.rebuild(p);
     try std.testing.expect(f.spins());
     for (f.actions) |entry| try std.testing.expect(entry.intent != .changes and entry.intent != .finish);
+    // 끝난 뒤에는 다음 할 일 하나만 남는다.
+    for ([_]struct { Result.Next, Intent }{ .{ .close, .{ .close = 7 } }, .{ .tidy, .{ .tidy = 7 } } }) |want| {
+        lines[1].result.next = want[0];
+        lines[0].task.buttons.close = false;
+        try f.rebuild(p);
+        const at = try center(&f, want[1]);
+        try std.testing.expectEqualDeep(want[1], f.hit(at.x, at.y).?.intent);
+        try std.testing.expect(!f.spins());
+        for (f.actions) |entry| try std.testing.expect(entry.intent != .changes and entry.intent != .finish);
+    }
 }
 
 test "task list UI: 길면 목록만 굴러가고 굴러 나간 줄은 눌리지 않는다" {

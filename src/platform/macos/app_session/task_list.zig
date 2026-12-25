@@ -137,7 +137,7 @@ pub fn hover(self: *AppSession, x: f64, y: f64) void {
     const found_hit = hitAt(self, x, y);
     const id: ?u64 = if (found_hit) |h| h.id else null;
     state.hovered_task = if (found_hit) |h| switch (h.intent) {
-        .open, .settle, .close, .restart, .changes, .finish => |key| key,
+        .open, .settle, .close, .restart, .changes, .finish, .tidy => |key| key,
         else => null,
     } else null;
     if (state.hovered != id) {
@@ -178,7 +178,7 @@ pub fn pointer(self: *AppSession, kind: i32, button: i32, x: f64, y: f64) bool {
 pub fn run(self: *AppSession, intent: c.Intent) void {
     // 다른 창의 작업이면 그 창을 앞으로 부르고 거기서 한다 — 확인 창이나 도크가 안 보이는 창에 뜨지 않게.
     switch (intent) {
-        .open, .close, .changes, .finish, .restart => |key| if (findTerm(self, key) == null) {
+        .open, .close, .changes, .finish, .tidy, .restart => |key| if (findTerm(self, key) == null) {
             const owner = ownerOf(self, key) orelse return;
             if (!owner.anyOverlayOpen()) run(owner, intent); // 묻고 있는 것이 있으면 그것부터다
             // 끝난 작업을 닫는 것처럼 물을 것이 없으면 창을 부르지 않는다 — 여러 개를 정리하는데 창이 튀지 않게.
@@ -208,6 +208,7 @@ pub fn run(self: *AppSession, intent: c.Intent) void {
         .fold => |key| toggleFold(self, key),
         .changes => |key| task_merge.run(self, .changes, key),
         .finish => |key| task_merge.run(self, .finish, key),
+        .tidy => |key| task_merge.tidy(self, key),
         .past_sessions => self.dispatchAppAction(.past_sessions),
         .restart => |key| if (openTask(self, key)) {
             self.task_list.restart = .{ .key = key, .at_ms = root.monotonicMs() };
@@ -283,13 +284,24 @@ fn activeKey(self: *AppSession) ?u64 {
     if (active.kind != .terminal) {
         // 비교를 누르고 있어도 곁에 보이는 대화가 지금 작업이다.
         for (tab_ops.activeTab(self).panes.items) |pane| if (task_merge.hasAgent(pane.activeTerm())) return pane.activeTerm().surface.id;
+        // 낮은 창에서는 비교가 대화를 덮는다 — 그래도 그 작업의 비교다.
+        for (pane_ops.activePane(self).terms.items) |term| if (task_merge.hasAgent(term)) return term.surface.id;
     }
     return active.surface.id;
+}
+/// 지금 보고 있는 작업의 터미널(그 작업의 비교를 보고 있을 때도).
+pub fn activeTask(self: *AppSession) ?*Term {
+    const found = findTerm(self, activeKey(self) orelse return null) orelse return null;
+    return if (task_merge.hasAgent(found.term)) found.term else null;
+}
+fn visible(self: *AppSession, term: *const Term) bool {
+    for (tab_ops.activeTab(self).panes.items) |pane| if (pane.activeTerm() == term) return true;
+    return false;
 }
 
 /// 지금 앞 창에서 보이는 터미널인가 — 그때 끝난 일은 「안 본 결과」가 아니다.
 pub fn watching(self: *AppSession, term: *Term) bool {
-    return self.window_focused and self.surface_initialized and activeKey(self) == term.surface.id;
+    return self.window_focused and self.surface_initialized and activeKey(self) == term.surface.id and visible(self, term);
 }
 
 fn wallMs(self: *AppSession) i64 {
@@ -308,6 +320,14 @@ fn boardState(state: maru.session.agent_observer.State) board.State {
 pub fn noteState(self: *AppSession, term: *Term, before: maru.session.agent_observer.State) void {
     if (term.agent_state == before) return;
     term.task.onTransition(boardState(before), boardState(term.agent_state), watching(self, term), wallMs(self));
+}
+
+/// 작업을 닫을 때 물을 말 — 어느 작업이고 무엇이 멈추는지. 작업이 아니면 null(보통 문구).
+pub fn closeQuestion(self: *AppSession, term: *Term, buf: []u8) ?[]const u8 {
+    if (!isTask(term)) return null;
+    const title = ownTitle(self, term.surface.id) orelse return null;
+    const key: i18n.Key = if (term.agent_kind == .none) .task_close_command else if (term.agent_state == .running) .task_close_working else .task_close_idle;
+    return i18n.format(buf, i18n.t(key), &.{.{ .s = title[0..board.clampLen(title, 120)] }});
 }
 
 /// 이 자리의 작업 줄(단추 위는 아니다) — 더블클릭과 우클릭 「이름 바꾸기」가 함께 쓴다.
@@ -836,7 +856,7 @@ pub fn collect(self: *AppSession, collected: *std.ArrayList(AppSession.Collected
         .nav_height = @max(navHeight(self), 1),
         .row_height = rowHeight(self),
         .scale_milli = self.scale_milli,
-        .labels = .{ .tasks = tasks_label, .workspaces = i18n.t(.hub_workspaces), .new_task = i18n.t(.task_list_new), .new_task_key = new_key, .settle = i18n.t(.task_list_settle), .close = i18n.t(.task_list_close), .restart = i18n.t(.task_list_restart), .resume_ = i18n.t(.task_list_resume), .changes = i18n.t(.task_merge_changes), .finish = i18n.t(.task_merge_finish) },
+        .labels = .{ .tasks = tasks_label, .workspaces = i18n.t(.hub_workspaces), .new_task = i18n.t(.task_list_new), .new_task_key = new_key, .settle = i18n.t(.task_list_settle), .close = i18n.t(.task_list_close), .restart = i18n.t(.task_list_restart), .resume_ = i18n.t(.task_list_resume), .changes = i18n.t(.task_merge_changes), .finish = i18n.t(.task_merge_finish), .tidy = i18n.t(.task_merge_tidy_short) },
         .lines = lines.items,
         .waiting = waiting > 0,
         .scroll_offset = state.scroll,
@@ -941,7 +961,7 @@ pub fn controls(self: *AppSession, allocator: std.mem.Allocator) !std.json.Value
         const rect = maru.chrome.ui.layout.intersectRect(entry.rect, entry.effective_clip orelse entry.rect);
         if (rect.width <= 0 or rect.height <= 0) continue;
         const surface: ?u64 = switch (action.intent) {
-            .open, .settle, .close, .restart, .changes, .finish => |key| key,
+            .open, .settle, .close, .restart, .changes, .finish, .tidy => |key| key,
             else => null,
         };
         // 줄 전체가 누르는 자리이고 끝에 단추가 앉으므로, 줄은 왼쪽을 겨눈다.

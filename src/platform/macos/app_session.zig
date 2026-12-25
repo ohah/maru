@@ -7288,6 +7288,8 @@ pub const AppSession = struct {
     git_request_seq: u64 = 0,
     /// 아직 응답을 못 받은 요청 번호(없으면 0). 갱신 트리거가 겹쳐도 큐를 쌓지 않는다.
     git_inflight: u64 = 0,
+    /// 도크가 접혀 있는 동안에는 목록을 읽지 않는다 — 펴지면 한 번 새로 읽는다(`git.drainGitStatus`).
+    git_reread_on_show: bool = false,
     /// 지금 도는 턴 스냅샷이 **어느 세션의 것인가**(요청 시점의 신원, owned — AT0).
     ///
     /// 수확 때 신원을 다시 조회하면 안 된다: 그 사이 `/clear` 로 세션이 갈리면 `setIdentity` 가 새 값으로
@@ -84739,6 +84741,48 @@ test "소스 컨트롤: 저장소 아닌 폴더에서 돌아오면 같은 저장
     try std.testing.expectEqualStrings(home_repo, session.git_repo.?);
 }
 
+// 접힌 도크는 뷰 값을 그대로 들고 있어, 뷰만 보던 동안에는 안 보이는 목록 때문에 파일이 바뀔 때마다 git 이 돌았다.
+test "소스 컨트롤: 접힌 도크는 파일이 바뀌어도 git 을 걸지 않고, 펴면 한 번 새로 읽는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try initSmokeSessionSized(allocator);
+    defer allocator.destroy(session);
+    defer session.deinit();
+    _ = try session.resize(1400, 900, 1000);
+    session.git_backend = try git_backend_mod.Backend.init(session.io);
+    session.git_backend.?.state.?.shutting_down = true; // 워커를 띄우지 않는다(번호가 오르면 읽기를 건 것이다)
+    var repo_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const repo = try allocator.dupe(u8, git_ops.gitRepoRoot(session, &repo_buf) orelse return error.SkipZigTest);
+    defer allocator.free(repo);
+    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (git_backend_mod.locate(&exe_buf) == null) return error.SkipZigTest;
+    const changed = try std.fs.path.join(allocator, &.{ repo, "changed.zig" });
+    defer allocator.free(changed);
+    const index = try std.fs.path.join(allocator, &.{ repo, ".git/index" });
+    defer allocator.free(index);
+
+    dock_ops.openDockTo(session, .source_control);
+    git_ops.drainGitStatus(session);
+    session.git_result = .{ .status = try git_backend_mod.worker_allocator.dupe(u8, "# branch.head main\n"), .ok = true };
+    git_ops.drainGitStatus(session);
+
+    file_panel_ops.activateFilePanelDockControl(session); // 접는다
+    try std.testing.expect(!dock_ops.dockVisible(session) and session.dock.view == .source_control);
+    const folded = session.git_request_seq;
+    for (0..10) |i| {
+        session.fileTreeChanged(if (i % 2 == 0) changed else index);
+        git_ops.drainGitStatus(session);
+    }
+    try std.testing.expectEqual(folded, session.git_request_seq);
+
+    file_panel_ops.activateFilePanelDockControl(session); // 편다 — 접힌 사이의 변경을 한 번에 읽는다
+    try std.testing.expect(dock_ops.dockVisible(session));
+    for (0..3) |_| git_ops.drainGitStatus(session);
+    try std.testing.expectEqual(folded + 1, session.git_request_seq);
+    session.fileTreeChanged(changed); // 보이는 동안에는 전처럼 바뀔 때마다 읽는다
+    try std.testing.expectEqual(folded + 2, session.git_request_seq);
+}
+
 // [손 확인] "첫 파일은 열리는데 두 번째가 안 열린다". **좌표 클릭부터** 그대로 태워 재현한다 — 세션 API를 직접
 // 부르는 것으로는 히트테스트·라우팅 결함이 안 잡힌다.
 // SV3a·SV3b — 소스 컨트롤 목록의 스크롤 좌표가 픽셀이 되고(SV3a) 없던 스크롤바가 생겼다(SV3b).
@@ -84788,7 +84832,7 @@ test "소스 컨트롤 스크롤 상한은 그린 목록에서 나온다" {
     defer session.deinit();
     session.git_backend = try git_backend_mod.Backend.init(session.io);
     session.git_backend.?.state.?.shutting_down = true;
-    dock_ops.setDockView(session, .source_control);
+    dock_ops.openDockTo(session, .source_control);
 
     var status: std.ArrayList(u8) = .empty;
     defer status.deinit(allocator);

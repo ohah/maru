@@ -251,12 +251,16 @@ pub fn remoteScmDecisionFor(
 
 pub fn refreshGitStatus(self: *AppSession) void {
     if (self.dock.view != .source_control) return;
+    // **접힌 도크는 뷰 값을 그대로 들고 있다.** 뷰만 보면 마지막에 소스 컨트롤을 본 사람은 도크를 접어 두고도 파일이
+    // 바뀔 때마다 git 여덟이 돈다. 접힌 동안에는 걸지 않고, 펴진 첫 tick 이 한 번 읽는다(`drainGitStatus`).
+    if (!dock_ops.dockVisible(self)) return;
     // 목록을 다시 읽는 시점은 **비활성 저장소들의 머리 줄도** 다시 읽을 시점이다(P3d-③) — 그쪽은
     // 감시 대상이 아니라 이 시점 말고는 갱신될 길이 없다. 지우지 않고 낡음 표시만 한다: 지우면 다시
     // 읽는 동안 머리 줄이 "읽는 중…"으로 되돌아가 화면이 깜빡인다.
     scm_dock_ops.markRepoStatusStale(self);
     if (self.git_inflight != 0) return;
     if (self.scm_write_inflight != 0) return; // 위와 같은 이유(§6-1)
+    self.git_reread_on_show = false; // 저장소가 아니어도 내린다 — 남기면 매 tick 저장소를 다시 찾는다
     var dest_buf: [max_remote_dest_bytes]u8 = undefined;
     var ctl_buf: [std.fs.max_path_bytes]u8 = undefined;
     var remote_cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -313,6 +317,7 @@ fn submitGitRead(self: *AppSession, repo: []const u8, remote: ?git_command.Remot
     const base = scm_dock_ops.scmBaseRefFor(self, repo);
     if (self.git_backend.?.submit(git_exe, repo, base, self.git_request_seq, remote)) {
         self.git_inflight = self.git_request_seq;
+        self.git_reread_on_show = false; // 저장소가 갈려 `refreshGitStatus` 없이 온 읽기도 펼친 뒤의 그 한 번이다
         // **여기서만 내린다**(§3.5). 고른 기준이 실제로 argv에 실린 자리가 여기이고, 위의 어느 이른
         // 반환이든 그 선택은 아직 화면에 닿지 않았다 — 그때 플래그를 내리면 조용히 잊는 것이다.
         self.scm_base_reread_pending = false;
@@ -1003,7 +1008,13 @@ pub fn drainGitStatus(self: *AppSession) void {
     followActiveTerminalRepo(self);
     // 복원으로 소스 컨트롤 뷰가 켜진 채 시작하면 `setDockView`를 거치지 않아 첫 읽기가 안 걸린다(실측).
     // 결과도 없고 in-flight도 없을 때만 한 번 건다 — 조건이 결과 도착으로 스스로 닫히므로 폴링이 아니다.
-    if (self.dock.view == .source_control and self.git_result == null and self.git_inflight == 0 and !self.git_failed and !self.git_missing) refreshGitStatus(self);
+    // 접혀 있던 동안에는 아무것도 안 읽었다 — 무엇이 바뀌었는지 모르므로 펴지면 한 번 새로 읽는다.
+    if (self.dock.view == .source_control) {
+        const unread = self.git_result == null and !self.git_failed and !self.git_missing;
+        if (!dock_ops.dockVisible(self)) {
+            self.git_reread_on_show = true;
+        } else if (self.git_inflight == 0 and (unread or self.git_reread_on_show)) refreshGitStatus(self);
+    }
     // 아직 못 건 diff 요청을 여기서 다시 건다. 백엔드 슬롯이 차 있으면 submit이 false를 주므로(그 경우
     // request_id가 0으로 남는다) 다음 tick에 자연히 재시도된다 — 브리지가 아니라 tick이 이 책임을 진다.
     if (self.git_backend != null) {

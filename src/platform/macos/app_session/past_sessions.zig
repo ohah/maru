@@ -173,7 +173,7 @@ const Line = union(enum) {
 };
 
 /// 목록 아래에 붙박인 줄: 빈 줄과 키 안내.
-const footer_rows = 2;
+pub const footer_rows = 2;
 
 fn split(state: *const State) bool {
     return state.here > 0 and state.here < state.shown.items.len;

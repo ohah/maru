@@ -49388,12 +49388,6 @@ test "보이는 패널 안쪽 가장자리를 눌러도 우클릭 메뉴·심볼
     const py0: f64 = @floatFromInt(lay.y);
     const px1 = px0 + @as(f64, @floatFromInt(lay.panel_cols * lay.cw));
     const py1 = py0 + @as(f64, @floatFromInt(lay.ch));
-    const picker_band = [_][2]f64{
-        .{ px0 - pad + 1, (py0 + py1) / 2 },
-        .{ px1 + pad - 1, (py0 + py1) / 2 },
-        .{ (px0 + px1) / 2, py0 - pad + 1 },
-        .{ (px0 + px1) / 2, py1 + pad - 1 },
-    };
     const Picker = enum { symbol, trust, recovery, past };
     inline for (.{ Picker.symbol, Picker.trust, Picker.recovery, Picker.past }) |which| {
         const st = switch (which) {
@@ -49401,6 +49395,14 @@ test "보이는 패널 안쪽 가장자리를 눌러도 우클릭 메뉴·심볼
             .trust => &session.chrome_host.trust_picker,
             .past => &session.chrome_host.past_sessions,
             .recovery => &session.chrome_host.recovery_picker,
+        };
+        // 「이전 대화」는 비어도 맨 아래에 키 안내가 선다.
+        const low = py1 + if (which == .past) @as(f64, @floatFromInt(@import("app_session/past_sessions.zig").footer_rows * lay.ch)) else 0;
+        const picker_band = [_][2]f64{
+            .{ px0 - pad + 1, (py0 + low) / 2 },
+            .{ px1 + pad - 1, (py0 + low) / 2 },
+            .{ (px0 + px1) / 2, py0 - pad + 1 },
+            .{ (px0 + px1) / 2, low + pad - 1 },
         };
         st.open = true;
         for (picker_band) |pt| {
@@ -49410,7 +49412,7 @@ test "보이는 패널 안쪽 가장자리를 눌러도 우클릭 메뉴·심볼
                 return e;
             };
         }
-        session.mouse(1, (px0 + px1) / 2, py1 + pad, 0, 0); // 띠 바로 아래 — 밖
+        session.mouse(1, (px0 + px1) / 2, low + pad, 0, 0); // 띠 바로 아래 — 밖
         try std.testing.expect(!st.open);
     }
 }

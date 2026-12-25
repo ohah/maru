@@ -380,11 +380,24 @@ fn titleRect(self: *const AppSession, key: u64) ?maru.chrome.ui.layout.UiRect {
     const frame = if (self.task_list.frame) |*f| f else return null;
     return frame.titleRect(key);
 }
-/// 이름 상자를 그 줄의 제목에 붙인다(프레임마다 — 줄이 옮겨 갈 수 있다).
+/// 이름을 그 줄의 제목 자리에서 고치게 한다(프레임마다 — 줄이 옮겨 갈 수 있다). 줄은 그동안 제목을 비워 둔다(`c.Task.edit_lines`).
 pub fn refreshRenameAnchor(self: *AppSession, key: u64) bool {
     const r = titleRect(self, key) orelse return false;
-    self.chrome_host.rename_box.show(@intFromFloat(r.x), @intFromFloat(r.y), @intFromFloat(r.height));
+    const frame = &self.task_list.frame.?;
+    const height = r.height * @as(f32, @floatFromInt(editLines(self, key)));
+    self.chrome_host.rename_box.showInRow(.{ .x = @intFromFloat(r.x), .y = @intFromFloat(r.y), .w = @intFromFloat(r.width), .h = @intFromFloat(height) }, if (frame.isSelected(key)) .tab_active_bg else .surface_bg);
     return true;
+}
+/// 고치는 글이 그 줄에서 몇 줄을 쓰나. 고치는 중이 아니면 0.
+fn editLines(self: *const AppSession, key: u64) u8 {
+    const target = self.rename orelse return 0;
+    if (target != .task or target.task != key) return 0;
+    const r = titleRect(self, key) orelse return 1;
+    const typed = self.rename_input.text.items;
+    var buf: [256]u8 = undefined;
+    const marked = self.rename_input.preedit.items;
+    const text = if (marked.len == 0) typed else std.fmt.bufPrint(&buf, "{s}{s}", .{ typed, marked }) catch typed; // 조합 중 글자의 폭도 센다
+    return maru.chrome.components.rename_box.rowLines(text, @intFromFloat(r.width), self.cell_width_px);
 }
 /// 우클릭 메뉴의 항목. 바뀐 것이 있는 작업이면 결과 띠가 하는 두 일도 넣는다.
 pub fn menuItems(self: *AppSession, key: u64, out: [][]const u8) usize {
@@ -821,6 +834,7 @@ fn taskLine(self: *AppSession, owner: *AppSession, a: std.mem.Allocator, item: b
             .codex => .codex,
         },
         .title = try a.dupe(u8, titleOf(owner, owner.tabs.items[found.tab], term)),
+        .edit_lines = editLines(self, item.key),
         .meta = meta.items,
         .detail = detail,
         .selected = selected,

@@ -196,13 +196,13 @@ pub fn boxContains(self: *AppSession, x_px: f64, y_px: f64) bool {
     return shown.containsPx(x_px, y_px);
 }
 
-/// **상자 안을 누른 자리로 caret 을 옮긴다**(누른 x 하나 — 상자는 한 줄이다). 위치는 그리는 쪽의 역함수
+/// **상자 안을 누른 자리로 caret 을 옮긴다**(줄 안에서 고치는 이름은 두 줄일 수 있다). 위치는 그리는 쪽의 역함수
 /// (`rename_box.caretOffsetAt`)가 정한다 — 길어서 앞이 잘린 이름도 보이는 글자 그대로다. 선택은 지운다(상자는 선택을
 /// 그리지 않는다). **조합 중이면 옮기지 않는다** — 조합은 caret 자리에 끼워 그려지고 입력기는 그 자리를 들고 있어,
 /// 여기서 caret 만 옮기면 확정이 어디에 들어갈지 입력기와 갈린다.
-pub fn placeCaretAt(self: *AppSession, x_px: f64) void {
+pub fn placeCaretAt(self: *AppSession, x_px: f64, y_px: f64) void {
     if (self.rename_input.preedit.items.len != 0) return;
-    const off = chrome.components.rename_box.caretOffsetAt(&self.chrome_host.rename_box, self.rename_input.text.items, x_px, self.buildChromeProps()) orelse return;
+    const off = chrome.components.rename_box.caretOffsetAt(&self.chrome_host.rename_box, self.rename_input.text.items, x_px, y_px, self.buildChromeProps()) orelse return;
     self.rename_input.selection = null;
     self.rename_input.caret = @min(off, self.rename_input.text.items.len);
     self.editor_rename.caret_placed_by_click += 1;

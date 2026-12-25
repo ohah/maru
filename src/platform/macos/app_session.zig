@@ -14859,7 +14859,7 @@ pub const AppSession = struct {
         // 친 이름 「addZ」 를 잃었다 — 상자 안이 맞는지 묻는 자리가 없었다). 누름·끌기·뗌을 모두 소비해 아래 편집기가 받지 않는다.
         // 왼쪽 버튼 누름은 **그 자리로 상자의 caret 을 옮긴다**(`rename_client.placeCaretAt` — 그리는 쪽의 역함수).
         if (editor_ops.rename_client.boxContains(self, x_px, y_px)) {
-            if (kind == 1 and button == 0) editor_ops.rename_client.placeCaretAt(self, x_px);
+            if (kind == 1 and button == 0) editor_ops.rename_client.placeCaretAt(self, x_px, y_px);
             return;
         }
         if (kind == 1) settings_ops.renameFocusMoved(self);
@@ -63944,6 +63944,16 @@ test "agent hub native task list covers the cards and opens, sets aside and find
     const named = Find.at(session, .{ .open = first.surface.id }).?;
     session.mouse(4, named.x, named.y, 0, 0);
     try std.testing.expect(session.rename.? == .task and session.rename_input.text.items.len > 0 and session.overlayFrameNeeded());
+    // 그 줄의 제목 자리에서 고친다 — 제목은 비고, 줄도 아래 줄도 움직이지 않는다.
+    const title_at = session.task_list.frame.?.titleRect(first.surface.id).?;
+    session.metal_dirty = true;
+    _ = try session.tick();
+    try std.testing.expectEqual(title_at, session.task_list.frame.?.titleRect(first.surface.id).?);
+    try std.testing.expectEqual(named, Find.at(session, .{ .open = first.surface.id }).?);
+    const box = &session.chrome_host.rename_box;
+    try std.testing.expect(box.open and box.row != null);
+    try std.testing.expectEqual([2]i32{ @intFromFloat(title_at.x), @intFromFloat(title_at.y) }, [2]i32{ box.anchor_x, box.anchor_y });
+    try std.testing.expectEqual(@as(u32, @intFromFloat(title_at.width)), box.row.?.w);
     settings_ops.commitRename(session);
     try std.testing.expect(session.rename == null and first.surface.custom_name == null);
     for ([_][]const u8{ "결제 화면", "" }) |name| {
@@ -63966,7 +63976,7 @@ test "agent hub native task list covers the cards and opens, sets aside and find
         session.dispatchAppAction(.{ .select_tab = @intCast(i) });
         try std.testing.expectEqual(key, pane_ops.activePane(session).activeTerm().surface.id);
     }
-    // 줄이 사라지면 상자도 거둔다.
+    // 줄이 사라지면 고치기도 거둔다.
     settings_ops.startRename(session, .{ .task = first.surface.id });
     task_list.setMode(session, .workspaces);
     _ = try session.tick();

@@ -306,18 +306,16 @@ pub fn renameCaretRect(self: *AppSession) ?chrome.draw.Rect {
             };
         },
         // 심볼 상자(§8.2f)와 **이름 없는 문서의 저장 상자**(U2) — 상자 rect 의 좌패딩 1칸 + 상자 안 caret 칸.
-        // 상자가 그리는 것과 같은 함수(`rename_box.shownCaretCols`)로 잰다 — 앞이 잘린 긴 이름에서도 같은 칸이다.
+        // 상자가 그리는 것과 같은 함수(`rename_box.caretRect`)로 잰다 — 앞이 잘린 긴 이름에서도 같은 칸이다.
         // 조합 시작점이 기준이라 조합 폭은 안 더한다(caret 앞 글 폭만).
         .symbol, .untitled_save, .task => {
             const st = &self.chrome_host.rename_box;
             if (!st.open) return null;
             const box_text = editor_ops.rename_client.boxText(self, self.allocator) catch return null;
             defer if (box_text.ptr != self.rename_input.text.items.ptr) self.allocator.free(box_text);
-            const rect = chrome.components.rename_box.boxRect(st, box_text, self.buildChromeProps()) orelse return null;
             const text = self.rename_input.text.items;
             const before: u32 = chrome.components.overlay_input.displayCols(text[0..@min(self.rename_input.caret, text.len)]);
-            const col = chrome.components.rename_box.shownCaretCols(box_text, before);
-            return .{ .x = rect.x + @as(i32, @intCast(cw)) + @as(i32, @intCast(col * cw)), .y = rect.y, .w = @intCast(cw), .h = @intCast(ch) };
+            return chrome.components.rename_box.caretRect(st, box_text, before, self.buildChromeProps());
         },
     }
 }

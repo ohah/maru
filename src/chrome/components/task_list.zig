@@ -79,6 +79,8 @@ pub const Task = struct {
     marker: Marker,
     agent: Agent = .none,
     title: []const u8,
+    /// 0 이 아니면 이름을 고치는 중 — 제목 자리를 이만큼(한두 줄) 비워 둔다. 글과 caret 은 host 가 그 위에 그린다.
+    edit_lines: u8 = 0,
     /// 둘째 줄: 지난 시간·브랜치·하는 일.
     meta: []const u8,
     /// 셋째 줄(있을 때만): 나에게 물은 말이나 마지막 답.
@@ -161,7 +163,7 @@ pub const Props = struct {
     epoch: u64,
 };
 const Entry = struct { id: u64, intent: Intent };
-const TitleEntry = struct { id: u64, key: u64 };
+const TitleEntry = struct { id: u64, key: u64, selected: bool };
 /// `tint` 가 있으면 `value` 를 이 토막들로 나눠 색을 달리 그린다.
 const TextEntry = struct { id: u64, value: []const u8, role: typography.ChromeTextRole, bold: bool, centered: bool, tint: []const draw.Run = &.{} };
 
@@ -317,10 +319,14 @@ pub const Frame = struct {
         }
         return .{ .layer = .sidebar, .ops = ops[0..n] };
     }
-    /// 그 작업의 제목 줄(온전히 보일 때만) — 이름 상자가 붙는 자리.
+    /// 그 작업의 제목 줄(온전히 보일 때만) — 이름을 고치는 자리.
     pub fn titleRect(self: *const Frame, key: u64) ?layout.UiRect {
         for (self.titles) |title| if (title.key == key) return self.whole(title.id);
         return null;
+    }
+    pub fn isSelected(self: *const Frame, key: u64) bool {
+        for (self.titles) |title| if (title.key == key) return title.selected;
+        return false;
     }
     /// 온전히 보이는 도는 표시의 자리(굴러 나가 잘린 것은 null).
     fn visibleSpinner(self: *const Frame, id: u64) ?layout.UiRect {
@@ -577,7 +583,8 @@ const Builder = struct {
         const body_w = @max(width - pad * 2 - mark_w, 0);
         // 이 폭에 들어갈 칸 수(한글은 두 칸). 글꼴이 좁으면 남을 뿐이고, 넓으면 렌더러가 끝을 줄인다.
         const title = splitTitle(t.title, @intFromFloat(@min(body_w / (line * 0.4), 400)));
-        const extra: usize = if (title.rest.len > 0) 1 else 0;
+        const editing = t.edit_lines > 0;
+        const extra: usize = @intFromBool(if (editing) t.edit_lines > 1 else title.rest.len > 0);
         const lines: usize = 2 + extra + @intFromBool(t.restart or t.detail.len > 0);
         const inner = line * @as(f32, @floatFromInt(lines));
         const height = inner + pad * 1.5;
@@ -602,9 +609,9 @@ const Builder = struct {
         };
         const texts = try self.a.alloc(tree.UiNode, lines);
         const bold = waiting or t.marker == .unread or t.selected;
-        texts[0] = try self.text(title.first, line, .{ .bold = bold, .width = .{ .px = body_w } });
-        if (extra > 0) texts[1] = try self.text(title.rest, line, .{ .bold = bold, .width = .{ .px = body_w } });
-        try self.titles.append(self.a, .{ .id = texts[0].id, .key = t.key });
+        texts[0] = try self.text(if (editing) "" else title.first, line, .{ .bold = bold, .width = .{ .px = body_w } });
+        if (extra > 0) texts[1] = try self.text(if (editing) "" else title.rest, line, .{ .bold = bold, .width = .{ .px = body_w } });
+        try self.titles.append(self.a, .{ .id = texts[0].id, .key = t.key, .selected = t.selected });
         texts[1 + extra] = tree.container(.{ .id = self.id(), .direction = .row, .style = fixed(line) }, second);
         if (t.restart) {
             var style = fixed(line);

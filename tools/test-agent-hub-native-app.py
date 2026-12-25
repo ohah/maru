@@ -207,60 +207,36 @@ def pane(root, executable, kind):
         def controls():
             def published():
                 try:
-                    return cli(root, executable, "hub", "controls", "--window", window)
-                except AssertionError:
+                    return cli(root, executable, "hub", "controls", "--window", window)["controls"]
+                except AssertionError as exc:
+                    assert "ViewPending" in repr(exc), exc
                     return None  # A state change has not reached the next published frame yet.
             return wait_for(published, 5)
 
-        def click_control(intent, *, role=None, provider=None, task="any", model=None, enabled=True, visible=None):
-            def matching(snapshot):
-                return [item for item in snapshot["controls"]
-                        if item["intent"] == intent and item["enabled"] == enabled
-                        and (role is None or item["role"] == role)
-                        and (provider is None or item["provider"] == provider)
-                        and (task == "any" or item["task"] == task)
-                        and (model is None or item["model"] == model)
-                        and (visible is None or item["visible"] == visible)]
-            snapshot = controls()
-            found = matching(snapshot)
-            if not found and role == "supervisor":
-                settings = [item for item in snapshot["controls"] if item["intent"] == "advanced" and item["visible"] is True and item["enabled"]]
-                if settings:
-                    click_control("advanced", visible=True)
-                    snapshot = controls()
-                    found = matching(snapshot)
-            if not found and snapshot["scroll"]["offset"]:
-                anchor = snapshot["scroll"]
-                cli(root, executable, "app", "scroll", window, "--x", anchor["x"], "--y", anchor["y"], "--dx=0", "--dy=10000")
-                time.sleep(.1)
-            for _ in range(64):
-                snapshot = controls()
-                found = matching(snapshot)
-                if found:
-                    target = found[0]
-                    with (root / "ui-controls.jsonl").open("a") as log:
-                        log.write(json.dumps(dict(epoch=snapshot["epoch"], target=target)) + "\n")
-                    cli(root, executable, "app", "click", window, target["x"], target["y"])
-                    time.sleep(.1)
-                    return
-                anchor = snapshot["scroll"]
-                if anchor["offset"] >= anchor["max"]:
-                    break
-                cli(root, executable, "app", "scroll", window, "--x", anchor["x"], "--y", anchor["y"], "--dx=0", "--dy=-4")
-                time.sleep(.1)
-            raise AssertionError(dict(missing=intent, role=role, provider=provider, task=task, model=model, snapshot=snapshot))
+        def active():
+            return next(p for p in cli(root, executable, "panes", "list") if p["active"])["surface"]
 
         def choose(role, provider):
-            click_control("select_provider", role=role, provider=provider)
+            cli(root, executable, "hub", "provider", role, "--provider", provider)
             assert cli(root, executable, "hub", "status")[role]["provider"] == provider
         if mode == "ui":
-            # Discover the product's published controls instead of guessing
-            # coordinates; app.click still traverses the normal pointer path.
+            # The task list replaced the sidebar's role settings; providers are chosen with `hub provider`.
             for role in ["controller", "supervisor"]:
                 choose(role, "codex")
                 choose(role, expected[role])
-            click_control("start", role="controller")
+            ordinary = active()
+            assert not any(item["intent"] == "open" for item in controls()), "an ordinary terminal is not a task"
+            cli(root, executable, "hub", "start", "controller")
             wait_for(lambda: cli(root, executable, "hub", "status")["controller"]["phase"] == "live", 10)
+            controller = cli(root, executable, "hub", "status")["controller"]["surface"]
+            # Discover the published row instead of guessing coordinates; app.click
+            # still traverses the normal pointer path to the exact conversation.
+            cli(root, executable, "hub", "hide", "--window", window)
+            assert active() == ordinary
+            row = wait_for(lambda: next((item for item in controls() if item["intent"] == "open" and item["surface"] == controller), None), 8)
+            (root / "ui-controls.jsonl").write_text(json.dumps(row) + "\n")
+            cli(root, executable, "app", "click", window, row["x"], row["y"])
+            wait_for(lambda: active() == controller, 8)
         elif mode == "default":
             assert kind == "claude"
             cli(root, executable, "hub", "start", "controller")
@@ -276,11 +252,7 @@ def pane(root, executable, kind):
         wait_for(controller_finished, 60)
         assert not list(root.glob("provider-error-*")), "provider failed"
         if mode == "ui":
-            if any(item["intent"] == "advanced" and item["visible"] is True for item in controls()["controls"]):
-                click_control("advanced", visible=True)
-            locked = controls()
             for role in ["controller", "supervisor"]:
-                assert not any(item["intent"] == "select_provider" and item["role"] == role for item in locked["controls"]), locked
                 opposite = "codex" if expected[role] == "claude" else "claude"
                 cli(root, executable, "hub", "provider", role, "--provider", opposite, ok=False)
                 assert cli(root, executable, "hub", "status")[role]["provider"] == expected[role]
@@ -301,34 +273,34 @@ def pane(root, executable, kind):
             extra_env={"MARU_HUB_TASK": str(old["task"]), "MARU_HUB_INCARNATION": str(old["incarnation"])})
         screen = (root / "screen").read_text()
         if screen == "models":
+            cli(root, executable, "hub", "model", "supervisor", "--model=haiku", ok=False)  # An armed role keeps its model.
             cli(root, executable, "hub", "stop", "supervisor")
-            click_control("models", role="supervisor")
-            click_control("select_model", role="supervisor", model="haiku")
+            cli(root, executable, "hub", "model", "supervisor", "--model=haiku")
             assert cli(root, executable, "hub", "status")["supervisor"]["model"] == "haiku"
-            click_control("models", role="supervisor")
+            # The choice must reach the provider: run the failed fixture task once more and read its argv.
+            cli(root, executable, "hub", "start", "supervisor")
+            assert cli(root, executable, "hub", "retry", 4, "--key", "models")["id"] == 5
+            def relaunched():
+                return next((x for x in (json.loads(p.read_text()) for p in root.glob("launch-*.json")) if x["task"] == 5), None)
+            argv = wait_for(relaunched)["argv"]
+            assert argv[argv.index("--model") + 1] == "haiku", argv
+            assert all("haiku" not in x["argv"] for x in launches), launches
+            wait_for(lambda: cli(root, executable, "hub", "task", 5)["settled"])
         elif screen == "tasks":
             cli(root, executable, "hub", "stop", "supervisor")
-            click_control("tasks", visible=True)
-            click_control("task", task=4)
-            click_control("retry_task", task=4)
-            retry = cli(root, executable, "hub", "task", 5)
-            assert retry["retry_of"] == 4 and retry["status"] == "queued", retry
-            click_control("retry_task", task=4, enabled=False)
+            retry = cli(root, executable, "hub", "retry", 4, "--key", "tasks")
+            assert retry["id"] == 5 and retry["retry_of"] == 4 and retry["status"] == "queued", retry
+            # A pending retry is reused rather than queued twice.
+            assert cli(root, executable, "hub", "retry", 4, "--key", "tasks-again")["id"] == 5
             assert len(cli(root, executable, "hub", "status")["tasks"]) == 5
-            click_control("task", task=None)
-            click_control("task", task=5)
-            click_control("cancel_task", task=5)
+            cli(root, executable, "hub", "cancel", 5)
             assert cli(root, executable, "hub", "task", 5)["status"] == "cancelled"
-            click_control("archive_task", task=5)
+            cli(root, executable, "hub", "forget", 5)
             assert len(cli(root, executable, "hub", "status")["tasks"]) == 4
             assert cli(root, executable, "hub", "task", 5)["retry_of"] == 4
             assert cli(root, executable, "hub", "history")["tasks"][0]["id"] == 5
-        if screen == "agents":
-            current = controls()
-            if any(item["intent"] == "advanced" and item["visible"] is False for item in current["controls"]):
-                click_control("advanced", visible=False)
-        # Agent controls and workspace rows share the sidebar; no navigation switch.
-        assert cli(root, executable, "hub", "status")["view"] == "workspaces"
+        # Everything above ran behind the default sidebar view.
+        assert cli(root, executable, "hub", "status")["view"] == "tasks"
         publish_json(root / "result.json", dict(passed=True, window=window, launches=launches))
     except Exception as exc:
         publish_json(root / "result.json", dict(passed=False, error=repr(exc)))

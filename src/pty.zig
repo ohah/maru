@@ -55,6 +55,7 @@ pub const selfResourceSample = session.selfResourceSample;
 // `PtySession`은 세션 host 프로세스 안에 있다). 배럴에서 내보내 소비처가 `pty/macos.zig`를 직접 파고들지 않게 한다.
 pub const processTreeSamples = session.processTreeSamples;
 pub const processResourceSample = session.processResourceSample;
+pub const processCwdForPid = session.processCwdForPid;
 
 test {
     // Aggregate this layer's child-file tests into the build. refAllDecls is

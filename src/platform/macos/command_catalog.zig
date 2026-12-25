@@ -195,6 +195,10 @@ pub const entries = [_]Entry{
     .{ .action = .print_page, .key = "print_page", .title = "Print…", .search_ko = "인쇄 프린트" },
     // Chromium 탭의 DevTools(그 탭에서는 ⌥⌘I).
     .{ .action = .toggle_devtools, .key = "toggle_devtools", .title = "Developer Tools", .search_ko = "개발자 도구 검사" },
+    // 작업 목록(docs/task-list.md) — ⌘⇧N · ⌘⇧U · ⌘⇧L.
+    .{ .action = .new_task, .key = "new_task", .title = "New Task…", .search_ko = "새 작업 에이전트" },
+    .{ .action = .next_waiting_task, .key = "next_waiting_task", .title = "Next Task Waiting for You", .search_ko = "다음 답할 작업" },
+    .{ .action = .toggle_task_list, .key = "toggle_task_list", .title = "Toggle Task List", .search_ko = "작업 목록 워크스페이스 전환" },
 };
 
 /// 전역(OS) 단축키 카탈로그 한 항목(정적). in-app `Entry`와 평행하되 action이 GlobalAction이다. action_key는

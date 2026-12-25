@@ -103,6 +103,8 @@ pub fn Model(comptime Rt: type) type {
         pub const Term = struct {
             /// Managed external CLI transcripts remain visible after provider exit.
             agent_hub_role: ?@import("agent_hub.zig").Role = null,
+            /// 「작업」 목록의 표식(안 본 결과·치움·제목). 창을 옮겨도 따라가게 여기 둔다(docs/task-list.md).
+            task: @import("task_board.zig").Meta = .{},
             /// 한 surface를 **참조만** 한다(소유 아님) — M3a: surface는 앱 전역 `LiveSurfaceRegistry`가 `LiveSurface`
             /// 번들 슬롯으로 소유하고(주소 안정 heap), Term은 그 슬롯의 `&slot.surface`를 든다. 값→포인터는 M2b가
             /// `live_pty`에 한 것과 동형(auto-deref로 `term.surface.core` 등 읽기 접근은 그대로 유효).

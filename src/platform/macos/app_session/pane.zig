@@ -295,7 +295,10 @@ pub fn dividerAtPoint(self: *AppSession, x_px: f64, y_px: f64) ?struct { seg: ch
 pub fn createRestoredTerm(self: *AppSession, sm: maru.session.workspace.Surface) !*Term {
     const term = try createRestoredTermInner(self, sm);
     // RB2: 저장 파일이 알던 이어갈 에이전트를 **보류 신원**으로 옮긴다(재접속·부활 모두). 묘비는 그 안에서 도는 것이 없다.
-    if (!term.rt.ended_placeholder) agent_ops.rememberSavedResume(term, sm.agent_resume);
+    if (!term.rt.ended_placeholder) {
+        agent_ops.rememberSavedResume(term, sm.agent_resume);
+        if (sm.task) |mark| term.task.restore(mark); // 앱을 꺼 둔 사이에 끝난 일도 안 본 결과로 뜬다
+    }
     return term;
 }
 

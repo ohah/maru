@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Actual long Korean task list and workspace boundary capture, isolated providers."""
+"""Actual task list (docs/task-list.md) with many long Korean titles, plus provider permission defaults.
+
+Hub workers use the deterministic provider fixture. The list rows are real terminals whose
+foreground process is named like Claude and sets its window title, so detection and titles
+take the product path; no model API is called.
+"""
 import argparse
 import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import time
@@ -52,6 +58,40 @@ def provider(root, cli, kind, argv):
         mcp.close()
 
 
+ROWS = 14
+
+
+def spawn_rows(root, runtime, d, window, observer):
+    source = root / 'claude-row.c'
+    source.write_text('#include <stdio.h>\n#include <unistd.h>\n'
+                      'int main(int argc, char **argv) {\n'
+                      '  printf("\\033]0;\\342\\234\\263 %s\\007", argc > 1 ? argv[1] : ""); fflush(stdout);\n'
+                      '  for (;;) pause();\n}\n')
+    program = runtime / 'bin/claude-row'
+    subprocess.run(['/usr/bin/cc', '-Wall', '-Wextra', '-Werror', str(source), '-o', str(program)], check=True, capture_output=True)
+    rows = {}
+    for i in range(ROWS):
+        surface = d.ask('session', 'spawn', observer, '--kind=terminal')['id']
+        title = f'로그인 캐시 무효화 WS Claude 위험모드 {i} 긴 작업 제목'
+        d.ask('session', 'send-text', surface, '--text=exec ' + shlex.join([str(program), title]) + '\r')
+        rows[surface] = title
+    return rows
+
+
+def read_all(d, window):
+    """맨 위에서 끝까지 굴리며 보인 줄을 순서대로 모은다."""
+    snapshot = base.scroll_tasks(d, window, base.task_controls(d, window), to='top')
+    seen = {}
+    for _ in range(200):
+        for c in snapshot['controls']:
+            if c['intent'] == 'open':
+                seen.setdefault(c['surface'], c['label'])
+        if snapshot['scroll']['offset'] >= snapshot['scroll']['max']:
+            return seen, snapshot
+        snapshot = base.scroll_tasks(d, window, snapshot)
+    raise AssertionError('task list never reached its end')
+
+
 def exercise(root, runtime, d, panes, args, app, launch):
     window = panes[0]['window']
     settings = {}
@@ -70,25 +110,58 @@ def exercise(root, runtime, d, panes, args, app, launch):
         state = d.ask('hub', 'status', '--window', window)
         return state if len(state['tasks']) == 14 and all(t['status'] == 'succeeded' for t in state['tasks']) and state['active_workers'] == 0 else None
     base.publish_json(root / 'hub.json', base.wait(finished, 90))
-    choice = next(c for c in d.ask('hub', 'controls', '--window', window)['controls'] if c['intent'] == 'tasks' and c.get('visible') is True)
-    d.ask('app', 'click', window, choice['x'], choice['y'])
-    base.publish_json(root / 'controls.json', d.ask('hub', 'controls', '--window', window))
+    observer = panes[0]['surface']
+    controller = d.ask('hub', 'status', '--window', window)['controller']['surface']
+    rows = spawn_rows(root, runtime, d, window, observer)
+
+    def listed():
+        seen, end = read_all(d, window)
+        titled = all(seen.get(surface, '').startswith(title + ', ') for surface, title in rows.items())
+        return (seen, end) if titled and controller in seen else None
+    seen, end = base.wait(listed, 30)
+    order = list(seen)
+    assert observer not in seen, 'an ordinary terminal is not a task'
+    # 나머지 줄은 총괄이 시킨 실행뿐이다 — 에이전트 전용 화면의 터미널이라야 한다.
+    managed = {(w['window'], w['index']) for w in d.ask('workspaces', 'list') if w['category'] == 'agent'}
+    hub = {s['id'] for p in d.ask('panes', 'list') if (p['window'], p['workspace']) in managed for s in p['surfaces']}
+    assert controller in hub and set(seen) - set(rows) <= hub, (order, hub)
+    assert [s for s in order if s in rows] == list(rows), ('rows must keep tab order', order)
+    assert end['scroll']['offset'] > 0, end
+    base.publish_json(root / 'scrolled-controls.json', end)
+    # 굴린 자리에서도 보이는 줄을 누르면 바로 그 터미널이 앞으로 온다.
+    last = order[-1]
+    row = next(c for c in end['controls'] if c['intent'] == 'open' and c['surface'] == last)
+    d.ask('app', 'click', window, row['x'], row['y'])
+    base.wait(lambda: base.active_surface(d) == last, 8)
+    base.publish_json(root / 'controls.json', base.scroll_tasks(d, window, end, to='top'))
     (root / 'capture-ready').touch()
     base.wait(lambda: base.helper(root).ppm_is_complete(root / 'agents.ppm'))
     subprocess.run(['/usr/bin/sips', '-s', 'format', 'png', str(root / 'agents.ppm'), '--out', str(root / 'tasks.png')], check=True, capture_output=True)
-    # Scroll and navigation must preserve task identity while the reserved band changes.
-    before = d.ask('hub', 'controls', '--window', window)
-    d.ask('app', 'scroll', window, '--x', before['scroll']['x'], '--y', before['scroll']['y'], '--dx=0', '--dy=-80')
-    scrolled = base.wait(lambda: (v if v['scroll']['offset'] > 0 else None) if (v := d.ask('hub', 'controls', '--window', window)) else None)
-    base.publish_json(root / 'scrolled-controls.json', scrolled)
-    for visible in [False, True, False, True]:
-        choice = next(c for c in d.ask('hub', 'controls', '--window', window)['controls'] if c['intent'] == 'tasks' and c.get('visible') is visible)
-        d.ask('app', 'click', window, choice['x'], choice['y'])
+    # 작업 ↔ 워크스페이스를 오가도 줄과 순서가 그대로다. 탭은 늘 둘이고 작업이 먼저다.
+    for index, view in [(1, 'workspaces'), (0, 'tasks')] * 2:
+        tabs = [c for c in base.task_controls(d, window)['controls'] if c['intent'] == 'mode']
+        assert len(tabs) == 2, tabs
+        d.ask('app', 'click', window, tabs[index]['x'], tabs[index]['y'])
+        shown = base.wait(lambda: (v if v['view'] == view and any(c['intent'] == 'open' for c in v['controls']) == (view == 'tasks') else None)
+                          if (v := base.task_controls(d, window)) else None, 8)
+        assert d.ask('hub', 'status', '--window', window)['view'] == shown['view']
+
+    def holds_order(snapshot):
+        # 맨 위와 맨 끝에서 보이는 줄이 처음 읽은 순서의 앞과 끝 그대로인가.
+        top = [c['surface'] for c in base.scroll_tasks(d, window, snapshot, to='top')['controls'] if c['intent'] == 'open']
+        last = base.scroll_tasks(d, window, snapshot, to='end')
+        bottom = [c['surface'] for c in last['controls'] if c['intent'] == 'open']
+        return top and bottom and top == order[:len(top)] and bottom == order[-len(bottom):] and last['scroll']['offset'] == last['scroll']['max']
+    assert holds_order(shown)
     resized = []
     for width, height in [(960, 300), (1000, 800), (960, 600)]:
         d.ask('window', 'resize', window, '--width', width, '--height', height)
-        controls = d.ask('hub', 'controls', '--window', window)
-        assert all(c['y'] - c['height'] / 2 >= 0 and c['y'] + c['height'] / 2 <= height for c in controls['controls']), controls
+
+        def inside():
+            controls = base.task_controls(d, window)
+            return controls if all(c['y'] - c['height'] / 2 >= 0 and c['y'] + c['height'] / 2 <= height for c in controls['controls']) else None
+        controls = base.wait(inside, 8)
+        assert holds_order(controls), (width, height, controls)
         resized.append(dict(width=width, height=height, controls=controls))
     base.publish_json(root / 'resize-controls.json', resized)
     assert len(d.ask('hub', 'status', '--window', window)['tasks']) == 14
@@ -103,7 +176,7 @@ def exercise(root, runtime, d, panes, args, app, launch):
     base.wait(lambda: d.ask('settings', 'get', '--key', key)['value'] is updated)
     assert f"{key} = {'true' if updated else 'false'}" in (root / 'config').read_text()
     base.publish_json(root / 'settings-persisted.json', d.ask('settings', 'get', '--key', key))
-    base.publish_json(root / 'result.json', dict(passed=True, tasks=14, provider=args.provider, dangerous=not args.standard_mode, direct_mutation_denied=True, scope='actual task list capture and provider argv; pixel review separate'))
+    base.publish_json(root / 'result.json', dict(passed=True, tasks=14, rows=len(order), provider=args.provider, dangerous=not args.standard_mode, direct_mutation_denied=True, scope='actual task list capture and provider argv; pixel review separate'))
 
 
 if __name__ == '__main__':

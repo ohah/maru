@@ -1047,7 +1047,12 @@ pub const ChromeTabStyle = enum {
 /// 사이드바 세션 카드에 보조 정보를 표시할지. view options 메뉴(앱)와 config가 **양방향**으로 공유한다 —
 /// 앱에서 토글하면 config 파일에 저장되고, config를 편집하면 다음 로드/Reload에 반영된다. 이름줄은 카드
 /// 식별에 필수라 항상 표시하고, git 브랜치·폴더(cwd) 경로만 토글한다. loader가 `sidebar.*` 키로 파싱.
+pub const SidebarView = enum { tasks, workspaces };
+
 pub const SidebarConfig = struct {
+    /// 사이드바가 무엇을 보이나 — 에이전트 작업 목록(기본) 또는 워크스페이스 카드. 위 탭이나 ⌘⇧L 로 바꾸면 이 키에
+    /// 남는다. loader `sidebar.view`.
+    view: SidebarView = .tasks,
     /// 카드에 git 브랜치명을 표시할지(기본 true). loader `sidebar.show-branch`.
     show_branch: bool = true,
     /// 카드에 폴더(cwd) 경로를 표시할지(기본 true). loader `sidebar.show-folder`.
@@ -1089,7 +1094,8 @@ pub const SidebarConfig = struct {
     /// 닫는다 — 폴링 500ms × 연속 3회라 약 1.5초 늦되 배지가 거짓말하지는 않는다.
     agent_hooks: bool = true,
 
-    pub const schema = .{ // 키: sidebar.show-branch / sidebar.show-folder / sidebar.width
+    pub const schema = .{ // 키: sidebar.view / sidebar.show-branch / sidebar.show-folder / sidebar.width
+        .view = Meta{ .doc = .cfg_sidebar_view, .widget = .dropdown, .section = .sidebar },
         .show_branch = Meta{ .doc = .cfg_sidebar_show_branch, .widget = .toggle, .section = .sidebar },
         .show_folder = Meta{ .doc = .cfg_sidebar_show_folder, .widget = .toggle, .section = .sidebar },
         .agent_hooks = Meta{ .doc = .cfg_sidebar_agent_hooks, .widget = .toggle, .section = .sidebar },

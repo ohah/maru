@@ -1,0 +1,510 @@
+//! 사이드바 「작업」 목록의 그림과 누르는 자리 — 하나의 published UiNode 트리가 그리기·포인터·접근성을 함께 낸다.
+//! 글자는 모두 복사해 든다(작업이 사라져도 끝난 프레임이 해제된 메모리를 가리키지 않게).
+//!
+//! 무엇을 어떤 순서로 놓을지는 `session/task_board.zig` 가 정하고, 여기서는 받은 줄을 그대로 놓는다. 계약: docs/task-list.md.
+const std = @import("std");
+const tree = @import("../ui/tree.zig");
+const layout = @import("../ui/layout.zig");
+const interaction = @import("../ui/interaction.zig");
+const paint = @import("../ui/paint.zig");
+const draw = @import("../draw.zig");
+const tokens = @import("../tokens.zig");
+const typography = @import("../ui/typography.zig");
+
+pub const Mode = enum { tasks, workspaces };
+/// 줄 앞의 상태 표시. 기호 하나가 상태 하나다 — 색만으로 가르지 않는다.
+pub const Marker = enum {
+    running,
+    waiting,
+    unread,
+    idle,
+    unknown,
+
+    pub fn glyph(self: Marker) []const u8 {
+        return switch (self) {
+            .running => "▶",
+            .waiting => "?",
+            .unread => "●",
+            .idle => "○",
+            .unknown => "·",
+        };
+    }
+    /// 강조색은 **나를 부르는 것**(답 필요·안 본 결과)만 쓴다. 도는 중까지 같은 색이면 급한 줄이 묻힌다.
+    fn color(self: Marker) tokens.ColorRole {
+        return switch (self) {
+            .waiting => .terminal_bg, // 강조색 배지 위의 글자
+            .unread => .accent_bar,
+            .running => .git_added_fg,
+            .idle, .unknown => .muted_fg,
+        };
+    }
+};
+/// 어느 에이전트인가 — 둘째 줄 앞의 기호와 그 브랜드색. 없으면 빈 글.
+pub const Agent = enum {
+    none,
+    claude,
+    codex,
+
+    fn glyph(self: Agent) []const u8 {
+        return switch (self) {
+            .none => "",
+            .claude => "✶",
+            .codex => "◆",
+        };
+    }
+    fn color(self: Agent) tokens.ColorRole {
+        return switch (self) {
+            .none => .muted_fg,
+            .claude => .agent_claude_fg,
+            .codex => .agent_codex_fg,
+        };
+    }
+};
+pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, settled: bool };
+/// 줄 끝의 단추. `settle` = 확인하고 치우기, `close` = 닫기(실행 중이면 묻는다).
+pub const Button = enum { none, settle, close };
+pub const Task = struct {
+    key: u64,
+    marker: Marker,
+    agent: Agent = .none,
+    title: []const u8,
+    /// 둘째 줄: 지난 시간·브랜치·하는 일.
+    meta: []const u8,
+    /// 셋째 줄(있을 때만): 나에게 물은 말이나 마지막 답.
+    detail: []const u8 = "",
+    selected: bool = false,
+    button: Button = .none,
+};
+pub const Line = union(enum) {
+    head: struct { label: []const u8, accent: bool = false },
+    task: Task,
+    settled: struct { label: []const u8, open: bool },
+    /// 목록이 비었을 때의 안내.
+    hint: []const u8,
+};
+pub const Labels = struct {
+    tasks: []const u8,
+    workspaces: []const u8,
+    new_task: []const u8,
+    /// 「새 작업」의 지금 단축키 표시(없으면 빈 글).
+    new_task_key: []const u8 = "",
+    settle: []const u8,
+    close: []const u8,
+};
+pub const Props = struct {
+    mode: Mode,
+    width: f32,
+    height: f32,
+    /// 위 헤더(아이콘·검색 줄)가 끝나는 y.
+    top: u32,
+    nav_height: u32,
+    row_height: u32,
+    scale_milli: u32 = 1000,
+    labels: Labels,
+    lines: []const Line = &.{},
+    /// 답을 기다리는 작업이 있나 — 카드 화면에 있어도 「작업」 탭이 강조색으로 알린다(수는 `labels.tasks` 에 든다).
+    waiting: bool = false,
+    scroll_offset: u32 = 0,
+    epoch: u64,
+};
+const Entry = struct { id: u64, intent: Intent };
+const TextEntry = struct { id: u64, value: []const u8, role: typography.ChromeTextRole, bold: bool, centered: bool };
+
+pub const Frame = struct {
+    arena: std.heap.ArenaAllocator,
+    tree: tree.UiRectTree = .{ .entries = &.{} },
+    actions: []const Entry = &.{},
+    texts: []const TextEntry = &.{},
+    epoch: ?u64 = null,
+    generation: u64 = 0,
+    max_scroll: u32 = 0,
+    scroll_offset: u32 = 0,
+    scale_milli: u32 = 1000,
+
+    pub fn init(a: std.mem.Allocator) Frame {
+        return .{ .arena = .init(a) };
+    }
+    pub fn deinit(self: *Frame) void {
+        self.arena.deinit();
+        self.* = undefined;
+    }
+    pub fn invalidate(self: *Frame) void {
+        self.epoch = null;
+        self.actions = &.{};
+        self.texts = &.{};
+        self.tree = .{ .entries = &.{} };
+    }
+    pub const Hit = struct { id: u64, intent: Intent };
+    pub fn hit(self: *const Frame, x: f64, y: f64) ?Hit {
+        if (self.epoch == null) return null;
+        const action = interaction.hitAction(self.tree, x, y) orelse return null;
+        for (self.actions) |entry| if (entry.id == action.id) return .{ .id = entry.id, .intent = entry.intent };
+        return null;
+    }
+
+    pub fn rebuild(self: *Frame, p: Props) !void {
+        errdefer self.invalidate();
+        if (!std.math.isFinite(p.width) or !std.math.isFinite(p.height) or p.width < 0 or p.height < 0 or
+            p.width > 1_000_000 or p.height > 1_000_000 or p.top > 1_000_000 or p.nav_height == 0 or p.nav_height > 1_000_000 or
+            p.row_height == 0 or p.row_height > 1_000_000) return error.InvalidGeometry;
+        var candidate = std.heap.ArenaAllocator.init(self.arena.child_allocator);
+        errdefer candidate.deinit();
+        const a = candidate.allocator();
+        var b: Builder = .{ .a = a, .row = @floatFromInt(p.row_height) };
+        const nav: f32 = @floatFromInt(p.nav_height);
+        const top: f32 = @floatFromInt(p.top);
+
+        var children: std.ArrayList(tree.UiNode) = .empty;
+        try children.append(a, b.spacer(top));
+        const tabs = try a.alloc(tree.UiNode, 2);
+        const wide = @round(p.width * 0.62); // 「워크스페이스」가 기본 폭(180pt)에서 잘리지 않게
+        tabs[0] = try b.tab(p.labels.tasks, .tasks, p.mode, nav, p.width - wide, p.waiting);
+        tabs[1] = try b.tab(p.labels.workspaces, .workspaces, p.mode, nav, wide, false);
+        try children.append(a, tree.container(.{ .id = b.id(), .direction = .row, .style = fixed(nav) }, tabs));
+
+        var maximum: u32 = 0;
+        var offset: u32 = 0;
+        if (p.mode == .tasks) {
+            const pad = @round(b.row / 3);
+            try children.append(a, try b.newTask(p.labels, nav, pad, p.width));
+            const viewport = @max(p.height - top - nav - nav, 0);
+            var rows: std.ArrayList(tree.UiNode) = .empty;
+            var content: f32 = 0;
+            for (p.lines) |line| {
+                const node = switch (line) {
+                    .head => |h| try b.head(h.label, h.accent, pad),
+                    .task => |t| try b.task(t, p.labels, pad, p.width),
+                    .settled => |s| try b.settled(s.label, s.open, pad, p.width),
+                    .hint => |h| try b.hint(h, pad),
+                };
+                content += node.style.height.px;
+                try rows.append(a, node);
+            }
+            const total: u32 = @intFromFloat(@min(@ceil(content), 100_000_000));
+            maximum = total -| @as(u32, @intFromFloat(viewport));
+            offset = @min(p.scroll_offset, maximum);
+            try children.append(a, tree.scrollArea(.{
+                .id = b.id(),
+                .style = fixed(viewport),
+                .scroll = .{ .offset_px = offset, .content_h_px = total, .first_item_origin_y_px = -@as(i32, @intCast(offset)) },
+            }, rows.items));
+        }
+        const root = tree.container(.{ .id = b.id(), .overflow = .clip }, children.items);
+        const count: usize = @intCast(b.next - base);
+        var published = try tree.build(root, .{ .root_size = .{ .width = p.width, .height = p.height }, .max_entries = count, .max_depth = 12 }, .{
+            .entries = try a.alloc(tree.RectEntry, count),
+            .items = try a.alloc(layout.Item, count),
+            .flex_scratch = try a.alloc(layout.FlexScratch, count),
+            .child_rects = try a.alloc(layout.UiRect, count),
+        });
+        self.generation +|= 1;
+        published.generation = self.generation;
+        self.arena.deinit();
+        self.arena = candidate;
+        self.tree = published;
+        self.actions = b.actions.items;
+        self.texts = b.texts.items;
+        self.epoch = p.epoch;
+        self.scale_milli = p.scale_milli;
+        self.max_scroll = maximum;
+        self.scroll_offset = offset;
+    }
+
+    /// 임시 그리기 저장소는 host 의 프레임 arena 것이다(보관하는 publication 이 아니다).
+    pub fn view(self: *const Frame, a: std.mem.Allocator, hovered: ?u64, tk: *const tokens.Tokens) !draw.ChromeDraw {
+        const state: interaction.InteractionState = .{ .hovered = hovered };
+        const ops = try a.alloc(draw.Op, self.tree.entries.len * 2);
+        const surface = try paint.paint(self.tree, state, tk, .sidebar, .{ .ops = ops });
+        var n = surface.ops.len;
+        for (self.tree.entries) |entry| {
+            if (entry.visual != .text) continue;
+            const visible = layout.intersectRect(entry.rect, entry.effective_clip orelse entry.rect);
+            if (visible.width <= 0 or visible.height <= 0) continue;
+            const label = for (self.texts) |text| {
+                if (text.id == entry.id) break text;
+            } else return error.MissingLabel;
+            if (label.value.len == 0) continue;
+            const runs = try a.alloc(draw.Run, 1);
+            runs[0] = .{ .text = label.value, .bold = label.bold };
+            const rect = pixelRect(entry.rect);
+            const parent = if (entry.parent_index) |i| self.tree.entries[i] else entry;
+            const color = if (parent.visual == .button) paint.resolveButton(parent.id, parent.visual.button, parent.action, state, tk).foreground else paint.resolveText(entry.visual.text).foreground;
+            const line_h = typography.lineHeightPx(label.role, self.scale_milli);
+            ops[n] = .{ .text = .{
+                .origin = .{ .x = rect.x, .y = rect.y + @as(i32, @intCast((rect.h -| line_h) / 2)) },
+                .runs = runs,
+                .role = color,
+                .text_role = label.role,
+                .max_width_px = rect.w,
+                .placement = if (label.centered) .{ .center_in_rect = rect } else .origin,
+                .clip = pixelRect(visible),
+                .above_scroll = true,
+            } };
+            n += 1;
+        }
+        return .{ .layer = .sidebar, .ops = ops[0..n] };
+    }
+};
+
+fn fixed(height: f32) layout.UiStyle {
+    return .{ .height = .{ .px = height }, .flex = .{ .shrink = 0 } };
+}
+
+const base: u64 = 0x5441534b00000000;
+const Builder = struct {
+    a: std.mem.Allocator,
+    row: f32,
+    next: u64 = base,
+    actions: std.ArrayList(Entry) = .empty,
+    texts: std.ArrayList(TextEntry) = .empty,
+
+    fn id(self: *Builder) u64 {
+        self.next += 1;
+        return self.next;
+    }
+    fn spacer(self: *Builder, height: f32) tree.UiNode {
+        return tree.container(.{ .id = self.id(), .style = fixed(height) }, &.{});
+    }
+    const TextOptions = struct { role: typography.ChromeTextRole = .body, tone: tree.TextTone = .primary, color: ?tokens.ColorRole = null, bold: bool = false, centered: bool = false, width: layout.UiLength = .auto };
+    fn text(self: *Builder, value: []const u8, height: f32, o: TextOptions) !tree.UiNode {
+        const node_id = self.id();
+        const owned = try self.a.dupe(u8, value);
+        try self.texts.append(self.a, .{ .id = node_id, .value = owned, .role = o.role, .bold = o.bold, .centered = o.centered });
+        var style = fixed(height);
+        style.width = o.width;
+        return tree.text(.{ .id = node_id, .value = owned, .tone = o.tone, .paint = .{ .foreground = o.color }, .style = style });
+    }
+    fn action(self: *Builder, node_id: u64, intent: Intent) !tree.UiAction {
+        try self.actions.append(self.a, .{ .id = node_id, .intent = intent });
+        return .{ .id = node_id, .enabled = true };
+    }
+    fn button(self: *Builder, label: []const u8, value: []const u8, intent: Intent, style: layout.UiStyle, selected: bool, role: typography.ChromeTextRole, look: tree.PaintStyle) !tree.UiNode {
+        const node_id = self.id();
+        const act = try self.action(node_id, intent);
+        const content = try self.a.alloc(tree.UiNode, 1);
+        content[0] = try self.text(value, style.height.px, .{ .role = role, .centered = true, .bold = selected });
+        return tree.buttonWithLabel(.{
+            .id = node_id,
+            .action = act,
+            .variant = .ghost,
+            .cursor = .press,
+            .style = style,
+            .paint = look,
+            .semantics = .{ .role = .button, .label = try self.a.dupe(u8, label), .selected = selected, .focusable = true },
+        }, content);
+    }
+    fn tab(self: *Builder, label: []const u8, mode: Mode, current: Mode, height: f32, width: f32, waiting: bool) !tree.UiNode {
+        const inset = @round(self.row / 6);
+        var style = fixed(height - inset * 2);
+        style.width = .{ .px = @max(width - inset * 2, 0) };
+        style.margin = .{ .left = inset, .right = inset, .top = inset, .bottom = inset };
+        // 고르지 않은 탭은 흐리다 — 둘 다 밝으면 지금 어느 화면인지 바탕색만으로 읽어야 한다.
+        return self.button(label, label, .{ .mode = mode }, style, mode == current, .control, .{
+            .background = if (mode == current) .inset_bg else null,
+            .foreground = if (waiting) .accent_bar else if (mode == current) .surface_fg else .muted_fg,
+        });
+    }
+    /// 「＋ 새 작업 ⌘⇧N」 — 가운데 맞춘 빈 상자는 입력칸처럼 보여, 더하기 기호로 시작하고 단축키를 함께 가르친다.
+    fn newTask(self: *Builder, labels: Labels, height: f32, pad: f32, width: f32) !tree.UiNode {
+        const inset = @round(self.row / 6);
+        const node_id = self.id();
+        const act = try self.action(node_id, .new_task);
+        const inner = height - inset * 2;
+        const room = @max(width - pad * 4, 0);
+        const plus = @round(self.row * 0.95);
+        const key: f32 = if (labels.new_task_key.len == 0) 0 else @min(@round(self.row * 2.3), room / 2);
+        const nodes = try self.a.alloc(tree.UiNode, 3);
+        nodes[0] = try self.text("＋", inner, .{ .role = .control, .color = .accent_bar, .width = .{ .px = plus } });
+        nodes[1] = try self.text(labels.new_task, inner, .{ .role = .control, .width = .{ .px = @max(room - plus - key, 0) } });
+        nodes[2] = try self.text(labels.new_task_key, inner, .{ .role = .metadata, .tone = .muted, .width = .{ .px = key } });
+        var style = fixed(inner);
+        style.margin = .{ .left = pad, .right = pad, .top = inset, .bottom = inset };
+        style.padding = .{ .left = pad, .right = pad };
+        return tree.card(.{
+            .id = node_id,
+            .action = act,
+            .cursor = .press,
+            .direction = .row,
+            .style = style,
+            .paint = .{ .background = .tab_hover_bg, .border = .divider, .border_widths_px = @splat(1), .corner_radii_px = @splat(6) },
+            .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .focusable = true },
+        }, nodes);
+    }
+    fn head(self: *Builder, label: []const u8, accent: bool, pad: f32) !tree.UiNode {
+        const height = self.row * 1.4;
+        const nodes = try self.a.alloc(tree.UiNode, 1);
+        nodes[0] = try self.text(label, height, .{ .role = .metadata, .tone = if (accent) .accent else .muted, .bold = true });
+        var style = fixed(height);
+        style.padding = .{ .left = pad, .right = pad };
+        return tree.container(.{ .id = self.id(), .style = style }, nodes);
+    }
+    fn hint(self: *Builder, label: []const u8, pad: f32) !tree.UiNode {
+        const height = @round(self.row * 1.2); // 여러 줄이 한 덩어리로 읽히게 붙인다
+        const nodes = try self.a.alloc(tree.UiNode, 1);
+        nodes[0] = try self.text(label, height, .{ .role = .metadata, .tone = .muted, .centered = true });
+        var style = fixed(height);
+        style.padding = .{ .left = pad, .right = pad };
+        return tree.container(.{ .id = self.id(), .style = style }, nodes);
+    }
+    fn settled(self: *Builder, label: []const u8, open: bool, pad: f32, width: f32) !tree.UiNode {
+        const height = @round(self.row * 1.4);
+        const node_id = self.id();
+        const act = try self.action(node_id, .{ .settled = !open });
+        const nodes = try self.a.alloc(tree.UiNode, 2);
+        nodes[0] = try self.text(if (open) "▾" else "▸", height, .{ .role = .metadata, .tone = .muted, .width = .{ .px = self.row } });
+        nodes[1] = try self.text(label, height, .{ .role = .metadata, .tone = .muted, .width = .{ .px = @max(width - pad * 2 - self.row, 0) } });
+        var style = fixed(height);
+        style.padding = .{ .left = pad, .right = pad };
+        return tree.card(.{ .id = node_id, .action = act, .cursor = .press, .direction = .row, .style = style, .paint = flat(false), .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .focusable = true } }, nodes);
+    }
+    /// 작업 한 줄. 제목이 폭을 다 쓰게 끝 단추는 둘째 줄에 앉는다.
+    ///
+    ///   [표시] 제목 …………………………
+    ///          ✶ 3분 · main        ✓
+    ///          나에게 물은 말
+    fn task(self: *Builder, t: Task, labels: Labels, pad: f32, width: f32) !tree.UiNode {
+        const line = self.row;
+        const lines: usize = if (t.detail.len > 0) 3 else 2;
+        const inner = line * @as(f32, @floatFromInt(lines));
+        const height = inner + pad * 1.5;
+        const mark_w = @round(line * 1.1);
+        const body_w = @max(width - pad * 2 - mark_w, 0);
+        const waiting = t.marker == .waiting;
+        const back: tokens.ColorRole = if (t.selected) .tab_active_bg else if (waiting) .tab_hover_bg else .surface_bg;
+
+        const node_id = self.id();
+        const act = try self.action(node_id, .{ .open = t.key });
+
+        const symbol_w: f32 = if (t.agent == .none) 0 else @round(line * 0.8);
+        const button_w: f32 = if (t.button == .none) 0 else @round(line * 1.2);
+        const second = try self.a.alloc(tree.UiNode, if (t.button == .none) 2 else 3);
+        second[0] = try self.text(t.agent.glyph(), line, .{ .role = .metadata, .color = t.agent.color(), .width = .{ .px = symbol_w } });
+        second[1] = try self.text(t.meta, line, .{ .role = .metadata, .tone = .muted, .width = .{ .px = @max(body_w - symbol_w - button_w, 0) } });
+        if (t.button != .none) {
+            var style = fixed(line);
+            style.width = .{ .px = button_w };
+            const settle = t.button == .settle;
+            // 바탕을 줄과 같게 — 평소에는 글자만 보이고, 올리면 단추가 된다.
+            second[2] = try self.button(if (settle) labels.settle else labels.close, if (settle) "✓" else "✕", if (settle) .{ .settle = t.key } else .{ .close = t.key }, style, false, .metadata, .{ .background = back, .foreground = .muted_fg, .border_widths_px = @splat(0), .corner_radii_px = @splat(4) });
+        }
+        const texts = try self.a.alloc(tree.UiNode, lines);
+        texts[0] = try self.text(t.title, line, .{ .bold = waiting or t.marker == .unread or t.selected, .width = .{ .px = body_w } });
+        texts[1] = tree.container(.{ .id = self.id(), .direction = .row, .style = fixed(line) }, second);
+        if (lines == 3) texts[2] = try self.text(t.detail, line, .{ .role = .metadata, .tone = if (waiting) .primary else .muted, .width = .{ .px = body_w } });
+        var body_style = fixed(inner);
+        body_style.width = .{ .px = body_w };
+
+        const cells = try self.a.alloc(tree.UiNode, 2);
+        cells[0] = try self.mark(t.marker, line, mark_w);
+        cells[1] = tree.container(.{ .id = self.id(), .style = body_style }, texts);
+        var style = fixed(height);
+        style.padding = .{ .left = pad, .right = pad, .top = @round(pad * 0.75), .bottom = @round(pad * 0.75) };
+        var look = flat(t.selected);
+        look.background = back;
+        if (waiting) { // 왼쪽 띠 — 굴러가는 목록에서도 눈에 걸리게
+            look.border = .accent_bar;
+            look.border_widths_px = .{ 0, 0, 0, @intFromFloat(@max(@round(line / 7), 2)) };
+        }
+        return tree.card(.{
+            .id = node_id,
+            .action = act,
+            .cursor = .press,
+            .direction = .row,
+            .align_items = .start,
+            .style = style,
+            .paint = look,
+            .semantics = .{ .role = .button, .label = try std.fmt.allocPrint(self.a, "{s}, {s}, {s}", .{ t.title, t.meta, t.detail }), .selected = t.selected, .focusable = true },
+        }, cells);
+    }
+    /// 줄 앞 표시. 답 필요만 색을 채운 배지다.
+    fn mark(self: *Builder, marker: Marker, line: f32, width: f32) !tree.UiNode {
+        if (marker != .waiting) return self.text(marker.glyph(), line, .{ .role = .metadata, .color = marker.color(), .width = .{ .px = width } });
+        const d = @round(line * 0.8);
+        const inside = try self.a.alloc(tree.UiNode, 1);
+        inside[0] = try self.text(marker.glyph(), d, .{ .role = .overline, .color = marker.color(), .bold = true, .centered = true, .width = .{ .px = d } });
+        const badge = try self.a.alloc(tree.UiNode, 1);
+        var style = fixed(d);
+        style.width = .{ .px = d };
+        style.margin = .{ .top = @round((line - d) / 2) };
+        badge[0] = tree.card(.{ .id = self.id(), .style = style, .paint = .{ .background = .accent_bar, .border_widths_px = @splat(0), .corner_radii_px = @splat(@intFromFloat(d / 2)) } }, inside);
+        var box = fixed(line);
+        box.width = .{ .px = width };
+        return tree.container(.{ .id = self.id(), .style = box }, badge);
+    }
+    /// 카드 테두리 없는 목록 행. 지금 보고 있는 작업만 바탕을 깐다.
+    fn flat(selected: bool) tree.PaintStyle {
+        return .{ .background = if (selected) .tab_active_bg else .surface_bg, .border_widths_px = @splat(0), .corner_radii_px = @splat(6) };
+    }
+};
+fn pixelRect(r: layout.UiRect) draw.Rect {
+    return .{ .x = @intFromFloat(@round(r.x)), .y = @intFromFloat(@round(r.y)), .w = @intFromFloat(@max(@round(r.width), 0)), .h = @intFromFloat(@max(@round(r.height), 0)) };
+}
+
+fn sample(lines: []const Line) Props {
+    return .{ .mode = .tasks, .width = 220, .height = 600, .top = 60, .nav_height = 34, .row_height = 20, .labels = .{ .tasks = "작업", .workspaces = "워크스페이스", .new_task = "새 작업", .new_task_key = "⌘⇧N", .settle = "치우기", .close = "닫기" }, .lines = lines, .epoch = 1 };
+}
+fn center(f: *const Frame, want: Intent) !struct { x: f64, y: f64 } {
+    for (f.actions) |entry| if (std.meta.eql(entry.intent, want)) {
+        const r = f.tree.entries[f.tree.find(entry.id).?].rect;
+        return .{ .x = r.x + r.width / 2, .y = r.y + r.height / 2 };
+    };
+    return error.MissingAction;
+}
+
+test "task list UI: 줄은 작업을 열고 끝 단추는 치우며 머리와 빈자리는 아무것도 하지 않는다" {
+    var f = Frame.init(std.testing.allocator);
+    defer f.deinit();
+    const lines = [_]Line{
+        .{ .head = .{ .label = "답 필요 1", .accent = true } },
+        .{ .task = .{ .key = 7, .marker = .waiting, .agent = .claude, .title = "로그인", .meta = "main · 방금", .detail = "A로 할까요?", .button = .settle } },
+        .{ .head = .{ .label = "maru" } },
+        .{ .task = .{ .key = 9, .marker = .idle, .title = "문서", .meta = "main", .selected = true, .button = .close } },
+        .{ .settled = .{ .label = "치운 작업 3", .open = false } },
+    };
+    try f.rebuild(sample(&lines));
+    for ([_]Intent{ .{ .mode = .workspaces }, .new_task, .{ .settle = 7 }, .{ .close = 9 }, .{ .settled = true } }) |want| {
+        const c = try center(&f, want);
+        try std.testing.expectEqualDeep(want, f.hit(c.x, c.y).?.intent);
+    }
+    // 줄의 왼쪽(표시·제목)은 여는 자리다.
+    const settle = try center(&f, .{ .settle = 7 });
+    try std.testing.expectEqualDeep(Intent{ .open = 7 }, f.hit(20, settle.y).?.intent);
+    try std.testing.expect(f.hit(100, 599) == null);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const gray: @FieldType(tokens.ThemeColors, "foreground") = .{ .r = 80, .g = 80, .b = 80 };
+    const tk = tokens.Tokens.rich(.{ .foreground = gray, .sidebar_background = gray, .sidebar_foreground = gray, .sidebar_active = gray, .search_match = gray, .search_match_current = gray, .selection = gray, .cursor = gray, .terminal_background = gray, .accent = gray, .diff_added = gray, .diff_removed = gray });
+    const drawn = try f.view(arena.allocator(), null, &tk);
+    var texts: usize = 0;
+    for (drawn.ops) |op| if (op == .text) {
+        texts += 1;
+    };
+    // 탭 2 · 새 작업 3 · 머리 2 · 첫 줄 6(표시·제목·기호·둘째 줄·단추·물은 말) · 둘째 줄 4(기호 없음) · 치운 작업 2.
+    try std.testing.expectEqual(@as(usize, 19), texts);
+}
+
+test "task list UI: 길면 목록만 굴러가고 굴러 나간 줄은 눌리지 않는다" {
+    var f = Frame.init(std.testing.allocator);
+    defer f.deinit();
+    var lines: [40]Line = undefined;
+    for (&lines, 0..) |*line, i| line.* = .{ .task = .{ .key = i + 1, .marker = .idle, .title = "t", .meta = "m" } };
+    var p = sample(&lines);
+    try f.rebuild(p);
+    try std.testing.expect(f.max_scroll > 0);
+    try std.testing.expectEqualDeep(Intent.new_task, f.hit(110, 60 + 34 + 17).?.intent);
+    const list_top: f64 = 60 + 34 + 34;
+    try std.testing.expectEqual(@as(u64, 1), f.hit(110, list_top + 5).?.intent.open);
+    p.scroll_offset = 100_000;
+    try f.rebuild(p);
+    try std.testing.expectEqual(f.max_scroll, f.scroll_offset);
+    try std.testing.expect(f.hit(110, list_top + 5).?.intent.open > 1);
+    try std.testing.expectEqualDeep(Intent.new_task, f.hit(110, 60 + 34 + 17).?.intent);
+    // 워크스페이스 화면에서는 위 탭 둘만 있다.
+    p.mode = .workspaces;
+    try f.rebuild(p);
+    try std.testing.expect(f.hit(110, 60 + 34 + 17) == null);
+    try std.testing.expectEqualDeep(Intent{ .mode = .tasks }, f.hit(40, 60 + 17).?.intent);
+    p.width = std.math.nan(f32);
+    try std.testing.expectError(error.InvalidGeometry, f.rebuild(p));
+    try std.testing.expect(f.hit(40, 77) == null);
+}

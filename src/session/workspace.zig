@@ -115,6 +115,8 @@ pub const Surface = struct {
     /// P1 이 지운 옛 `agent-kind`·`agent-session` 과는 **다른 키**다 — 이름이 비슷해도 그 값은 몇 달 전 파일에 남은
     /// 다른 계약의 것이라, 읽으면 그때의 세션을 지금 이어가게 된다.
     agent_resume: ?AgentResume = null,
+    /// 「작업」 목록의 표식(docs/task-list.md) — 안 본 결과·일하던 중·치움·「새 작업」으로 띄움과 제목. 표시에만 쓴다.
+    task: ?@import("task_board.zig").Saved = null,
 };
 
 /// 재개할 에이전트 대화 하나(RB2). 권한 모드·모델은 싣지 않는다 — 이어갈 때 대화 파일에서 다시 읽는다(도크 재개와
@@ -815,6 +817,12 @@ fn writeSurface(w: *std.Io.Writer, s: Surface) !void {
         try writeEscaped(w, ar.session_id);
         try w.writeByte('"');
     };
+    if (s.task) |mark| {
+        var flags: [4]u8 = undefined;
+        try w.print(" task=\"{s}:", .{mark.flags(&flags)});
+        try writeEscaped(w, mark.title);
+        try w.writeByte('"');
+    }
     try w.print(" cols={d} rows={d}\n", .{ s.cols, s.rows });
 }
 
@@ -1496,6 +1504,7 @@ fn parseSurface(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Pa
         .runtime_id = runtime_id,
         .runtime_state = runtime_state,
         .agent_resume = try parseAgentResume(a, f),
+        .task = try parseTaskMark(a, f),
         .cols = cols,
         .rows = rows,
     };
@@ -1515,6 +1524,17 @@ fn parseAgentResume(a: std.mem.Allocator, f: LineFields) std.mem.Allocator.Error
     const provider = std.meta.stringToEnum(agent_session_archive.Provider, value[0..colon]) orelse return null;
     const resume_value: AgentResume = .{ .provider = provider, .session_id = value[colon + 1 ..] };
     return if (resume_value.valid()) resume_value else null;
+}
+
+/// `task="<글자들>:<제목>"`. `agent-resume` 처럼 못 읽으면 없는 것이다 — 표시용 값 때문에 창을 잃지 않는다.
+fn parseTaskMark(a: std.mem.Allocator, f: LineFields) std.mem.Allocator.Error!?@import("task_board.zig").Saved {
+    const field = f.find("task") orelse return null;
+    if (!field.is_quoted or f.count("task") != 1) return null;
+    const value = f.getQuoted(a, "task", "") catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    return @import("task_board.zig").Saved.parse(value);
 }
 
 fn validPersistentId(id: []const u8) bool {
@@ -3492,6 +3512,31 @@ test "RB2-1 surface 줄의 agent-resume: 형식이 맞으면 provider·id 를 �
     try std.testing.expectEqual(agent_session_archive.Provider.codex, got[1].agent_resume.?.provider);
     try std.testing.expectEqualStrings("rollout.name_2", got[1].agent_resume.?.session_id);
     for (got[2..]) |s| try std.testing.expect(s.agent_resume == null);
+}
+
+test "task board: 작업 표식은 surface 줄로 왕복하고 깨진 값은 그 표식만 잃는다" {
+    const a = std.testing.allocator;
+    var surfaces = [_]Surface{
+        .{ .cwd = "/repo", .command = "/bin/zsh", .cols = 80, .rows = 24, .task = .{ .busy = true, .launched = true, .title = "로그인 \"오류\"\n고치기" } },
+        .{ .cwd = "/repo", .command = "/bin/zsh", .cols = 80, .rows = 24 },
+    };
+    var panes = [_]Pane{.{ .surfaces = &surfaces }};
+    var tree = [_]TreeNode{.{ .leaf = 0 }};
+    var tabs = [_]Tab{.{ .tree = &tree, .panes = &panes }};
+    var windows = [_]Window{.{ .tabs = &tabs }};
+    const text = try serialize(a, .{ .windows = &windows });
+    defer a.free(text);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, " task=\""));
+    var parsed = try parse(a, text);
+    defer parsed.deinit();
+    const got = parsed.workspace.windows[0].tabs[0].panes[0].surfaces;
+    try std.testing.expect(got[0].task.?.busy and got[0].task.?.launched and !got[0].task.?.unread and got[1].task == null);
+    try std.testing.expectEqualStrings("로그인 \"오류\"\n고치기", got[0].task.?.title);
+    const broken = try std.mem.replaceOwned(u8, a, text, " task=\"bl:", " task=\"bl");
+    defer a.free(broken);
+    var kept = try parse(a, broken);
+    defer kept.deinit();
+    try std.testing.expectEqualStrings("/repo", kept.workspace.windows[0].tabs[0].panes[0].surfaces[0].cwd);
 }
 
 test "RB2-2 깨진 agent-resume 은 «없음»으로 읽고 surface 의 나머지는 그대로 복원한다" {

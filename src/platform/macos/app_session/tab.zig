@@ -1461,6 +1461,11 @@ pub fn captureWorkspaceTabWithEditors(self: *AppSession, arena: std.mem.Allocato
                     .provider = ar.provider,
                     .session_id = try arena.dupe(u8, ar.session_id),
                 } else null,
+                .task = if (term.task.saved()) |mark| blk: {
+                    var kept = mark;
+                    kept.title = try arena.dupe(u8, mark.title);
+                    break :blk kept;
+                } else null,
                 .cols = observed_size.cols,
                 .rows = observed_size.rows,
             });

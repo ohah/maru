@@ -1,0 +1,318 @@
+//! 「새 작업」의 순수 부분 — 폴더·브랜치 이름, 저장소 판정, 터미널 안에서 돌 실행 인자. 파일을 읽거나 프로세스를 띄우는 일은
+//! 플랫폼(`platform/macos/app_session/task_launch.zig`)이 한다.
+//!
+//! 작업 하나 = 독립 폴더(git worktree) 하나 + 브랜치 하나. 자리는 저장소 **옆**이다(`<부모>/<저장소>.tasks/<slug>`) — 저장소
+//! 안에 두면 그 저장소의 상태·검색·감시가 작업 폴더까지 훑는다.
+const std = @import("std");
+const array_repeat = @import("array_repeat");
+const agent_role = @import("../agent_role.zig");
+const agent_shell = @import("../agent_shell.zig");
+
+pub const max_slug = 32;
+/// 번호(`-99`)까지 붙은 이름.
+pub const max_name = max_slug + 3;
+pub const container_suffix = ".tasks";
+pub const branch_prefix = "task/";
+
+/// 할 일 글 → 폴더·브랜치 이름. ASCII 글자·숫자만 남긴다 — 브랜치 이름은 셸·원격·웹 주소를 오간다. 세 글자가 안 되면(한글 글 등)
+/// null 이고 호출자가 시각(`timeSlug`)을 쓴다.
+pub fn slug(prompt: []const u8, buf: *[max_slug]u8) ?[]const u8 {
+    var n: usize = 0;
+    var letters: usize = 0;
+    var gap = false;
+    for (prompt) |ch| {
+        if (!std.ascii.isAlphanumeric(ch)) {
+            gap = n > 0;
+            continue;
+        }
+        if (n + @as(usize, if (gap) 2 else 1) > buf.len) break;
+        if (gap) {
+            buf[n] = '-';
+            n += 1;
+            gap = false;
+        }
+        buf[n] = std.ascii.toLower(ch);
+        n += 1;
+        letters += 1;
+    }
+    return if (letters < 3) null else buf[0..n];
+}
+
+pub const LocalTime = struct { month: u8, day: u8, hour: u8, minute: u8 };
+
+pub fn timeSlug(t: LocalTime, buf: *[max_slug]u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{d:0>2}{d:0>2}-{d:0>2}{d:0>2}", .{ t.month, t.day, t.hour, t.minute }) catch unreachable; // 최대 13 바이트
+}
+
+/// `attempt` 번째 후보 — 0 은 그대로, 1 부터 `-2`·`-3`.
+pub fn numbered(base: []const u8, attempt: usize, buf: *[max_name]u8) ?[]const u8 {
+    return if (attempt == 0)
+        std.fmt.bufPrint(buf, "{s}", .{base}) catch null
+    else
+        std.fmt.bufPrint(buf, "{s}-{d}", .{ base, attempt + 1 }) catch null;
+}
+
+/// 새 작업 폴더. `repo` 는 심링크를 푼 주 저장소 루트다.
+pub fn folderPath(repo: []const u8, name: []const u8, buf: []u8) ?[]const u8 {
+    const base = std.fs.path.basename(repo);
+    if (base.len == 0) return null; // 저장소가 `/` — 옆자리가 없다
+    return std.fmt.bufPrint(buf, "{s}{s}/{s}", .{ repo, container_suffix, name }) catch null;
+}
+
+/// 폴더 자리만 보고 그 작업의 주 저장소를 되짚는다(`<부모>/<이름>.tasks/<slug>` → `<부모>/<이름>`). 모양이 아니면 null. 진짜
+/// 우리 작업인지는 호출자가 그 폴더의 `.git` 이 이 저장소를 가리키는지로 정한다.
+pub fn repoForFolder(folder: []const u8) ?[]const u8 {
+    const container = std.fs.path.dirname(folder) orelse return null;
+    if (!std.mem.endsWith(u8, container, container_suffix)) return null;
+    const repo = container[0 .. container.len - container_suffix.len];
+    if (repo.len == 0 or repo[repo.len - 1] == '/') return null; // 이름이 없다(`/.tasks`)
+    return repo;
+}
+
+/// 연결된 worktree 의 git 디렉터리 → 주 저장소 루트(`<repo>/.git/worktrees/x` → `<repo>`). submodule(`.git/modules/…`)·bare
+/// 저장소(`x.git/worktrees/…`)는 null — 거기에는 `<저장소>.tasks` 를 둘 뚜렷한 자리가 없다.
+pub fn mainRepoFromGitDir(git_dir: []const u8) ?[]const u8 {
+    const worktrees = std.fs.path.dirname(git_dir) orelse return null;
+    const suffix = "/.git/worktrees";
+    if (!std.mem.endsWith(u8, worktrees, suffix)) return null;
+    const repo = worktrees[0 .. worktrees.len - suffix.len];
+    return if (repo.len == 0) null else repo;
+}
+
+/// `packed-refs` 에 그 브랜치가 있나 — `git gc` 뒤에는 `refs/heads/…` 파일이 없고 여기에만 있다.
+pub fn packedRefsHas(content: []const u8, branch: []const u8) bool {
+    const prefix = "refs/heads/";
+    var lines = std.mem.tokenizeAny(u8, content, "\r\n");
+    while (lines.next()) |line| {
+        if (line[0] == '#' or line[0] == '^') continue;
+        const at = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
+        const ref = line[at + 1 ..];
+        if (std.mem.startsWith(u8, ref, prefix) and std.mem.eql(u8, ref[prefix.len..], branch)) return true;
+    }
+    return false;
+}
+
+/// 탭 이름 — 할 일 글의 첫 줄 앞부분. 비면 "" 이고 이름을 붙이지 않는다.
+pub fn title(prompt: []const u8, buf: *[max_title_bytes]u8) []const u8 {
+    const ellipsis = "…";
+    var lines = std.mem.tokenizeAny(u8, prompt, "\r\n");
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t");
+        if (line.len == 0) continue;
+        var end: usize = 0;
+        var count: usize = 0;
+        while (end < line.len and count < max_title_chars) : (count += 1) {
+            end += std.unicode.utf8ByteSequenceLength(line[end]) catch 1;
+        }
+        const head = std.mem.trimEnd(u8, line[0..@min(end, line.len)], " \t");
+        @memcpy(buf[0..head.len], head);
+        for (buf[0..head.len]) |*ch| if (std.ascii.isControl(ch.*)) {
+            ch.* = ' ';
+        };
+        if (end >= line.len) return buf[0..head.len];
+        @memcpy(buf[head.len..][0..ellipsis.len], ellipsis);
+        return buf[0 .. head.len + ellipsis.len];
+    }
+    return "";
+}
+pub const max_title_chars = 40;
+pub const max_title_bytes = max_title_chars * 4 + 3;
+
+pub const Launch = struct {
+    /// worktree 를 만들 주 저장소. `branch` 가 비면 안 쓴다.
+    repo: []const u8 = "",
+    /// AI 가 설 폴더.
+    folder: []const u8,
+    /// 비면 worktree 를 만들지 않고 `folder` 에서 곧바로 띄운다.
+    branch: []const u8 = "",
+    provider: agent_role.Provider,
+    dangerous: bool,
+    prompt: []const u8,
+    /// AI 가 끝난 뒤 남을 사용자의 로그인 셸.
+    shell: []const u8,
+    /// 폴더를 못 만들었을 때 git 의 말 아래에 보일 한 줄(번역된 글).
+    failed_text: []const u8,
+};
+
+/// 새 터미널 안에서 도는 고정 스크립트. **값은 모두 위치 인자다** — 할 일 글·경로를 이 글에 끼워 넣지 않는다.
+///
+/// - `git worktree add` 가 여기서 돌아 화면이 멈추지 않고, 실패하면 git 의 말이 그대로 보인다. 그때 AI 는 띄우지 않는다(엉뚱한
+///   폴더를 고치게 된다) — 저장소에 선 셸만 남긴다.
+/// - 끝에 사용자의 로그인 셸을 **이 프로세스가** exec 한다. 바깥 셸(`Plan.keep_shell`)에 맡기면 `cd` 가 자식에서만 일어나,
+///   AI 가 끝난 뒤 프롬프트가 주 저장소에 선다.
+/// - OSC 7 로 새 폴더를 알린다 — AI 가 도는 동안에는 프롬프트가 없어 셸 통합이 말하지 못하고, 세션 호스트의 터미널은 커널
+///   조회도 없다. 안 알리면 이 터미널이 어느 작업인지 앱이 모른다.
+/// - `sh -i` 로 돈다(`argv`) — 작업 제어가 켜져 AI 가 제 프로세스 그룹에 서고, ⌃Z 로 멈춘 것을 이 스크립트가 알아채 곧바로 잇는다.
+///   아니면 멈춘 AI 를 되살릴 셸이 없어 터미널이 굳는다. `set -m` 만으로는 안 된다 — macOS 의 sh(bash 3.2)는 대화형이 아니면
+///   멈춘 자식을 기다리기만 한다(실측).
+pub const script =
+    \\repo=$1 dir=$2 branch=$3 url=$4 shell=$5 login=$6 inter=$7 failed=$8
+    \\shift 8
+    \\trap : INT
+    \\ok=1
+    \\if [ -n "$branch" ]; then
+    \\  mkdir -p "${dir%/*}" && git -C "$repo" worktree add -b "$branch" "$dir" || ok=
+    \\fi
+    \\if [ -n "$ok" ] && cd "$dir"; then
+    \\  printf '\033]7;%s\033\\' "$url"
+    \\  "$@"
+    \\  while [ -n "$(jobs -s 2>/dev/null)" ]; do fg >/dev/null 2>&1; done
+    \\else
+    \\  printf '\n%s\n' "$failed" >&2
+    \\  [ -z "$repo" ] || cd "$repo"
+    \\fi
+    \\exec "$shell" "$login" ${inter:+"$inter"}
+;
+
+/// `agent_shell.Plan` 에 넘길 argv. 조각은 `a` 가 소유한다(호출자는 arena 를 준다).
+pub fn argv(a: std.mem.Allocator, launch: Launch) ![]const []const u8 {
+    const family = agent_shell.family(launch.shell) orelse return error.UnsupportedResumeShell;
+    const login: []const u8, const interactive: []const u8 = switch (family) {
+        .posix => .{ "-l", "-i" },
+        .fish, .nushell => .{ "--login", "--interactive" },
+        .csh => .{ "-l", "" }, // `-l` 은 혼자만 받는다
+        .powershell => .{ "-Login", "" },
+    };
+    var out: std.ArrayList([]const u8) = .empty;
+    errdefer out.deinit(a);
+    try out.appendSlice(a, &.{
+        "/bin/sh",   "-i",          "-c",               script,                          "maru-task",
+        launch.repo, launch.folder, launch.branch,      try folderUrl(a, launch.folder), launch.shell,
+        login,       interactive,   launch.failed_text, @tagName(launch.provider),
+    });
+    if (launch.dangerous) try out.append(a, dangerousFlag(launch.provider));
+    if (try promptArg(a, launch.prompt)) |prompt| try out.appendSlice(a, &.{ "--", prompt });
+    return out.toOwnedSlice(a);
+}
+
+pub fn dangerousFlag(provider: agent_role.Provider) []const u8 {
+    return switch (provider) {
+        .claude => "--dangerously-skip-permissions",
+        .codex => "--dangerously-bypass-approvals-and-sandbox",
+    };
+}
+
+/// `--` 뒤에 놓일 할 일 글(비면 null). `--` 가 옵션 해석을 끝내지만, claude 의 인자 해석기는 `--` 뒤의 첫 낱말도 하위 명령과
+/// 견준다 — 할 일이 `update` 한 낱말이면 그 명령이 돈다. 낱말 하나뿐이면 빈칸을 붙여 이름과 어긋나게 한다.
+fn promptArg(a: std.mem.Allocator, raw: []const u8) !?[]const u8 {
+    const text = std.mem.trim(u8, raw, " \t\r\n");
+    if (text.len == 0) return null;
+    if (std.mem.indexOfAny(u8, text, " \t\r\n") == null) return try std.fmt.allocPrint(a, "{s} ", .{text});
+    return text;
+}
+
+/// OSC 7 이 나르는 모양. 호스트를 비우면 이 기계다(core 의 `hostIsLocal`).
+fn folderUrl(a: std.mem.Allocator, folder: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    try out.appendSlice(a, "file://");
+    for (folder) |ch| {
+        if (std.ascii.isAlphanumeric(ch) or std.mem.indexOfScalar(u8, "/-._~", ch) != null) {
+            try out.append(a, ch);
+        } else try out.print(a, "%{X:0>2}", .{ch});
+    }
+    return out.toOwnedSlice(a);
+}
+
+const testing = std.testing;
+
+test "task launch slug: 영문·기호·한글·길이" {
+    var buf: [max_slug]u8 = undefined;
+    try testing.expectEqualStrings("fix-the-login-bug-2", slug("  Fix the LOGIN bug!! (#2)", &buf).?);
+    try testing.expectEqualStrings("api", slug("로그인 API 고쳐줘", &buf).?);
+    try testing.expectEqualStrings("rm-rf-x", slug("--; rm -rf ../x\n", &buf).?);
+    try testing.expect(slug("버튼 색 바꾸기", &buf) == null);
+    try testing.expect(slug("UI 정리", &buf) == null);
+    try testing.expect(slug("", &buf) == null);
+    const long = slug("aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd", &buf).?;
+    try testing.expectEqualStrings("aaaaaaaaaa-bbbbbbbbbb-cccccccccc", long);
+    // 끝이 `-` 로 끝나지 않는다 — 빈칸 뒤에서 자리가 다하면 빈칸째 버린다.
+    try testing.expectEqualStrings(array_repeat.repeat("a", 31), slug(array_repeat.repeat("a", 31) ++ " b", &buf).?);
+    try testing.expectEqualStrings("0307-0905", timeSlug(.{ .month = 3, .day = 7, .hour = 9, .minute = 5 }, &buf));
+}
+
+test "task launch 이름: 번호·폴더·되짚기" {
+    var name: [max_name]u8 = undefined;
+    try testing.expectEqualStrings("fix", numbered("fix", 0, &name).?);
+    try testing.expectEqualStrings("fix-2", numbered("fix", 1, &name).?);
+    try testing.expectEqualStrings(array_repeat.repeat("b", max_slug) ++ "-99", numbered(array_repeat.repeat("b", max_slug), 98, &name).?);
+
+    var buf: [256]u8 = undefined;
+    const folder = folderPath("/w/my app", "fix-2", &buf).?;
+    try testing.expectEqualStrings("/w/my app.tasks/fix-2", folder);
+    try testing.expectEqualStrings("/w/my app", repoForFolder(folder).?);
+    try testing.expect(folderPath("/", "fix", &buf) == null);
+    for ([_][]const u8{ "/w/my app.tasks", "/w/my app/fix", "/.tasks/fix", "/w/.tasks/fix", "fix", "/" }) |path|
+        try testing.expect(repoForFolder(path) == null);
+}
+
+test "task launch 저장소: 연결된 worktree 만 주 저장소로 되짚는다" {
+    try testing.expectEqualStrings("/w/repo", mainRepoFromGitDir("/w/repo/.git/worktrees/x").?);
+    try testing.expectEqualStrings("/w/repo.tasks/x/../../repo", mainRepoFromGitDir("/w/repo.tasks/x/../../repo/.git/worktrees/x").?);
+    for ([_][]const u8{
+        "/w/super/.git/modules/sub", // submodule
+        "/w/super/.git/modules/sub/worktrees/x", // submodule 의 worktree
+        "/w/bare.git/worktrees/x", // bare 저장소의 worktree
+        "/w/repo/.git",
+        "/.git/worktrees/x",
+        "",
+    }) |git_dir| try testing.expect(mainRepoFromGitDir(git_dir) == null);
+}
+
+test "task launch packed-refs: 브랜치 이름이 통째로 같을 때만" {
+    const content = "# pack-refs with: peeled fully-peeled sorted\n" ++
+        "1111 refs/heads/main\n2222 refs/heads/task/fix-2\n3333 refs/remotes/origin/task/other\n^4444\n";
+    try testing.expect(packedRefsHas(content, "task/fix-2"));
+    try testing.expect(!packedRefsHas(content, "task/fix"));
+    try testing.expect(!packedRefsHas(content, "task/other"));
+    try testing.expect(!packedRefsHas("", "main"));
+}
+
+test "task launch 제목: 첫 줄 40자" {
+    var buf: [max_title_bytes]u8 = undefined;
+    try testing.expectEqualStrings("로그인 고치기", title("\n  로그인 고치기 \n둘째 줄", &buf));
+    try testing.expectEqualStrings(array_repeat.repeat("가", 40) ++ "…", title(array_repeat.repeat("가", 41), &buf));
+    try testing.expectEqualStrings(array_repeat.repeat("가", 40), title(array_repeat.repeat("가", 40), &buf));
+    try testing.expectEqualStrings("a b", title("a\x1bb", &buf));
+    try testing.expectEqualStrings("", title(" \n\t", &buf));
+}
+
+test "task launch argv: 값은 위치 인자로만, `-` 로 시작하는 글도 데이터다" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const prompt = "--help; $(touch nope) '\"\n둘째 줄";
+    for ([_]agent_role.Provider{ .claude, .codex }) |provider| {
+        const args = try argv(a, .{
+            .repo = "/w/my $repo",
+            .folder = "/w/my $repo.tasks/한 x",
+            .branch = "task/x",
+            .provider = provider,
+            .dangerous = true,
+            .prompt = prompt,
+            .shell = "/bin/zsh",
+            .failed_text = "nope",
+        });
+        try testing.expectEqualStrings("-i", args[1]); // 없으면 ⌃Z 로 멈춘 AI 를 이을 수 없다(`script` 주석)
+        try testing.expectEqualStrings(script, args[3]);
+        try testing.expectEqualStrings("/w/my $repo", args[5]);
+        try testing.expectEqualStrings("file:///w/my%20%24repo.tasks/%ED%95%9C%20x", args[8]);
+        try testing.expectEqualStrings("-i", args[11]);
+        try testing.expectEqualStrings(@tagName(provider), args[13]);
+        try testing.expectEqualStrings(dangerousFlag(provider), args[14]);
+        try testing.expectEqualStrings("--", args[15]);
+        try testing.expectEqualStrings(prompt, args[16]);
+        try testing.expectEqual(@as(usize, 17), args.len);
+        // 기존 셸 계획이 그대로 받는다.
+        var plan = try agent_shell.Plan.init(testing.allocator, .{ .shell = "/bin/zsh", .argv = args });
+        plan.deinit();
+    }
+    // 글이 비면 AI 만, 위험 모드가 꺼졌으면 플래그 없이.
+    const bare = try argv(a, .{ .folder = "/w", .provider = .claude, .dangerous = false, .prompt = " \n", .shell = "/bin/tcsh", .failed_text = "" });
+    try testing.expectEqualStrings("claude", bare[bare.len - 1]);
+    try testing.expectEqualStrings("", bare[11]); // csh 의 `-l` 은 혼자다
+    // 낱말 하나는 하위 명령과 어긋나게 한다.
+    const word = try argv(a, .{ .folder = "/w", .provider = .claude, .dangerous = false, .prompt = "update", .shell = "/bin/zsh", .failed_text = "" });
+    try testing.expectEqualStrings("update ", word[word.len - 1]);
+    try testing.expectError(error.UnsupportedResumeShell, argv(a, .{ .folder = "/w", .provider = .claude, .dangerous = false, .prompt = "", .shell = "/bin/elvish", .failed_text = "" }));
+}

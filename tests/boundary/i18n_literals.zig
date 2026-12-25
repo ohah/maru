@@ -89,8 +89,13 @@ const inventory = [_]Entry{
     //     아웃라인 열기와 공유 편집기 네 방향의 검색 별칭을 더했다. 표시 제목은 기존 영어 카탈로그를 쓴다.
     //     결과 제목·메뉴에는 표시되지 않고 영어 title 만 그린다(docs/i18n.md §7.1).
     .{ .path = "src/platform/macos/shell_integration.zig", .count = 48 },
+    // 작업 목록의 판단 규칙(docs/task-list.md) — 「…까요」 같은 묻는 말끝과 「네 계속」 같은 맞장구 낱말, 그리고 그 시험 글이다.
+    // 사용자가 쓴 글과 견주는 값이지 화면에 내는 문구가 아니다.
+    .{ .path = "src/session/task_board.zig", .count = 28 },
+    // 작업 목록 부품 시험의 표시 글 fixture. 제품 문구는 host 가 `i18n.t` 로 넣는다.
+    .{ .path = "src/chrome/components/task_list.zig", .count = 5 },
     // Save As의 한국어 search_ko 1개는 화면 표시가 아니라 기존 팔레트 검색 메타데이터다.
-    .{ .path = "src/platform/macos/command_catalog.zig", .count = 135 },
+    .{ .path = "src/platform/macos/command_catalog.zig", .count = 138 },
     // 수동 재분석의 search_ko 별칭도 표시되지 않는 검색 메타데이터다.
     // 아래 다섯 한글 리터럴은 IME 입력·본문 비교 fixture이며 UI 문구가 아니다.
     .{ .path = "src/platform/macos/app_session/editor/parse/client_judges.zig", .count = 9 },
@@ -343,7 +348,7 @@ fn countSource(allocator: std.mem.Allocator, source: [:0]const u8) !usize {
 
 /// 헤더가 말하는 총계. **코드가 검증한다** — 손으로 적은 숫자는 원장이 움직일 때 조용히 어긋난다
 /// (실제로 152 로 적혀 있다가 182 와 30 차이가 났다).
-const header_total = 435; // +1: `toggle_devtools` 「개발자 도구 검사」(command_catalog search_ko). // +1: `print_page` 「인쇄 프린트」(command_catalog search_ko). // +1: `view_page_source` 「페이지 소스 보기」(command_catalog search_ko). // +2: Unicode location navigation document fixtures (not UI). +2: 표시 색·랩·UTF-8 판정용 C 원문(UI 아님). // +2: process-only Unicode argv fixtures. +2: search candidate fixture target hashes (not UI) · +1: Save As 팔레트 검색 별칭(표시 안 됨) · +1: 포매터 정보 보기 검색 별칭(표시 안 됨 — tooling §8.2t) · +2: editor.formatter.<언어> 설정 진단 · +1: W10a 다운로드 목록 팔레트 검색 별칭 · +1: 소스 컨트롤 저장소 신뢰 검색 별칭(표시 안 됨 — 계획 WT6b-2a) · +1: 자동완성 목록 Lab 픽스처 낱말(§8.2g-e) · +1: 프로젝트 검색 팔레트 별칭 · +12: 검색 도크 컴포넌트 fixture · +1: 언어 서버 환경 변수 이름 보기 검색 별칭(표시 안 됨 — 계획 WT5b-1) · +1: 언어 서버 정보 보기 검색 별칭(표시 안 됨 — 계획 WT5a) · +1: 언어 서버 셸 환경 다시 읽기 검색 별칭(표시 안 됨 — 계획 WT3b) · +3: 언어 서버 신뢰 관리 검색 별칭(표시 안 됨 — 계획 WT4a) · +1: 아웃라인 열기 검색 별칭(표시 안 됨) · +4: 공유 편집기 분할 검색 별칭(표시 안 됨) · +2: workspace 복원 codec의 한글 경로 fixture · +1: 원격 훅 설치 시한 초과 재시도 사유(로그) · +115: 표시되지 않는 팔레트 한국어 검색 별칭 · +8: scm-turn-badges Lab 픽스처(AT3b-2) · +1: 진단 장면 Lab 픽스처(§5.4) · +2: 편집기 판정자의 큰 문서 픽스처 · +2: 인라인 위젯 행 Lab 픽스처(S1.5) · +1: e4d4 메타데이터 대기 진단 · +2: .frametime 단계 요약(§10.6) · +7: 코어 락 경합 진단(§13·§13.7·§12.9·플리커 신호) · +2: grid shaping 진단(§10.7) · +2: run 캐시 셰이핑 픽스처(§10.8)
+const header_total = 471; // +33: 작업 목록의 말끝·맞장구 낱말과 시험 글(화면 문구가 아니다). // +3: 작업 목록 명령 셋(command_catalog search_ko). // +1: `toggle_devtools` 「개발자 도구 검사」(command_catalog search_ko). // +1: `print_page` 「인쇄 프린트」(command_catalog search_ko). // +1: `view_page_source` 「페이지 소스 보기」(command_catalog search_ko). // +2: Unicode location navigation document fixtures (not UI). +2: 표시 색·랩·UTF-8 판정용 C 원문(UI 아님). // +2: process-only Unicode argv fixtures. +2: search candidate fixture target hashes (not UI) · +1: Save As 팔레트 검색 별칭(표시 안 됨) · +1: 포매터 정보 보기 검색 별칭(표시 안 됨 — tooling §8.2t) · +2: editor.formatter.<언어> 설정 진단 · +1: W10a 다운로드 목록 팔레트 검색 별칭 · +1: 소스 컨트롤 저장소 신뢰 검색 별칭(표시 안 됨 — 계획 WT6b-2a) · +1: 자동완성 목록 Lab 픽스처 낱말(§8.2g-e) · +1: 프로젝트 검색 팔레트 별칭 · +12: 검색 도크 컴포넌트 fixture · +1: 언어 서버 환경 변수 이름 보기 검색 별칭(표시 안 됨 — 계획 WT5b-1) · +1: 언어 서버 정보 보기 검색 별칭(표시 안 됨 — 계획 WT5a) · +1: 언어 서버 셸 환경 다시 읽기 검색 별칭(표시 안 됨 — 계획 WT3b) · +3: 언어 서버 신뢰 관리 검색 별칭(표시 안 됨 — 계획 WT4a) · +1: 아웃라인 열기 검색 별칭(표시 안 됨) · +4: 공유 편집기 분할 검색 별칭(표시 안 됨) · +2: workspace 복원 codec의 한글 경로 fixture · +1: 원격 훅 설치 시한 초과 재시도 사유(로그) · +115: 표시되지 않는 팔레트 한국어 검색 별칭 · +8: scm-turn-badges Lab 픽스처(AT3b-2) · +1: 진단 장면 Lab 픽스처(§5.4) · +2: 편집기 판정자의 큰 문서 픽스처 · +2: 인라인 위젯 행 Lab 픽스처(S1.5) · +1: e4d4 메타데이터 대기 진단 · +2: .frametime 단계 요약(§10.6) · +7: 코어 락 경합 진단(§13·§13.7·§12.9·플리커 신호) · +2: grid shaping 진단(§10.7) · +2: run 캐시 셰이핑 픽스처(§10.8)
 const header_config_total = 56; // +2: editor.formatter.<언어> 설정 진단(tooling §8.2t)
 
 comptime {

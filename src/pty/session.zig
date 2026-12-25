@@ -60,6 +60,14 @@ pub fn processTreeSamples(root: i32, out: []types.ProcessResourceSample) usize {
     };
 }
 
+/// pid 하나가 선 폴더. 세션 host 가 띄운 터미널은 `PtySession` 이 앱에 없어 pid 로 묻는다(위 표본과 같은 전제).
+pub fn processCwdForPid(pid: i32, out: []u8) ?[]const u8 {
+    return switch (builtin.os.tag) {
+        .macos => @import("macos.zig").processCwdForPid(pid, out),
+        else => null,
+    };
+}
+
 // non-macOS에서도 public facade는 컴파일되어야 한다.
 // 실제 backend가 없다는 사실을 런타임 오류로 노출해 Windows/ConPTY 추가 전까지 import 경계를 안정화한다.
 const UnsupportedPtySession = struct {

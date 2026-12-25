@@ -907,7 +907,7 @@ pub fn agentStatePriority(state: maru.session.agent_observer.State) u8 {
 /// (접힘/최소 + 비활성 탭) 진짜로 화면에 없으니 재렌더 안 함(안 보이는 background Term churn으로 헛 재렌더 방지 — 옛 게이트 취지 유지).
 pub fn agentDisplayVisible(self: *AppSession, tab_index: usize) bool {
     // (1) 사이드바 카드가 보이고 이 탭이 검색 필터를 통과하면(displaySlotOf 재사용 — 멤버십 스캔 단일 출처, code-review high).
-    if (!self.sidebar_collapsed and !self.chrome_minimal and self.displaySlotOf(tab_index) != null) return true;
+    if (!self.sidebar_collapsed and !self.chrome_minimal and (@import("task_list.zig").covers(self) or self.displaySlotOf(tab_index) != null)) return true;
     // (2) 탭 바가 그려지고(chrome_minimal이면 paneBarHeightPx==0) 이 탭이 활성이면 이 탭의 Term들이 탭으로 보인다.
     return pane_ops.paneBarHeightPx(self) > 0 and self.app_window.active_tab == tab_index;
 }
@@ -1123,6 +1123,7 @@ pub fn anyAgentRunning(self: *AppSession) bool {
     // 방지, code-review high #1 + max). 검색 필터로 숨은 탭은 카드가 없으므로 `sidebar_rows`만 본다. running 판정은
     // 활성 Term만이 아니라 **어느 pane/Term이든**(tabHasRunningAgent) — 백그라운드 Term도 카드 파형을 돌린다(범위 확장).
     if (self.sidebar_collapsed or self.chrome_minimal) return false;
+    if (@import("task_list.zig").covers(self)) return false; // 작업 목록의 표시는 움직이지 않는다
     for (self.sidebar_rows.items) |row| switch (row) {
         .card => |c| if (c.tab < self.tabs.items.len and tab_ops.tabHasRunningAgent(self.tabs.items[c.tab])) return true,
         .agent_toggle, .agent, .agent_pane => {}, // 같은 탭의 부속이라 카드 판정으로 충분
@@ -3716,7 +3717,10 @@ fn applyHookEventTo(self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.se
         // 사유를 준다(실측). 저장하지 않으면 사이드바 대화 줄이 오류 턴만 비고, 자식이 남아 알림이
         // 늦게 나가는 경우엔 그 본문마저 잃는다(위 `.done` 분기가 이 값을 쓴다).
         .stop, .stop_failure => if (ev.text.len > 0) {
-            slot.transcript.owned.setReply(hookConversationText(&text_buf, &text_scratch, ev.text));
+            // 묻는 말은 답의 끝에 있다 — 표시용 512 바이트와 따로, 원문의 **꼬리**를 풀어 거기서 찾는다.
+            var tail_buf: [4096]u8 = undefined;
+            const tail = maru.session.agent_hook_event.decodeInto(&tail_buf, ev.text[ev.text.len -| tail_buf.len..]);
+            slot.transcript.owned.setReplyWithAsk(hookConversationText(&text_buf, &text_scratch, ev.text), tail);
             return .{ .conversation = true, .turn_end = turn_end, .base = base };
         },
         else => {},
@@ -4193,6 +4197,7 @@ fn arbitrateAgentState(self: *AppSession, term: *Term, displayed: bool) void {
         );
     }
     if (verdict.state != before) {
+        @import("task_list.zig").noteState(self, term, before);
         if (displayed) self.metal_dirty = true;
         if (diag_gate.maruDebugEnabled()) std.log.scoped(.agent).info(
             "arbitrate {s} -> {s} origin={s} rule={s} hook={s} screen={s} screen_rule={s} idle={} children={d}",

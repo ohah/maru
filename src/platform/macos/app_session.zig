@@ -3017,6 +3017,7 @@ fn modalInputRole(field: ChromeHostField) ModalInputRole {
         .reference_picker => .{ .routes_text = .reference_picker }, // §8.2l — 심볼 피커와 같은 컴포넌트·같은 역할
         .recovery_picker => .{ .routes_text = .recovery_picker },
         .trust_picker => .{ .routes_text = .trust_picker },
+        .task_composer => .{ .routes_text = .task_composer },
         .settings => .{ .routes_text = .settings },
         .context_menu, .notifications => .blocks_without_text,
         // **헬퍼는 입력을 안 막는다**(NSH — §6.2). 선택을 마쳤을 뿐인 사용자에게서 키를 뺏으면
@@ -6822,6 +6823,9 @@ pub const AppSession = struct {
     /// 필터링한다(visible_slots). Esc로 종료, Enter로 첫 매칭 세션 이동. P3.
     sidebar_search_input: chrome.components.overlay_input.OverlayInput = .{},
     trust_picker_ime: @import("app_session/trust_picker_ime.zig").State = .{},
+    task_composer_ime: @import("app_session/task_composer_ime.zig").State = .{},
+    /// 「새 작업」 입력창이 연 순간 정한 방법 줄과 마지막으로 고른 방법.
+    task_composer_state: @import("app_session/task_composer.zig").State = .{},
     recovery_picker_ime: @import("app_session/recovery_picker_ime.zig").State = .{},
     reference_picker_ime: @import("app_session/reference_picker_ime.zig").State = .{},
     symbol_picker_ime: @import("app_session/symbol_picker_ime.zig").State = .{},
@@ -6833,19 +6837,9 @@ pub const AppSession = struct {
     /// rows[i].card.tab)에 쓴다. 슬롯↔탭 단일 출처(인덱스 어긋남 방지). SG3a는 card row만(그룹 헤더는 SG3b).
     sidebar_rows: std.ArrayList(chrome.components.sidebar.Row) = .empty,
     sidebar_header_publication: chrome.components.sidebar.header.Frame = .{},
-    agent_hub_view: chrome.components.agent_hub.View = .workspaces,
+    task_list: @import("app_session/task_list.zig").State = .{},
     /// Stable live pointer, converted to an ordinary workspace index only at capture.
     agent_hub_return_workspace: ?*Tab = null,
-    agent_hub_advanced: bool = false,
-    agent_hub_records: bool = false,
-    agent_hub_frame: ?chrome.components.agent_hub.Frame = null,
-    agent_hub_scroll: u32 = 0,
-    agent_hub_task_view: bool = false,
-    agent_hub_task_selected: ?u64 = null,
-    agent_hub_history_before: ?u64 = null,
-    agent_hub_model_role: ?maru.session.agent_hub.Role = null,
-    agent_hub_models: std.ArrayList(maru.session.agent_hub.ModelId) = .empty,
-    agent_hub_text_cache: ?MeasuredTextCache = null,
     sidebar_publication: chrome.components.sidebar.published.Frame = .{},
     file_header_details: inspector_file_header_details_ops.State = .{},
     file_header_publication: chrome.components.file_header.Frame = .{},
@@ -10614,6 +10608,7 @@ pub const AppSession = struct {
         // 보호된 파일 작업으로 창 닫기가 거절되면 삭제 대상을 준비하지 않는다.
         // defer만으로는 성공과 거절을 구분할 수 없어, 살아 있는 문서의 백업까지 지워졌다.
         if (self.resolveCloseScope(target) == .session and file_panel_ops.blockSessionExitForFilePanels(self)) return;
+        @import("app_session/task_launch.zig").noteClose(self, target); // 작업 폴더 정리 후보 — Term 이 살아 있을 때 폴더를 읽는다
         // **사용자가 수락한 닫기다 — 이 범위의 백업은 사라진다**(§3.10). 확인 문구가 「이 내용은
         // 사라집니다」라고 약속했으므로 남기면 그 문구가 거짓이 된다. **앱 종료는 이 길로 오지
         // 않는다** — 그쪽은 남겨서 다음 실행이 되살린다(§3.11).
@@ -10928,6 +10923,7 @@ pub const AppSession = struct {
         }
         editor_ops.recovery_ui.closed(self);
         if (self.chrome_host.trust_picker.open) editor_ops.trust_ui.closed(self);
+        if (self.chrome_host.task_composer.open) @import("app_session/task_composer.zig").closed(self);
         self.chrome_host.context_menu.hide();
         self.context_menu_target = null;
         self.file_tree_context_target = null;
@@ -11666,6 +11662,11 @@ pub const AppSession = struct {
             _ = @import("app_session/agent_view.zig").hide(self) catch return;
         }
         switch (action) {
+            // 카드에서 이름을 고치거나 묶는 일은 카드가 보여야 한다.
+            .rename_workspace, .rename_group, .create_group, .create_sibling_group, .ungroup, .remove_from_group, .promote_to_top_level => if (@import("app_session/task_list.zig").covers(self)) @import("app_session/task_list.zig").setMode(self, .workspaces),
+            else => {},
+        }
+        switch (action) {
             .new_tab => if (!self.tabsBlocked()) {
                 _ = tab_ops.newTab(self) catch return;
             },
@@ -11837,6 +11838,9 @@ pub const AppSession = struct {
             .show_downloads => self.show_downloads_pending = true, // W10a: 다운로드 목록 창 — Swift 가 띄운다
             .view_page_source => _ = web_ops.osrViewActiveSource(self), // Chromium 탭의 문서 소스를 앞 탭으로(WebKit·터미널이면 무동작)
             .print_page => _ = web_ops.osrPrintActive(self), // Chromium 탭 인쇄(WebKit·터미널이면 무동작)
+            .new_task => if (!self.tabsBlocked()) @import("app_session/task_composer.zig").open(self),
+            .next_waiting_task => @import("app_session/task_list.zig").focusNextWaiting(self),
+            .toggle_task_list => @import("app_session/task_list.zig").toggle(self),
             .toggle_devtools => _ = web_ops.osrToggleDevtools(self), // Chromium 탭의 DevTools(WebKit·터미널이면 무동작)
             .install_cli => self.installCli(), // maru CLI를 PATH에 symlink(결과 notice)
             // Find 토글(⌘F). 열려 있으면 닫고, 아니면 연다(상태머신은 FindState). **여는 UI는 하나이고, 질의가
@@ -13602,6 +13606,9 @@ pub const AppSession = struct {
             .trust_picker_query_changed => editor_ops.trust_ui.recompute(self),
             .trust_picker_selection_changed => {},
             .trust_picker_accept => editor_ops.trust_ui.accept(self),
+            .task_composer_close => @import("app_session/task_composer.zig").closed(self),
+            .task_composer_query_changed, .task_composer_selection_changed => {}, // 글은 필터가 아니다 — 줄은 연 순간 그대로
+            .task_composer_accept => @import("app_session/task_composer.zig").accept(self),
             .reference_picker_query_changed => editor_ops.references_client.recompute(self),
             .reference_picker_selection_changed => {}, // 창 갱신은 렌더 직전 follow 가 값 비교로 잡는다
             .reference_picker_accept => editor_ops.references_client.accept(self), // 닫고 나서 간다
@@ -13968,7 +13975,7 @@ pub const AppSession = struct {
     /// 않으므로 **한 초크포인트에서 전부** 버린다 — 소비처가 늘 때 여기 한 줄만 더하면 되고, 개별
     /// 호출부가 자기 슬롯을 기억할 필요가 없다.
     fn clearMeasuredTextCaches(self: *AppSession) void {
-        MeasuredTextCache.clear(&self.agent_hub_text_cache, self.allocator);
+        MeasuredTextCache.clear(&self.task_list.text_cache, self.allocator);
         MeasuredTextCache.clear(&self.agent_session_dock_rich_text_cache, self.allocator);
         MeasuredTextCache.clear(&self.scm_dock_rich_text_cache, self.allocator);
         MeasuredTextCache.clear(&self.file_tree_rich_text_cache, self.allocator);
@@ -14266,6 +14273,11 @@ pub const AppSession = struct {
             // 찾기 규칙 토글(⌥⌘C·⌥⌘W)은 **찾기가 떠 있을 때** 쓰는 것이라 여기서 가로챈다 —
             // 아래 handleInput 이 모든 키를 삼키므로 그냥 두면 키바인딩 해석에 도달하지 못한다(§5.1).
             if (find_ops.findRuleChordIntercept(self, event)) {
+                self.resetCursorBlink();
+                self.metal_dirty = true;
+                return input_ops.keyConsumedByApp(self);
+            }
+            if (@import("app_session/task_composer.zig").keyIntercept(self, event)) {
                 self.resetCursorBlink();
                 self.metal_dirty = true;
                 return input_ops.keyConsumedByApp(self);
@@ -14733,7 +14745,7 @@ pub const AppSession = struct {
     /// 자동 닫힘 타이머가 없어 아무 입력으로나 닫지 않으면 토스트 동안 입력이 영구히 막히기 때문이다.
     pub fn anyOverlayOpen(self: *const AppSession) bool {
         const h = &self.chrome_host;
-        return h.confirm.open or h.notice.open or h.context_menu.open or h.notifications.open or (h.find.open and h.find.input_focused) or h.palette.open or h.symbol_picker.open or h.reference_picker.open or h.recovery_picker.open or h.trust_picker.open or h.settings.open;
+        return h.confirm.open or h.notice.open or h.context_menu.open or h.notifications.open or (h.find.open and h.find.input_focused) or h.palette.open or h.symbol_picker.open or h.reference_picker.open or h.recovery_picker.open or h.trust_picker.open or h.task_composer.open or h.settings.open;
     }
 
     /// 오버레이 frame 을 **그려야** 하는가. `anyOverlayOpen` 과 갈리는 이유는 **패시브 표면**이다 —
@@ -15493,6 +15505,10 @@ pub const AppSession = struct {
             }
             return;
         }
+        if (self.chrome_host.task_composer.open) {
+            if (kind == 1 and button == 0) @import("app_session/task_composer.zig").click(self, x_px, y_px);
+            return;
+        }
         // 참조 피커(§8.2l) — 신뢰·복구 피커와 같다: 행은 이동, 패딩 띠·프롬프트는 소비, 보이는 패널 밖은 닫기. 모달 집합(`anyModalOpen`)
         // 밖이라 이 분기가 없으면 그려진 패널 위 클릭이 뒤로 내려갔다(2026-10-15).
         if (self.chrome_host.reference_picker.open) {
@@ -15922,7 +15938,7 @@ pub const AppSession = struct {
         // 드래그 재정렬을 시작한다(이어지는 drag가 순서를 바꾼다 — 안 움직이면 그냥 클릭=전환). 슬롯 밖
         // (빈 영역)은 무시. 진행 중이던 터미널 드래그 선택은 멈춘다. 사이드바 클릭은 터미널에 안 닿는다.
         if (sidebar_ops.inSidebar(self, x_px)) {
-            if (@import("app_session/agent_hub.zig").pointer(self, kind, button, x_px, y_px)) return;
+            if (@import("app_session/task_list.zig").pointer(self, kind, button, x_px, y_px)) return;
             if (kind == 1) {
                 // 스크롤바가 먼저다(SV4b). 막대는 카드 위가 아니라 gutter 안에 서므로 슬롯 hit-test와
                 // 겹치지 않지만, 순서를 뒤로 두면 트랙 위 클릭이 **카드 전환**으로 새 나간다.
@@ -16572,7 +16588,7 @@ pub const AppSession = struct {
         // 텍스트 blink(SGR 5): config text.blink가 켜졌고 보이는 뷰포트에 blink 셀이 있을 때만 위상 진행. viewport_has_blink는
         // need_blink_scan(idle + blink_text)일 때만 스냅샷이 실제 스캔한 값이라, blink_text off면 false로 접혀 안전.
         const text_blinks = self.appearance.blink_text and snap.viewport_has_blink;
-        const overlay_open = self.chrome_host.find.open or self.chrome_host.palette.open or self.chrome_host.symbol_picker.open or self.chrome_host.reference_picker.open or self.chrome_host.recovery_picker.open or self.chrome_host.trust_picker.open;
+        const overlay_open = self.chrome_host.find.open or self.chrome_host.palette.open or self.chrome_host.symbol_picker.open or self.chrome_host.reference_picker.open or self.chrome_host.recovery_picker.open or self.chrome_host.trust_picker.open or self.chrome_host.task_composer.open;
         // 인라인 rename 편집 caret도 깜빡인다 — 사이드바/탭/라벨 셀 스트림의 '|' 글자라(터미널 커서처럼 suffix-trim
         // 으로 못 숨김) text-blink와 같이 full rebuild가 필요하다(renameEditText가 blink_visible로 '|'↔공백 토글).
         const rename_active = self.rename != null;
@@ -16692,7 +16708,7 @@ pub const AppSession = struct {
     /// notice는 텍스트 입력 대상이 아니지만(dismiss만) IME가
     /// 뒤(터미널/find)로 새지 않게 **최우선**으로 잡아 무시한다. 모든 IME 연산(preedit set·조합 판정·caret)이 이걸로
     /// 분기해, 라우팅이 콜백마다 흩어져 일부를 누락하던 단일-출처 위반을 없앤다.
-    pub const InputFocus = enum { inspector, terminal, file_tree, dock_pending, confirm, notice, settings, rename, sidebar_search, agent_session_search, agent_activity_search, find, palette, symbol_picker, reference_picker, recovery_picker, trust_picker, addr_edit, scm_commit, project_search };
+    pub const InputFocus = enum { inspector, terminal, file_tree, dock_pending, confirm, notice, settings, rename, sidebar_search, agent_session_search, agent_activity_search, find, palette, symbol_picker, reference_picker, recovery_picker, trust_picker, task_composer, addr_edit, scm_commit, project_search };
     pub fn inputFocus(self: *const AppSession) InputFocus {
         if (self.chrome_host.confirm.open) return .confirm; // 닫기 확인 — 파괴적 동작 게이트라 최우선(notice와 동형: IME 비대상)
         if (self.chrome_host.notice.open) return .notice; // 최우선 모달 — 텍스트/IME를 받지 않고 무시(뒤로 안 샘)
@@ -16707,6 +16723,7 @@ pub const AppSession = struct {
         if (self.chrome_host.symbol_picker.open) return .symbol_picker;
         if (self.chrome_host.recovery_picker.open) return .recovery_picker;
         if (self.chrome_host.trust_picker.open) return .trust_picker;
+        if (self.chrome_host.task_composer.open) return .task_composer;
         if (self.chrome_host.reference_picker.open) return .reference_picker; // §8.2l
         if (self.rename != null) return .rename; // 인라인 rename(find/palette와 배타적 — startRename이 닫음)
         if (self.sidebar_search_active) return .sidebar_search; // 사이드바 검색바(상주 — 활성이면 키/IME를 받는다)
@@ -16784,6 +16801,7 @@ pub const AppSession = struct {
             .symbol_picker => return @import("app_session/symbol_picker_ime.zig").commitAll(self),
             .recovery_picker => return @import("app_session/recovery_picker_ime.zig").commitAll(self),
             .trust_picker => return @import("app_session/trust_picker_ime.zig").commitAll(self),
+            .task_composer => return @import("app_session/task_composer_ime.zig").commitAll(self),
             .reference_picker => return @import("app_session/reference_picker_ime.zig").commitAll(self),
         }
         return true;
@@ -16988,6 +17006,7 @@ pub const AppSession = struct {
             inspector_ops.paste(self, bytes);
             return;
         }
+        if (self.inputFocus() == .task_composer) return @import("app_session/task_composer.zig").paste(self, bytes);
         if (!self.surface_initialized) return;
         // 슬라이스 4: 주소창 편집 중이면 클립보드 텍스트를 **필드 caret에 삽입**(선택 있으면 대체)한다 — PTY로 안 보낸다.
         // 현재 ⌘V가 Swift에서 이 경로(pastePasteboardText→sendPasteText→paste_text)로 오는데, web Term은 PTY가 없어
@@ -18857,9 +18876,13 @@ pub const AppSession = struct {
 
     pub fn hoverCursor(self: *AppSession, x_px: f64, y_px: f64, mods: i32) CursorKind {
         if (!self.surface_initialized) return .text;
-        if (!self.anyOverlayOpen() and @import("app_session/agent_hub.zig").isControl(self, x_px, y_px)) {
-            self.clearAllHover();
-            return .link;
+        if (!self.anyOverlayOpen()) {
+            const task_list = @import("app_session/task_list.zig");
+            task_list.hover(self, x_px, y_px);
+            if (task_list.isRegion(self, x_px, y_px)) {
+                self.clearAllHover();
+                return if (task_list.isControl(self, x_px, y_px)) .link else .default;
+            }
         }
         // 0 탭 세션에도 hover 가 온다 — 창 이동·병합이 원래 창을 비운 **뒤** 그 창이 key 를 잃으며
         // `windowDidResignKey` 가 `hover(-1, -1)` 을 보낸다(창은 그다음에 닫힌다). 아래 본문은 여러 곳에서 활성 탭을
@@ -21586,6 +21609,8 @@ pub const AppSession = struct {
 
     pub fn tick(self: *AppSession) !FrameSummary {
         @import("control_agent_hub.zig").pump(self);
+        @import("app_session/task_launch.zig").pump(self);
+        @import("app_session/task_list.zig").pump(self);
         inspector_ops.poll(self);
         advanceHostnameFrame(); // 이 프레임의 hostname 은 한 번만 조회한다(`localHostname` 의 근거)
         // macOS 제품 실행은 실제 CoreText shaper/rasterizer로 frame을 만든다(fake backend
@@ -22134,7 +22159,7 @@ pub const AppSession = struct {
             self.dropQuadsByLayer(2); // C4b-5: 탭 밴드 quad(layer2)도 per-frame — 매 프레임 비우고 탭 바 build가 재채운다(미연결 시 no-op).
             self.dropQuadsByLayer(3); // 스크롤바(layer3 over)도 per-frame — drop과 append를 짝지어 깜빡임/누적 방지.
             self.dropQuadsByLayer(4); // 알림 종 배지(layer4 header)도 per-frame — 헤더 frame(흰 숫자)과 같은 주기로 갱신.
-            if (builtin.os.tag == .macos) @import("app_session/agent_hub.zig").collect(self, &collected);
+            if (builtin.os.tag == .macos) @import("app_session/task_list.zig").collect(self, &collected);
             self.dropQuadsByLayer(agent_activity_ops.hover_layer); // 갤러리 호버 테두리도 per-frame — drop 과 append 를 짝짓는다.
             self.dropQuadsByLayer(status_bar_layer); // 상태바 배경(bottom)도 per-frame — drop과 append를 짝짓는다.
             // **떠 있는 그림의 뒤판도 per-frame 이다.** 이 줄이 없으면 프리뷰를 열어 둔 동안 프레임마다
@@ -24771,6 +24796,10 @@ pub const AppSession = struct {
             const rows = try editor_ops.trust_ui.rows(self, arena);
             try self.chrome_host.collectTrustPickerDraws(rows, props, &tokens, arena, &draws);
         }
+        if (self.chrome_host.task_composer.open) {
+            const rows = try @import("app_session/task_composer.zig").rows(self, arena);
+            try self.chrome_host.collectTaskComposerDraws(rows, props, &tokens, arena, &draws);
+        }
         if (self.chrome_host.reference_picker.open) {
             self.followReferencePickerSelection(); // §8.2l — 같은 역학
             const rows = try self.buildReferencePickerRows(arena);
@@ -25082,8 +25111,7 @@ pub const AppSession = struct {
     }
 
     pub fn deinit(self: *AppSession) void {
-        if (self.agent_hub_frame) |*frame| frame.deinit();
-        self.agent_hub_models.deinit(self.allocator);
+        self.task_list.deinit(self.allocator);
         @import("control_agent_hub.zig").closing(self);
         @import("app_session/editor/parse/client.zig").releaseWindow(self);
         // 일반 창 닫기는 main queue에서 회수한다. 확정 Quit/fixture 종료는 allocator보다 먼저 정산한다.
@@ -25487,6 +25515,7 @@ pub const AppSession = struct {
         self.rename_ime.deinit(self.allocator);
         self.rename_input.deinit(self.allocator); // 인라인 rename 입력(query/preedit) heap 해제
         self.trust_picker_ime.deinit(self.allocator);
+        self.task_composer_ime.deinit(self.allocator);
         self.recovery_picker_ime.deinit(self.allocator);
         self.reference_picker_ime.deinit(self.allocator);
         self.symbol_picker_ime.deinit(self.allocator);
@@ -50307,11 +50336,12 @@ test "보이는 패널 안쪽 가장자리를 눌러도 우클릭 메뉴·심볼
         .{ (px0 + px1) / 2, py0 - pad + 1 },
         .{ (px0 + px1) / 2, py1 + pad - 1 },
     };
-    const Picker = enum { symbol, trust, recovery };
-    inline for (.{ Picker.symbol, Picker.trust, Picker.recovery }) |which| {
+    const Picker = enum { symbol, trust, recovery, task };
+    inline for (.{ Picker.symbol, Picker.trust, Picker.recovery, Picker.task }) |which| {
         const st = switch (which) {
             .symbol => &session.chrome_host.symbol_picker,
             .trust => &session.chrome_host.trust_picker,
+            .task => &session.chrome_host.task_composer,
             .recovery => &session.chrome_host.recovery_picker,
         };
         st.open = true;
@@ -64506,60 +64536,165 @@ test "collector agentInfoWire: none→null, claude/codex × running/idle/unknown
 
 // 실 AppSession(controlled_smoke) 단일 term + 창 사이즈 세팅(split/newTab 선행). initSmokeSessionTwoTerms와 같은
 // 하니스 패턴(§ 위 close-confirm 테스트) — collector는 이 실 트리를 평탄화한다.
-test "agent hub native GUI embeds controls below search alongside workspace rows" {
+/// 작업 목록 시험용 — 에이전트가 도는 척하는 터미널로 만든다.
+fn fakeAgent(term: *Term, kind: AgentKind, state: maru.session.agent_observer.State, prompt: []const u8, reply: []const u8) void {
+    term.agent_kind = kind;
+    term.agent_state = state;
+    term.hook.transcript.owned.setPrompt(prompt);
+    term.hook.transcript.owned.setReplyWithAsk(reply, reply);
+}
+
+test "agent hub native task list covers the cards and opens, sets aside and finds the waiting task" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;
     const session = try initSmokeSessionSized(a);
     defer a.destroy(session);
     defer session.deinit();
+    const task_list = @import("app_session/task_list.zig");
     _ = try session.resize(1400, 900, 1000);
+    const first = pane_ops.activePane(session).activeTerm();
+    const second = (try tab_ops.newTab(session)).activePane().activeTerm();
+    const plain = (try tab_ops.newTab(session)).activePane().activeTerm(); // 에이전트가 아닌 터미널은 작업이 아니다
+    fakeAgent(first, .claude, .idle, "로그인 오류 고쳐줘", "두 길이 있습니다.\nA로 할까요?");
+    fakeAgent(second, .codex, .running, "문서 정리", "");
+    session.window_focused = true;
+    try std.testing.expect(!task_list.covers(session)); // 시험의 기본은 카드 목록이다
+    task_list.setMode(session, .tasks);
     _ = try session.tick();
-    const frame = &(session.agent_hub_frame orelse return error.MissingAgentHubFrame);
-    const provider = for (frame.tree.entries) |entry| {
-        if (entry.semantics) |sem| if (sem.role == .button and std.mem.eql(u8, sem.label, "Codex")) break entry.rect;
-    } else return error.MissingProviderChoice;
-    var controls_arena = std.heap.ArenaAllocator.init(a);
-    defer controls_arena.deinit();
-    const published = try @import("app_session/agent_hub.zig").controls(session, controls_arena.allocator());
-    const published_provider = for (published.object.get("controls").?.array.items) |control| {
-        const value = control.object;
-        if (std.mem.eql(u8, value.get("intent").?.string, "select_provider") and
-            std.mem.eql(u8, value.get("role").?.string, "controller") and
-            std.mem.eql(u8, value.get("provider").?.string, "codex")) break value;
-    } else return error.MissingPublishedProvider;
-    try std.testing.expectApproxEqAbs(@as(f64, provider.x + provider.width / 2), published_provider.get("x").?.float, 0.01);
-    try std.testing.expectApproxEqAbs(@as(f64, provider.y + provider.height / 2), published_provider.get("y").?.float, 0.01);
-    const x = provider.x + provider.width / 2;
-    const y = provider.y + provider.height / 2;
-    try std.testing.expect(!@import("app_session/agent_hub.zig").agents(session));
-    try std.testing.expect(session.sidebar_rows.items.len > 0);
-    try std.testing.expect(session.sidebar_publication.stamp != null);
-    try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.search, sidebar_ops.headerRegionAt(session, x, @as(f64, @floatFromInt(sidebar_ops.sidebarSearchBandTopPx(session))) + 1));
-    try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.none, sidebar_ops.headerRegionAt(session, x, y));
-    try std.testing.expect(y < @as(f64, @floatFromInt(session.sidebar_header_height_px)));
-    const generation = frame.generation;
+    try std.testing.expect(task_list.covers(session));
+    try std.testing.expect(session.sidebar_publication.stamp == null and sidebar_ops.sidebarSlotAt(session, 500) == null);
+
+    const Find = struct {
+        fn at(s: *AppSession, want: chrome.components.task_list.Intent) ?struct { x: f64, y: f64 } {
+            const frame = &s.task_list.frame.?;
+            for (frame.actions) |entry| if (std.meta.eql(entry.intent, want)) {
+                const r = frame.tree.entries[frame.tree.find(entry.id).?].rect;
+                return .{ .x = r.x + if (want == .open) @as(f32, 12) else r.width / 2, .y = r.y + r.height / 2 };
+            };
+            return null;
+        }
+    };
+    // 물은 작업이 돌고 있는 작업보다 위에 있고, 에이전트가 아닌 터미널은 없다.
+    const ask = Find.at(session, .{ .open = first.surface.id }).?;
+    const busy = Find.at(session, .{ .open = second.surface.id }).?;
+    try std.testing.expect(ask.y < busy.y);
+    try std.testing.expect(Find.at(session, .{ .open = plain.surface.id }) == null);
+    try std.testing.expect(!session.isWindowDragRegion(ask.x, ask.y));
+
+    // 줄을 누르면 그 터미널로 간다.
+    session.mouse(1, busy.x, busy.y, 0, 0);
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == second);
+    // 다음 답할 작업으로 — 물은 것이 먼저다.
+    task_list.focusNextWaiting(session);
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == first);
+
+    // 보고 있지 않을 때 끝나면 안 본 결과가 되고, 열면 사라진다.
+    second.agent_state = .running;
+    task_list.noteState(session, second, .unknown);
+    second.agent_state = .idle;
+    task_list.noteState(session, second, .running);
+    try std.testing.expect(second.task.unread);
+    task_list.focusNextWaiting(session);
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == second and !second.task.unread);
+
+    // 치우면 「답 필요」에서 빠지고, 다시 움직이면 돌아온다.
+    _ = try session.tick();
+    const settle = Find.at(session, .{ .settle = first.surface.id }).?;
+    session.mouse(1, settle.x, settle.y, 0, 0);
+    _ = try session.tick();
+    try std.testing.expect(first.task.settled and Find.at(session, .{ .open = first.surface.id }) == null);
+    const shelf = Find.at(session, .{ .settled = true }).?;
+    session.mouse(1, shelf.x, shelf.y, 0, 0);
+    _ = try session.tick();
+    try std.testing.expect(Find.at(session, .{ .open = first.surface.id }) != null);
+    first.agent_state = .running;
+    task_list.noteState(session, first, .idle);
+    try std.testing.expect(!first.task.settled);
+
+    // 총괄은 자기가 시킨 실행보다 위에 서고, 끝난 실행은 저절로 치운 작업으로 간다.
+    first.agent_hub_role = .supervisor;
+    first.task.setTitle("시킨 일");
+    second.agent_hub_role = .controller;
+    _ = try session.tick();
+    try std.testing.expect(Find.at(session, .{ .open = second.surface.id }).?.y < Find.at(session, .{ .open = first.surface.id }).?.y);
+    session.task_list.show_settled = false;
+    const alive = first.surface.process_state;
+    first.surface.process_state = .exited;
     session.metal_dirty = true;
     _ = try session.tick();
-    try std.testing.expectEqual(generation, session.agent_hub_frame.?.generation);
-    try std.testing.expect(!session.isWindowDragRegion(x, y));
+    try std.testing.expect(Find.at(session, .{ .open = first.surface.id }) == null and Find.at(session, .{ .settled = true }) != null);
+    first.surface.process_state = alive;
+    first.agent_hub_role = null;
+    second.agent_hub_role = null;
+
+    // 탭으로 카드 목록에 돌아간다 — 카드가 다시 그려지고 눌린다.
+    _ = try session.tick();
+    const cards = Find.at(session, .{ .mode = .workspaces }).?;
+    session.mouse(1, cards.x, cards.y, 0, 0);
+    _ = try session.tick();
+    try std.testing.expect(!task_list.covers(session) and session.sidebar_publication.stamp != null);
+    try std.testing.expect(session.loaded_config.config.sidebar.view == .workspaces);
+}
+
+test "agent hub native task list reads the question at the end of a long hook reply" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const term = pane_ops.activePane(session).activeTerm();
+    term.agent_kind = .claude;
+    // 훅은 JSON 문자열 원문을 준다(개행이 `\\n` 두 글자). 답이 표시용 512 바이트보다 길어도 끝의 질문은 남아야 한다.
+    var raw: [900]u8 = @splat('x');
+    const tail = "\\n\\n**B로 갈까요?**\\n\\n- 하나\\n- 둘";
+    @memcpy(raw[raw.len - tail.len ..], tail);
+    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .user_prompt_submit, .text = "골라줘" });
+    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .stop, .text = &raw });
+    try std.testing.expectEqualStrings("B로 갈까요?", term.hook.transcript.owned.ask());
+    // 다음 지시를 보내면 지난 질문은 사라진다.
+    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .user_prompt_submit, .text = "그렇게 해줘" });
+    try std.testing.expectEqualStrings("", term.hook.transcript.owned.ask());
+}
+
+test "agent hub native task list keeps rows still under the pointer and filters by search" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const task_list = @import("app_session/task_list.zig");
+    _ = try session.resize(1400, 900, 1000);
+    const first = pane_ops.activePane(session).activeTerm();
+    const second = (try tab_ops.newTab(session)).activePane().activeTerm();
+    fakeAgent(first, .codex, .running, "첫 일", "");
+    fakeAgent(second, .codex, .running, "둘째 일", "");
+    task_list.setMode(session, .tasks);
+    _ = try session.tick();
+    const Rows = struct {
+        fn y(s: *AppSession, term: *Term) ?f32 {
+            const frame = &s.task_list.frame.?;
+            for (frame.actions) |entry| if (std.meta.eql(entry.intent, .{ .open = term.surface.id })) return frame.tree.entries[frame.tree.find(entry.id).?].rect.y;
+            return null;
+        }
+    };
+    const before = Rows.y(session, second).?;
+    _ = session.hoverCursor(20, before + 5, 0);
+    second.agent_state = .blocked;
+    _ = try session.tick();
+    session.metal_dirty = true;
+    _ = try session.tick();
+    try std.testing.expectEqual(before, Rows.y(session, second).?); // 누르려던 줄이 도망가지 않는다
+    _ = session.hoverCursor(1000, 400, 0);
+    _ = try session.tick();
+    try std.testing.expect(Rows.y(session, second).? < Rows.y(session, first).?);
+
     session.sidebar_search_active = true;
-    try session.sidebar_search_input.query.appendSlice(a, "draft");
-    session.mouse(1, x, y, 0, 0);
-    try std.testing.expect(!session.sidebar_search_active);
-    try std.testing.expectEqualStrings("draft", session.sidebar_search_input.query.items);
+    try session.sidebar_search_input.query.appendSlice(a, "첫");
+    session.metal_dirty = true;
     _ = try session.tick();
-    // Use the same published action consumed by AppKit; provider selection must reach the broker.
-    const provider_rect = for (session.agent_hub_frame.?.tree.entries) |entry| {
-        if (entry.semantics) |sem| if (sem.role == .button and std.mem.eql(u8, sem.label, "Codex")) break entry.rect;
-    } else return error.MissingProviderChoice;
-    const broker = @import("control_agent_hub.zig");
-    session.mouse(1, provider_rect.x + provider_rect.width / 2, provider_rect.y + provider_rect.height / 2, 0, 0);
-    try std.testing.expectEqual(maru.session.agent_hub.Provider.codex, broker.selectedProvider(session, .controller));
-    _ = try session.tick();
-    const claude_rect = for (session.agent_hub_frame.?.tree.entries) |entry| {
-        if (entry.semantics) |sem| if (sem.role == .button and std.mem.eql(u8, sem.label, "Claude")) break entry.rect;
-    } else return error.MissingProviderChoice;
-    session.mouse(1, claude_rect.x + claude_rect.width / 2, claude_rect.y + claude_rect.height / 2, 0, 0);
-    try std.testing.expectEqual(maru.session.agent_hub.Provider.claude, broker.selectedProvider(session, .controller));
+    try std.testing.expect(Rows.y(session, first) != null and Rows.y(session, second) == null);
+    try std.testing.expect(task_list.openFirstMatch(session));
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == first and !session.sidebar_search_active);
 }
 
 test "agent hub native declared targets fence sibling Terms and disjoint panes through actual topology" {
@@ -69266,7 +69401,7 @@ test "sidebar 헤더: 그려진 hover pill 의 가장자리도 그 아이콘으�
                 try std.testing.expectEqual(CursorKind.link, session.hoverCursor(px, py, 0));
                 try std.testing.expectEqual(@as(?HR, region), session.hovered_header_region);
                 try std.testing.expect(!workspace_ops.isWindowDragRegion(session, px, py));
-                const zone = chrome.components.sidebar.headerHit(px, py, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/agent_hub.zig").navHeight(session), session.titlebar_strip_px);
+                const zone = chrome.components.sidebar.headerHit(px, py, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/task_list.zig").navHeight(session), session.titlebar_strip_px);
                 if (zone != region) missed_by_zone += 1;
                 probed += 1;
             };
@@ -69277,7 +69412,7 @@ test "sidebar 헤더: 그려진 hover pill 의 가장자리도 그 아이콘으�
             session.setHoveredHeaderRegion(.none);
             const below_cursor = session.hoverCursor(mid_x, below_y, 0);
             try std.testing.expect(session.hovered_header_region != region);
-            if (@import("app_session/agent_hub.zig").isControl(session, mid_x, below_y)) {
+            if (@import("app_session/task_list.zig").isControl(session, mid_x, below_y)) {
                 try std.testing.expectEqual(CursorKind.link, below_cursor);
                 try std.testing.expectEqual(@as(?HR, null), session.hovered_header_region);
                 try std.testing.expect(!workspace_ops.isWindowDragRegion(session, mid_x, below_y));
@@ -69495,7 +69630,7 @@ test "알림 배지: 그려진 빨강 원과 접힌 「9+」 를 누르면 알�
             try std.testing.expectEqual(CursorKind.link, session.hoverCursor(px, py, 0));
             try std.testing.expectEqual(@as(?HR, .notifications), session.hovered_header_region);
             try std.testing.expect(!workspace_ops.isWindowDragRegion(session, px, py));
-            const zone = chrome.components.sidebar.headerHit(px, py, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/agent_hub.zig").navHeight(session), session.titlebar_strip_px);
+            const zone = chrome.components.sidebar.headerHit(px, py, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/task_list.zig").navHeight(session), session.titlebar_strip_px);
             if (zone == .toggle_sidebar) stolen_by_toggle += 1;
         }
         try Probe.toggleKept(session, try Probe.toggleInk(session));
@@ -69838,7 +69973,7 @@ test "③b: clicking the sidebar '+' button opens a new workspace" {
     // 아이콘은 원래 titlebar 띠 중심이다. 아래에 추가한 navigation은 legacy helper에서 제외한다.
     const header_y: f64 = @floatFromInt(sidebar_ops.sidebarHeaderIconRowCenterPx(session));
     const new_ws_x: f64 = @as(f64, @floatFromInt(session.sidebar_width_px)) - 1;
-    try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.new_workspace, chrome.components.sidebar.headerHit(new_ws_x, header_y, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/agent_hub.zig").navHeight(session), session.titlebar_strip_px));
+    try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.new_workspace, chrome.components.sidebar.headerHit(new_ws_x, header_y, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/task_list.zig").navHeight(session), session.titlebar_strip_px));
 
     // 새 워크스페이스 아이콘 호버 → pointingHand(link) affordance.
     try std.testing.expectEqual(CursorKind.link, session.hoverCursor(new_ws_x, header_y, 0));
@@ -69931,7 +70066,7 @@ test "view options menu: ⚙ toggles sidebar show-branch/folder, stays open, sig
     // ⚙ 아이콘(헤더 상단 우측 view_options zone [w-6cw, w-3cw), ⚙ col=cols-5) 클릭 → view options 메뉴 열림.
     const gear_x: f64 = @as(f64, @floatFromInt(session.sidebar_width_px)) - @as(f64, @floatFromInt(session.cell_width_px)) * 4;
     const gear_y: f64 = @floatFromInt(sidebar_ops.sidebarHeaderIconRowCenterPx(session)); // navigation과 검색을 제외한 아이콘 띠
-    try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.view_options, chrome.components.sidebar.headerHit(gear_x, gear_y, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/agent_hub.zig").navHeight(session), session.titlebar_strip_px));
+    try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.view_options, chrome.components.sidebar.headerHit(gear_x, gear_y, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/task_list.zig").navHeight(session), session.titlebar_strip_px));
     session.mouse(1, gear_x, gear_y, 0, 0);
     try std.testing.expect(session.view_options_menu);
     try std.testing.expect(session.chrome_host.context_menu.open);
@@ -72170,7 +72305,7 @@ test "sidebar collapse toggle: hides (width 0, pt preserved) and the top-left bu
     if (cols >= 10) {
         const toggle_x: f64 = @as(f64, @floatFromInt(cols - 7)) * cw; // ◧ zone [cols-9, cols-6)
         const toggle_y: f64 = @floatFromInt(sidebar_ops.sidebarHeaderIconRowCenterPx(session));
-        try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.toggle_sidebar, chrome.components.sidebar.headerHit(toggle_x, toggle_y, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/agent_hub.zig").navHeight(session), session.titlebar_strip_px));
+        try std.testing.expectEqual(chrome.components.sidebar.HeaderRegion.toggle_sidebar, chrome.components.sidebar.headerHit(toggle_x, toggle_y, session.sidebar_width_px, session.cell_width_px, session.cell_height_px, session.sidebar_header_height_px -| @import("app_session/task_list.zig").navHeight(session), session.titlebar_strip_px));
         session.mouse(1, toggle_x, toggle_y, 0, 0);
         try std.testing.expect(session.sidebar_collapsed);
     }
@@ -90623,6 +90758,7 @@ fn expectedTerminalResponder(focus: AppSession.InputFocus) bool {
         .reference_picker,
         .recovery_picker,
         .trust_picker,
+        .task_composer,
         .addr_edit,
         .scm_commit,
         .project_search,
@@ -90649,6 +90785,7 @@ fn activateSoleFocus(session: *AppSession, focus: AppSession.InputFocus) bool {
         .reference_picker => session.chrome_host.reference_picker.open = true,
         .recovery_picker => session.chrome_host.recovery_picker.open = true,
         .trust_picker => session.chrome_host.trust_picker.open = true,
+        .task_composer => session.chrome_host.task_composer.open = true,
         .rename => settings_ops.startRename(session, .{ .workspace = session.tabs.items[0] }),
         .sidebar_search => session.sidebar_search_active = true,
         .addr_edit => session.addr_edit = 1,
@@ -101777,6 +101914,7 @@ test "OVF1 오버레이 프레임이 그리는 출처마다 관문(overlayFrameN
         .{ .call = "collectSymbolPickerDraws(", .count = 1, .gates = &.{"symbol_picker.open"} },
         .{ .call = "collectRecoveryPickerDraws(", .count = 1, .gates = &.{"recovery_picker.open"} },
         .{ .call = "collectTrustPickerDraws(", .count = 1, .gates = &.{"trust_picker.open"} },
+        .{ .call = "collectTaskComposerDraws(", .count = 1, .gates = &.{"task_composer.open"} },
         .{ .call = "collectReferencePickerDraws(", .count = 1, .gates = &.{"reference_picker.open"} },
         .{ .call = "collectContextMenuDraws(", .count = 1, .gates = &.{"context_menu.open"} },
         .{ .call = "collectMarkerPreviewDraws(", .count = 1, .gates = &.{"marker_preview_open"} },
@@ -102118,6 +102256,15 @@ test "OVF4 관문을 지나는 오버레이를 하나씩 연다 — 다른 오�
         }.f, .close = struct {
             fn f(s: *AppSession) void {
                 s.chrome_host.trust_picker.hide();
+            }
+        }.f },
+        .{ .name = "task_composer", .open = struct {
+            fn f(s: *AppSession) void {
+                s.chrome_host.task_composer.show();
+            }
+        }.f, .close = struct {
+            fn f(s: *AppSession) void {
+                s.chrome_host.task_composer.hide();
             }
         }.f },
         // 비교 뷰 둘째 찾기 막대(`find_secondary`)는 여기서 안 연다 — 실제 비교 뷰와 열 전환이 있어야 그려진다(상태만 세우면 안 그려진다).
@@ -107359,6 +107506,244 @@ test "agent hub native dedicated view hides without ending its terminal or chang
     for (session.sidebar_rows.items) |row| if (row == .card) try std.testing.expect(session.tabs.items[row.card.tab] != view);
 }
 
+// ── task launch
+const task_launch_ops = @import("app_session/task_launch.zig");
+
+/// 진짜 git 저장소 하나와, 로그인 셸 자리에 앉아 가짜 `claude` 를 PATH 앞에 두는 `sh`. 진짜 AI CLI 는 어느 길로도 뜨지 않는다.
+const TaskLaunchFixture = struct {
+    tmp: std.testing.TmpDir,
+    env: workspace_ops.ProviderEnvGuard,
+    root: [std.fs.max_path_bytes]u8 = undefined,
+    root_len: usize = 0,
+    shell: [std.fs.max_path_bytes]u8 = undefined,
+
+    fn init(self: *TaskLaunchFixture, a: std.mem.Allocator) !void {
+        const io = std.testing.io;
+        self.* = .{ .tmp = std.testing.tmpDir(.{}), .env = undefined };
+        errdefer self.tmp.cleanup();
+        self.env = try workspace_ops.ProviderEnvGuard.capture(a);
+        errdefer self.env.restore();
+        self.root_len = try self.tmp.dir.realPath(io, &self.root);
+        const dir = self.root[0..self.root_len];
+        // 시험이 개발자의 provider 설정·캐시를 건드리지 않는다.
+        for ([_][:0]const u8{ "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME" }) |name| {
+            const value = try std.fmt.allocPrintSentinel(a, "{s}/home", .{dir}, 0);
+            defer a.free(value);
+            _ = setenv(name.ptr, value.ptr, 1);
+        }
+        try self.tmp.dir.createDirPath(io, "home");
+        try self.tmp.dir.createDirPath(io, "bin");
+        try self.tmp.dir.createDirPath(io, "my repo/sub");
+        try self.tmp.dir.writeFile(io, .{ .sub_path = "bin/claude", .data = "#!/bin/sh\nexit 0\n" });
+        const shell = try std.fmt.allocPrint(a, "#!/bin/sh\nshift 2\nPATH='{s}/bin':$PATH\nexport PATH\nif [ $# -eq 0 ]; then\nwhile [ ! -f \"{s}/leave-${{PWD##*/}}\" ]; do sleep 0.05; done\nexit 0\nfi\nexec /bin/sh \"$@\"\n", .{ dir, dir });
+        defer a.free(shell);
+        try self.tmp.dir.writeFile(io, .{ .sub_path = "bin/sh", .data = shell });
+        for ([_][]const u8{ "claude", "sh" }) |name| {
+            const file = try std.fmt.bufPrintSentinel(&self.shell, "{s}/bin/{s}", .{ dir, name }, 0);
+            try std.testing.expectEqual(@as(c_int, 0), std.c.chmod(file.ptr, 0o755));
+        }
+    }
+
+    fn deinit(self: *TaskLaunchFixture) void {
+        self.env.restore();
+        self.tmp.cleanup();
+    }
+
+    fn path(self: *const TaskLaunchFixture, buf: []u8, sub: []const u8) ![]const u8 {
+        return std.fmt.bufPrint(buf, "{s}/{s}", .{ self.root[0..self.root_len], sub });
+    }
+
+    fn shellPath(self: *const TaskLaunchFixture) []const u8 {
+        return std.mem.sliceTo(&self.shell, 0);
+    }
+
+    fn git(self: *const TaskLaunchFixture, args: []const []const u8) !void {
+        const process = @import("format_process.zig");
+        var repo_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const repo = try self.path(&repo_buf, "my repo");
+        var argv: [24][]const u8 = undefined;
+        const head = [_][]const u8{ "/usr/bin/env", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CEILING_DIRECTORIES=/", "git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main" };
+        @memcpy(argv[0..head.len], &head);
+        @memcpy(argv[head.len..][0..args.len], args);
+        const id = process.start(.{ .argv = argv[0 .. head.len + args.len], .cwd = repo, .envp = null, .stdin = "" }) orelse return error.SpawnFailed;
+        for (0..1000) |_| {
+            if (process.take(id)) |result| {
+                defer result.deinit();
+                if (result.outcome == .exited and result.outcome.exited.code == 0) return;
+                return error.GitFailed;
+            }
+            _ = usleep(5 * 1000);
+        }
+        return error.GitTimeout;
+    }
+
+    fn exists(self: *const TaskLaunchFixture, sub: []const u8) bool {
+        self.tmp.dir.access(std.testing.io, sub, .{}) catch return false;
+        return true;
+    }
+};
+
+/// 그 폴더에 선 진짜 셸을 새 탭으로 띄우고, 앱이 그 자리를 알 때까지 기다린다.
+fn taskLaunchShellAt(session: *AppSession, cwd: []const u8) !*Tab {
+    const cfg = session.new_tab_config;
+    const tab = try tab_ops.createTab(session, .{ .command = "/bin/sh", .cwd = cwd }, .{ .cols = 80, .rows = 24 }, cfg.queue_capacity, "Shell", "sh");
+    const Known = struct {
+        session: *AppSession,
+        cwd: []const u8,
+        fn check(ctx: @This()) bool {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            return std.mem.eql(u8, git_ops.activeTerminalCwd(ctx.session, &buf) orelse return false, ctx.cwd);
+        }
+    };
+    try taskLaunchTickUntil(session, Known{ .session = session, .cwd = cwd }, Known.check);
+    return tab;
+}
+
+fn taskLaunchTickUntil(session: *AppSession, context: anytype, comptime done: fn (@TypeOf(context)) bool) !void {
+    for (0..750) |_| {
+        _ = try session.tick();
+        if (done(context)) return;
+        _ = usleep(20 * 1000);
+    }
+    return error.TaskLaunchTimeout;
+}
+
+test "task launch: project 는 연결된 worktree 안에서 주 저장소를 내고, submodule·bare·그냥 폴더는 저장소가 아니라고 한다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var fx: TaskLaunchFixture = undefined;
+    try fx.init(a);
+    defer fx.deinit();
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    var repo_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const repo = try fx.path(&repo_buf, "my repo");
+    try fx.git(&.{ "init", "-q" });
+    try fx.git(&.{ "commit", "-q", "--allow-empty", "-m", "first" });
+    try fx.git(&.{ "worktree", "add", "-q", "../elsewhere" });
+    try fx.git(&.{ "init", "-q", "--bare", "../bare.git" });
+    try fx.tmp.dir.createDirPath(io, "elsewhere/deep");
+    try fx.tmp.dir.createDirPath(io, "my repo/module");
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo/module/.git", .data = "gitdir: ../.git/modules/module\n" });
+    const cases = [_]struct { at: []const u8, repo: bool }{
+        .{ .at = "my repo", .repo = true },
+        .{ .at = "my repo/sub", .repo = true },
+        .{ .at = "elsewhere/deep", .repo = true },
+        .{ .at = "my repo/module", .repo = false },
+        .{ .at = "bare.git", .repo = false },
+        .{ .at = "bare.git/refs", .repo = false },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("project at {s}\n", .{case.at});
+        var at_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const at = try fx.path(&at_buf, case.at);
+        const term = (try taskLaunchShellAt(session, at)).activePane().activeTerm();
+        var out: [std.fs.max_path_bytes]u8 = undefined;
+        const got = task_launch_ops.project(session, &out).?;
+        try std.testing.expectEqual(case.repo, got.is_repo);
+        try std.testing.expectEqualStrings(if (case.repo) repo else at, got.path);
+        if (case.repo) try std.testing.expectEqualStrings("my repo", got.name);
+        // 우리가 만든 자리(`my repo.tasks/…`)가 아닌 worktree 는 작업 폴더가 아니다 — 정리하지 않는다.
+        try std.testing.expect(task_launch_ops.taskFolder(session, term, &out) == null);
+    }
+    // 저장소가 아니면 독립 폴더를 만들 수 없다.
+    try std.testing.expectError(error.NotRepository, task_launch_ops.start(session, .{ .prompt = "x", .provider = .claude, .place = .worktree }));
+    try std.testing.expectEqual(cases.len + 1, session.tabs.items.len);
+}
+
+test "task launch: 두 작업이 다른 폴더를 얻고, 닫으면 변경이 없는 폴더만 지운다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var fx: TaskLaunchFixture = undefined;
+    try fx.init(a);
+    defer fx.deinit();
+    try fx.git(&.{ "init", "-q" });
+    try fx.git(&.{ "commit", "-q", "--allow-empty", "-m", "first" });
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    session.loaded_config.config.shell.command = fx.shellPath();
+    const settle_ms = task_launch_ops.settle_ms;
+    task_launch_ops.settle_ms = 100;
+    defer task_launch_ops.settle_ms = settle_ms;
+    var at_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const home = try taskLaunchShellAt(session, try fx.path(&at_buf, "my repo/sub"));
+
+    // 곧바로 이어 띄운다 — 첫 폴더는 아직 디스크에 없다.
+    const request: task_launch_ops.Request = .{ .prompt = "Fix it, now!", .provider = .claude, .place = .worktree };
+    var tasks: [2]*Tab = undefined;
+    for (&tasks) |*tab| {
+        try std.testing.expect(tab_ops.switchTab(session, std.mem.indexOfScalar(*Tab, session.tabs.items, home).?));
+        try task_launch_ops.start(session, request);
+        tab.* = tab_ops.activeTab(session);
+        try std.testing.expectEqualStrings("Fix it, now!", tab.*.custom_name.?);
+    }
+    const Standing = struct {
+        session: *AppSession,
+        tab: *Tab,
+        folder: []const u8,
+        fn check(ctx: @This()) bool {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            return std.mem.eql(u8, task_launch_ops.taskFolder(ctx.session, ctx.tab.activePane().activeTerm(), &buf) orelse return false, ctx.folder);
+        }
+    };
+    var folders: [2][std.fs.max_path_bytes]u8 = undefined;
+    const first = try fx.path(&folders[0], "my repo.tasks/fix-it-now");
+    const second = try fx.path(&folders[1], "my repo.tasks/fix-it-now-2");
+    try taskLaunchTickUntil(session, Standing{ .session = session, .tab = tasks[0], .folder = first }, Standing.check);
+    try taskLaunchTickUntil(session, Standing{ .session = session, .tab = tasks[1], .folder = second }, Standing.check);
+
+    // 「지금 폴더에서」는 새 탭만 만든다. 첫 작업의 폴더에 함께 선다.
+    try std.testing.expect(tab_ops.switchTab(session, std.mem.indexOfScalar(*Tab, session.tabs.items, tasks[0]).?));
+    try task_launch_ops.start(session, .{ .prompt = "", .provider = .claude, .place = .here });
+    const beside = tab_ops.activeTab(session);
+    try std.testing.expectEqual(@as(usize, 5), session.tabs.items.len);
+    try std.testing.expect(beside.custom_name == null);
+    try taskLaunchTickUntil(session, Standing{ .session = session, .tab = beside, .folder = first }, Standing.check);
+
+    const Settled = struct {
+        fn check(_: void) bool {
+            return task_launch_ops.pendingCleanups() == 0;
+        }
+        fn close(s: *AppSession, tab: *Tab) !void {
+            s.executeClose(.{ .tab_index = std.mem.indexOfScalar(*Tab, s.tabs.items, tab).? });
+            try std.testing.expectEqual(@as(usize, 1), task_launch_ops.pendingCleanups());
+            try taskLaunchTickUntil(s, {}, check);
+        }
+    };
+    // 앱이 끝나며 닫히는 터미널은 적지 않는다.
+    app_quitting = true;
+    task_launch_ops.noteTermClosing(session, tasks[0].activePane().activeTerm());
+    app_quitting = false;
+    try std.testing.expectEqual(@as(usize, 0), task_launch_ops.pendingCleanups());
+
+    // 같은 폴더에 다른 터미널이 서 있으면 지우지 않는다. 마지막이 닫히면 폴더와 (커밋이 없는) 브랜치를 지운다.
+    try Settled.close(session, tasks[0]);
+    try std.testing.expect(fx.exists("my repo.tasks/fix-it-now/.git"));
+    try std.testing.expect(!session.chrome_host.notice.open);
+    // 마지막은 셸이 스스로 끝나 닫힌다(`exit`).
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "leave-fix-it-now", .data = "" });
+    try taskLaunchTickUntil(session, session, struct {
+        fn check(s: *AppSession) bool {
+            return s.tabs.items.len == 3 and task_launch_ops.pendingCleanups() == 0;
+        }
+    }.check);
+    try std.testing.expect(!fx.exists("my repo.tasks/fix-it-now"));
+    try std.testing.expect(!fx.exists("my repo/.git/refs/heads/task/fix-it-now"));
+    try std.testing.expect(!session.chrome_host.notice.open);
+
+    // 추적 안 된 파일 하나라도 있으면 그대로 두고 알린다.
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo.tasks/fix-it-now-2/note.txt", .data = "x" });
+    try Settled.close(session, tasks[1]);
+    try std.testing.expect(fx.exists("my repo.tasks/fix-it-now-2/note.txt"));
+    try std.testing.expect(fx.exists("my repo/.git/refs/heads/task/fix-it-now-2"));
+    try std.testing.expect(session.chrome_host.notice.open);
+    try std.testing.expect(std.mem.indexOf(u8, session.chrome_host.notice.message, "fix-it-now-2") != null);
+}
+
 test "agent hub native dedicated view shows the pane bar and its buttons follow the workspace keys" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;
@@ -107516,66 +107901,145 @@ test "agent hub native display labels never mint a role or termination target" {
     try std.testing.expect(term == session.tabs.items[0].activePane().activeTerm());
 }
 
-test "agent hub native task text keeps its viewport through measured text admission" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const a = std.testing.allocator;
-    const session = try initSmokeSessionSized(a);
-    defer a.destroy(session);
-    defer session.deinit();
-    const component = chrome.components.agent_hub;
-    var frame = component.Frame.init(a);
-    defer frame.deinit();
-    const line = chrome.components.text_area.VisualLine{ .start = 0, .end = 4, .logical = 0, .piece = 0 };
-    var lines: [12]chrome.components.text_area.VisualLine = undefined;
-    for (&lines) |*entry| entry.* = line;
-    try frame.rebuild(.{
-        .width = 240,
-        .height = 300,
-        .top = 60,
-        .nav_height = 24,
-        .row_height = 24,
-        .view = .agents,
-        .embedded = true,
-        .epoch = 1,
-        .labels = .{ .agents = "Agents", .workspaces = "Workspaces", .start = "Start", .open = "Open", .stop = "Stop", .panes = "Panes" },
-        .agents = .{ .{ .title = "Chat", .detail = "" }, .{ .title = "Runner", .detail = "" } },
-        .task_summary = "",
-        .task_view = true,
-        .selected_task = 7,
-        .tasks = &.{.{ .id = 7, .title = "Task", .state = "Queued" }},
-        .detail = .{ .text = "body", .lines = &lines },
-    });
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    const tk = session.buildChromeTokens();
-    const draw_list = try frame.view(arena.allocator(), .{}, &tk);
-    var request = try chrome_system_text.prepareRequest(a, 1, draw_list.ops, &tk, 8, .{});
-    defer request.deinit(a);
-    var seen: usize = 0;
-    for (request.runs) |run| if (std.mem.eql(u8, run.text, "body")) {
-        const clip = run.above_clip orelse return error.LostTaskViewport;
-        try std.testing.expect(clip.y + @as(i32, @intCast(clip.h)) <= 276);
-        seen += 1;
-    };
-    try std.testing.expect(seen != 0);
+// ── task composer
+
+fn taskComposerPress(session: *AppSession, key: terminal.input.Key) !void {
+    _ = try session.handleKeyEvent(.{ .key = key });
 }
 
-test "agent hub native view transitions publish one workspace boundary" {
+test "task composer: 열면 방법 줄이 나오고 새 폴더 줄은 git 저장소에서만 나온다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;
+    const composer = @import("app_session/task_composer.zig");
     const session = try initSmokeSessionSized(a);
     defer a.destroy(session);
     defer session.deinit();
-    const sidebar = @import("app_session/sidebar.zig");
-    _ = try session.resize(960, 1200, 1000);
-    const initial = session.sidebar_header_height_px;
-    session.agent_hub_task_view = true;
-    try sidebar.rebuildSidebar(session);
-    try std.testing.expect(session.sidebar_header_height_px > initial);
-    try std.testing.expectEqual(sidebar.sidebarHeaderHeightPx(session), session.sidebar_header_height_px);
-    session.agent_hub_task_view = false;
-    try sidebar.rebuildSidebar(session);
-    try std.testing.expectEqual(initial, session.sidebar_header_height_px);
-    session.agent_hub_advanced = true;
-    try sidebar.rebuildSidebar(session);
-    try std.testing.expectEqual(sidebar.sidebarHeaderHeightPx(session), session.sidebar_header_height_px);
+    session.dispatchAppAction(.new_task);
+    try std.testing.expect(session.chrome_host.task_composer.open);
+    try std.testing.expectEqual(AppSession.InputFocus.task_composer, session.inputFocus());
+    try std.testing.expectEqualStrings(maru.i18n.t(.task_new_prompt), session.chrome_host.task_composer.prompt);
+
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const state = &session.task_composer_state;
+    state.fill(.{ .path = "/w/shop", .name = "shop", .is_repo = false }, "/w/shop/src");
+    try std.testing.expectEqualSlices(composer.Method, &.{ .claude_here, .codex_here, .controller }, state.methods[0..state.count]);
+    state.fill(.{ .path = "/w/shop", .name = "shop", .is_repo = true }, "/w/shop/src");
+    const rows = try composer.rows(session, arena.allocator());
+    try std.testing.expectEqual(@as(usize, 5), rows.len);
+    try std.testing.expect(std.mem.startsWith(u8, rows[0].title, "Claude · "));
+    try std.testing.expect(std.mem.startsWith(u8, rows[1].title, "Codex · "));
+    try std.testing.expectEqualStrings("shop", rows[0].binding);
+    try std.testing.expectEqualStrings("src", rows[2].binding);
+    try std.testing.expect(rows[0].selected and !rows[1].selected);
+}
+
+test "task composer: 글을 쳐도 줄이 줄지 않고 한글 조합이 할 일로 확정된다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const composer = @import("app_session/task_composer.zig");
+    const ime = @import("app_session/chrome_ime.zig");
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    composer.open(session);
+    const field = &session.chrome_host.task_composer.input;
+    const count = session.task_composer_state.count;
+    try taskComposerPress(session, .arrow_down);
+    try taskComposerPress(session, .{ .char = 'z' });
+    // 조합 중(한) → 확정(한) → 이어 치기.
+    session.imeBegin();
+    try std.testing.expect(ime.marked(session, "한", .{ .location = 1, .length = 0 }, null));
+    session.imeEnd(null);
+    try std.testing.expectEqualStrings("z", field.query.items);
+    try std.testing.expectEqualStrings("한", field.preedit.items);
+    session.imeBegin();
+    try std.testing.expect(ime.insert(session, "한", null));
+    session.imeEnd(null);
+    try std.testing.expectEqualStrings("z한", field.query.items);
+    try std.testing.expectEqual(@as(usize, 0), field.preedit.items.len);
+    try std.testing.expectEqual(count, session.chrome_host.task_composer.result_count);
+    try std.testing.expectEqual(@as(usize, 1), session.chrome_host.task_composer.selected); // 고른 줄도 그대로다
+
+    // ⌘V 는 창을 닫지 않고 클립보드를 부탁하고, 온 글은 뒤 터미널이 아니라 여기에 한 줄로 들어간다.
+    _ = try session.handleKeyEvent(.{ .key = .{ .char = 'v' }, .modifiers = .{ .command = true } });
+    try std.testing.expectEqual(ClipboardAction.paste, session.takeClipboardAction());
+    session.pasteText("가\r\n나\t다", false);
+    try std.testing.expectEqualStrings("z한가 나 다", field.query.items);
+    try taskComposerPress(session, .arrow_left);
+    try std.testing.expect(session.chrome_host.task_composer.open);
+}
+
+test "task composer: Enter 가 고른 AI·자리와 다듬은 글로 시작하고, 실패하면 글이 남으며, 다음에 그 줄이 먼저 골라져 있다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const composer = @import("app_session/task_composer.zig");
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    composer.testing.launches = 0;
+    defer composer.testing.fail = false;
+    composer.open(session);
+    session.task_composer_state.fill(.{ .path = "/w/shop", .name = "shop", .is_repo = true }, "/w/shop");
+    session.chrome_host.task_composer.setResultCount(5);
+    session.pasteText("  버그 고쳐 줘 ", false);
+    try taskComposerPress(session, .arrow_down);
+    composer.testing.fail = true;
+    try taskComposerPress(session, .enter);
+    try std.testing.expectEqual(@as(usize, 1), composer.testing.launches);
+    try std.testing.expectEqualStrings("버그 고쳐 줘", composer.testing.request.prompt);
+    try std.testing.expect(composer.testing.request.provider == .codex and composer.testing.request.place == .worktree);
+    try std.testing.expect(!session.chrome_host.task_composer.open);
+    try std.testing.expect(session.chrome_host.notice.open); // 실패를 알린다
+
+    composer.testing.fail = false;
+    session.task_composer_state.last = .codex_here;
+    composer.open(session);
+    const state = &session.task_composer_state;
+    try std.testing.expectEqual(composer.Method.codex_here, state.methods[session.chrome_host.task_composer.selected]);
+    try std.testing.expectEqualStrings("  버그 고쳐 줘 ", session.chrome_host.task_composer.input.query.items);
+    try taskComposerPress(session, .enter);
+    try std.testing.expectEqual(@as(usize, 2), composer.testing.launches);
+    try std.testing.expect(composer.testing.request.provider == .codex and composer.testing.request.place == .here);
+    try std.testing.expect(!session.chrome_host.notice.open);
+
+    // 보낸 글은 비워진다. 빈 글이어도 실행한다(AI 만 띄운다).
+    composer.open(session);
+    try std.testing.expectEqual(@as(usize, 0), session.chrome_host.task_composer.input.query.items.len);
+    try taskComposerPress(session, .enter);
+    try std.testing.expectEqual(@as(usize, 3), composer.testing.launches);
+    try std.testing.expectEqualStrings("", composer.testing.request.prompt);
+}
+
+test "task composer: Esc 는 글을 버리고 닫고, 다른 알림이 닫으면 글이 남으며, 줄을 누르면 실행한다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const composer = @import("app_session/task_composer.zig");
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    composer.testing.launches = 0;
+    const field = &session.chrome_host.task_composer.input;
+    composer.open(session);
+    session.pasteText("하나", false);
+    try taskComposerPress(session, .escape);
+    try std.testing.expect(!session.chrome_host.task_composer.open);
+    composer.open(session);
+    try std.testing.expectEqualStrings("", field.query.items);
+
+    session.pasteText("둘", false);
+    session.showNoticeKey(.task_new_failed);
+    try std.testing.expect(!session.chrome_host.task_composer.open);
+    composer.open(session);
+    try std.testing.expectEqualStrings("둘", field.query.items);
+
+    // 둘째 줄을 누른다(첫 줄 y 는 프롬프트).
+    const layout = chrome.components.overlay_input.panelLayout(session.buildChromeProps()).?;
+    const x: f64 = @floatFromInt(layout.x + @as(i32, @intCast(layout.cw * 3)));
+    const y: f64 = @floatFromInt(layout.y + @as(i32, @intCast(layout.ch * 2 + layout.ch / 2)));
+    const chosen = session.task_composer_state.methods[1];
+    session.mouse(1, x, y, 0, 0);
+    try std.testing.expect(!session.chrome_host.task_composer.open);
+    try std.testing.expectEqual(@as(usize, 1), composer.testing.launches);
+    try std.testing.expectEqual(chosen, composer.testing.method.?);
 }

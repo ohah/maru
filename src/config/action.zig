@@ -154,6 +154,12 @@ pub const Action = union(enum) {
     // Chromium 탭에 개발자 도구(DevTools)를 붙이거나 거둔다 — 페이지와 같은 탭 안(위치는 화면의 ⋮ 메뉴). 활성 탭이 Chromium 탭이 아니면 아무 일도
     // 하지 않는다. 기본 키바인딩은 없다 — Chromium 탭에서는 `toggle_inspector` 의 키(⌥⌘I)가 이 동작이다(사용자 결정 2026-12-23).
     toggle_devtools,
+    // 「새 작업」 창을 연다(⌘⇧N) — 할 일을 적으면 AI 를 (고르면 독립 폴더 + 브랜치에) 띄운다. docs/task-list.md.
+    new_task,
+    // 나를 기다리는 다음 작업으로 간다(⌘⇧U) — 답 필요가 먼저, 그다음 아직 안 본 결과. 답한 뒤 스스로 옮기지는 않는다.
+    next_waiting_task,
+    // 사이드바를 「작업」 목록과 「워크스페이스」 목록 사이에서 바꾼다(⌘⇧L).
+    toggle_task_list,
     // 스크롤백 Find(⌘F)를 토글한다. 앱 UI 상태(chrome find 컴포넌트)라 dispatchAppAction이 열고/닫는다.
     // 모달이 열린 동안 키는 검색 입력으로 라우팅된다(handleKeyEvent). **카탈로그에 넣어 커맨드 팝업에 노출한다**
     // (선택 시 acceptPalette가 팝업을 닫고 Find를 연다) — 자기 토글이라 재귀인 toggle_command_palette와 달리 Find는
@@ -379,6 +385,9 @@ pub fn parseAction(value: []const u8) ?Action {
     if (std.mem.eql(u8, value, "view_page_source")) return .view_page_source;
     if (std.mem.eql(u8, value, "print_page")) return .print_page;
     if (std.mem.eql(u8, value, "toggle_devtools")) return .toggle_devtools;
+    if (std.mem.eql(u8, value, "new_task")) return .new_task;
+    if (std.mem.eql(u8, value, "next_waiting_task")) return .next_waiting_task;
+    if (std.mem.eql(u8, value, "toggle_task_list")) return .toggle_task_list;
     if (std.mem.eql(u8, value, "install_cli")) return .install_cli;
     if (std.mem.eql(u8, value, "toggle_find")) return .toggle_find;
     if (std.mem.eql(u8, value, "toggle_find_replace")) return .toggle_find_replace;

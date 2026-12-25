@@ -25,6 +25,7 @@
 const array_repeat = @import("array_repeat");
 
 const std = @import("std");
+const task_board = @import("task_board.zig");
 
 /// 한 번에 읽는 파일 꼬리 크기. 실측(§7.4): 이 크기 안에 last-prompt 7건·assistant 텍스트 11건이 들어 있었다.
 /// 더 키우면 도구 결과가 거대한 세션에서 회수율이 오르지만 매 폴링 비용도 그만큼 오른다 — 계약 1이 있으므로
@@ -47,6 +48,14 @@ pub const Owned = struct {
     reply_len: usize = 0,
     cwd_off: usize = 0,
     cwd_len: usize = 0,
+    /// 마지막 응답이 **사용자에게 묻고 끝났으면** 그 문장(docs/task-list.md). 위 `buf` 는 응답의 앞부분만 남기는데
+    /// 묻는 말은 끝에 있어 따로 든다. 응답을 새로 담을 때마다 비우고, 전문을 본 자리(`setReplyWithAsk`)만 채운다.
+    ask_buf: [task_board.max_ask_bytes]u8 = undefined,
+    ask_len: u8 = 0,
+
+    pub fn ask(self: *const Owned) []const u8 {
+        return self.ask_buf[0..self.ask_len];
+    }
 
     /// 마지막 **사용자** 프롬프트. 빈 슬라이스 = 그 줄 없음(계약 1).
     pub fn prompt(self: *const Owned) []const u8 {
@@ -73,6 +82,7 @@ pub const Owned = struct {
         self.prompt_len = 0;
         self.reply_len = 0;
         self.cwd_len = 0;
+        self.ask_len = 0;
     }
 
     /// `text`를 버퍼 **끝에 이어 담고** (오프셋, 길이)를 준다. 상한을 넘으면 앞부분만 남긴다(UTF-8 경계는 지킨다).
@@ -117,6 +127,8 @@ pub const Owned = struct {
         const c = tmp.store(new_cwd);
         tmp.cwd_off = c.off;
         tmp.cwd_len = c.len;
+        tmp.ask_buf = self.ask_buf;
+        tmp.ask_len = self.ask_len;
         self.* = tmp; // 오프셋 기반이라 복사가 안전하다(슬라이스였다면 여기서 dangling)
     }
 
@@ -126,6 +138,13 @@ pub const Owned = struct {
 
     pub fn setReply(self: *Owned, text: []const u8) void {
         self.rewrite(self.prompt(), text, self.cwd());
+        self.ask_len = 0;
+    }
+
+    /// 응답의 표시용 한 줄(`text`)과 함께, 잘리기 전 전문(`full`)에서 묻는 말을 떼어 담는다.
+    pub fn setReplyWithAsk(self: *Owned, text: []const u8, full: []const u8) void {
+        self.setReply(text);
+        self.ask_len = @intCast(task_board.askLine(full, &self.ask_buf).len);
     }
 
     pub fn setCwd(self: *Owned, text: []const u8) void {
@@ -146,7 +165,12 @@ pub fn mergeKeepingMissing(dst: *Owned, fresh: *const Owned) void {
     const r = if (fresh.reply_len > 0) fresh.reply() else dst.reply();
     const c = if (fresh.cwd_len > 0) fresh.cwd() else dst.cwd();
     // 세 값이 `dst`·`fresh` 어느 쪽 버퍼를 가리켜도 안전하다 — `rewrite`가 임시 버퍼에 다 담은 뒤 덮는다.
+    const fresh_reply = fresh.reply_len > 0;
     dst.rewrite(p, r, c);
+    if (fresh_reply) {
+        dst.ask_buf = fresh.ask_buf;
+        dst.ask_len = fresh.ask_len;
+    }
 }
 
 /// 세션 파일 이름 상한. claude는 `<uuid>.jsonl`(41자)이라 넉넉하다.
@@ -415,7 +439,7 @@ pub fn parseCodexTail(allocator: std.mem.Allocator, tail: []const u8, out: *Owne
             out.setPrompt(flat);
             want_prompt = false;
         } else {
-            out.setReply(flat);
+            out.setReplyWithAsk(flat, text);
             want_reply = false;
         }
     }
@@ -606,7 +630,7 @@ pub fn parseClaudeTail(allocator: std.mem.Allocator, tail: []const u8, out: *Own
             if (found.len > 0) {
                 const flat = flatten(found, &scratch);
                 if (flat.len > 0) {
-                    out.setReply(flat);
+                    out.setReplyWithAsk(flat, found);
                     want_reply = false;
                 }
             }

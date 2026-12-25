@@ -106,7 +106,8 @@ keybind = F4 = esc:[2J
   `view-source:` 를 붙여 오른쪽 앞 탭으로 연다. 활성 탭이 Chromium 탭이 아니거나 문서가 http·https 가 아니면 아무 일도 하지 않는다)·`print_page`(Chromium 탭 인쇄 ⌘P —
   페이지가 ⌘P 를 스스로 쓰면 페이지 것이고, 아니면 macOS 인쇄 창이 뜬다. 활성 탭이 Chromium 탭이 아니면 아무 일도 하지 않는다)·`toggle_devtools`(Chromium 탭의
   개발자 도구 — 같은 탭 안에 붙거나, DevTools 의 「분리」를 고르면 제 창에 뜬다. 제 창에 있을 때 페이지에서 부르면 그 창을 앞으로 가져오고, 그 창에서 부르면
-  끝낸다. 기본 키는 없고, Chromium 탭에서는 `toggle_inspector` 의 키(⌥⌘I)가 이 동작을 한다)·`reset_settings`
+  끝낸다. 기본 키는 없고, Chromium 탭에서는 `toggle_inspector` 의 키(⌥⌘I)가 이 동작을 한다)·`new_task`(새 작업 창 ⇧⌘N)·`next_waiting_task`(나를
+  기다리는 다음 작업으로 ⇧⌘U)·`toggle_task_list`(사이드바를 작업 ↔ 워크스페이스로 ⇧⌘L — 셋 다 [작업 목록](task-list.md))·`reset_settings`
   (설정을 기본값으로 되돌리는 통합 리셋 — 커맨드 팝업 "Reset All Settings to Defaults". 단
   `session.keep-alive-after-quit`은 위 소유권 예외대로 현재 값을 보존·materialize하고, 나머지 config 파일의
   schema·특수 키·주석은 내장 기본 상태로 돌린다).

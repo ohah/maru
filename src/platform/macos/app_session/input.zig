@@ -358,6 +358,7 @@ pub fn imeSetPreedit(self: *AppSession, bytes: []const u8) void {
         .reference_picker => self.chrome_host.reference_picker.input.setPreedit(self.allocator, bytes) catch {},
         .recovery_picker => self.chrome_host.recovery_picker.input.setPreedit(self.allocator, bytes) catch {},
         .trust_picker => self.chrome_host.trust_picker.input.setPreedit(self.allocator, bytes) catch {},
+        .task_composer => self.chrome_host.task_composer.input.setPreedit(self.allocator, bytes) catch {},
         // 커밋 상자 조합. **NFC 조합을 하지 않는다** — 주소창이 그것을 하는 이유는 codepoint당 셀
         // 하나로 그리기 때문이고(자모가 안 합쳐진다), 이 상자는 CoreText 셰이핑 경로라 NFD 자모도
         // 한 글자로 합쳐 그려진다(터미널·find와 같다).
@@ -401,6 +402,7 @@ pub fn imeComposingActive(self: *AppSession) bool {
         .reference_picker => self.chrome_host.reference_picker.input.preedit.items.len > 0,
         .recovery_picker => self.chrome_host.recovery_picker.input.preedit.items.len > 0,
         .trust_picker => self.chrome_host.trust_picker.input.preedit.items.len > 0,
+        .task_composer => self.chrome_host.task_composer.input.preedit.items.len > 0,
         .addr_edit => self.addr_field.preedit.items.len > 0, // 주소창 조합 중이면 true
         .project_search => if (app_session_mod.project_search_ops.focused(self)) |field| field.preedit.items.len > 0 else false,
         .scm_commit => self.scm_commit_field.preedit.items.len > 0,
@@ -565,6 +567,7 @@ pub fn imeEnd(self: *AppSession, event: ?terminal.KeyEvent) void {
         @import("activity_search_ime.zig").finish(self);
         @import("inspector_ime.zig").finish(self);
         @import("trust_picker_ime.zig").finish(self);
+        @import("task_composer_ime.zig").finish(self);
         @import("recovery_picker_ime.zig").finish(self);
         @import("reference_picker_ime.zig").finish(self);
         @import("symbol_picker_ime.zig").finish(self);
@@ -1306,7 +1309,8 @@ pub fn buildKeyHintBadges(self: *AppSession, props: chrome.ChromeProps, tokens: 
         // 이 스택에서 상태바만큼 짧아졌으므로(같은 값), 여기만 창 바닥이면 상태바 뒤 배지를 계속 그린다.
         const vp_bottom: i64 = @intCast(self.backing_height_px -| status_bar_ops.statusBarHeightPx(self));
         // SG8d: 카드 드래그 중이면 배지도 고스트 레이아웃(preview_rows)을 따라간다 — 렌더 도메인 단일화(놓친 소비자 이주).
-        const brows = sidebar_ops.sidebarRenderRows(self);
+        // 작업 목록이 덮고 있으면 카드가 안 보이므로 ⌘숫자 배지도 없다.
+        const brows: []const sidebar.Row = if (@import("task_list.zig").covers(self)) &.{} else sidebar_ops.sidebarRenderRows(self);
         for (brows, 0..) |row, s| {
             const abs = switch (row) {
                 .card => |c| c.tab,
@@ -1408,6 +1412,7 @@ pub fn imeCursorRect(self: *AppSession) ImeCursorRect {
         .reference_picker => chrome.components.palette.caretRect(&self.chrome_host.reference_picker, props),
         .recovery_picker => chrome.components.palette.caretRect(&self.chrome_host.recovery_picker, props),
         .trust_picker => chrome.components.palette.caretRect(&self.chrome_host.trust_picker, props),
+        .task_composer => chrome.components.palette.caretRect(&self.chrome_host.task_composer, props),
         // 주소창 편집 caret은 밴드가 자체 block caret으로 그린다 — 후보창을 그 caret 셀 옆에 띄운다(addrEditCaretRect가
         // 렌더 "1c"와 같은 밴드·nav_end·편집폭 셈법으로 위치 단일 소스). null이면(밴드 못 찾음) 아래 폴백. web term 활성 중
         // (activeTermIsTerminal=false) 본문 origin 폴백은 caret과 어긋나므로 이 rect가 필요하다(리뷰 [4]).

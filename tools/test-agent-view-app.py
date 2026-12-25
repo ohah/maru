@@ -38,14 +38,11 @@ def exercise(root, runtime, d, panes, args, app, launch):
     def active():
         return next(p for p in d.ask('panes', 'list') if p['active'])['surface']
 
-    def controls():
-        return d.ask('hub', 'controls', '--window', window)['controls']
+    def rows(intent='open'):
+        return [c['surface'] for c in base.task_controls(d, window)['controls'] if c['intent'] == intent]
 
-    def click(intent, **filters):
-        def target():
-            return next((c for c in controls() if c['intent'] == intent and c['enabled'] and all(c[k] == v for k, v in filters.items())), None)
-        item = base.wait(target, 8)
-        d.ask('app', 'click', window, item['x'], item['y'])
+    def click(surface):
+        base.open_task(d, window, surface)
 
     d.ask('hub', 'start', 'controller', '--window', window)
     base.wait((root / 'worker-ready-1').exists)
@@ -66,15 +63,26 @@ def exercise(root, runtime, d, panes, args, app, launch):
     check('Cmd W hides conversation without destroying it', active() == ordinary)
     check('Cmd W opens no termination confirmation', not any(p['overlay_open'] for p in d.ask('panes', 'list')))
     d.ask('hub', 'show', 'controller', '--window', window)
-    check('main hides worker controls', not any(c['role'] == 'supervisor' for c in controls()))
-    click('tasks', visible=True)
-    check('execution history belongs under task status', any(c['intent'] == 'records' and c['visible'] is True for c in controls()))
-    click('records', visible=True)
-    check('execution history opens exact worker surface', any(c['intent'] == 'focus_surface' and c['surface'] == worker for c in controls()))
-    click('focus_surface', surface=worker)
-    check('history focuses execution without creating a workspace', active() == worker)
-    click('hide')
-    check('history hide returns ordinary workspace', active() == ordinary)
+    # 총괄과 실행은 다른 에이전트와 같은 작업 목록의 줄이다. 줄을 누르면 바로 그 터미널로 간다.
+    base.wait(lambda: set(rows()) == {controller, worker}, 8)
+    order = rows()
+    check('task list shows conversation and execution once each, and no ordinary terminal', len(order) == 2 and ordinary not in order)
+    check('only the viewed task offers close', base.wait(lambda: rows('close') == [controller], 8))
+    before_rows = workspaces()
+    click(worker)
+    check('execution row opens its exact terminal', active() == worker)
+    check('close follows the viewed task', base.wait(lambda: rows('close') == [worker], 8))
+    click(controller)
+    check('conversation row opens its exact terminal', active() == controller)
+    click(worker)
+    check('opening rows keeps their order', rows() == order)
+    check('opening rows creates no workspace', [w['category'] for w in workspaces()] == [w['category'] for w in before_rows])
+    d.ask('hub', 'hide', '--window', window)
+    check('hiding from an execution returns ordinary workspace', active() == ordinary)
+    check('hidden tasks stay in the list without a close button', rows() == order and rows('close') == [])
+    click(controller)
+    check('conversation row reopens a hidden conversation', active() == controller)
+    d.ask('hub', 'hide', '--window', window)
     check('display toggles keep provider incarnations', baseline == {p.name: json.loads(p.read_text()) for p in root.glob('launch-*.json')})
     for record in baseline.values():
         os.kill(record['pid'], 0)

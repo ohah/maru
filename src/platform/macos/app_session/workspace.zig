@@ -1004,7 +1004,7 @@ pub fn isWindowDragRegion(self: *const AppSession, x_px: f64, y_px: f64) bool {
     // New sidebar navigation is absent from the legacy header-region enum. Use the same
     // published UiNode action rectangles as paint and pointer dispatch before treating
     // an otherwise empty header region as a native window-drag surface.
-    if (@import("agent_hub.zig").isRegion(self, x_px, y_px)) return false;
+    if (@import("task_list.zig").isRegion(self, x_px, y_px)) return false;
     // ① 사이드바 헤더(펼침): 3줄 헤더의 빈 영역.
     if (self.sidebar_width_px > 0 and self.sidebar_header_height_px > 0 and sidebar_ops.inSidebar(self, x_px)) {
         if (y_px >= @as(f64, @floatFromInt(self.sidebar_header_height_px))) return false;

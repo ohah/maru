@@ -5,7 +5,7 @@
 에이전트 전용 화면은 [구현 계획](plans/agent-dedicated-view.md)의 로컬 후보 검증을 완료했다. CI/머지 상태는 해당 PR에서 별도로 확인한다.
 `test-agent-view-state`는 표시 metadata와 codec/OOM 경계, `test-agent-hub-native`는 표시/권한 분리와
 정확한 종료 대상을 검사한다. 실제 `test-agent-view-app.py`와 `test-automation-close-app.py`는
-숨김/정상 Quit 복원 및 CLI/MCP 종료를 검사하며 fixture provider와 실제 모델 호출을 구별한다.
+작업 목록 줄로 총괄·실행 열기, 숨김/정상 Quit 복원 및 CLI/MCP 종료를 검사하며 fixture provider와 실제 모델 호출을 구별한다.
 
 고정 에이전트 허브는 **구현**: 모델·UI·프로토콜 24개와 native 계약 13개, CLI·MCP 및 실제
 AppKit/PTY에서 직렬 작업·취소·실패·오래된 변경 거부를 검증했다. 상단 탭의 native 창 이동

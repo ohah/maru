@@ -324,6 +324,7 @@ pub fn reapTerminatedTerms(self: *AppSession) void {
         // 닫기 확인 모달이 보류 중이면, 곧 닫을 closeTermAt이 탭/pane 인덱스·활성 선택을 바꿔 보류 표적이 stale가
         // 된다 → 무효화(.window 제외). 첫 reap에서 한 번 취소하면 이후는 무동작(pending null).
         self.invalidatePositionalPendingClose();
+        @import("task_launch.zig").noteTermExited(self, loc.pane.terms.items[loc.term_index]);
         closeTermAt(self, loc.tab_index, loc.pane, loc.term_index);
     }
 }
@@ -803,6 +804,7 @@ pub fn createTerm(
     // 첫 sidebar/title/SSH/agent frame 전에 initial observation을 확보한다. 새 host는 attach response에 full metadata를
     // 싣고, in-process는 실제 core/PTY를 lock-copy한다. 구 host는 unavailable로 남아 empty와 구분된다.
     be.readObservation(id, self.allocator, &term.rt.observation, true) catch {};
+    @import("task_list.zig").noteSpawn(self, term, request.cwd);
     return term;
 }
 

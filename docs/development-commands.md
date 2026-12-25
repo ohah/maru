@@ -11,11 +11,13 @@
 `python3 tools/test-agent-hub-native-app.py --app <검증 앱> --cli <같은 빌드의 maru>
 --output <새 증거 디렉터리> --provider codex`는 격리 HOME·실제 AppKit/PTY·CLI/MCP에 가짜
 외부 CLI를 연결한다. `--provider claude`도 같은 계약을 검증하며 실제 모델 API 호출과 구별한다.
-`--launch ui`는 역할별 선택 버튼과 시작을 실제 AppKit 입력으로 검증한다.
+`--launch ui`는 역할별 provider 를 `hub provider` 로 고르고, 시작한 총괄이 [작업 목록](task-list.md)의 줄로 보여
+그 줄을 실제 AppKit 클릭으로 열 수 있는지 검증한다.
 `--supervisor-provider`로 혼합 provider를 검사하고 `--launch default --provider claude`는
 provider를 생략한 CLI 시작의 Claude 기본값을 검사한다. 제품 Metal PPM을 PNG로 변환해 보존한다. [허브 계약](agent-control-hub.md)을 따른다.
 
-`--screen models`와 `--screen tasks`는 모델 선택 및 작업 재시도·취소·보관을 실제 UI 클릭으로 검사한다.
+`--screen models`는 `hub model` 로 고른 모델이 다음 실행의 provider 인자에 실리는지, `--screen tasks`는
+작업 재시도(기다리는 재시도는 겹쳐 만들지 않는다)·취소·보관을 `hub` CLI 로 검사한다.
 `python3 tools/test-agent-hub-persistence-app.py --app <앱 실행 파일> --cli <maru> --output <새 디렉터리>`는
 별도 HOME/host에서 정상 Quit·취소·재실행과 두 창의 설정·큐·동일 provider PID 복원을 검사한다.
 `python3 tools/test-agent-hub-real-ai.py --provider claude --app <앱 실행 파일> --cli <maru> --output <새 디렉터리>`는
@@ -2542,8 +2544,8 @@ host root의 실제 AppKit 앱과 foreground PTY에서 CLI·MCP를 실행한다.
 기본 test와 macOS-only test에도 연결된다. 합성 전송 검사는 Native 앱 인증을 대신하지 않는다.
 
 `python3 tools/test-agent-hub-lifecycle-app.py --app <후보 앱 실행 파일> --cli <같은 빌드 maru> --scenario <move|stop|stop-idle|stop-sibling|worker-exit-idle> --output <새 경로>`는
-별도 HOME/host의 실제 AppKit/PTY/CLI/MCP를 통해 창 이동 후 원래 창 종료, 단일 Term 중지 확인 취소/승인,
-첫 MCP 호출 전 중지와 후속 큐 재개를 검사한다. provider는 결정적인 합성 프로세스이며 실제 모델 호출과 구별한다.
+별도 HOME/host의 실제 AppKit/PTY/CLI/MCP를 통해 창 이동 후 원래 창 종료, 작업 목록의 ✕ 가 띄우는 종료 확인의
+취소(안 죽는다)/승인(죽는다), 확인 없는 `hub stop`, 첫 MCP 호출 전 종료와 후속 큐 재개를 검사한다. provider는 결정적인 합성 프로세스이며 실제 모델 호출과 구별한다.
 각 실행은 순차 실행하고 기존 출력 경로를 덮어쓰지 않는다.
 
 에이전트 허브의 pane/status bar clip 회귀는 `mise exec -- zig build test-agent-hub-viewport`로
@@ -2552,7 +2554,7 @@ host root의 실제 AppKit 앱과 foreground PTY에서 CLI·MCP를 실행한다.
 모델 API 응답 검증과 구별하며, 실행 중인 사용자 앱과 독립된 runtime/HOME을 만든다.
 
 `tools/test-agent-view-app.py --app <앱 실행 파일> --cli <동일 빌드 maru> --output <새 경로> --screenshot`는
-격리 AppKit/PTY에서 대화/작업 현황/실행 기록과 숨기기·Cmd+W·동일 프로세스·저장 복원을 검사한다.
+격리 AppKit/PTY에서 총괄·실행이 작업 목록의 줄로 보이고 눌러서 그 터미널로 가는지, 숨기기·Cmd+W·동일 프로세스·저장 복원을 검사한다.
 `tools/test-automation-close-app.py`의 같은 인자는 CLI/MCP 종료가 running-job 확인창 없이 정확한
 프로세스를 끝내고 일반 GUI 종료 확인은 유지하는지 검사한다. 두 도구 모두 fixture provider로 실제 AI와 구별한다.
 
@@ -2570,7 +2572,8 @@ session_close, pane 제거, 원래 PID 종료와 완료 lease까지 검사하는
 
 에이전트 작업 목록 경계·실행 정책 회귀: `mise exec -- zig build test-agent-hub test-agent-hub-native`
 (각49개/42개). `tools/test-agent-task-list-app.py --app <실행파일> --cli <maru> --output <새 경로>
---provider claude|codex`는 긴 한글 제목14개, 기본 위험 모드의 실제 argv, controller 변경 거절과
-위임, 목록 스크롤·대화 전환·세 가지 창 크기를 실제 AppKit에서 확인한다. `--standard-mode`는 선택한
+--provider claude|codex`는 작업14개의 기본 위험 모드 실제 argv, controller 변경 거절과
+위임, 그리고 작업 목록(긴 한글 제목의 터미널14개)의 스크롤·굴린 자리의 클릭·작업↔워크스페이스 전환·세 가지 창 크기에서
+줄 순서가 그대로인지를 실제 AppKit에서 확인한다. `--standard-mode`는 선택한
 provider의 위험 모드만 꺼서 독립 설정을 확인한다. 이미지의 겹침 여부는 native 경계 회귀와 PNG 리뷰를
 함께 판정하며 합성 provider 성공을 실제 모델 응답 검증으로 세지 않는다.

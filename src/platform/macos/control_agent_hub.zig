@@ -517,7 +517,7 @@ pub const Instance = struct {
         if (std.mem.eql(u8, method, "hub.controls")) {
             const owner = self.owner orelse return error.TargetClosed;
             if (find(owner) != self) return error.HubNotSelected;
-            return @import("app_session/agent_hub.zig").controls(owner, arena);
+            return @import("app_session/task_list.zig").controls(owner, arena);
         }
         if (std.mem.eql(u8, method, "hub.list")) {
             var hubs: std.array_list.Managed(std.json.Value) = .init(arena);
@@ -718,6 +718,8 @@ pub const Instance = struct {
         const tab = try tab_ops.createAgentTab(session, req, size, cfg.queue_capacity, maru.i18n.t(if (ticket.role == .controller) .hub_controller else .hub_supervisor), launch.argv[0], .{ .hub = self.id, .role = ticket.role });
         const id = tab.activePane().activeTerm().surface.id;
         tab.activePane().activeTerm().agent_hub_role = ticket.role;
+        // 작업 목록의 제목 — 시킨 일의 이름이다(없으면 실행 줄이 모두 같은 이름으로 보인다).
+        if (task) |task_id| for (self.hub.tasks.items) |item| if (item.id == task_id) tab.activePane().activeTerm().task.setTitle(item.title);
         const bound = try self.hub.bind(ticket, id);
         self.managed.appendAssumeCapacity(.{ .surface = id, .role = ticket.role, .incarnation = ticket.incarnation });
         self.last_surfaces[slot_index] = id;
@@ -993,7 +995,7 @@ pub const Instance = struct {
             .active_workers = self.hub.activeCount(),
             .recovering = self.recovering,
             .storage_error = if (self.storage_fault) |err| @errorName(err) else null,
-            .view = if (self.owner) |session| @tagName(session.agent_hub_view) else "workspaces",
+            .view = if (self.owner) |session| @tagName(@import("app_session/task_list.zig").mode(session)) else "workspaces",
             .controller = .{ .phase = @tagName(self.hub.slot(.controller).phase), .provider = @tagName(self.hub.slot(.controller).provider), .model = self.hub.slot(.controller).selectedModel(), .surface = self.surface(.controller) },
             .supervisor = .{ .armed = self.armed, .phase = @tagName(self.supervisorPhase()), .provider = @tagName(self.selectedProvider(.supervisor)), .model = self.hub.slot(.supervisor).selectedModel(), .surface = self.surface(.supervisor) },
             .workers = workers.items,
@@ -1072,7 +1074,6 @@ pub const Instance = struct {
         defer std.testing.allocator.destroy(session);
         session.io = io;
         session.metal_dirty = false;
-        session.agent_hub_view = .workspaces;
         const instance = try create(session, id);
         defer a.destroy(instance);
         defer instance.closing(session);
@@ -1345,12 +1346,6 @@ pub const Move = struct {
 };
 
 fn invalidateSelection(session: *AppSession) void {
-    session.agent_hub_task_selected = null;
-    session.agent_hub_history_before = null;
-    session.agent_hub_model_role = null;
-    session.agent_hub_records = false;
-    session.agent_hub_scroll = 0;
-    if (session.agent_hub_frame) |*frame| frame.invalidate();
     session.metal_dirty = true;
 }
 
@@ -1588,26 +1583,6 @@ pub fn selectModel(session: *AppSession, role: model.Role, value: []const u8) !v
     try (try ensure(session)).selectModel(session, role, value);
 }
 
-pub fn modelChoices(session: *AppSession, role: model.Role, choices: *std.ArrayList(model.ModelId)) !void {
-    const catalog = maru.session.agent_model_catalog;
-    choices.clearRetainingCapacity();
-    try catalog.add(session.allocator, choices, .{});
-    try catalog.add(session.allocator, choices, try model.ModelId.init(state(session).slot(role).selectedModel()));
-    if (selectedProvider(session, role) == .claude) {
-        for ([_][]const u8{ "sonnet", "opus", "haiku" }) |name| try catalog.add(session.allocator, choices, try model.ModelId.init(name));
-        return;
-    }
-    var arena = std.heap.ArenaAllocator.init(session.allocator);
-    defer arena.deinit();
-    const temp = arena.allocator();
-    const home = if (std.c.getenv("HOME")) |h| std.mem.span(h) else return;
-    const codex_home = if (std.c.getenv("CODEX_HOME")) |h| std.mem.span(h) else try std.fmt.allocPrint(temp, "{s}/.codex", .{home});
-    if (!std.fs.path.isAbsolute(codex_home)) return;
-    const path = try std.fmt.allocPrint(temp, "{s}/models_cache.json", .{codex_home});
-    const text = std.Io.Dir.cwd().readFileAlloc(session.io, path, temp, .limited(2 << 20)) catch return;
-    catalog.append(session.allocator, choices, text) catch {};
-}
-
 fn runtimeFor(session: *AppSession, term: *root.Term) persistence.Runtime {
     var result: persistence.Runtime = .{};
     if (term.rt.ended_placeholder) {
@@ -1838,25 +1813,7 @@ fn optionalTextEqual(left: ?[]const u8, right: ?[]const u8) bool {
 pub fn recovering(session: *const AppSession) bool {
     return if (find(session)) |i| i.recovering else false;
 }
-pub fn storageError(session: *const AppSession) ?[]const u8 {
-    return if (find(session)) |i| (if (i.storage_fault) |err| @errorName(err) else null) else null;
-}
 
-pub fn hubsForView(session: *AppSession, arena: std.mem.Allocator) ![]const maru.chrome.components.agent_hub.HubItem {
-    _ = try ensure(session);
-    var result: std.ArrayList(maru.chrome.components.agent_hub.HubItem) = .empty;
-    for (instances.items) |instance| if (instance.owner == session) {
-        try result.append(arena, .{ .id = instance.id, .selected = instance == find(session), .label = try std.fmt.allocPrint(arena, "{s} {d} · {s}", .{ maru.i18n.t(.hub_group), result.items.len + 1, instance.selectedProvider(.controller).label() }) });
-    };
-    return result.toOwnedSlice(arena);
-}
-pub fn configureConcurrency(session: *AppSession, value: u8) !void {
-    const instance = try ensure(session);
-    if (instance.storage_fault != null or instance.recovering) return error.StateStorageFailed;
-    try instance.hub.setConcurrency(value);
-    instance.dirty();
-    try instance.checkpoint();
-}
 pub fn setPriority(session: *AppSession, id: u64, value: i16) !void {
     const instance = try ensure(session);
     if (instance.storage_fault != null or instance.recovering) return error.StateStorageFailed;
@@ -1870,99 +1827,4 @@ pub fn reorder(session: *AppSession, id: u64, before: ?u64) !void {
     try instance.hub.reorder(id, before);
     instance.dirty();
     try instance.checkpoint();
-}
-pub const UiTasks = struct {
-    items: []const maru.chrome.components.agent_hub.TaskItem = &.{},
-    selected: ?*const model.Task = null,
-    next: ?u64 = null,
-    unreadable: bool = false,
-};
-pub fn tasksForView(session: *AppSession, arena: std.mem.Allocator, before: ?u64, selected: ?u64) !UiTasks {
-    const instance = try ensure(session);
-    var items: std.ArrayList(maru.chrome.components.agent_hub.TaskItem) = .empty;
-    var index = instance.hub.tasks.items.len;
-    while (index > 0) {
-        index -= 1;
-        try items.append(arena, uiTask(instance, &instance.hub.tasks.items[index]));
-    }
-    var cursor = @min(before orelse instance.hub.next_task, instance.hub.next_task);
-    var count: usize = 0;
-    var scanned: usize = 0;
-    var unreadable = false;
-    while (cursor > 1 and count < 32 and scanned < 32 + model.max_tasks) : (scanned += 1) {
-        cursor -= 1;
-        if (instance.hub.task(cursor) != null) continue;
-        const task = instance.lookupTask(arena, cursor) catch |err| switch (err) {
-            error.TaskNotFound => continue,
-            else => {
-                unreadable = true;
-                continue;
-            },
-        };
-        try items.append(arena, uiTask(instance, task));
-        count += 1;
-    }
-    const detail = if (selected) |id| instance.lookupTask(arena, id) catch null else null;
-    if (detail) |task| {
-        const included = for (items.items) |item| {
-            if (item.id == task.id) break true;
-        } else false;
-        if (!included) try items.append(arena, uiTask(instance, task));
-    }
-    return .{ .items = items.items, .selected = detail, .next = if (cursor > 1) cursor else null, .unreadable = unreadable or (selected != null and detail == null) };
-}
-fn uiTask(instance: *Instance, task: *const model.Task) maru.chrome.components.agent_hub.TaskItem {
-    const settled = !instance.hub.isActive(task.id) and task.status != .queued and task.status != .running and task.status != .cancelling;
-    const mutable = !instance.recovering and instance.storage_fault == null;
-    const retry_pending = for (instance.hub.tasks.items) |candidate| {
-        if (candidate.retry_of == task.id and (candidate.status == .queued or candidate.status == .running or candidate.status == .cancelling)) break true;
-    } else false;
-    var earlier: ?u64 = null;
-    var after = false;
-    var can_later = false;
-    var later: ?u64 = null;
-    for (instance.hub.tasks.items) |candidate| {
-        if (candidate.status != .queued) continue;
-        if (candidate.id == task.id) {
-            after = true;
-        } else if (!after) {
-            earlier = candidate.id;
-        } else if (!can_later) {
-            can_later = true;
-        } else {
-            later = candidate.id;
-            break;
-        }
-    }
-    return .{
-        .priority = task.priority,
-        .can_reorder = mutable and task.status == .queued,
-        .earlier = earlier,
-        .later = later,
-        .can_later = can_later,
-        .id = task.id,
-        .title = task.title,
-        .state = maru.i18n.t(if (!settled and (task.status == .succeeded or task.status == .failed)) .hub_finishing else switch (task.status) {
-            .queued => .hub_waiting,
-            .running => .hub_running,
-            .cancelling => .hub_cancelling,
-            .succeeded => .hub_succeeded,
-            .failed => .hub_failed,
-            .cancelled => .hub_cancelled,
-        }),
-        .can_cancel = instance.storage_fault == null and (task.status == .queued or task.status == .running),
-        .can_retry = mutable and settled and !retry_pending and (task.status == .failed or task.status == .cancelled),
-        .can_archive = mutable and settled and instance.hub.task(task.id) != null,
-    };
-}
-pub fn userTaskAction(session: *AppSession, method: []const u8, id: ?u64) !void {
-    const instance = try ensure(session);
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    const temp = arena.allocator();
-    const params = if (id) |value| blk: {
-        if (std.mem.eql(u8, method, "hub.retry")) break :blk try ops.json(temp, .{ .id = value, .key = try std.fmt.allocPrint(temp, "ui-retry-{d}-{d}", .{ value, instance.hub.next_task }) });
-        break :blk try ops.json(temp, .{ .id = value });
-    } else try ops.json(temp, .{});
-    _ = try instance.execute(temp, &.{}, 0, .{ .id = .{ .number = 1 }, .method = method, .params = params });
 }

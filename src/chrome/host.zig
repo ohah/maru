@@ -62,6 +62,11 @@ pub const HostAction = union(enum) {
     trust_picker_accept,
     trust_picker_query_changed,
     trust_picker_selection_changed,
+    /// 「새 작업」 입력창 — 같은 컴포넌트이지만 입력 글은 필터가 아니라 할 일이다.
+    task_composer_close,
+    task_composer_accept,
+    task_composer_query_changed,
+    task_composer_selection_changed,
     context_menu_accept, // 우클릭 메뉴 항목 선택 — platform이 selected→대상 액션(rename) 해석·실행
     context_menu_close,
     context_menu_selection_changed,
@@ -115,6 +120,8 @@ pub const ChromeHost = struct {
     recovery_picker: palette.State = .{},
     /// 신뢰한 저장소 목록(계획 WT4) — 같은 컴포넌트, State 는 각자.
     trust_picker: palette.State = .{},
+    /// 「새 작업」 입력창 — 같은 컴포넌트, State 는 각자.
+    task_composer: palette.State = .{},
     context_menu: context_menu.State = .{},
     /// 편집기 선택 헬퍼(NSH — docs/send-selection-to-agent.md §6.2). **같은 컴포넌트, 다른 State**
     /// (symbol_picker 선례) — 한 줄짜리 메뉴라 박스·clamp·hit-test 가 그대로 맞고, 새 팝업 UI 를
@@ -147,6 +154,7 @@ pub const ChromeHost = struct {
         self.reference_picker.deinit(allocator);
         self.recovery_picker.deinit(allocator);
         self.trust_picker.deinit(allocator);
+        self.task_composer.deinit(allocator);
     }
 
     /// 각 컴포넌트 view를 호출해 (layer, ops) = ChromeDraw를 arena에 빌드한다. 빈(닫힌) 컴포넌트는 건너뛴다.
@@ -239,6 +247,19 @@ pub const ChromeHost = struct {
     ) !void {
         var ops: std.ArrayList(draw.Op) = .empty;
         try palette.view(&self.trust_picker, rows, p, tk, arena, &ops);
+        if (ops.items.len > 0) try out.append(arena, .{ .layer = palette.layer, .ops = ops.items });
+    }
+
+    pub fn collectTaskComposerDraws(
+        self: *ChromeHost,
+        rows: []const palette.Row,
+        p: props.ChromeProps,
+        tk: *const tokens.Tokens,
+        arena: std.mem.Allocator,
+        out: *std.ArrayList(draw.ChromeDraw),
+    ) !void {
+        var ops: std.ArrayList(draw.Op) = .empty;
+        try palette.view(&self.task_composer, rows, p, tk, arena, &ops);
         if (ops.items.len > 0) try out.append(arena, .{ .layer = palette.layer, .ops = ops.items });
     }
 
@@ -377,7 +398,7 @@ pub const ChromeHost = struct {
     /// 단일 출처 — 모달이 열렸으면 거기 타이핑 중이라 Cmd-홀드 힌트는 무의미하고, 동시 오버레이 frame도 피한다.
     pub fn anyModalOpen(self: *const ChromeHost) bool {
         return self.confirm.open or self.notice.open or self.context_menu.open or
-            self.notifications.open or (self.find.open and self.find.input_focused) or self.palette.open or self.recovery_picker.open or self.trust_picker.open or self.settings.open;
+            self.notifications.open or (self.find.open and self.find.input_focused) or self.palette.open or self.recovery_picker.open or self.trust_picker.open or self.task_composer.open or self.settings.open;
     }
 
     /// 단축키 힌트 배지 draws. platform이 요소 레이아웃에서 badges(요소 rect + chord)를 빌드해 부른다(palette의 row
@@ -466,6 +487,14 @@ pub const ChromeHost = struct {
                         .accept => .trust_picker_accept,
                         .query_changed => .trust_picker_query_changed,
                         .selection_changed => .trust_picker_selection_changed,
+                    };
+                }
+                if (self.task_composer.open) {
+                    return switch (palette.handle(allocator, k, &self.task_composer)) {
+                        .close => .task_composer_close,
+                        .accept => .task_composer_accept,
+                        .query_changed => .task_composer_query_changed,
+                        .selection_changed => .task_composer_selection_changed,
                     };
                 }
                 if (self.reference_picker.open) {

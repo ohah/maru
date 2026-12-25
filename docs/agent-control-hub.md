@@ -1,15 +1,13 @@
 # 에이전트 컨트롤 허브
 
-사이드바 검색창 아래에 에이전트 영역과 기존 워크스페이스 목록을 함께 표시한다.
-에이전트 영역의 대화·작업 현황 아래에 실행 기록을 둔다. 실행용 AI·동시 실행 수·독립 허브
-선택과 생성은 설정에서 관리한다. 일반 화면에는 대화 AI의 provider/model과 실행·대기 수를
-표시한다. 실행 기록은 해당 허브의 실제 터미널만 연다. 별도 Pane 총괄 워크스페이스는 만들지 않는다.
+총괄(대화하는 에이전트)과 실행 에이전트들을 묶어 작업 큐로 일을 나눠 맡기는 층이다. 화면은 [작업 목록](task-list.md)이
+소유한다 — 총괄과 실행 터미널은 그 목록에 다른 작업과 같은 줄로 뜨고, 「새 작업」 창의 「총괄에게 맡기기」로 시작한다
+(사용자 결정 2026-12-25 — 사이드바 위에 따로 있던 「에이전트」 칸을 없앴다). 실행용 AI·모델·동시 실행 수·큐·이력은 아래 CLI·MCP 로 다룬다.
 
-대화와 실행 터미널은 기존 PTY/runtime을 쓰는 전용 화면이다. 일반 워크스페이스 목록·검색·
-번호 단축키·탭 순환에서 제외한다. `hub show controller|supervisor`와 `hub hide`는 표시만
-바꾸며 프로세스·큐·작업 ID를 유지한다. UI 접기와 전용 화면의 Cmd+W도 숨기기다. 이전 일반
-워크스페이스가 사라졌으면 다른 일반 화면으로, 하나도 없으면 새 일반 화면을 준비한 뒤 전환한다.
-전환 준비 실패는 현재 실행을 끝내지 않는다. GUI 설정의 종료는 기존 확인 보호를 사용한다.
+총괄과 실행 터미널은 기존 PTY/runtime을 쓰는 전용 화면이다. 일반 워크스페이스 카드·번호 단축키·탭 순환에서
+제외한다. `hub show controller|supervisor`와 `hub hide`는 표시만 바꾸며 프로세스·큐·작업 ID를 유지한다. 전용 화면의
+Cmd+W도 숨기기다. 이전 일반 워크스페이스가 사라졌으면 다른 일반 화면으로, 하나도 없으면 새 일반 화면을 준비한 뒤
+전환한다. 전환 준비 실패는 현재 실행을 끝내지 않는다. 작업 목록의 ✕ 로 닫는 것은 종료라 기존 확인 보호를 거친다.
 
 전용 화면에도 일반 워크스페이스와 같은 pane 탭바가 뜬다(사용자 요청 2026-12-25). ✕는 Cmd+W와 같은 숨기기,
 ＋는 Cmd+T와 같이 일반 워크스페이스로 돌아가 거기에 새 터미널을 연다. 끌어 옮길 수 없으므로 손잡이를 그리지 않는다.
@@ -17,7 +15,6 @@
 workspace v1의 선택적 `agent-view-hub`/`agent-view-role`과 `agent-return-tab`은 표시 복원용이다.
 이 값만으로 agent 권한이나 종료 대상을 얻지 못한다. 권한·실행 종료는 기존 kernel/runtime proof를
 사용한다. CLI `workspaces list`는 기존 index 계약을 유지하고 `category=agent|workspace`를 추가한다.
-새 UI의 배치·paint·hit-test·창 이동 제외 판정은 하나의 published UiNode 트리를 사용한다.
 
 ## 실행
 
@@ -26,10 +23,9 @@ workspace v1의 선택적 `agent-view-hub`/`agent-view-role`과 `agent-return-ta
 총괄은 작업마다 비대화형 `codex exec` 또는 `claude --print`를 실행한다. 작업별 prompt에는
 작업 ID와 요청 전체가 포함된다. 실행 자체와 provider 준비 완료는 별개이며 UI는 CLI 실행 상태를 표시한다.
 
-각 역할 카드의 **Claude / Codex** 버튼으로 다음 실행의 provider를 고른다. 두 역할의 초기
+`maru hub provider`로 각 역할의 다음 실행 provider를 고른다. 두 역할의 초기
 선택은 Claude다. 실행·시작 중인 컨트롤이나 대기·실행 중인 총괄의 선택은 잠긴다. 중지와 실제
-종료를 확인한 뒤 다시 선택한다. 바꾸는 즉시 같은 카드의 provider 표시와 선택 상태가 갱신된다. 실패 뒤 다시 선택하면
-새 실행을 기다리는 상태로 돌아간다.
+종료를 확인한 뒤 다시 선택한다. 실패 뒤 다시 선택하면 새 실행을 기다리는 상태로 돌아간다.
 
 컨트롤과 총괄의 선택은 독립적이다. 컨트롤을 시작해도 총괄의 선택을 덮어쓰지 않는다.
 예를 들어 컨트롤만 Codex로 고르면 총괄의 기본 선택은 Claude로 유지된다. CLI에서 provider를 생략하면 해당
@@ -155,11 +151,10 @@ csh/tcsh는 로그인 `-l`의 단독 옵션 제약을 따르며, `-c` 반복문�
 helper의 종료 상태와 `&&`로 시작 gate를 보호한다. 구문 근거와 실제 셸 oracle은
 [셸 검증 도구](../tools/agent-shells/README.md), 구현/검증 진행은 [병렬 허브 계획](plans/agent-hub-parallel.md)을 따른다.
 
-`hub controls`는 현재 선택된 허브의 실제 published UiNode에서 보이는 입력 대상을 읽는다.
-`intent`, label, 역할/provider/model/task, 활성 여부와 `app click`/`app scroll`에 쓰는 content-point 좌표를
-반환한다. 큰 정수 control ID와 epoch는 정밀도를 잃지 않게 문자열이다. UI가 바뀐 뒤 다시 조회하며,
-아직 다음 frame에 반영되지 않았으면 `ViewPending`이다. 화면에 선택되지 않은 허브의 컨트롤을
-대신 조작하는 API가 아니며, 클릭의 기존 출처/lease/자원 검증도 그대로 적용한다.
+`hub controls`는 [작업 목록](task-list.md)에 보이는 누름 자리를 읽는다. `intent`(`mode`·`new_task`·`open`·`settle`·`close`·
+`settled`), label, 그 줄의 `surface`와 `app click`에 쓰는 content-point 좌표를 낸다. 포인터가 쓰는 것과 같은 트리라 화면에
+보이는 것만 나온다. UI가 바뀐 뒤 다시 조회하며, 아직 첫 frame이 없으면 `ViewPending`이다. 클릭의 출처/lease/자원 검증은
+그대로 적용한다.
 
 `hub status`의 `supervisor.phase`는 모든 worker의 상태를 합산한다. `workers`는 개별
 worker의 phase, task, 현재 검증된 surface를 제공한다. 첫 worker가 먼저 종료되어도 다른 worker가
@@ -170,7 +165,3 @@ surface 숫자를 현재 창의 포커스 대상으로 사용하지 않는다.
 `control_agent_hub_scope.refresh`는 그 출처가 과거 이미지이면 이후 모든 재검사에도
 host/runtime anchor를 사용한다. 원래 숫자 ID가 현재의 다른 pane에 재사용돼도 새 권한을
 만들지 않는다. 반복 복원·취소·retry의 실제 검증은 [초단명 출력/안정성 계획](plans/pty-short-exit-output.md)을 따른다.
-
-에이전트 화면의 보기 전환은 resize 없이 예약 높이를 바꿀 수 있다. sidebar 재게시 시 높이를
-현재 보기에서 다시 계산한 뒤 워크스페이스 layout·scroll·hit-test를 만든다. 에이전트 paint와
-워크스페이스가 서로 다른 시점의 경계를 사용하지 않는다.

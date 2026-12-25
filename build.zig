@@ -1745,15 +1745,15 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    const agent_hub_tests = addProjectTest(b, .{ .root_module = agent_hub_module, .filters = &.{"agent hub"} });
+    const agent_hub_tests = addProjectTest(b, .{ .root_module = agent_hub_module, .filters = &.{ "agent hub", "task list UI", "task board" } });
     const run_agent_hub_tests = b.addRunArtifact(agent_hub_tests);
-    run_agent_hub_tests.addArg("--maru-expect-tests=49");
-    run_agent_hub_tests.addArg("--maru-expect-passed=49");
+    run_agent_hub_tests.addArg("--maru-expect-tests=46");
+    run_agent_hub_tests.addArg("--maru-expect-passed=46");
     b.step("test-agent-hub", "Verify agent roles, task fencing, provider argv and published UI geometry").dependOn(&run_agent_hub_tests.step);
-    const agent_view_state_tests = addProjectTest(b, .{ .root_module = maru_mod, .filters = &.{ ".test.agent view workspace", ".test.agent hub agent view presentation" } });
+    const agent_view_state_tests = addProjectTest(b, .{ .root_module = maru_mod, .filters = &.{ ".test.agent view workspace", ".test.agent hub agent view presentation", ".test.task board: 작업 표식" } });
     const run_agent_view_state_tests = b.addRunArtifact(agent_view_state_tests);
-    run_agent_view_state_tests.addArg("--maru-expect-tests=32");
-    run_agent_view_state_tests.addArg("--maru-expect-passed=32");
+    run_agent_view_state_tests.addArg("--maru-expect-tests=33");
+    run_agent_view_state_tests.addArg("--maru-expect-passed=33");
     b.step("test-agent-view-state", "Verify dedicated display membership and restore without granting execution authority").dependOn(&run_agent_view_state_tests.step);
     // 편집기 전용 스위트는 터미널 판정자를 모으지 않으므로 검색용 접기를 별도로 확인한다.
     const search_case_fold_tests = addProjectTest(b, .{
@@ -2094,10 +2094,10 @@ pub fn build(b: *std.Build) void {
         }),
     });
     macos_app_host_abi_tests.root_module.addIncludePath(b.path("src/platform/macos"));
-    const agent_hub_native_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{ "agent hub native", "RB2-8 재부팅 부활 요청:", "LW1 마지막 창 정책:", "SG4/SG5-1:", "그룹핀 리뷰 #1:" } });
+    const agent_hub_native_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{ "agent hub native", "task composer:", "task launch:", "RB2-8 재부팅 부활 요청:", "LW1 마지막 창 정책:", "SG4/SG5-1:", "그룹핀 리뷰 #1:" } });
     const run_agent_hub_native_tests = b.addRunArtifact(agent_hub_native_tests);
-    run_agent_hub_native_tests.addArg("--maru-expect-tests=43");
-    run_agent_hub_native_tests.addArg("--maru-expect-passed=43");
+    run_agent_hub_native_tests.addArg("--maru-expect-tests=49");
+    run_agent_hub_native_tests.addArg("--maru-expect-passed=49");
     run_agent_hub_native_tests.setCwd(b.path("."));
     b.step("test-agent-hub-native", "Verify native agent delegation and task fencing without launching user providers").dependOn(&run_agent_hub_native_tests.step);
     const hub_viewport_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{ ".test.SB1", "agent hub native terminal viewport" } });

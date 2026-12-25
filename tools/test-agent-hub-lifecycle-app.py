@@ -79,7 +79,11 @@ def provider(root, executable, kind, argv):
         if task == 0:
             first = mcp.call('hub_submit', dict(key='move-one', title='Move one', prompt='Ownership probe only'))
             second = mcp.call('hub_submit', dict(key='move-two', title='Move two', prompt='Ownership probe only'))
-            publish_json(root / 'submitted.json', [first['id'], second['id']])
+            ids = [first['id'], second['id']]
+            if (root / 'scenario').read_text().startswith('stop'):
+                # 줄을 닫는 것은 그 터미널만 끝낸다 — 큐는 계속 돈다. 셋째 작업이 역할을 멈춘 뒤에도 큐에 남는 것을 잰다.
+                ids.append(mcp.call('hub_submit', dict(key='move-three', title='Move three', prompt='Ownership probe only'))['id'])
+            publish_json(root / 'submitted.json', ids)
             while True:
                 time.sleep(.2)
         if (root / 'scenario').read_text() not in ('stop-idle', 'worker-exit-idle'):
@@ -116,25 +120,70 @@ class Driver:
         return record
 
 
-def click_hub_control(driver, window, intent, role=None):
-    """Use the visible product control, including its scroll and settings hierarchy."""
-    def snapshot():
-        return driver.ask('hub', 'controls', '--window', window)
-    current = snapshot()
-    if role == 'supervisor' and any(c['intent'] == 'advanced' and c['visible'] is True for c in current['controls']):
-        click_hub_control(driver, window, 'advanced')
-    for _ in range(64):
-        current = snapshot()
-        found = [c for c in current['controls'] if c['intent'] == intent and c['enabled'] and (role is None or c['role'] == role)]
-        if found:
-            c = found[0]
-            driver.ask('app', 'click', window, c['x'], c['y'])
+def task_controls(driver, window):
+    """작업 목록이 지금 내놓은 누름 자리(docs/task-list.md). 화면이 막 바뀌어 아직 안 그려졌으면 기다린다."""
+    def published():
+        record = driver.ask('hub', 'controls', '--window', window, ok=False)
+        if record['code'] == 0:
+            return json.loads(record['stdout'])['result']
+        assert 'ViewPending' in record['stdout'] + record['stderr'], record
+        return None
+    return wait(published, 8)
+
+
+def find_task(driver, window, intent, surface=None):
+    """그 누름 자리를 찾는다. 목록 밖으로 밀려나 있으면 사용자처럼 맨 위부터 굴려 내려간다."""
+    def matching(snapshot):
+        return next((c for c in snapshot['controls'] if c['intent'] == intent and c['enabled']
+                     and (surface is None or c['surface'] == surface)), None)
+
+    def visible():
+        snapshot = task_controls(driver, window)
+        found = matching(snapshot)
+        if found or not snapshot['scroll']['max']:
+            return found
+        snapshot = scroll_tasks(driver, window, snapshot, to='top')
+        for _ in range(64):
+            found = matching(snapshot)
+            if found or snapshot['scroll']['offset'] >= snapshot['scroll']['max']:
+                return found
+            snapshot = scroll_tasks(driver, window, snapshot)
+        return None
+    return wait(visible, 10)
+
+
+def scroll_tasks(driver, window, snapshot, to='next'):
+    """목록을 한 화면 못 되게 내리거나(next) 맨 위·맨 끝으로 굴리고, 굴린 뒤의 누름 자리를 돌려준다."""
+    # 「새 작업」 단추는 늘 보이고 목록은 그 바로 아래에서 시작한다. 걸친 줄을 건너뛰지 않게 보이는 줄의 절반만 굴린다.
+    anchor = next(c for c in snapshot['controls'] if c['intent'] == 'new_task')
+    page = max(40, sum(c['height'] for c in snapshot['controls'] if c['intent'] == 'open') // 2)
+    driver.ask('app', 'scroll', window, '--x', anchor['x'], '--y', anchor['y'] + anchor['height'] * 2,
+               '--dx=0', '--dy=' + {'top': '10000', 'end': '-10000', 'next': f'-{page}'}[to])
+    time.sleep(.1)
+    return task_controls(driver, window)
+
+
+def click_task(driver, window, intent, surface=None):
+    """제품의 포인터 길로 누른다."""
+    control = find_task(driver, window, intent, surface)
+    driver.ask('app', 'click', window, control['x'], control['y'])
+    return control
+
+
+def open_task(driver, window, surface):
+    """그 작업의 줄을 눌러 연다. 줄은 상태에 따라 「답 필요」로 옮겨 가므로, 자리를 읽고 누르는 사이 옮겼으면 다시 겨눈다."""
+    for _ in range(5):
+        click_task(driver, window, 'open', surface)
+        try:
+            wait(lambda: active_surface(driver) == surface, 2)
             return
-        scroll = current['scroll']
-        assert scroll['offset'] < scroll['max'], current
-        driver.ask('app', 'scroll', window, '--x', scroll['x'], '--y', scroll['y'], '--dx=0', '--dy=-4')
-        time.sleep(.1)
-    raise AssertionError('hub control did not become visible')
+        except TimeoutError:
+            pass
+    raise AssertionError('task row did not open its terminal')
+
+
+def active_surface(driver):
+    return next(p for p in driver.ask('panes', 'list') if p['active'])['surface']
 
 
 def cleanup_owned(app, runtime):
@@ -249,7 +298,8 @@ def run(args, exercise=None, driver_file=None):
         wait((root / 'submitted.json').exists)
         wait((root / 'worker-ready-1').exists)
         seeded = d.ask('hub', 'status', '--window', original)
-        assert [t['status'] for t in seeded['tasks']] == ['running', 'queued'], seeded
+        waiting = ['running'] + ['queued'] * (2 if args.scenario.startswith('stop') else 1)
+        assert [t['status'] for t in seeded['tasks']] == waiting, seeded
         launches = {p.name: json.loads(p.read_text()) for p in root.glob('launch-*.json')}
         if args.scenario == 'worker-exit-idle':
             worker = next(v for v in launches.values() if v['task'] == 1)
@@ -278,42 +328,71 @@ def run(args, exercise=None, driver_file=None):
             pids = [v['pid'] for v in launches.values()] + [r['leader'] for r in saved['runtimes'] if r['leader'] > 1]
             (root / 'processes-before-stop.txt').write_text(subprocess.run(['ps', '-p', ','.join(map(str, pids)), '-o', 'pid=,ppid=,pgid=,sess=,stat=,comm='], capture_output=True, text=True).stdout)
             (root / 'panes-before-stop.json').write_text(json.dumps(d.ask('panes', 'list')))
-            click_hub_control(d, original, 'stop', role='supervisor')
+            worker = next(v for v in launches.values() if v['task'] == 1)
+            surface = seeded['supervisor']['surface']
+
+            def ask_close():
+                # 그 작업을 열면 그 줄에만 ✕ 가 생긴다. 도는 일이 있으므로 닫기 전에 묻는다.
+                open_task(d, original, surface)
+                click_task(d, original, 'close', surface)
+                wait(lambda: any(p['window'] == original and p['input_focus'] == 'confirm' for p in d.ask('panes', 'list')), 8)
+
+            ask_close()
             (root / 'panes-after-request.json').write_text(json.dumps(d.ask('panes', 'list')))
             time.sleep(.3)
             d.ask('app', 'send-keys', original, 'Escape', ok=False)
+            wait(lambda: not any(p['overlay_open'] for p in d.ask('panes', 'list')), 8)
+            time.sleep(.3)  # 취소가 늦게 새어 종료로 이어지지 않는지도 본다.
             cancelled = d.ask('hub', 'status', '--window', original)
-            assert cancelled['supervisor']['phase'] == 'live', cancelled
-            assert [t['status'] for t in cancelled['tasks']] == ['running', 'queued'], cancelled
-            worker = next(v for v in launches.values() if v['task'] == 1)
+            assert cancelled['supervisor']['phase'] == 'live' and cancelled['supervisor']['surface'] == surface, cancelled
+            assert [t['status'] for t in cancelled['tasks']] == waiting, cancelled
             os.kill(worker['pid'], 0)
-            click_hub_control(d, original, 'stop', role='supervisor')
+            ask_close()
             time.sleep(.3)
             d.ask('app', 'send-keys', original, 'Enter', ok=False)
             (root / 'panes-after-enter.json').write_text(json.dumps(d.ask('panes', 'list')))
+
+            def gone(record, closed):
+                alive = subprocess.run(['ps', '-p', str(record['pid']), '-o', 'pid='], capture_output=True, text=True).returncode == 0
+                panes_now = d.ask('panes', 'list')
+                (root / f"worker-alive-after-stop-{record['task']}.json").write_text(json.dumps(dict(pid=record['pid'], alive=alive, panes=panes_now)))
+                return panes_now if not alive and all(s['id'] != closed for p in panes_now for s in p['surfaces']) else None
+
+            def keeps_sibling(remaining):
+                if args.scenario == 'stop-sibling':
+                    assert any(s['id'] == sibling['id'] for p in remaining for s in p['surfaces']), (sibling, remaining)
+
+            keeps_sibling(wait(lambda: gone(worker, surface), 20))
+            # 닫은 것은 터미널 하나다: 그 작업은 실패로 끝나고, 멈추라고 하지 않은 역할은 다음 작업을 이어 간다.
+            wait((root / 'worker-ready-2').exists, 20)
+            first = d.ask('hub', 'task', 1)
+            assert first['settled'] and first['status'] == 'failed', first
+            # 역할을 멈추는 것은 `hub stop` 이다 — 묻지 않고 끝내며, 남은 큐는 다시 시작할 때까지 그대로 있다.
+            second_worker = next(r for r in (json.loads(p.read_text()) for p in root.glob('launch-*.json')) if r['task'] == 2)
+            second_surface = d.ask('hub', 'status', '--window', original)['supervisor']['surface']
+            d.ask('hub', 'stop', 'supervisor', '--window', original)
+            assert not any(p['overlay_open'] for p in d.ask('panes', 'list'))
+
             def stopped():
                 state = d.ask('hub', 'status', '--window', original)
-                worker = next(v for v in launches.values() if v['task'] == 1)
-                alive = subprocess.run(['ps', '-p', str(worker['pid']), '-o', 'pid='], capture_output=True, text=True).returncode == 0
-                (root / 'worker-alive-after-stop.json').write_text(json.dumps(dict(pid=worker['pid'], alive=alive, hub=state)))
-                return state if state['supervisor']['phase'] == 'stopped' and not alive else None
+                return state if state['supervisor']['phase'] == 'stopped' and not state['supervisor']['armed'] else None
             stopped_state = wait(stopped, 20)
-            remaining = d.ask('panes', 'list')
-            assert all(p['surface'] != seeded['supervisor']['surface'] for p in remaining), remaining
-            if args.scenario == 'stop-sibling':
-                assert any(p['surface'] == sibling['id'] for p in remaining), (sibling, remaining)
-            first = d.ask('hub', 'task', 1)
+            keeps_sibling(wait(lambda: gone(second_worker, second_surface), 20))
             second = d.ask('hub', 'task', 2)
-            assert first['settled'] and first['status'] == 'failed' and second['status'] == 'queued', (first, second)
-            d.ask('hub', 'start', 'supervisor', '--window', original)
-            wait((root / 'worker-ready-2').exists, 20)
-            (root / 'release-worker').touch()
-            def completed():
-                task = d.ask('hub', 'task', 2)
-                return task if task['status'] == 'succeeded' and task['settled'] else None
-            second = wait(completed, 20)
+            time.sleep(1)  # 멈춘 역할이 다음 작업을 띄우지 않는다.
+            third = d.ask('hub', 'task', 3)
+            assert second['settled'] and second['status'] == 'failed' and third['status'] == 'queued', (second, third)
             assert len(list(root.glob('launch-*.json'))) == 3
-            result = dict(passed=True, kind=args.scenario, stopped=stopped_state, first=first, resumed_second=second)
+            d.ask('hub', 'start', 'supervisor', '--window', original)
+            wait((root / 'worker-ready-3').exists, 20)
+            (root / 'release-worker').touch()
+
+            def completed():
+                task = d.ask('hub', 'task', 3)
+                return task if task['status'] == 'succeeded' and task['settled'] else None
+            third = wait(completed, 20)
+            assert len(list(root.glob('launch-*.json'))) == 4
+            result = dict(passed=True, kind=args.scenario, stopped=stopped_state, first=first, second=second, resumed_third=third)
             (root / 'result.json').write_text(json.dumps(result, indent=2))
             print(json.dumps(result))
             return

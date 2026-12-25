@@ -8451,7 +8451,9 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
                 if !characters.isEmpty, bits & 8 != 0,
                    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, characters: characters, charactersIgnoringModifiers: characters.lowercased(),
+                    context: nil, characters: characters,
+                    // 진짜 키처럼 Shift 는 글자에 남는다 — 소문자로 주면 ⌘⇧N 이 「New Window」(⌘N)에 걸린다.
+                    charactersIgnoringModifiers: bits & 1 != 0 ? characters.uppercased() : characters.lowercased(),
                     isARepeat: false, keyCode: native.uint16Value),
                    performAutomationMenuKey(event, surface: live) { continue }
                 let status = input.utf8CString.withUnsafeBufferPointer {
@@ -14178,6 +14180,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         let file = NSMenu()
         file.addItem(nativeMenuItem("New Window", #selector(newTerminalWindow(_:)), key: "n", target: self))
         file.addItem(.separator())
+        file.addItem(catalogMenuItem("new_task", catalog)) // 작업 목록: 새 작업(⌘⇧N)
         file.addItem(catalogMenuItem("new_term", catalog))
         file.addItem(catalogMenuItem("new_tab", catalog))
         file.addItem(catalogMenuItem("new_web_tab", catalog)) // 4e-5: 활성 pane에 브라우저 Term(발견성 — 기본 키바인딩 없음)
@@ -14221,6 +14224,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
 
         // View
         let view = NSMenu()
+        view.addItem(catalogMenuItem("toggle_task_list", catalog)) // 작업 ↔ 워크스페이스(⌘⇧L)
+        view.addItem(catalogMenuItem("next_waiting_task", catalog)) // 나를 기다리는 다음 작업(⌘⇧U)
         view.addItem(catalogMenuItem("split_horizontal", catalog))
         view.addItem(catalogMenuItem("split_vertical", catalog))
         view.addItem(.separator())

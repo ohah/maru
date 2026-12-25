@@ -1141,6 +1141,9 @@ const Table = struct {
     /// 활성 터미널에서 **명령이 돌고 있다**(셸 통합이 그렇게 말한다). 지금 넣으면 그 프로그램이 받는다.
     scm_terminal_busy: [:0]const u8,
     scm_changes: [:0]const u8,
+    /// 작업 폴더의 「변경 사항」 — 위에 「main 에서 갈라진 뒤」 묶음이 함께 설 때. 기본 폭 180pt 에서 안 잘려야 한다.
+    scm_not_committed: [:0]const u8,
+    scm_all_committed: [:0]const u8,
     scm_history: [:0]const u8,
     /// 도크 탭의 짧은 이름 — 기본 폭 180pt 에 셋이 나란히 들어가야 한다.
     scm_tab_changes: [:0]const u8,
@@ -1336,6 +1339,7 @@ const Table = struct {
     scm_repo_filters_untrusted: [:0]const u8,
     scm_repo_filters_remote: [:0]const u8,
     /// 도크 머리의 신뢰 전 줄(계획 workspace-trust WT6b-2a) — 신뢰할 수 있는 로컬 저장소(눌러서 신뢰)·원격·묻지 않는 root.
+    /// 누르는 줄이라 할 일을 적는다. 기본 폭 180pt 에서 안 잘려야 한다 — 까닭은 누르면 뜨는 안내 창이 말한다.
     scm_trust_line: [:0]const u8,
     scm_trust_line_remote: [:0]const u8,
     scm_trust_line_refused: [:0]const u8,
@@ -2500,7 +2504,7 @@ const en: Table = .{
     .scm_partial_clone_remote = "Partial clone — this content is not downloaded yet; this remote repository can't be trusted, so it's read without fetching",
     .scm_repo_filters_untrusted = "Trust via the palette: \"Source Control: Trust This Repository…\" — this repository's own file filters can't be turned off, so it isn't read until you trust it",
     .scm_repo_filters_remote = "This remote repository's own file filters can't be turned off and it can't be trusted, so it isn't read",
-    .scm_trust_line = "Untrusted — click to trust · repository filters, submodules and partial clones are skipped",
+    .scm_trust_line = "Trust this repo",
     .scm_trust_line_remote = "Remote — read as untrusted until this repository's root and the remote home are known",
     .scm_trust_line_refused = "Can't be trusted (home folder or outside a repository) — read as untrusted",
     .scm_trust_prompt = "Trust this repository?",
@@ -2814,8 +2818,10 @@ const en: Table = .{
     .scm_remote_watch_gave_up = "This remote cannot watch for changes. Source control stops refreshing on its own — refresh it yourself.",
     .scm_terminal_busy = "That terminal is running something — wait for the prompt",
     .scm_changes = "Changes",
+    .scm_not_committed = "Not committed",
+    .scm_all_committed = "All committed",
     .scm_history = "History",
-    .scm_tab_changes = "Changes",
+    .scm_tab_changes = "Diff",
     .scm_tab_agent = "AI",
     .scm_staged = "Staged changes",
     .task_folder_add_failed = "Could not create the task folder, so the agent was not started.",
@@ -4207,7 +4213,7 @@ const ko: Table = .{
     .scm_partial_clone_remote = "partial clone — 아직 받지 않은 내용입니다(신뢰를 정할 수 없는 원격 저장소라 받아 오지 않고 읽습니다)",
     .scm_repo_filters_untrusted = "명령 팔레트 「Source Control: Trust This Repository…」로 신뢰하면 읽습니다 — 저장소가 정한 파일 필터를 끌 수 없어 신뢰 전에는 읽지 않습니다",
     .scm_repo_filters_remote = "원격 저장소가 정한 파일 필터를 끌 수 없고 신뢰를 정할 수 없어 읽지 않습니다",
-    .scm_trust_line = "신뢰 전 — 눌러서 신뢰 · 저장소 필터·submodule·partial clone 을 보지 않습니다",
+    .scm_trust_line = "이 저장소 신뢰하기",
     .scm_trust_line_remote = "원격 — 저장소 루트와 원격 홈을 알기 전까지 신뢰 전 규칙으로 읽습니다",
     .scm_trust_line_refused = "신뢰를 정할 수 없는 폴더(홈·저장소 밖) — 신뢰 전 규칙으로 읽습니다",
     .scm_trust_prompt = "이 저장소를 신뢰할까요?",
@@ -4234,6 +4240,8 @@ const ko: Table = .{
     .scm_terminal_busy = "그 터미널에서 명령이 돌고 있습니다 — 프롬프트를 기다리세요",
     .scm_no_terminal = "명령을 넣을 터미널이 없습니다",
     .scm_changes = "변경 사항",
+    .scm_not_committed = "아직 커밋 전",
+    .scm_all_committed = "모두 커밋함",
     .scm_history = "기록",
     .scm_tab_changes = "변경",
     .scm_tab_agent = "AI 턴",

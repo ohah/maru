@@ -395,6 +395,12 @@ pub fn baseFor(self: *AppSession, repo: []const u8) []const u8 {
     return "";
 }
 
+/// 그 묶음의 파일 수. 묶음이 서지 않으면 null.
+pub fn dockFiles(self: *AppSession) ?u32 {
+    const entry = dockEntry(self) orelse return null;
+    return (entry.result() orelse return null).files;
+}
+
 /// 「변경 사항」 목록 맨 위에 설 줄들 — 갈라진 자리부터의 커밋과 저장 안 한 변경을 함께 센 파일들. 그 아래의 묶음들은 `HEAD` 와
 /// 견주므로 AI 가 커밋까지 끝낸 작업에서는 빈다. 줄 모양은 에이전트 탭의 턴과 같은 것을 쓴다.
 pub fn dockItems(self: *AppSession, arena: std.mem.Allocator) []const dock_types.Item {

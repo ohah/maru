@@ -84271,6 +84271,11 @@ test "소스 컨트롤: published tree의 행을 눌러 diff를 연다(component
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const projection = scm_dock_ops.project(session, arena) orelse return error.MissingProjection;
+    for (projection.items) |item| switch (item) {
+        // 저장소도 그룹도 하나라 머리 줄의 배지가 같은 수를 말한다. 작업 폴더가 아니니 제목은 그대로다.
+        .section => |section| try std.testing.expect(!section.show_count and !section.not_committed),
+        else => {},
+    };
     const props = scm_dock_ops.testProps(session, projection);
     const sizes = chrome.components.scm_dock.build.bufferSizes(props.items);
     const frame = try chrome.components.scm_dock.build.build(props, .{
@@ -85609,6 +85614,7 @@ test "소스 컨트롤: 비활성 저장소는 머리 줄 요약이 오면 `읽�
                 try std.testing.expect(repo.pending);
                 pending_seen = true;
             },
+            .section => |section| try std.testing.expect(section.show_count), // 저장소가 여럿이면 그룹마다 제 수를 단다
             else => {},
         };
         try std.testing.expect(pending_seen);
@@ -98072,6 +98078,22 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
     try taskLaunchTickUntil(session, session, Dock.ready);
     const items = task_merge_ops.dockItems(session, arena.allocator());
     try std.testing.expect(items[0] == .turn and items[0].turn.expanded);
+    // 묶음이 서면 탭의 수는 어느 탭에서나 그 묶음의 파일 수이고, 아래 그룹은 무엇인지 제목으로 말한다. 작업트리 합과 겹치는 배지는 없다.
+    const counted = for (session.task_merge.entries.items) |*entry| {
+        if (entry.key == key) break &entry.survey.?.files;
+    } else unreachable;
+    counted.* = 3; // 커밋한 파일이 하나 더 있는 셈 — 작업트리의 둘과 갈라 본다
+    for ([_]chrome.components.scm_dock.types.Tab{ .history, .agent, .changes }) |tab_now| {
+        scm_dock_ops.selectScmTab(session, tab_now);
+        const shown_tab = scm_dock_ops.testProps(session, scm_dock_ops.project(session, arena.allocator()).?);
+        try std.testing.expect(shown_tab.changed_file_count == 3 and !shown_tab.show_summary);
+    }
+    counted.* = 2;
+    const listing = scm_dock_ops.project(session, arena.allocator()).?.items;
+    const group = for (listing) |item| {
+        if (item == .section) break item.section;
+    } else unreachable;
+    try std.testing.expect(group.not_committed and !group.show_count and group.count == 2);
     // 도크는 지금 작업만 세운다 — 주 저장소로 가면 거기에는 작업 폴더가 딸려 서지 않는다.
     scm_dock_ops.invalidateRepoList(session);
     const listed = scm_dock_ops.repoEntries(session).entries;
@@ -98120,6 +98142,8 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
     const alone = scm_dock_ops.repoEntries(session).entries;
     try std.testing.expectEqual(@as(usize, 1), alone.len);
     try std.testing.expect(alone[0].primary);
+    // 묶음이 없는 저장소는 예전 그대로다.
+    try std.testing.expect(scm_dock_ops.testProps(session, scm_dock_ops.project(session, arena.allocator()).?).show_summary);
 
     // 합치기 — 지금 상태를 새로 살핀 뒤, 저장 안 한 파일 수를 머리에 달고 연다. AI 가 꺼졌고 원격도 없으니 고를 일은 하나다.
     try std.testing.expect(task_list.openTask(session, key));

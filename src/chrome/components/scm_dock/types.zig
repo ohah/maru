@@ -68,6 +68,10 @@ pub const SectionItem = struct {
     collapsed: bool,
     /// 헤더 호버에 뜰 일괄 동작. `.none`이면 그 자리에 아무것도 그리지 않는다.
     action: RowAction,
+    /// 개수 배지를 그리나. 바로 위 머리 줄의 배지와 같은 수면 host 가 끈다.
+    show_count: bool = true,
+    /// `.changes` 의 제목을 「아직 커밋 전」으로 적나. 위에 「갈라진 뒤 바뀐 것 전부」 묶음이 서면 「변경 사항」은 둘 다의 이름이다.
+    not_committed: bool = false,
 };
 
 pub const FileItem = struct {
@@ -367,6 +371,7 @@ pub const Props = struct {
     ///
     /// **활성 탭과 무관하게 채운다.** 작업트리 사실이라 히스토리·에이전트를 보는 동안에도 참이고, 그때
     /// 0으로 두면 탭 줄이 `변경 사항 (0)`이라고 **거짓말**한다(사용자는 그 탭을 눌러 보고서야 안다).
+    /// 작업 폴더에서는 맨 위 묶음의 파일 수다.
     changed_file_count: u32 = 0,
     /// 커밋 메시지 상자에 보일 글자. 비면 안내 문구를 대신 그린다.
     commit_message: []const u8 = "",

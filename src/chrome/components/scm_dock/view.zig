@@ -132,7 +132,7 @@ pub fn drawBufferSizes(props: types.Props, entry_count: usize) struct { ops: usi
         // 아이콘·제목·개수.
         .section => |section| {
             text_ops += 3;
-            bytes += icon_bytes + sectionTitle(section.section).len + count_digits;
+            bytes += icon_bytes + sectionTitle(section).len + count_digits;
         },
         // `모두 보기 (N개 더)` — 서식 문자열이 component 것이라 여기서만 길이를 안다.
         .more => {
@@ -565,10 +565,10 @@ fn tabTitle(tab: types.Tab) []const u8 {
 }
 
 /// 그룹 제목. **컴포넌트가 소유한다** — platform이 문자열을 넘기면 같은 목록의 제목이 창마다 갈릴 수 있다.
-fn sectionTitle(section: types.Section) []const u8 {
-    return switch (section) {
+fn sectionTitle(section: types.SectionItem) []const u8 {
+    return switch (section.section) {
         .staged => i18n.t(.scm_staged),
-        .changes => i18n.t(.scm_changes),
+        .changes => i18n.t(if (section.not_committed) .scm_not_committed else .scm_changes),
     };
 }
 
@@ -841,7 +841,7 @@ const Writer = struct {
         // Session Dock 그룹 개수와 같은 프리미티브·같은 색이다: 같은 뜻이 두 도크에서 다르게 보이면 안 된다.
         //
         // 동작 버튼 자리는 `reserved_x`로 넘긴다 — 호버 때 버튼이 떠도 배지가 그 아래 깔리지 않는다.
-        const pill = badge.countPill(rect.rect, .{
+        const pill = if (!section.show_count) null else badge.countPill(rect.rect, .{
             .inset_x = m.inset_x,
             .label_cols = cols,
             .cell_width_px = self.cell_width_px,
@@ -878,7 +878,7 @@ const Writer = struct {
             try self.emit(
                 title_x,
                 rect.rect.y + (rect.rect.height - line_h) / 2,
-                sectionTitle(section.section),
+                sectionTitle(section),
                 self.colsFor(width),
                 .surface_fg,
                 .control,
@@ -2828,7 +2828,7 @@ test "긴 제목은 배지 밑으로 파고들지 않는다" {
     const draws = try renderFixture(&storage, .{}, &items);
 
     const left = (findBadgeQuad(draws) orelse return error.MissingBadgeQuad).rect.x;
-    const title = findExactText(draws, sectionTitle(.staged)) orelse return error.MissingTitle;
+    const title = findExactText(draws, i18n.t(.scm_staged)) orelse return error.MissingTitle;
     const budget = title.max_width_px orelse return error.MissingBudget;
     try testing.expect(title.origin.x + @as(i32, @intCast(budget)) <= left);
 }
@@ -2946,6 +2946,57 @@ test "그룹 헤더의 일괄 동작 버튼은 개수 배지와 겹치지 않는
     try testing.expect(action_right <= @as(f32, @floatFromInt(badge_quad.rect.x)));
 }
 
+test "작업 폴더의 도크는 기본 폭에서 무엇의 수인지 말한다 — 글이 안 잘리고 같은 수가 두 번 서지 않는다" {
+    // 기본 폭 180pt 에 스크롤바까지 선 때가 가장 좁다. 글자 폭은 등폭 face 의 0.6em 이다.
+    const before = i18n.lang();
+    defer i18n.setLang(before);
+    for ([_]i18n.Lang{ .ko, .en }) |language| {
+        i18n.setLang(language);
+        const items = [_]types.Item{
+            .{ .trust_notice = .{ .text = i18n.t(.scm_trust_line), .actionable = true } },
+            .{ .repo = .{ .index = 0, .name = "fix-login-bug", .primary = false, .count = 7 } },
+            .{ .section = .{ .section = .changes, .count = 7, .collapsed = false, .action = .stage, .show_count = false, .not_committed = true } },
+            .{ .notice = i18n.t(.scm_all_committed) },
+        };
+        const props: types.Props = .{
+            .viewport_px = .{ .x = 0, .y = 0, .width = 180, .height = 400 },
+            .advance_milli_per_point = 600,
+            .items = &items,
+            .content_h_px = 4000,
+            .list_overflows = true,
+            .show_summary = false,
+            .changed_file_count = 9,
+        };
+        var storage: TestStorage = .{};
+        const frame = try build.build(props, .{
+            .nodes = &storage.nodes,
+            .entries = &storage.entries,
+            .layout_items = &storage.layout_items,
+            .flex_scratch = &storage.flex_scratch,
+            .child_rects = &storage.child_rects,
+            .actions = &storage.actions,
+        });
+        const draws = try viewBudgeted(&storage, props, frame, .{});
+        for ([_]i18n.Key{ .scm_trust_line, .scm_not_committed, .scm_all_committed }) |key| {
+            const text = findExactText(draws, i18n.t(key)) orelse return error.MissingText;
+            const cols = text_layout.displayCols(i18n.t(key), null);
+            const width = (@as(u64, cols) * 600 * typography.token(text.text_role).point_size + 999) / 1000;
+            try testing.expect(width <= text.max_width_px.?);
+        }
+        try testing.expect(findExactText(draws, i18n.t(.scm_changes)) == null);
+        var badges: usize = 0;
+        for (draws.ops) |op| switch (op) {
+            .quad => |quad| badges += @intFromBool(quad.fill_role == .accent_bar and quad.rect.h >= badge_min_height),
+            else => {},
+        };
+        try testing.expectEqual(@as(usize, 1), badges); // 머리 줄 것 하나다
+        // 배지가 없는 그룹의 일괄 동작은 줄 끝에 앉고 제목은 그 앞에서 끝난다.
+        const action = frame.tree.entries[frame.tree.find(build.NodeIds.itemAction(2)) orelse return error.MissingAction].rect;
+        const title = findExactText(draws, i18n.t(.scm_not_committed)).?;
+        try testing.expect(title.origin.x + @as(i32, @intCast(title.max_width_px.?)) <= @as(i32, @intFromFloat(action.x)));
+    }
+}
+
 test "그룹 제목은 일괄 동작 버튼 밑으로 파고들지 않는다" {
     // 버튼이 배지 **왼쪽**으로 옮겨 앉으면서, 전에 "배지 왼쪽에서 멈추면 됐던" 제목 예산이 그 사이의
     // 버튼을 덮게 된다. 좁은 도크에서 긴 제목이 버튼 위에 그려진다.
@@ -2969,7 +3020,7 @@ test "그룹 제목은 일괄 동작 버튼 밑으로 파고들지 않는다" {
     const draws = try viewBudgeted(&storage, props, frame, .{});
 
     const action = frame.tree.entries[frame.tree.find(build.NodeIds.itemAction(0)) orelse return error.MissingAction].rect;
-    const title = findExactText(draws, sectionTitle(.staged)) orelse return error.MissingTitle;
+    const title = findExactText(draws, i18n.t(.scm_staged)) orelse return error.MissingTitle;
     const budget = title.max_width_px orelse return error.MissingBudget;
     // 제목의 폭 예산이 버튼 **왼쪽 끝**을 넘지 않아야 한다.
     try testing.expect(title.origin.x + @as(i32, @intCast(budget)) <= @as(i32, @intFromFloat(action.x)));
@@ -3150,7 +3201,7 @@ test "좁은 도크에서는 개수 배지가 사라지고 섹션 제목이 남�
         .actions = &storage.actions,
     });
     const draws = try viewBudgeted(&storage, props, frame, .{});
-    const title = findExactText(draws, sectionTitle(.staged)) orelse return error.MissingTitle;
+    const title = findExactText(draws, i18n.t(.scm_staged)) orelse return error.MissingTitle;
     try testing.expect((title.max_width_px orelse 0) > 0);
     // 배지는 그리지 않는다 — 예산만 비우고 그리면 제목 위에 겹친다.
     try testing.expect(findExactText(draws, "3") == null);
@@ -3258,8 +3309,8 @@ test "그룹 제목도 호버로 예산이 튀지 않는다" {
     };
     const plain = try renderFixture(&a, .{}, &items);
     const hovered = try renderFixture(&b, .{ .hovered = build.NodeIds.item(0) }, &items);
-    const x = findExactText(plain, sectionTitle(.staged)) orelse return error.MissingTitle;
-    const y = findExactText(hovered, sectionTitle(.staged)) orelse return error.MissingTitle;
+    const x = findExactText(plain, i18n.t(.scm_staged)) orelse return error.MissingTitle;
+    const y = findExactText(hovered, i18n.t(.scm_staged)) orelse return error.MissingTitle;
     try testing.expectEqual(x.origin.x, y.origin.x);
     try testing.expectEqual(x.max_width_px, y.max_width_px);
 }

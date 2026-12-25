@@ -28,6 +28,7 @@ const turn_ring_persist = @import("turn_ring_persist.zig"); // AT7: 링이 바�
 const agent_ops = @import("agent.zig");
 const scroll_ops = @import("scroll.zig"); // 목록 스크롤 상한(스크롤바 기하의 max_offset)
 const term_ops = @import("term.zig"); // 명령 주입 대상(활성 터미널) 판정 — P6b
+const task_merge = @import("task_merge.zig"); // 작업 폴더의 「갈라진 뒤」 묶음과 그 수
 const settings_ops = @import("settings.zig"); // 컨텍스트 메뉴 열고 닫기(브랜치 메뉴와 같은 장치)
 const scm_view = app_session_mod.scm_view;
 const scm_row_capacity = app_session_mod.scm_row_capacity;
@@ -139,6 +140,11 @@ const commit_max_rows: usize = 8;
 /// 알려면 안 보이는 줄까지 세야 한다).
 const commit_wrap_max_rows: usize = 256;
 
+/// 요약 줄(`+N -N`)이 서나. 작업트리의 숫자라 커밋·턴 목록 위에서는 틀린 말이고, 작업 폴더에서는 맨 위 묶음이 제 합을 말해 두 합이 겹친다.
+fn showsSummary(self: *AppSession) bool {
+    return self.scm_tab == .changes and task_merge.dockFiles(self) == null;
+}
+
 fn listViewportHeightPx(self: *AppSession, has_branch: bool) u32 {
     const content = dock_ops.dockGeometry(self).tree_content;
     const m = component.types.DockMetrics.resolve(scmDockScaleMilli(self));
@@ -150,7 +156,7 @@ fn listViewportHeightPx(self: *AppSession, has_branch: bool) u32 {
     // 스크롤은 끝을 지나 빈 자리로 간다(적대적 4회차).
     // 요약 줄은 히스토리 탭에서 **자리까지** 없다(build가 높이 0으로 세운다) — 여기서도 같이 빼야
     // 호스트가 세는 창과 컴포넌트가 세우는 창이 갈리지 않는다.
-    const summary_h: u32 = if (self.scm_tab == .changes) m.summary_h else 0;
+    const summary_h: u32 = if (showsSummary(self)) m.summary_h else 0;
     const fixed = m.tab_h + summary_h + if (has_branch) m.branch_h else 0;
     return content.h -| fixed;
 }
@@ -242,7 +248,10 @@ fn forgetScrollExtent(self: *AppSession) void {
 /// 비용까지 함께 내는데(285파일·"모두 보기"에서 실측 378µs), 그 숫자는 탭 라벨에 쓰이지 않는다 —
 /// 이 자리는 히스토리·에이전트 탭의 **매 프레임 투영**이라 그 차이가 그대로 낭비가 된다. 세는 술어
 /// (`belongs`)는 목록과 같은 것을 쓴다(실측 12.8µs — 적대적 검증 4회차).
+///
+/// 작업 폴더에서는 맨 위 묶음(갈라진 뒤 바뀐 것 전부)의 수다 — 작업 목록의 띠도 그 수를 말한다.
 fn changedFileCount(self: *AppSession) u32 {
+    if (task_merge.dockFiles(self)) |files| return files;
     const result = self.git_result orelse return 0;
     return scm_view.changedFileCount(result.status);
 }
@@ -270,6 +279,7 @@ pub const Projection = struct {
     has_rows: bool,
     /// 탭 이름 옆의 **전체** 파일 수. 섹션 헤더의 `count`를 더해서 낸다 — 그 값은 접혀 있어도 잘려
     /// 있어도 전체를 말하므로, 화면 행을 세는 것과 달리 10행 상한·접기에 흔들리지 않는다.
+    /// 작업 폴더에서는 맨 위 묶음의 파일 수다.
     file_count: u32,
 };
 
@@ -340,7 +350,7 @@ fn projectTab(self: *AppSession, arena: std.mem.Allocator) ?Projection {
 
     // 저장소마다 **커밋 줄 둘**(입력·버튼)과 **빈 안내 한 줄**이 더 붙을 수 있다 — 접힌 저장소는
     // 그것도 없다(②b).
-    const task_items = @import("task_merge.zig").dockItems(self, arena); // 작업 폴더면 갈라진 뒤 바뀐 것 전부가 맨 위다
+    const task_items = task_merge.dockItems(self, arena); // 작업 폴더면 갈라진 뒤 바뀐 것 전부가 맨 위다
     const items = arena.alloc(component.types.Item, total_rows + notice_rows + repos.entries.len * 4 + task_items.len) catch return null;
     var n: usize = 0;
     // **신뢰 전이면 맨 위에 그 사실을 한 줄로**(계획 workspace-trust WT6b-2a) — 도크가 저장소 필터·submodule·partial clone 을 보지
@@ -442,7 +452,8 @@ fn projectTab(self: *AppSession, arena: std.mem.Allocator) ?Projection {
         // 있어 **글자가 겹친다**(제품 캡처 2026-08-17). 저장소가 여럿이면 "어느 저장소가 비었나"도
         // 그 자리라야 말이 된다.
         if (repo_model != null and rows.len == 0) {
-            items[n] = .{ .notice = git_ops.noticeNoChanges() };
+            // 작업 폴더에서는 위 묶음에 바뀐 파일이 있다 — 「변경 사항 없음」은 그것과 어긋난다.
+            items[n] = .{ .notice = if (task_items.len > 0) maru.i18n.t(.scm_all_committed) else git_ops.noticeNoChanges() };
             n += 1;
             continue;
         }
@@ -451,8 +462,14 @@ fn projectTab(self: *AppSession, arena: std.mem.Allocator) ?Projection {
             model_end = n + rows.len;
         }
         const selected = selectedRowIn(self, entry.path);
+        // 저장소도 그룹도 하나면 머리 줄과 그룹의 배지가 같은 수다. 머리 줄 것을 남긴다 — 저장소를 접으면 그룹 줄이 사라진다.
+        const only_group = groupCount(rows) == 1;
         for (rows, 0..) |row, index| {
             items[n] = scm_items.itemFor(row, @intCast(repo_index), index, selected, self.scm_collapsed);
+            if (items[n] == .section and only_group) {
+                items[n].section.show_count = repos.entries.len > 1;
+                items[n].section.not_committed = task_items.len > 0;
+            }
             n += 1;
         }
     }
@@ -498,7 +515,7 @@ fn projectTab(self: *AppSession, arena: std.mem.Allocator) ?Projection {
         .unpushed = model.head.has_ab and model.head.ahead > 0,
         .summary = .{ .added = model.total_added, .removed = model.total_removed },
         .has_rows = model.rows.len > 0,
-        .file_count = countFiles(model.rows),
+        .file_count = task_merge.dockFiles(self) orelse countFiles(model.rows),
         .has_staged = model.has_staged,
     };
 }
@@ -1444,10 +1461,8 @@ fn propsFor(self: *AppSession, projection: Projection, window: []const component
         .advance_milli_per_point = advanceMilliPerPoint(self),
         .snapshot_generation = self.scm_dock_snapshot_generation,
         .active_tab = self.scm_tab, // 어느 탭이 활성인지는 세션이 든다(P4)
-        // 히스토리에서 `+N -N`은 작업트리의 숫자라 커밋 목록과 관계가 없다 — 0으로 두면 틀린 진술이다.
-        // 히스토리·에이전트 탭에서 `+N -N`은 **작업트리의 숫자**라 그 목록과 관계가 없다 — 0으로 두면
-        // "바뀐 것이 없다"는 틀린 진술이고, 자리까지 없애야 빈 띠가 안 남는다.
-        .show_summary = self.scm_tab == .changes,
+        // 끌 때는 0으로 두지 않고 자리까지 없앤다 — 0은 "바뀐 것이 없다"는 틀린 진술이고 빈 띠도 안 남는다.
+        .show_summary = showsSummary(self),
         .items = window,
         .scroll_offset_px = projection.scroll.offset_y_px,
         .content_h_px = projection.scroll.content_height_px,
@@ -2152,7 +2167,7 @@ pub fn applyScmDockIntent(self: *AppSession, intent: component.ids.Intent) void 
         .open_commit_file => |index| openCommitFileDiff(self, index),
         // 턴 줄도 **고르기이자 펼치기**다(커밋 줄과 같은 규율).
         .select_turn => |index| {
-            if (self.scm_tab == .changes) return @import("task_merge.zig").toggleDock(self); // 작업 폴더의 맨 위 묶음
+            if (self.scm_tab == .changes) return task_merge.toggleDock(self); // 작업 폴더의 맨 위 묶음
             // **진행 중 줄은 변경 사항 탭으로 보낸다**(적대적 검증). 그 줄은 오른쪽이 작업트리라 tree
             // 둘로 읽을 수 없어 펼칠 것이 없는데, 아무 일도 안 하면 죽은 컨트롤이 된다 — 그 줄이
             // 가리키는 목록은 실제로 변경 사항 탭이 이미 보여 준다.
@@ -2164,7 +2179,7 @@ pub fn applyScmDockIntent(self: *AppSession, intent: component.ids.Intent) void 
             toggleTurnExpanded(self, index);
             self.metal_dirty = true;
         },
-        .open_turn_file => |index| if (self.scm_tab == .changes) @import("task_merge.zig").openFile(self, index) else openTurnFileDiff(self, index),
+        .open_turn_file => |index| if (self.scm_tab == .changes) task_merge.openFile(self, index) else openTurnFileDiff(self, index),
         .toggle_repo => |index| {
             // **인덱스는 목록 기준**이라 지금 목록에서 다시 찾는다 — 늦게 온 클릭이 다른 저장소를 접지
             // 않게(파일 행이 모델 인덱스를 다시 조회하는 것과 같은 규율).
@@ -2380,7 +2395,7 @@ pub fn scmBaseRefFor(self: *AppSession, repo: []const u8) []const u8 {
     for (self.scm_base_entries[0..self.scm_base_len]) |entry| {
         if (std.mem.eql(u8, entry.repo, repo)) return entry.base;
     }
-    return @import("task_merge.zig").baseFor(self, repo); // 고른 것이 없으면 작업 폴더는 제가 갈라져 나온 브랜치
+    return task_merge.baseFor(self, repo); // 고른 것이 없으면 작업 폴더는 제가 갈라져 나온 브랜치
 }
 
 /// `origin/HEAD`가 **없는** 저장소인가(§3.5). 없으면 되돌아갈 기본값이 없으므로 기준 목록에서
@@ -5025,6 +5040,13 @@ fn countFiles(rows: []const scm_view.Row) u32 {
         .section => |section| count += @intCast(section.count),
         else => {},
     };
+    return count;
+}
+
+/// 그 저장소의 그룹(스테이지됨·변경 사항) 수.
+fn groupCount(rows: []const scm_view.Row) usize {
+    var count: usize = 0;
+    for (rows) |row| count += @intFromBool(row == .section);
     return count;
 }
 

@@ -77,6 +77,7 @@ fn rightMarkerExtent(item: types.Item, props: types.Props, m: types.DockMetrics)
     const base = m.inset_x + m.gap;
     return switch (item) {
         .section => |section| blk: {
+            if (!section.show_count) break :blk m.inset_x; // 비켜설 배지가 없다
             var buf: [16]u8 = undefined;
             const text = std.fmt.bufPrint(&buf, "{d}", .{section.count}) catch "0";
             const cols = @max(@as(u16, @intCast(text.len)), 1);

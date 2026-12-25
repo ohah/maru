@@ -45,11 +45,20 @@ pub const Meta = struct {
     prompted: bool = false,
     ran: bool = false,
     worked: bool = false,
+    /// 이번 일을 시작한 때와, 마지막으로 멈춘 때(벽시계 ms, 0 = 모름). 「마지막 출력」으로 재면 도는 동안 늘 「방금」이고, 끝난 것도
+    /// 화면이 다시 그려질 때마다 「방금」으로 돌아간다(사용자 제보 2026-12-25).
+    turn_ms: i64 = 0,
+    stop_ms: i64 = 0,
     title_buf: [max_title_bytes]u8 = undefined,
     title_len: u8 = 0,
 
     pub fn title(self: *const Meta) []const u8 {
         return self.title_buf[0..self.title_len];
+    }
+
+    /// 줄에 보일 시간의 시작점(모르면 0): 도는 중이면 시작한 때, 아니면 멈춘 때.
+    pub fn since(self: *const Meta, running: bool) i64 {
+        return if (running) self.turn_ms else self.stop_ms;
     }
 
     /// 파일에 남길 것(없으면 null). `busy` 를 함께 남기는 것이 요점이다 — 앱을 꺼 둔 사이에 끝난 일은 다시 켰을 때
@@ -65,6 +74,7 @@ pub const Meta = struct {
             .prompted = self.prompted,
             .ran = self.ran,
             .worked = self.worked,
+            .since_ms = self.since(self.busy),
             .title = self.title(),
         };
     }
@@ -77,6 +87,7 @@ pub const Meta = struct {
         self.prompted = from.prompted;
         self.ran = from.ran;
         self.worked = from.worked;
+        if (from.busy) self.turn_ms = from.since_ms else self.stop_ms = from.since_ms;
         if (std.unicode.utf8ValidateSlice(from.title)) self.setTitle(from.title);
     }
     /// 뜻 있는 지시만 제목으로 남긴다 — 「네 계속 진행해주세요」 가 제목을 덮지 않는다.
@@ -91,9 +102,20 @@ pub const Meta = struct {
     }
 
     /// 상태가 바뀔 때 한 번. `watching` = 그 터미널이 지금 앞 창에서 보이는가.
-    pub fn onTransition(self: *Meta, before: State, after: State, watching: bool) void {
+    pub fn onTransition(self: *Meta, before: State, after: State, watching: bool, now_ms: i64) void {
         if (before == after) return;
         if (after == .running) self.worked = true;
+        switch (after) {
+            // 승인을 받고 이어 가는 것은 같은 일이다 — 처음 시작한 때부터 센다.
+            .running => if (!self.busy) {
+                self.turn_ms = now_ms;
+            },
+            .blocked => self.stop_ms = now_ms,
+            .idle => if (self.busy) {
+                self.stop_ms = now_ms;
+            },
+            .unknown => {},
+        }
         switch (after) {
             .running, .blocked => {
                 self.settled = false;
@@ -123,10 +145,11 @@ pub const Saved = struct {
     prompted: bool = false,
     ran: bool = false,
     worked: bool = false,
+    since_ms: i64 = 0,
     title: []const u8 = "",
 
     const letters = "ubslcxprw";
-    pub const Flags = [letters.len]u8;
+    pub const Flags = [letters.len + 1 + 20]u8;
     pub fn flags(self: Saved, buf: *Flags) []const u8 {
         var n: usize = 0;
         const on_list = [letters.len]bool{ self.unread, self.busy, self.settled, self.launched, self.provider == .claude, self.provider == .codex, self.prompted, self.ran, self.worked };
@@ -134,6 +157,10 @@ pub const Saved = struct {
             buf[n] = c;
             n += 1;
         };
+        // `@<때>` — 글자들 뒤에 붙인다. 옛 판은 모르는 글자로 보고 건너뛴다.
+        if (self.since_ms > 0) if (std.fmt.bufPrint(buf[n..], "@{d}", .{self.since_ms})) |stamp| {
+            n += stamp.len;
+        } else |_| {};
         return buf[0..n];
     }
     pub fn parse(value: []const u8) ?Saved {
@@ -143,8 +170,10 @@ pub const Saved = struct {
                 return std.mem.indexOfScalar(u8, set, c) != null;
             }
         }.f;
-        const set = value[0..colon];
-        return .{ .unread = has(set, 'u'), .busy = has(set, 'b'), .settled = has(set, 's'), .launched = has(set, 'l'), .provider = if (has(set, 'c')) .claude else if (has(set, 'x')) .codex else .none, .prompted = has(set, 'p'), .ran = has(set, 'r'), .worked = has(set, 'w'), .title = value[colon + 1 ..] };
+        const at = std.mem.indexOfScalar(u8, value[0..colon], '@') orelse colon;
+        const set = value[0..at];
+        const stamp = if (at < colon) std.fmt.parseInt(i64, value[at + 1 .. colon], 10) catch 0 else 0;
+        return .{ .unread = has(set, 'u'), .busy = has(set, 'b'), .settled = has(set, 's'), .launched = has(set, 'l'), .provider = if (has(set, 'c')) .claude else if (has(set, 'x')) .codex else .none, .prompted = has(set, 'p'), .ran = has(set, 'r'), .worked = has(set, 'w'), .since_ms = @max(stamp, 0), .title = value[colon + 1 ..] };
     }
 };
 
@@ -419,35 +448,53 @@ test "task board: 맞장구는 제목이 되지 않는다" {
 
 test "task board: 안 본 결과와 치움은 상태가 바뀔 때만 움직인다" {
     var m: Meta = .{};
-    m.onTransition(.unknown, .idle, false);
+    m.onTransition(.unknown, .idle, false, 1000);
     try testing.expect(!m.unread); // 앱을 켰을 뿐이다
-    m.onTransition(.idle, .running, false);
-    m.onTransition(.running, .idle, true);
+    m.onTransition(.idle, .running, false, 1000);
+    m.onTransition(.running, .idle, true, 1000);
     try testing.expect(!m.unread); // 보고 있었다
-    m.onTransition(.idle, .running, false);
-    m.onTransition(.running, .unknown, false);
-    m.onTransition(.unknown, .idle, false); // 멈추기 전에 「모름」을 거쳐도 놓치지 않는다
+    m.onTransition(.idle, .running, false, 1000);
+    m.onTransition(.running, .unknown, false, 1000);
+    m.onTransition(.unknown, .idle, false, 1000); // 멈추기 전에 「모름」을 거쳐도 놓치지 않는다
     try testing.expect(m.unread and need(.idle, false, &m) == .unread and need(.idle, true, &m) == .asked);
     m.settled = true;
     try testing.expectEqual(Need.none, need(.idle, true, &m));
     try testing.expectEqual(Need.blocked, need(.blocked, false, &m)); // 치웠어도 멈춰서 기다리면 보인다
-    m.onTransition(.idle, .running, false);
+    m.onTransition(.idle, .running, false, 1000);
     try testing.expect(!m.settled and !m.unread);
+}
+
+test "task board: 시간은 시작한 때와 멈춘 때부터 센다" {
+    var m: Meta = .{};
+    m.onTransition(.idle, .running, true, 1000);
+    m.onTransition(.running, .blocked, true, 5000);
+    try testing.expectEqual(@as(i64, 5000), m.since(false)); // 얼마나 기다렸나
+    m.onTransition(.blocked, .running, true, 6000);
+    m.onTransition(.running, .unknown, true, 7000);
+    m.onTransition(.unknown, .running, true, 8000);
+    try testing.expectEqual(@as(i64, 1000), m.since(true)); // 승인을 받고 이어 가도 같은 일이다
+    m.onTransition(.running, .idle, true, 9000);
+    m.onTransition(.idle, .unknown, true, 9500);
+    m.onTransition(.unknown, .idle, true, 20_000); // 화면을 다시 읽은 것은 새로 멈춘 것이 아니다
+    try testing.expectEqual(@as(i64, 9000), m.since(false));
+    m.onTransition(.idle, .running, true, 30_000);
+    try testing.expectEqual(@as(i64, 30_000), m.since(true));
 }
 
 test "task board: 앱을 꺼 둔 사이에 끝난 일은 다시 켰을 때 안 본 결과가 된다" {
     var before: Meta = .{ .launched = true, .provider = .codex, .prompted = true, .ran = true };
     before.setTitle("로그인: 고치기");
-    before.onTransition(.unknown, .running, false);
+    before.onTransition(.unknown, .running, false, 1000);
     var buf: Saved.Flags = undefined;
     const kept = before.saved().?;
-    try testing.expectEqualStrings("blxprw", kept.flags(&buf));
+    try testing.expectEqualStrings("blxprw@1000", kept.flags(&buf));
     var line: [64]u8 = undefined;
     const back = Saved.parse(try std.fmt.bufPrint(&line, "{s}:{s}", .{ kept.flags(&buf), kept.title })).?;
     var after: Meta = .{};
     after.restore(back);
     try testing.expectEqualStrings("로그인: 고치기", after.title());
-    after.onTransition(.unknown, .idle, false); // 다시 켜서 처음 읽은 상태
+    try testing.expectEqual(@as(i64, 1000), after.since(true)); // 시작한 때도 이어진다
+    after.onTransition(.unknown, .idle, false, 9000); // 다시 켜서 처음 읽은 상태
     try testing.expect(after.unread and after.launched and !after.busy);
     try testing.expect(after.provider == .codex and after.prompted and after.ran and after.worked);
     try testing.expect((Meta{}).saved() == null and Saved.parse("bl") == null and Saved.parse("zu:").?.unread);

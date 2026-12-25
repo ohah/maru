@@ -244,6 +244,10 @@ pub fn watching(self: *AppSession, term: *Term) bool {
     return self.window_focused and self.surface_initialized and activeKey(self) == term.surface.id;
 }
 
+fn wallMs(self: *AppSession) i64 {
+    return @intCast(@divFloor(std.Io.Clock.real.now(self.io).nanoseconds, std.time.ns_per_ms));
+}
+
 fn boardState(state: maru.session.agent_observer.State) board.State {
     return switch (state) {
         .running => .running,
@@ -255,7 +259,7 @@ fn boardState(state: maru.session.agent_observer.State) board.State {
 /// `agent_state` 를 바꾸는 유일한 자리(`arbitrateAgentState`)가 부른다.
 pub fn noteState(self: *AppSession, term: *Term, before: maru.session.agent_observer.State) void {
     if (term.agent_state == before) return;
-    term.task.onTransition(boardState(before), boardState(term.agent_state), watching(self, term));
+    term.task.onTransition(boardState(before), boardState(term.agent_state), watching(self, term), wallMs(self));
 }
 
 /// 이 자리의 작업 줄(단추 위는 아니다) — 더블클릭과 우클릭 「이름 바꾸기」가 함께 쓴다.
@@ -599,8 +603,12 @@ fn taskLine(self: *AppSession, a: std.mem.Allocator, item: board.Item, term: *Te
     }.f;
     // 묶음 밖(답 필요·치움)에서는 어느 프로젝트인지가 먼저다.
     if (in_answers or item.settled) try add(&meta, a, item.project);
-    const age = try sidebar_ops.agentAgeOwned(self, term);
-    defer self.allocator.free(age);
+    const began = term.task.since(term.agent_state == .running);
+    var age_buf: [8]u8 = undefined;
+    // 때를 모르는 멈춘 작업(앱을 켰을 때 이미 멈춰 있던 것)만 마지막 출력으로 짐작한다.
+    const guess = if (began == 0 and term.agent_state != .running) try sidebar_ops.agentAgeOwned(self, term) else try self.allocator.dupe(u8, "");
+    defer self.allocator.free(guess);
+    const age = if (began > 0) maru.chrome.components.sidebar.formatRelativeAge(@intCast(@max(wallMs(self) - began, 0)), &age_buf) else guess;
     const stopped = hasStopped(term);
     const since = try ageText(a, age); // 1분이 안 됐으면 빈 글 — 「방금」은 자리만 차지한다
     // 상태를 글로도 말한다 — 기호만으로는 처음 보는 사람이 「쉬는 중」과 「새 결과」를 가르지 못한다. 「답 필요」는 묶음 이름이 말한다.

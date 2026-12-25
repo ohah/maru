@@ -454,7 +454,7 @@ tree 교체에서 capture carry 누락(드래그가 첫 move에 죽음)·스크�
    셋(터미널 pane·탐색기 목록·사이드바)은 **이미 다 흐려지고 있다**(`pane.scrollbar_idle_ticks` ·
    `dock_list_scrollbar_idle_ticks` · `sidebar_scrollbar_idle_ticks`). 안 흐려지는 것은 **ScrollArea
    컴포넌트가 그리는 쪽**(에이전트 세션 도크·소스 컨트롤 도크)이고, 그 선언은 색을 역할 토큰으로만 적어
-   alpha 자리가 없다. 이미지 갤러리는 뷰는 생겼지만 `tree.scrollArea` 를 안 써 대상이 아니다.
+   alpha 자리가 없다.
 
    **한 번 만들었다가 되돌렸다 — 계약이 그 방식을 이름 붙여 금지하고 있었다.** props 에
    `scrollbar_alpha` 를 더해 host 가 계산한 값을 `PaintStyle.opacity` 로 싣는 판(A안)을 구현하고

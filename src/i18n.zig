@@ -413,8 +413,6 @@ const Table = struct {
     /// **조용히 내리지 않는다** — 사용자에게는 「어느 순간부터 배지가 안 뜬다」로만 보이기 때문이다.
     agent_remote_channel_gave_up: [:0]const u8,
     app_image_send_too_large: [:0]const u8,
-    /// 마커 프리뷰가 이미지를 못 풀었을 때 상자 안에 적는 한 줄(docs/agent-image-marker-preview.md §2.3).
-    app_marker_preview_undecodable: [:0]const u8,
     app_image_send_prepare_failed: [:0]const u8,
     app_image_send_oom: [:0]const u8,
     app_image_send_start_failed: [:0]const u8,
@@ -781,84 +779,6 @@ const Table = struct {
     cfg_sidebar_view: [:0]const u8,
     cfg_sidebar_show_folder: [:0]const u8,
     cfg_sidebar_agent_hooks: [:0]const u8,
-    /// 에이전트 활동 도크(활동 뷰 계약 §2 · 이미지 종류는 docs/agent-image-gallery.md §2). **넷을 가른다** — 「에이전트가 없다」·
-    /// 「원격이라 못 읽는다」·「훑었는데 없다」·「못 봤다」. 한 문구로 접으면 사용자가 «이미지가 없는 것» 과 «갤러리가 고장난 것» 을
-    /// 구분할 수 없다(SCM 도크의 3-상태 안내와 같은 규율).
-    agent_activity_no_agent: [:0]const u8,
-    /// 원격 pane 이라 **읽을 수 없다** — 「없다」와 다르다. 에이전트는 거기서 돌고 있고(사이드바 배지가
-    /// 그 증거다) 대화 파일만 저쪽 기계에 있다. 「없습니다」로 접으면 사용자가 훅 설치부터 다시 훑는다.
-    /// 원격 활동을 **이번에 못 읽었다**(RAV3). 예전에는 「아직 원격을 못 읽는다」(미구현)였는데,
-    /// 이제는 읽으므로 뜻이 바뀌었다 — 헬퍼를 못 심었거나 채널이 끊겼거나 목적지를 못 얻은 경우다.
-    agent_activity_remote_unsupported: [:0]const u8,
-    agent_activity_empty: [:0]const u8,
-    agent_activity_none_of_kind: [:0]const u8,
-    /// 활동 줄의 **결과 요약**(AV2 — 활동 뷰 계약 §2.2). 숫자 뒤에 붙는 단위라 「12줄」처럼 이어 붙인다.
-    agent_activity_result_lines_suffix: [:0]const u8,
-    /// 그 호출이 **실패로 끝났다**. provider 가 적은 것만 근거로 쓴다(계약 §2.3) — 우리가 명령이나
-    /// 출력을 해석해 판정하지 않는다.
-    agent_activity_result_failed: [:0]const u8,
-    /// 그 호출의 **결과가 그림이었다**(§2.2.1). 줄 수 대신 이것을 적는다 — 그림에 「1줄」은 사실이
-    /// 아니라 base64 한 덩이를 센 값이다.
-    agent_activity_result_image: [:0]const u8,
-    /// 그 호출이 **끝났는데 본문을 못 읽었다**(계획 §29). 결과 레코드는 왔으므로 자리를 비우면
-    /// 「결말을 못 봤다」는 거짓이 되고, 줄 수를 모르므로 「0줄」도 거짓이다 — 아는 것만 적는다.
-    agent_activity_result_done: [:0]const u8,
-    /// 펼침(AV3)이 상한에서 잘렸다. **「없다」와 「안 보인다」를 가르는** 그 규율이다 — 잘린 것을
-    /// 말하지 않으면 사용자가 그것을 전부로 읽는다.
-    agent_activity_detail_truncated: [:0]const u8,
-    /// 펼침의 결과 칸 머리. 명령 전문과 결과 전문 사이를 가른다.
-    agent_activity_detail_result: [:0]const u8,
-    /// 펼침의 「결과」 머리에 붙는 종료 코드 — `{0}` 하나를 받는다.
-    agent_activity_detail_exit: [:0]const u8,
-    agent_activity_partial: [:0]const u8,
-    /// **「한 바이트도 못 읽었다」는 「다 못 읽었다」와 다른 사실이다.** 앞의 것은 그 pane 의 훅
-    /// 이벤트 파일이 없거나 안 열리는 것이고(설정·권한·아직 한 턴도 안 돎), 뒤의 것은 상한에 잘린
-    /// 정상 스캔이다. 한 문구로 뭉개면 전자를 만난 사용자가 「잘렸나 보다」로 읽고 넘어간다.
-    agent_activity_unread: [:0]const u8,
-    /// 워커가 아직 훑는 중. 3.6초 동안 「없습니다」라고 거짓말하지 않기 위해 따로 든다.
-    agent_activity_scanning: [:0]const u8,
-    /// 개수 뒤에 붙는 단위. 「12장」처럼 숫자와 이어 붙인다.
-    agent_activity_count_suffix: [:0]const u8,
-    agent_activity_activity_count_suffix: [:0]const u8,
-    agent_activity_too_narrow: [:0]const u8,
-    /// 격자에 다 못 들어갈 때. **「없다」와 「안 보인다」는 다른 사실이다** — 접으면 사용자가
-    /// 이미지를 놓치고도 모른다(계약 §2). `{0}` 보이는 수, `{1}` 전체 수. 두 언어의 **어순이
-    /// 반대**라(en "4 of 12" / ko "12장 중 4장") 조각을 이어 붙이면 한쪽이 반드시 틀린다.
-    agent_activity_shown_of: [:0]const u8,
-    /// 크게 보기에서 그 이미지를 못 풀었을 때. **닫고 없던 일로 하지 않는다** — 눌렀는데
-    /// 아무 일도 안 일어나면 사용자는 클릭이 안 먹은 줄 안다.
-    agent_activity_open_failed: [:0]const u8,
-    /// 검색줄의 앞머리. 뒤에 사용자가 친 글자가 붙는다.
-    agent_activity_search_prompt: [:0]const u8,
-    /// 검색어에 걸린 것이 없을 때. 「이 세션에 이미지가 없다」와 **다른 사실**이라 나눈다.
-    agent_activity_no_match: [:0]const u8,
-    /// 검색줄 끝의 **곁말** — 「Enter 를 누르면 본문까지 넓힌다」(계약 §2.1.1). 자리가 남을 때만
-    /// 붙인다. 이것이 없으면 아래층 검색이 있다는 것을 알 길이 없다 — 라벨은 세션의 2.9% 다.
-    agent_activity_body_hint: [:0]const u8,
-    /// 본문을 훑는 중. 수백 ms 동안 「걸린 것이 없습니다」라고 하면 거짓말이라 따로 든다.
-    agent_activity_body_searching: [:0]const u8,
-    /// 본문을 **다 못 훑었다**(파일을 못 열었다). 「걸린 것이 없다」와 다른 사실이라 나눈다 —
-    /// 스캔의 `agent_activity_partial` 과 같은 규율이고, 개수 줄보다 **먼저** 나온다.
-    agent_activity_body_partial: [:0]const u8,
-    /// 검색이 **어디서** 맞았나 — `{0}` 라벨에서, `{1}` 본문에서만. 두 수를 가르는 이유는 사용자가
-    /// 「내가 친 말이 이름에 있었나 본문에 있었나」를 알아야 다음 검색어를 고르기 때문이다.
-    agent_activity_match_split: [:0]const u8,
-    /// 라벨 앞에 붙는 **출처** — 이 이미지가 어떻게 대화에 들어왔는가(계약 §2.2).
-    ///
-    /// **왜 두 값을 가르나**: 라벨 텍스트만으로는 「내가 올린 것」과 「에이전트가 읽은 것」이 구분되지
-    /// 않는다. 사용자가 붙여넣었으면 라벨은 그가 쓴 문장이고, 에이전트가 읽었으면 파일명인데 — 그것은
-    /// 규약이 아니라 우연한 상관이라, 사용자가 경로를 적어 보낸 순간 틀린다.
-    ///
-    /// 도크 폭이 좁아 **짧아야 한다**(자리를 못 얻으면 통째로 빠진다). 아이콘이 아니라 글자인 이유는
-    /// 폭 계산이 정직하기 때문이다 — PUA 합성 아이콘은 렌더가 2 칸을 쓰는데 폭 계산은 1 칸으로 봐서
-    /// 라벨이 밀린다.
-    agent_activity_filter_images: [:0]const u8,
-    agent_activity_filter_execs: [:0]const u8,
-    agent_activity_filter_reads: [:0]const u8,
-    agent_activity_filter_all: [:0]const u8,
-    agent_activity_origin_sent: [:0]const u8,
-    /// 에이전트가 도구로 **읽은** 이미지(Claude `Read` · Codex `view_image`).
-    agent_activity_origin_read: [:0]const u8,
     agent_hook_notice_done: [:0]const u8,
     agent_hook_notice_failed: [:0]const u8,
     agent_hook_notice_attention: [:0]const u8,
@@ -2164,7 +2084,6 @@ const en: Table = .{
     .app_image_send_sync_failed = "Could not sync session info. Try the image transfer again.",
     .agent_remote_channel_gave_up = "Lost the remote agent status channel. Session badges stop updating until you reopen the remote pane.",
     .app_image_send_too_large = "The remote image transfer limit is 16MB. It did not fall back to a local paste.",
-    .app_marker_preview_undecodable = "Cannot open this image.",
     .app_image_send_prepare_failed = "Could not prepare the remote image transfer. It did not fall back to a local paste.",
     .app_image_send_oom = "Not enough memory to prepare the remote image transfer. It did not fall back to a local paste.",
     .app_image_send_start_failed = "Could not start the remote image transfer. It did not fall back to a local paste.",
@@ -2984,37 +2903,6 @@ const en: Table = .{
     .cfg_sidebar_view = "What the sidebar shows (tasks or workspaces)",
     .cfg_sidebar_show_folder = "Show folder path on sidebar cards",
     .cfg_sidebar_agent_hooks = "Install provider hooks for agent state, notifications and turns",
-    .agent_activity_no_agent = "No agent session in this pane",
-    .agent_activity_remote_unsupported = "Could not read activity on the remote — the helper may be missing or the channel dropped",
-    .agent_activity_empty = "No images in this session",
-    .agent_activity_none_of_kind = "Nothing of this kind in this session",
-    .agent_activity_partial = "Could not read the whole session",
-    .agent_activity_unread = "No session record found to read",
-    .agent_activity_scanning = "Scanning…",
-    .agent_activity_count_suffix = " images",
-    .agent_activity_activity_count_suffix = " actions",
-    .agent_activity_too_narrow = "Not enough room to show the list",
-    .agent_activity_result_lines_suffix = " lines",
-    .agent_activity_result_failed = "failed",
-    .agent_activity_result_image = "image",
-    .agent_activity_result_done = "done",
-    .agent_activity_detail_truncated = "… truncated",
-    .agent_activity_detail_result = "Result",
-    .agent_activity_detail_exit = "Result · exit {0}",
-    .agent_activity_shown_of = "{0} of {1} images",
-    .agent_activity_open_failed = "Could not open this image",
-    .agent_activity_search_prompt = "Filter: ",
-    .agent_activity_no_match = "No image matches",
-    .agent_activity_body_hint = " \u{23ce} full text",
-    .agent_activity_body_searching = "Searching full text\u{2026}",
-    .agent_activity_body_partial = "Could not read every body",
-    .agent_activity_match_split = "{0} by label \u{00b7} +{1} by body",
-    .agent_activity_filter_images = "Images",
-    .agent_activity_filter_execs = "Commands",
-    .agent_activity_filter_reads = "Reads",
-    .agent_activity_filter_all = "All",
-    .agent_activity_origin_sent = "Sent",
-    .agent_activity_origin_read = "Read",
     .agent_hook_notice_done = "Turn finished",
     .agent_hook_notice_failed = "Turn ended with an error",
     .agent_hook_notice_attention = "Waiting for your approval",
@@ -3610,7 +3498,6 @@ const ko: Table = .{
     .app_image_send_sync_failed = "세션 정보를 동기화하지 못했습니다. 이미지 전송을 다시 시도해주세요.",
     .agent_remote_channel_gave_up = "원격 에이전트 상태 채널이 끊겼습니다. 그 원격 팬을 다시 열기 전까지 세션 배지가 갱신되지 않습니다.",
     .app_image_send_too_large = "원격 이미지 전송 한도는 16MB입니다. 로컬 붙여넣기로 전환하지 않았습니다.",
-    .app_marker_preview_undecodable = "이 이미지를 열 수 없습니다.",
     .app_image_send_prepare_failed = "원격 이미지 전송을 준비하지 못했습니다. 로컬 붙여넣기로 전환하지 않았습니다.",
     .app_image_send_oom = "원격 이미지 전송을 준비할 메모리가 부족합니다. 로컬 붙여넣기로 전환하지 않았습니다.",
     .app_image_send_start_failed = "원격 이미지 전송을 시작하지 못했습니다. 로컬 붙여넣기로 전환하지 않았습니다.",
@@ -4430,37 +4317,6 @@ const ko: Table = .{
     .cfg_sidebar_view = "사이드바에 보일 것(작업 또는 워크스페이스)",
     .cfg_sidebar_show_folder = "사이드바 카드에 폴더 경로 표시",
     .cfg_sidebar_agent_hooks = "에이전트 상태·알림·턴을 받는 provider 훅 설치",
-    .agent_activity_no_agent = "이 pane에 에이전트 세션이 없습니다",
-    .agent_activity_remote_unsupported = "원격에서 활동을 못 읽었습니다 — 헬퍼가 없거나 채널이 끊겼습니다",
-    .agent_activity_empty = "이 세션에는 이미지가 없습니다",
-    .agent_activity_none_of_kind = "이 세션에는 이 종류가 없습니다",
-    .agent_activity_partial = "세션을 다 읽지 못했습니다",
-    .agent_activity_unread = "세션 기록을 찾지 못했습니다",
-    .agent_activity_scanning = "세는 중…",
-    .agent_activity_count_suffix = "장",
-    .agent_activity_activity_count_suffix = "개",
-    .agent_activity_too_narrow = "목록을 그릴 자리가 없습니다",
-    .agent_activity_result_lines_suffix = "줄",
-    .agent_activity_result_failed = "실패",
-    .agent_activity_result_image = "이미지",
-    .agent_activity_result_done = "완료",
-    .agent_activity_detail_truncated = "… 이하 생략",
-    .agent_activity_detail_result = "결과",
-    .agent_activity_detail_exit = "결과 · 종료 {0}",
-    .agent_activity_shown_of = "{1}장 중 {0}장",
-    .agent_activity_open_failed = "이 이미지를 열 수 없습니다",
-    .agent_activity_search_prompt = "거르기: ",
-    .agent_activity_no_match = "걸린 이미지가 없습니다",
-    .agent_activity_body_hint = " \u{23ce} 본문",
-    .agent_activity_body_searching = "본문을 훑는 중\u{2026}",
-    .agent_activity_body_partial = "본문을 다 훑지 못했습니다",
-    .agent_activity_match_split = "라벨 {0} \u{00b7} 본문 +{1}",
-    .agent_activity_filter_images = "이미지",
-    .agent_activity_filter_execs = "명령",
-    .agent_activity_filter_reads = "읽기",
-    .agent_activity_filter_all = "전체",
-    .agent_activity_origin_sent = "첨부",
-    .agent_activity_origin_read = "읽음",
     .agent_hook_notice_done = "턴이 끝났습니다",
     .agent_hook_notice_failed = "턴이 오류로 끝났습니다",
     .agent_hook_notice_attention = "승인을 기다리는 중",
@@ -5275,20 +5131,4 @@ test "applyPreference: 전역 로케일을 거쳐 현재 언어를 바꾼다" {
 
     applyPreference(.en); // 명시값은 로케일을 덮는다
     try testing.expectEqual(Lang.en, lang());
-}
-
-test "활동 문구: 「못 찾았다」와 「다 못 읽었다」는 로케일마다 달라야 한다" {
-    // **두 갈래를 코드에서 갈라 놔도, 문구가 같으면 사용자에게는 안 갈린다.** 적대적 검증에서
-    // 두 문자열을 같은 글자로 만들었더니 화면 판정자가 **초록이었다**(G2) — 그 판정자는
-    // `noticeText == t(.unread)` 와 `noticeText == t(.partial)` 를 각각 재는데, 둘이 같으면
-    // 양쪽이 자동으로 참이 되기 때문이다. 구분은 **여기서** 잠근다.
-    for ([_]Table{ en, ko }) |table| {
-        try std.testing.expect(!std.mem.eql(
-            u8,
-            table.agent_activity_unread,
-            table.agent_activity_partial,
-        ));
-        // 빈 문구로 「구분」을 만족시키지 않는다.
-        try std.testing.expect(table.agent_activity_unread.len > 0);
-    }
 }

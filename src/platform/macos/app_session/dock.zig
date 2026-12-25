@@ -35,7 +35,6 @@ const dock_view_bar = app_session_mod.dock_view_bar;
 const icons = app_session_mod.icons;
 const AgentSessionArchiveSmokeProbe = app_session_mod.AgentSessionArchiveSmokeProbe;
 const scm_dock_ops = @import("scm_dock.zig");
-const agent_activity_ops = @import("agent_activity.zig");
 const agent_dock = app_session_mod.agent_dock;
 const dock_list_scroll_ids = app_session_mod.dock_list_scroll_ids;
 const dock_list_scroll_max_entries = app_session_mod.dock_list_scroll_max_entries;
@@ -474,7 +473,6 @@ pub fn dockListScrollbarGeometry(self: *const AppSession) ?chrome.ui.scroll_area
 /// 남겨 둔다.
 pub fn setDockView(self: *AppSession, view: dock_panel.View) void {
     if (self.dock.view == view) return;
-    if (self.dock.view == .agent_activity and !@import("activity_search_ime.zig").commitAll(self)) return;
     if (self.agent_session_archive_search_active and !@import("chrome_ime.zig").commitAll(self)) return;
     // `dock.size == 0`은 view별 자동 폭 sentinel이다. 따라서 explorer(180pt)와
     // agent_sessions(640pt) 사이에서는 창 resize를 기다리지 않고 같은 event에서 모든 pane의
@@ -487,8 +485,6 @@ pub fn setDockView(self: *AppSession, view: dock_panel.View) void {
     // 남아 다음에 돌아왔을 때 그대로 떠 있고(입력기는 이미 그 조합을 잊었다), 포커스 플래그도
     // 클릭 없이 살아난다 — Session Dock 키 포커스를 같은 이유로 놓는 자리다.
     if (self.dock.view == .source_control and view != .source_control) scm_dock_ops.blurCommit(self);
-    // 갤러리를 떠나면 도는 스캔을 취소한다 — 안 보는 화면 때문에 3.6 초를 끝까지 돌 이유가 없다.
-    if (self.dock.view == .agent_activity and view != .agent_activity) agent_activity_ops.onLeaveView(self);
     if (self.dock.view == .project_search and view != .project_search and !project_search_ops.leave(self)) return;
     self.dock.view = view;
     self.editor_outline.interaction = .{};
@@ -501,10 +497,6 @@ pub fn setDockView(self: *AppSession, view: dock_panel.View) void {
     if (view != .explorer and file_panel_ops.fileTreeFocused(self)) file_panel_ops.restoreFileTreeFocus(self);
     // 뷰로 들어올 때 한 번 읽는다(§3.5의 갱신 시점 ①). 폴링하지 않는다.
     if (view == .source_control) git_ops.refreshGitStatus(self);
-    // 갤러리는 **들어올 때 한 번** 훑는다(계약 §4.1) — 소스 컨트롤·아카이브와 같은 자리·같은 규율이다.
-    // 폴링하지 않는다: 파일이 자란 것은 훅이 알려 준다. 진입 시점의 활성 pane 도 함께 적어 둔다 —
-    // 그래야 tick 의 `refreshForFocus` 가 같은 소스를 한 번 더 훑지 않는다(계약 §2.1).
-    if (view == .agent_activity) agent_activity_ops.onEnterView(self);
     if (view == .agent_sessions) {
         agent_dock.refreshAgentSessionArchiveScopeSnapshots(self);
         self.agent_session_archive_project_scope_surface_id = term_ops.activeSurface(self).id;

@@ -404,11 +404,11 @@ keyEquivalent 에도 없다(`MaruAppHost.swift` 의 「기본 modifier 는 ⌘�
 | ① 뷰 `performKeyEquivalent` | 메뉴 양보 판정 | 안 걸린다(아래) |
 | ①ʹ Swift `handleKeyDown` 선-가로채기 | `⌘C`·`⌘V`·`⇧Page*`·`⌘↑`·`⌘↓` | **넷을 먹는다** |
 | ② 메뉴바 keyEquivalent | 카탈로그 항목 | **안 먹는다** — 이 여섯은 전역 표에도 액션에도 없다(5·6회차 실측). 그래서 ①ʹ 게이트가 실제로 돈다 |
-| ③ʹ **Zig `handleKeyEvent` 의 편집기 분기 앞** | 오버레이·갤러리·도크·파일트리 + **페이지 스크롤** | **맨 `PageUp`/`PageDown` 을 먹는다** |
+| ③ʹ **Zig `handleKeyEvent` 의 편집기 분기 앞** | 오버레이·도크·파일트리 + **페이지 스크롤** | **맨 `PageUp`/`PageDown` 을 먹는다** |
 | ③ `resolveEditor` | 컨텍스트·전역 표 | 여기까지 **안 온다** |
 
 **③ʹ 가 이번에 드러난 자리다**(13·14회차). 편집기 분기 앞에 소비 지점이 **스물일곱**인데, 그중 스물여섯은
-**자기 컨텍스트 게이트를 가진 주인**(검색창·이미지 갤러리·에이전트 도크·파일 트리·모달)이고 정상이다.
+**자기 컨텍스트 게이트를 가진 주인**(검색창·에이전트 도크·파일 트리·모달)이고 정상이다.
 **하나만 터미널 기능인데 Term 종류를 안 본다** — 페이지 스크롤 블록이다:
 
 - `pageScrollDelta(page_keys_scroll, alt_active, key)` 가 0이 아니면 `scrollPage` 를 부르고

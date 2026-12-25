@@ -160,12 +160,6 @@ const boundary_scans: []const BoundaryScan = &.{
     // 어긋나면 두 기능이 각자 초록인 채로 `--resume` 사슬이 끊긴다(2026-09-03 실측으로 잡았다).
     .{ .root = "tests/boundary/remote_cursor_axis.zig" },
 
-    // **원격 활동의 오프셋이 로컬 syscall 로 새는 자리가 0 인가**(RAV3 — docs/plans/remote-agent-activity.md
-    // §6.3). 산문으로 두면 반드시 샌다: 원격 경로가 로컬에도 같은 모양으로 있으면 `openFile` 이
-    // **성공해서** 남의 대화가 뜬다(갤러리 §4.1.2 가 실제로 낸 결함). 원격 파일 트리가 같은 축에서
-    // 같은 게이트를 세웠다.
-    .{ .root = "tests/boundary/remote_activity_local_syscall_axis.zig" },
-
     // `fstat` 축(`file_tree.ScanIdentity`)을 만들거나 벗기는 자리를 재고로 고정한다. Zig 는 필드
     // 프라이버시가 없어 타입만으로는 `.{ .value = 아무거나 }` 를 막지 못한다 — 언어가 못 하는 봉인을
     // 이 소스 스캔이 대신한다(2026-08-21: 축을 섞어 탐색기 안내가 끊이지 않던 결함).
@@ -1154,15 +1148,6 @@ pub fn build(b: *std.Build) void {
     };
     for (remote_watch_targets) |query| {
         const watch_target = b.resolveTargetQuery(query);
-        // **활동 축만 세션 모듈을 문다**(RAV2 — tools/remote-watch/main.zig 머리말). 목록·변경 wire 는
-        // 사본을 손으로 들지만 스캐너는 그럴 수 없다(2,800 줄 · 판정자 163 개 · 계약의 벗기기 규칙
-        // 전부). 문 하나만 연다 — `remote_activity_wire` 가 스캐너·라벨을 함께 끌어온다.
-        // 비용 실측: +19,072 B(+8.6%), ReleaseSmall.
-        const watch_activity_mod = b.createModule(.{
-            .root_source_file = b.path("src/session/remote_activity_wire.zig"),
-            .target = watch_target,
-            .optimize = .small,
-        });
         // 폴링 갈래의 신뢰 전 필터 덮어쓰기(WT6b-1b-ii) — 앱 읽기와 같은 순수 모듈(`std` 만 문다).
         const watch_filter_mod = b.createModule(.{
             .root_source_file = b.path("src/session/git_filter_override.zig"),
@@ -1177,7 +1162,6 @@ pub fn build(b: *std.Build) void {
                 .optimize = .small, // 원격에 실어 나르는 것이라 크기가 곧 비용이다
                 .link_libc = true, // kqueue·inotify 를 libc 경유로 부른다
                 .imports = &.{
-                    .{ .name = "remote_activity_wire", .module = watch_activity_mod },
                     .{ .name = "git_filter_override", .module = watch_filter_mod },
                 },
             }),
@@ -1304,7 +1288,6 @@ pub fn build(b: *std.Build) void {
         macos_metal_smoke.root_module.linkFramework("CoreText", .{});
         macos_metal_smoke.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
         macos_metal_smoke.root_module.linkFramework("CoreGraphics", .{});
-        macos_metal_smoke.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
         macos_metal_smoke.root_module.linkFramework("Metal", .{});
         macos_metal_smoke.root_module.linkFramework("QuartzCore", .{});
 
@@ -1406,7 +1389,6 @@ pub fn build(b: *std.Build) void {
         macos_chrome_lab_smoke.root_module.linkFramework("CoreText", .{});
         macos_chrome_lab_smoke.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
         macos_chrome_lab_smoke.root_module.linkFramework("CoreGraphics", .{});
-        macos_chrome_lab_smoke.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
         macos_chrome_lab_smoke.root_module.linkFramework("Metal", .{});
         macos_chrome_lab_smoke.root_module.linkFramework("QuartzCore", .{});
 
@@ -1454,7 +1436,6 @@ pub fn build(b: *std.Build) void {
         macos_chrome_lab_smoke_tests.root_module.linkFramework("CoreText", .{});
         macos_chrome_lab_smoke_tests.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
         macos_chrome_lab_smoke_tests.root_module.linkFramework("CoreGraphics", .{});
-        macos_chrome_lab_smoke_tests.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
 
         const test_macos_chrome_lab_smoke_step = b.step("test-macos-chrome-lab-smoke", "Run Chrome Lab readback artifact contract tests");
         const run_macos_chrome_lab_smoke_tests = b.addRunArtifact(macos_chrome_lab_smoke_tests);
@@ -1490,7 +1471,6 @@ pub fn build(b: *std.Build) void {
         macos_app_pty_metal_smoke.root_module.linkFramework("CoreText", .{});
         macos_app_pty_metal_smoke.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
         macos_app_pty_metal_smoke.root_module.linkFramework("CoreGraphics", .{});
-        macos_app_pty_metal_smoke.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
         macos_app_pty_metal_smoke.root_module.linkFramework("Metal", .{});
         macos_app_pty_metal_smoke.root_module.linkFramework("QuartzCore", .{});
 
@@ -1585,7 +1565,6 @@ pub fn build(b: *std.Build) void {
         macos_coretext_smoke.root_module.linkFramework("CoreText", .{});
         macos_coretext_smoke.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
         macos_coretext_smoke.root_module.linkFramework("CoreGraphics", .{});
-        macos_coretext_smoke.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
 
         const macos_coretext_smoke_step = b.step("macos-coretext-smoke", "Run the macOS CoreText font shaping/raster smoke");
         const macos_coretext_smoke_cmd = b.addRunArtifact(macos_coretext_smoke);
@@ -1615,7 +1594,6 @@ pub fn build(b: *std.Build) void {
         macos_coretext_smoke_tests.root_module.linkFramework("CoreText", .{});
         macos_coretext_smoke_tests.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
         macos_coretext_smoke_tests.root_module.linkFramework("CoreGraphics", .{});
-        macos_coretext_smoke_tests.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
 
         const test_macos_coretext_smoke_step = b.step("test-macos-coretext-smoke", "Run macOS CoreText smoke contract tests");
         const run_macos_coretext_smoke_tests = b.addRunArtifact(macos_coretext_smoke_tests);
@@ -1643,7 +1621,6 @@ pub fn build(b: *std.Build) void {
         macos_glyph_texture_smoke.root_module.linkFramework("CoreText", .{});
         macos_glyph_texture_smoke.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
         macos_glyph_texture_smoke.root_module.linkFramework("CoreGraphics", .{});
-        macos_glyph_texture_smoke.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
         macos_glyph_texture_smoke.root_module.linkFramework("Metal", .{});
 
         const macos_glyph_texture_smoke_step = b.step("macos-glyph-texture-smoke", "Run the macOS CoreText-to-Metal glyph texture smoke");
@@ -1689,7 +1666,6 @@ pub fn build(b: *std.Build) void {
         macos_glyph_text_smoke.root_module.linkFramework("CoreText", .{});
         macos_glyph_text_smoke.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
         macos_glyph_text_smoke.root_module.linkFramework("CoreGraphics", .{});
-        macos_glyph_text_smoke.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
         macos_glyph_text_smoke.root_module.linkFramework("Metal", .{});
         macos_glyph_text_smoke.root_module.linkFramework("QuartzCore", .{});
 
@@ -2080,7 +2056,6 @@ pub fn build(b: *std.Build) void {
         macos_app_host_abi_tests.root_module.linkFramework("CoreText", .{});
         macos_app_host_abi_tests.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
         macos_app_host_abi_tests.root_module.linkFramework("CoreGraphics", .{});
-        macos_app_host_abi_tests.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
     }
     const automation_native_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{
         "automation native",
@@ -2175,7 +2150,6 @@ pub fn build(b: *std.Build) void {
     macos_chrome_face_cache_fresh_tests.root_module.linkFramework("CoreText", .{});
     macos_chrome_face_cache_fresh_tests.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
     macos_chrome_face_cache_fresh_tests.root_module.linkFramework("CoreGraphics", .{});
-    macos_chrome_face_cache_fresh_tests.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
     const run_macos_chrome_face_cache_fresh_tests = b.addRunArtifact(macos_chrome_face_cache_fresh_tests);
     // wrapper의 이름 없는 import sentinel 1 + 실제 성능 판정자 1.
     run_macos_chrome_face_cache_fresh_tests.addArg("--maru-expect-tests=2");
@@ -2457,21 +2431,6 @@ pub fn build(b: *std.Build) void {
     symbol_ime_artifact_controls.has_side_effects = true;
     symbol_picker_ime_step.dependOn(&symbol_ime_artifact_controls.step);
     if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_symbol_picker_ime.step);
-
-    const activity_search_ime_step = b.step("test-activity-search-ime", "Validate activity search native IME ranges and body search admission");
-    const activity_search_ime_tests = addProjectTest(b, .{
-        .root_module = macos_app_host_abi_tests.root_module,
-        .filters = &.{"activity search IME host"},
-    });
-    const run_activity_search_ime = b.addRunArtifact(activity_search_ime_tests);
-    run_activity_search_ime.addArg("--maru-expect-tests=39");
-    run_activity_search_ime.setCwd(b.path("."));
-    activity_search_ime_step.dependOn(&run_activity_search_ime.step);
-    const activity_ime_artifact_controls = b.addSystemCommand(&.{ "python3", "-m", "unittest", "discover", "-s", "tools/activity-search-ime", "-p", "test_*.py" });
-    activity_ime_artifact_controls.setCwd(b.path("."));
-    activity_ime_artifact_controls.has_side_effects = true;
-    activity_search_ime_step.dependOn(&activity_ime_artifact_controls.step);
-    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_activity_search_ime.step);
 
     const inspector_search_ime_step = b.step("test-inspector-search-ime", "Validate Inspector search native ranges and input ownership");
     const inspector_search_ime_tests = addProjectTest(b, .{
@@ -4450,7 +4409,7 @@ pub fn build(b: *std.Build) void {
                 "terminal IME next marked syllable keeps its place until committed cursor echo arrives",
             },
         });
-        for ([_][]const u8{ "Foundation", "AppKit", "Metal", "MetalKit", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "IOSurface" }) |framework|
+        for ([_][]const u8{ "Foundation", "AppKit", "Metal", "MetalKit", "QuartzCore", "CoreText", "CoreGraphics", "IOSurface" }) |framework|
             session_host_cr6d_preedit_incremental_tests.root_module.linkFramework(framework, .{});
         session_host_cr6d_preedit_incremental_tests.root_module.addCSourceFile(.{
             .file = b.path("src/platform/macos/coretext_smoke.m"),
@@ -5146,7 +5105,6 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&recovery_ime_artifact_controls.step);
     test_step.dependOn(&reference_ime_artifact_controls.step);
     test_step.dependOn(&symbol_ime_artifact_controls.step);
-    test_step.dependOn(&activity_ime_artifact_controls.step);
     test_step.dependOn(&inspector_ime_artifact_controls.step);
 
     inline for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {
@@ -5175,16 +5133,6 @@ pub fn build(b: *std.Build) void {
         run_address_model.addArg("--maru-expect-tests=15");
         address_field_ime_step.dependOn(&run_address_model.step);
         if (mode == .fast) test_step.dependOn(&run_address_model.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
-    }
-    inline for ([_]std.builtin.OptimizeMode{ .debug, .fast }) |mode| {
-        const activity_models = addProjectTest(b, .{
-            .root_module = b.createModule(.{ .root_source_file = b.path("src/chrome.zig"), .target = target, .optimize = mode }),
-            .filters = &.{"activity search IME model"},
-        });
-        const run_activity_models = b.addRunArtifact(activity_models);
-        run_activity_models.addArg("--maru-expect-tests=15");
-        activity_search_ime_step.dependOn(&run_activity_models.step);
-        if (mode == .fast) test_step.dependOn(&run_activity_models.step); // Debug 는 코어 묶음(`run_core_tests`)이 돈다
     }
     const inline_input_step = b.step("test-inline-text-input", "Validate bounded UTF-16 inline IME projections and failure atomicity");
     const owned_inline_step = b.step("test-inline-text-input-owned", "Validate dynamic IME storage, deep snapshots and allocation failure");
@@ -5597,28 +5545,7 @@ pub fn build(b: *std.Build) void {
     run_file_tree_model_tests.addArg("--maru-expect-tests=34"); // 이름 있는 여섯 + 이 그래프의 이름 없는 test 블록들(필터와 무관하게 컴파일된다)
     b.step("test-file-tree-model", "Run the pure file tree model unit tests only (RF5a filter)").dependOn(&run_file_tree_model_tests.step);
 
-    // 터미널 마커 이미지 프리뷰의 **순수 코어**만(MP1) — 스테이징 맵·관찰·화면 마커 스캐너.
-    // `file_tree_model` 과 같은 이유로 모듈 루트를 못 세운다(`../terminal.zig` 가 모듈 경로 밖이다).
-    // 그래서 maru 그래프에 필터를 건다. `test` 전체에는 매달지 않는다 — 그쪽이 이미 같은 판정자를 돌린다.
-    const marker_preview_tests = addProjectTest(b, .{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/maru.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-            .imports = &.{.{ .name = "shutdown_wire_contract", .module = shutdown_wire_contract_mod }},
-        }),
-        // `로케일마다 달라야` 는 i18n 테이블 판정자다 — `maru` 루트라야 컴파일에 들어온다
-        // (`app_session` 은 maru 를 **모듈**로 임포트해 그쪽 test 가 안 딸려온다).
-        .filters = &.{ "MP1", "CSP1", "context_menu", "dropdown", "로케일마다 달라야" },
-    });
-    attachPngCodec(b, marker_preview_tests.root_module); // maru 루트를 세우는 자리는 전부 이걸 부른다(위 주석)
-    marker_preview_tests.root_module.addAnonymousImport("maru_terminfo", .{ .root_source_file = b.path("terminfo/maru.terminfo") });
-    const run_marker_preview_tests = b.addRunArtifact(marker_preview_tests);
-    run_marker_preview_tests.addArg("--maru-expect-tests=108"); // DevTools 의 메뉴 시험 1(2026-12-23) + 실측(2026-10-11, main 기준 rebase): 이름에 `context_menu` 가 든 W6c② `session.web_osr_context_menu` 10 + 나머지 97(이 그래프의 이름 없는 블록 23 포함 — 아래 내역은 그 전 것이라 합이 맞지 않는다) · MP1 31 + 도크 점프 5 + CSP1(popup_box) 9 + context_menu 10 + dropdown 6 회귀 + 이름 없는 블록 + CSP1(popup_box) 7 + context_menu 회귀 10 + 이름 없는 블록 + 이 그래프의 이름 없는 test 블록들(필터와 무관하게 컴파일된다) + i18n 문구 구분 1
-    b.step("test-marker-preview", "Run the terminal image-marker preview core judges only (MP1 filter)").dependOn(&run_marker_preview_tests.step);
-
-    // 색 구성 통지(DECSET 2031 / DSR 996)의 코어 판정자만 — 위 `test-marker-preview` 와 같은 이유(변이 한 개에 전체 test 6 분을 안 쓴다).
+    // 색 구성 통지(DECSET 2031 / DSR 996)의 코어 판정자만 — 변이 한 개에 전체 test 6 분을 안 쓰려는 것이다.
     const color_scheme_tests = addProjectTest(b, .{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/maru.zig"),
@@ -5632,7 +5559,7 @@ pub fn build(b: *std.Build) void {
     attachPngCodec(b, color_scheme_tests.root_module);
     color_scheme_tests.root_module.addAnonymousImport("maru_terminfo", .{ .root_source_file = b.path("terminfo/maru.terminfo") });
     const run_color_scheme_tests = b.addRunArtifact(color_scheme_tests);
-    run_color_scheme_tests.addArg("--maru-expect-tests=25"); // 4 + 이 그래프의 이름 없는 test 블록들(필터와 무관하게 컴파일된다 — `test-marker-preview` 와 같다)
+    run_color_scheme_tests.addArg("--maru-expect-tests=25"); // 4 + 이 그래프의 이름 없는 test 블록들(필터와 무관하게 컴파일된다)
     b.step("test-color-scheme-notify", "Run the DECSET 2031 / DSR 996 color-scheme core judges only").dependOn(&run_color_scheme_tests.step);
 
     // 병합 충돌 **stage 규칙**만(S3a). `git_command` 의 지정자 판정자가 `test-editor` 그래프에
@@ -5789,15 +5716,12 @@ pub fn build(b: *std.Build) void {
         remote_explorer_tests.root_module.linkFramework("CoreText", .{});
         remote_explorer_tests.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
         remote_explorer_tests.root_module.linkFramework("CoreGraphics", .{});
-        remote_explorer_tests.root_module.linkFramework("ImageIO", .{});
         remote_explorer_tests.root_module.addCSourceFile(.{
             .file = b.path("src/platform/macos/coretext_smoke.m"),
             .flags = &.{"-fobjc-arc"},
         });
-        // 원격 활동 **수직** 판정자(RAV3~RAV5b) — app_session 전체를 12 분 돌리지 않고 이 축만 잰다.
-        // ⚠️ 이 이름이 필요했던 이유: 전체 `zig build test` 가 이 스위트를 **캐시로 건너뛰어** 새
-        // 판정자가 돌았는지 개수로 확인할 수 없었다(로컬 초록이 덜 말하는 자리다).
-        const remote_activity_vertical_tests = addProjectTest(b, .{
+        // 원격 에이전트 채널의 **이벤트 분배** 판정자(RF7·RF8) — app_session 전체를 12 분 돌리지 않고 이 축만 잰다.
+        const remote_agent_events_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/platform/macos/app_session.zig"),
                 .target = target,
@@ -5807,17 +5731,13 @@ pub fn build(b: *std.Build) void {
                     .{ .name = "syntax", .module = syntax_mod },
                 },
             }),
-            // `IG1-e` 도 여기 넣는다(2026-09-28): 「못 찾았다」와 「다 못 읽었다」를 가르는 판정자가
-            // 전수 스위트에서만 돌면, 그 구분을 되접는 퇴행을 개발 중에 못 본다 — 같은 이유다.
-            // `원격 왕복 장부` 도 같은 이유다(2026-09-28): 실제 ssh 왕복이 있어야 도는 축이라
-            // 전수 스위트에만 두면 개발 중에 한 번도 안 돈다.
-            .filters = &.{ "원격 펼침", "IG-원격", "원격 신선도", "원격 매핑", "RF7", "IG1-e", "원격 왕복 장부" },
+            .filters = &.{ "RF7", "RF8:" },
         });
-        remote_activity_vertical_tests.root_module.link_libc = true;
-        for ([_][]const u8{ "AppKit", "Metal", "MetalKit", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "IOSurface" }) |fw| {
-            remote_activity_vertical_tests.root_module.linkFramework(fw, .{});
+        remote_agent_events_tests.root_module.link_libc = true;
+        for ([_][]const u8{ "AppKit", "Metal", "MetalKit", "QuartzCore", "CoreText", "CoreGraphics", "IOSurface" }) |fw| {
+            remote_agent_events_tests.root_module.linkFramework(fw, .{});
         }
-        remote_activity_vertical_tests.root_module.addCSourceFile(.{
+        remote_agent_events_tests.root_module.addCSourceFile(.{
             .file = b.path("src/platform/macos/coretext_smoke.m"),
             .flags = &.{"-fobjc-arc"},
         });
@@ -5828,20 +5748,16 @@ pub fn build(b: *std.Build) void {
         // `RF7` 과 `RF8` 은 **같은 상태**를 잰다(`remote_events_seen` · `remote_nonce_matched` ·
         // 미매칭 짝). 같은 스텝에 있어야 한쪽을 건드릴 때 다른 쪽이 말을 한다 — 실측으로도
         // `remote_events_seen` 초기화를 부수면 **RF7 둘과 RF8 이 함께** 빨개진다(적대적 ME4·ME5).
-        const run_remote_activity_vertical = b.addRunArtifact(remote_activity_vertical_tests);
-        // 이름 있는 넷 + 원격 wire **매핑** 판정자 + 이 그래프의 이름 없는 test 블록들(필터와
-        // 무관하게 컴파일된다). ⚠️ 매핑을 여기 넣은 이유: `agent_image_scan_backend` 는 `maru` 모듈
-        // 의존이 있어 **단독 `zig test` 로 안 돌고**, 전체 `zig build test` 는 캐시로 건너뛴다 —
-        // 그러면 새 매핑 판정자가 「돌았는지」를 개수로 확인할 데가 아예 없다.
-        run_remote_activity_vertical.addArg("--maru-expect-tests=39"); // +3: RF7 셋(2026-09-26) · +1: IG1-e · +3: 원격 왕복 장부 — 셈·시계·실패 이름(2026-09-28) · +1: 스캔 취소 세 갈래(2026-09-28)
-        run_remote_activity_vertical.setCwd(b.path("."));
-        b.step("test-remote-activity-vertical", "Run the remote activity view vertical judges only").dependOn(&run_remote_activity_vertical.step);
+        const run_remote_agent_events = b.addRunArtifact(remote_agent_events_tests);
+        run_remote_agent_events.addArg("--maru-expect-tests=8"); // 이름 있는 다섯(RF7 셋 · RF8 둘) + 이 그래프의 이름 없는 test 블록들
+        run_remote_agent_events.setCwd(b.path("."));
+        b.step("test-remote-agent-events", "Run the remote agent event dispatch judges only (RF7/RF8)").dependOn(&run_remote_agent_events.step);
         // 🔥 **CI 에도 건다**(적대적 E2). 판정자의 **실행**은 `test-macos-app-host-abi` 가 4,781 개를
         // 필터 없이 돌려 이미 덮지만(실측), **개수 가드는 이 스텝에만 있다** — 전수 스위트는 판정자가
         // 조용히 사라져도(4781 → 4780) 아무도 안 센다. 필터가 아무것도 안 고르는 회귀는 실제로 한 번
         // CI 를 통과했다(2026-08-31, 위 `test-macos-only` 주석).
-        test_step.dependOn(&run_remote_activity_vertical.step);
-        macos_only_test_step.dependOn(&run_remote_activity_vertical.step);
+        test_step.dependOn(&run_remote_agent_events.step);
+        macos_only_test_step.dependOn(&run_remote_agent_events.step);
 
         // 복원 회계 **수직** 판정자 — 재부팅 뒤 저장이 영영 막히던 교착을 잰다. app_session 전체를
         // 12 분 돌리지 않고 이 축만 본다. `MARU_TEST_KEEP_ONLY_PREFIX` 로 **이름 있는 것만** 세는
@@ -5860,7 +5776,7 @@ pub fn build(b: *std.Build) void {
             .filters = &.{ "복원 교착", "종료 placeholder 복원", "리소스 팝오버" },
         });
         restore_accounting_tests.root_module.link_libc = true;
-        for ([_][]const u8{ "AppKit", "Metal", "MetalKit", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "IOSurface" }) |fw| {
+        for ([_][]const u8{ "AppKit", "Metal", "MetalKit", "QuartzCore", "CoreText", "CoreGraphics", "IOSurface" }) |fw| {
             restore_accounting_tests.root_module.linkFramework(fw, .{});
         }
         restore_accounting_tests.root_module.addCSourceFile(.{
@@ -5898,7 +5814,7 @@ pub fn build(b: *std.Build) void {
             .filters = &.{ "훅", "턴 스냅샷", "턴 파일 배지" },
         });
         turn_capture_wiring_tests.root_module.link_libc = true;
-        for ([_][]const u8{ "AppKit", "Metal", "MetalKit", "QuartzCore", "CoreText", "CoreGraphics", "ImageIO", "IOSurface" }) |fw| {
+        for ([_][]const u8{ "AppKit", "Metal", "MetalKit", "QuartzCore", "CoreText", "CoreGraphics", "IOSurface" }) |fw| {
             turn_capture_wiring_tests.root_module.linkFramework(fw, .{});
         }
         turn_capture_wiring_tests.root_module.addCSourceFile(.{
@@ -5906,8 +5822,8 @@ pub fn build(b: *std.Build) void {
             .flags = &.{"-fobjc-arc"},
         });
         const run_turn_capture_wiring = b.addRunArtifact(turn_capture_wiring_tests);
-        // **개수 가드** — 필터가 아무것도 안 고르는 회귀는 실제로 CI 를 통과한 적이 있다(위 `test-remote-activity-vertical`).
-        run_turn_capture_wiring.addArg("--maru-expect-tests=68"); // +1: Codex 질문/알림 제품 경로(2026-10-02)
+        // **개수 가드** — 필터가 아무것도 안 고르는 회귀는 실제로 CI 를 통과한 적이 있다(위 `test-remote-agent-events`).
+        run_turn_capture_wiring.addArg("--maru-expect-tests=67"); // +1: Codex 질문/알림 제품 경로(2026-10-02) · −1: 활동 뷰를 지웠다(2026-12-25)
         run_turn_capture_wiring.setCwd(b.path("."));
         b.step("test-agent-turn-capture", "Run the agent turn capture wiring judges only (AT3/AT4/AT3b)").dependOn(&run_turn_capture_wiring.step);
         macos_only_test_step.dependOn(&run_turn_capture_wiring.step);
@@ -5918,11 +5834,6 @@ pub fn build(b: *std.Build) void {
     // 코덱 파서로 되읽는다 — RW 의 version_line 문자열 대조보다 강한, 바이트 수준 드리프트 방어다.
     // POSIX 전용(픽스처가 sh·심링크·개행 이름을 쓴다) — Windows 호스트는 시끄럽게 건너뛴다.
     if (builtin.os.tag != .windows) {
-        const native_activity_mod = b.createModule(.{
-            .root_source_file = b.path("src/session/remote_activity_wire.zig"),
-            .target = b.graph.host,
-            .optimize = optimize,
-        });
         const native_filter_mod = b.createModule(.{
             .root_source_file = b.path("src/session/git_filter_override.zig"),
             .target = b.graph.host,
@@ -5936,7 +5847,6 @@ pub fn build(b: *std.Build) void {
                 .optimize = optimize,
                 .link_libc = true,
                 .imports = &.{
-                    .{ .name = "remote_activity_wire", .module = native_activity_mod },
                     .{ .name = "git_filter_override", .module = native_filter_mod },
                 },
             }),
@@ -5986,28 +5896,6 @@ pub fn build(b: *std.Build) void {
             "test-remote-watch-filters",
             "Run the built remote-watch helper's polling digest against repository filters (workspace-trust WT6b-1b-ii)",
         ).dependOn(&run_watch_filters.step);
-
-        // **헬퍼 `activity` ↔ 활동 코덱 왕복 게이트**(RAV2 — docs/plans/remote-agent-activity.md §5).
-        // 위 목록 게이트와 막는 것이 다르다: 활동 축은 헬퍼가 인코더를 **물므로** 드리프트가 원리적으로
-        // 없고, 대신 **배선**이 잡힌다 — 라벨 패스를 빠뜨리거나 절대경로 가드를 빼도 컴파일은 통과하고
-        // 화면만 조용히 빈다. 그래서 같은 픽스처를 로컬 스캐너로도 훑어 **같은 결과인지** 맞댄다.
-        const activity_roundtrip_tests = addProjectTest(b, .{
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("tests/remote_activity_roundtrip.zig"),
-                .target = target,
-                .optimize = optimize,
-                .imports = &.{.{ .name = "maru", .module = maru_mod }},
-            }),
-        });
-        const run_activity_roundtrip = addRunWithArtifactEnv(b, "MARU_REMOTE_WATCH_BIN", native_remote_watch, activity_roundtrip_tests);
-        run_activity_roundtrip.addArg("--maru-expect-tests=15");
-        run_activity_roundtrip.addArg("--maru-expect-passed=15"); // env 가 빠지면 조용히 초록이 된다
-        run_activity_roundtrip.setCwd(b.path("."));
-        test_step.dependOn(&run_activity_roundtrip.step);
-        b.step(
-            "test-remote-activity",
-            "Run the built remote-watch helper's activity mode and re-read it with the session codec",
-        ).dependOn(&run_activity_roundtrip.step);
 
         // **헬퍼 `mv` ↔ 변경 코덱 왕복 게이트**(RF6a). 같은 실물 바이너리를 돌려 결말 wire 를 되읽고,
         // 계약(신원 재확인·비대체 rename)이 **실제로 지켜지는지**까지 잰다 — 셸 조합으로는 못 만드는
@@ -6377,7 +6265,6 @@ pub fn build(b: *std.Build) void {
         editor_test_module.linkFramework("CoreText", .{});
         editor_test_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
         editor_test_module.linkFramework("CoreGraphics", .{});
-        editor_test_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
     }
     // L2의 session.editor 필터는 별도 core artifact에만 둔다. 중첩 폴더명의 부분 일치로
     // platform 보조 파일까지 추가 선택하지 않고 이동 전과 같은 제품 판정자 범위를 유지한다.
@@ -10086,19 +9973,6 @@ pub fn build(b: *std.Build) void {
     run_session_host_owner_lock_retention_boundary_tests.setCwd(b.path("."));
     boundary_step.dependOn(&run_session_host_owner_lock_retention_boundary_tests.step);
 
-    const remote_image_fetch_metrics_boundary_tests = addProjectTest(b, .{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/remote_image_fetch_metrics_boundary.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    const run_remote_image_fetch_metrics_boundary_tests =
-        b.addRunArtifact(remote_image_fetch_metrics_boundary_tests);
-    run_remote_image_fetch_metrics_boundary_tests.addArg("--maru-expect-tests=1");
-    run_remote_image_fetch_metrics_boundary_tests.setCwd(b.path("."));
-    boundary_step.dependOn(&run_remote_image_fetch_metrics_boundary_tests.step);
-
     const session_host_signed_upgrade_exit_boundary_tests = addProjectTest(b, .{
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/session_host_signed_upgrade_exit_boundary.zig"),
@@ -10998,8 +10872,8 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const run_remote_watch_contract = b.addRunArtifact(remote_watch_contract_tests);
-    run_remote_watch_contract.addArg("--maru-expect-tests=4");
-    run_remote_watch_contract.addArg("--maru-expect-passed=4");
+    run_remote_watch_contract.addArg("--maru-expect-tests=3");
+    run_remote_watch_contract.addArg("--maru-expect-passed=3");
     run_remote_watch_contract.setCwd(b.path("."));
     remote_watch_contract_step.dependOn(&run_remote_watch_contract.step);
     boundary_step.dependOn(&run_remote_watch_contract.step);
@@ -11212,7 +11086,6 @@ pub fn build(b: *std.Build) void {
             session_host_metadata_consumers_product_tests.root_module.linkFramework("CoreText", .{});
             session_host_metadata_consumers_product_tests.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
             session_host_metadata_consumers_product_tests.root_module.linkFramework("CoreGraphics", .{});
-            session_host_metadata_consumers_product_tests.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
             session_host_metadata_consumers_product_tests.root_module.addCSourceFile(.{
                 .file = b.path("src/platform/macos/coretext_smoke.m"),
                 .flags = &.{ "-fobjc-arc", "-fno-sanitize=undefined" },
@@ -11342,7 +11215,6 @@ pub fn build(b: *std.Build) void {
             session_host_legacy_metadata_consumers_product_tests.root_module.linkFramework("CoreText", .{});
             session_host_legacy_metadata_consumers_product_tests.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
             session_host_legacy_metadata_consumers_product_tests.root_module.linkFramework("CoreGraphics", .{});
-            session_host_legacy_metadata_consumers_product_tests.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
             session_host_legacy_metadata_consumers_product_tests.root_module.addCSourceFile(.{
                 .file = b.path("src/platform/macos/coretext_smoke.m"),
                 .flags = &.{ "-fobjc-arc", "-fno-sanitize=undefined" },
@@ -11402,7 +11274,6 @@ pub fn build(b: *std.Build) void {
         input_parity_app_tests.root_module.linkFramework("CoreText", .{});
         input_parity_app_tests.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
         input_parity_app_tests.root_module.linkFramework("CoreGraphics", .{});
-        input_parity_app_tests.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
         input_parity_app_tests.root_module.addCSourceFile(.{
             .file = b.path("src/platform/macos/coretext_smoke.m"),
             .flags = &.{ "-fobjc-arc", "-fno-sanitize=undefined" },
@@ -11872,7 +11743,6 @@ pub fn build(b: *std.Build) void {
             retention_app_tests.root_module.linkFramework("CoreText", .{});
             retention_app_tests.root_module.linkFramework("IOSurface", .{}); // W3c: Chromium(OSR) 탭 링(web_osr → ring_receiver)
             retention_app_tests.root_module.linkFramework("CoreGraphics", .{});
-            retention_app_tests.root_module.linkFramework("ImageIO", .{}); // IG3: ImageIO 디코드(image_decode.zig) — CoreGraphics 만으로는 심볼이 안 풀린다
             retention_app_tests.root_module.addCSourceFile(.{
                 .file = b.path("src/platform/macos/coretext_smoke.m"),
                 .flags = &.{ "-fobjc-arc", "-fno-sanitize=undefined" },

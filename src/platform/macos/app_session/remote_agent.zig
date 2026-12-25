@@ -1,6 +1,6 @@
 //! 원격(ssh) 에이전트 채널 — host 연결 수명, Term 에 붙이기, 줄 공급, 정리.
 //!
-//! 원격 «활동 뷰» 자체는 `agent_activity.zig` 가, 에이전트 관측은 `agent.zig` 가 갖는다.
+//! 에이전트 관측은 `agent.zig` 가 갖는다.
 //! 여기는 **채널**(어느 dest 의 어느 host 가 어느 Term 에 물려 있나)만 소유한다.
 //!
 //! `app_session.zig` 에서 목적별로 떼어낸 그룹이다(docs/plans/app-session-decomposition.md §4.1).
@@ -24,7 +24,6 @@ const agent_ops = @import("agent.zig");
 const term_ops = @import("term.zig");
 const dock_ops = @import("dock.zig");
 const tab_ops = @import("tab.zig");
-const agent_activity_ops = @import("agent_activity.zig");
 
 /// 원격 에이전트 이벤트 채널을 **한 tick 만큼** 돌린다([계획](../../../docs/plans/remote-agent-state.md) RA5).
 ///

@@ -166,7 +166,7 @@ pub fn menuRect(state: *const State, items: []const []const u8, p: props.ChromeP
     // 오버플로로 터진다 — 아래에서 workspace 폭으로 자르므로 포화시켜도 결과가 같다.
     const box_w_wide: u64 = @as(u64, max_cols + state.markCols() + 2) * @as(u64, cw); // 좌우 1칸 패딩
     const box_h = @as(u32, @intCast(items.len)) * ch;
-    // 자리는 **공유 프리미티브**가 정한다(`popup_box`) — 우클릭 메뉴·드롭다운·이미지 프리뷰가 같은
+    // 자리는 **공유 프리미티브**가 정한다(`popup_box`) — 우클릭 메뉴·드롭다운·호버 상자가 같은
     // clamp 를 각자 복사해 갖고 있던 것을 한 곳으로 모았다(docs/chrome-strategy.md §5.4).
     // 상태바 앵커 특례도 그쪽 플래그가 든다: 상태바는 창 전폭이고 workspace **밖**이라, 왼쪽 항목을
     // `workspace.x` 로 밀면 누른 자리와 뜬 자리가 화면 절반만큼 떨어진다(사용자 제보).

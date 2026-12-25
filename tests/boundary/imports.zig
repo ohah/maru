@@ -7611,50 +7611,6 @@ test "파일 트리 셀 투영은 공유 모듈이 소유하고 Windows 만 쓴�
     try std.testing.expectEqual(@as(usize, 0), countOccurrences(app_session, "buildFileTreeDrawList("));
 }
 
-// MP1 — **떠 있는 프리뷰의 클릭이 pane hit 보다 먼저 온다.**
-//
-// 프리뷰는 pane **위에** 겹쳐 있다. 그래서 클릭을 `paneTargetAt` 으로 먼저 내려보내면 그 아래 셀의
-// 마커 토글이 먼저 먹고 **상자 클릭이 영영 안 온다** — 화면에서는 「도크에서 보기가 가끔 안 된다」
-// 로 보이고, 프리뷰가 마커 위에 떠 있을 때만 재현된다.
-//
-// 순수 판정자(`image_preview.dockJumpTarget`)는 **이 순서를 못 본다** — 조건이 맞아도 호출이 안
-// 오면 답할 기회가 없다. 그래서 자리를 여기서 센다(적대 4회차).
-//
-// ⚠️ **두 줄이 붙어 있는 것까지 요구한다.** 사이에 무언가 들어가면 이 게이트가 실패하는데, 그건
-// 사람이 「그것이 프리뷰보다 먼저여도 되는가」를 판단해야 한다는 뜻이다 — 순서가 곧 계약인 자리라
-// 조용히 지나가는 편보다 낫다.
-test "MP1 경계: 떠 있는 프리뷰의 도크 점프가 pane hit 보다 먼저 온다" {
-    const allocator = std.testing.allocator;
-    const app_session = try readZigFileZ(allocator, "src/platform/macos/app_session.zig");
-    defer allocator.free(app_session);
-    // 점프 «본문» 은 F18 이 그룹 파일로 옮겼다 — 순서를 재는 자리(위)와 본문이 하는 일(아래)이
-    // 이제 다른 파일에 산다. 둘 다 읽어 같은 판정을 유지한다.
-    const marker_view = try readZigFileZ(allocator, "src/platform/macos/app_session/marker_preview_view.zig");
-    defer allocator.free(marker_view);
-
-    // 호출은 **한 자리**다 — 둘이 되면 어느 쪽이 먼저인지가 다시 불분명해진다.
-    //
-    // F18 이 이 메서드를 `app_session/marker_preview_view.zig` 로 옮겨 호출이 위임 형태가 됐다.
-    // **불변식(도크 점프가 pane hit 보다 먼저)은 그대로**이고 문법만 바뀌었다.
-    try std.testing.expectEqual(@as(usize, 1), countOccurrences(app_session, "marker_view_ops.markerPreviewDockJumpAt(self, x_px, y_px)"));
-    try std.testing.expectEqual(@as(usize, 1), countOccurrences(
-        app_session,
-        "if (marker_view_ops.markerPreviewDockJumpAt(self, x_px, y_px)) return &.{};\n        const hit = pane_ops.paneTargetAt(self, x_px, y_px)",
-    ));
-
-    // **도크를 «연다» — 뷰만 바꾸지 않는다.** `enterDockView` 는 접힌 도크를 그대로 두므로 점프해도
-    // 화면에 아무 변화가 없다(뷰는 바뀌었는데 안 보인다 — 「눌렀는데 아무 일도 없다」로 읽힌다).
-    // `openDockTo` 가 presented·collapsed 를 함께 세우고 pane 을 다시 잰다(적대 8회차).
-    try std.testing.expectEqual(@as(usize, 1), countOccurrences(marker_view, "dock_ops.openDockTo(self, .agent_activity)"));
-    // **app_session.zig 쪽은 0 이다.** 이 줄이 없으면 F18 이 구멍을 낸다 — 추출 전에는 이 파일의
-    // 개수가 1 이라 «둘째가 생기면» 빨개졌는데, 감시 대상만 옮기면 이 파일은 무제한이 된다
-    // (적대적 검증이 뮤테이션으로 실제로 확인했다: 다른 자리에 심은 호출이 안 잡혔다).
-    try std.testing.expectEqual(@as(usize, 0), countOccurrences(app_session, "dock_ops.openDockTo(self, .agent_activity)"));
-    // 잘못된 쪽은 **두 파일 어디에도** 없어야 한다 — 본문이 어느 쪽으로 돌아와도 걸린다.
-    try std.testing.expectEqual(@as(usize, 0), countOccurrences(marker_view, "dock_ops.enterDockView(self, .agent_activity)"));
-    try std.testing.expectEqual(@as(usize, 0), countOccurrences(app_session, "dock_ops.enterDockView(self, .agent_activity)"));
-}
-
 /// Zig **코드**에 플랫폼 접근성 어휘가 있으면 그 낱말을 돌려준다. 없으면 null.
 ///
 /// **주석은 안 본다.** 이 경계가 막으려는 것은 "Zig 가 플랫폼 타입을 만지는 것"이지 "문서가 계약을
@@ -7968,12 +7924,6 @@ test "에이전트 경로는 절대경로 확인 없이 디렉터리를 열지 �
     try std.testing.expect(countOccurrences(agent_src, "if (!std.fs.path.isAbsolute(path)) return null;") == 1);
     // 그리고 그 헬퍼가 실제로 쓰여야 한다 — 정의만 있고 아무도 안 부르면 게이트가 초록인 채 규율이 없다.
     try std.testing.expect(countOccurrences(agent_src, "openAgentDirAbsolute(self,") >= 7);
-
-    // 갤러리는 자리가 하나라 인라인 가드를 쓴다 — **그 가드가 있는지**를 센다.
-    const gallery_src = try readZigFileZ(allocator, "src/platform/macos/app_session/agent_activity.zig");
-    defer allocator.free(gallery_src);
-    try std.testing.expectEqual(@as(usize, 1), countOccurrences(gallery_src, "std.Io.Dir.openDirAbsolute("));
-    try std.testing.expectEqual(@as(usize, 1), countOccurrences(gallery_src, "if (!std.fs.path.isAbsolute(root_path)) break;"));
 }
 
 // **위 게이트의 거울.** host 가 뷰포트를 넘겨도 **컴포넌트가 `scroll_clipped` 를 안 달면 아무 데도
@@ -12041,48 +11991,6 @@ fn containerMethodMarkerCount(
     return count;
 }
 
-/// `containerMethodMarkerCount` 의 **파일 스코프 함수** 판. 그룹 파일로 옮겨 간 함수는 더 이상
-/// `AppSession` 의 멤버가 아니라 최상위 `fn` 이라 컨테이너로 찾을 수 없다.
-fn fileFnMarkerCount(
-    allocator: std.mem.Allocator,
-    source: [:0]const u8,
-    fn_name: []const u8,
-    marker: []const u8,
-) !usize {
-    var tree = (try source_cache.ast(source)).*; // 파싱은 캐시가 소유한다
-    var fn_node: ?std.zig.Ast.Node.Index = null;
-    for (tree.rootDecls()) |decl| {
-        if (tree.nodeTag(decl) != .fn_decl) continue;
-        const proto = tree.nodeData(decl).node_and_node[0];
-        var buf: [1]std.zig.Ast.Node.Index = undefined;
-        const full = tree.fullFnProto(&buf, proto) orelse continue;
-        const name_token = full.name_token orelse continue;
-        if (!std.mem.eql(u8, tree.tokenSlice(name_token), fn_name)) continue;
-        if (fn_node != null) return error.TestUnexpectedResult; // 같은 이름이 둘이면 판정이 흐려진다
-        fn_node = decl;
-    }
-    const node = fn_node orelse return error.TestUnexpectedResult;
-    const marker_tokens = try tokenizeMarker(allocator, marker);
-    defer allocator.free(marker_tokens);
-    var count: usize = 0;
-    var cursor = tree.firstToken(node);
-    while (findTreeTokenSequence(&tree, cursor, tree.lastToken(node), marker, marker_tokens)) |found| {
-        count += 1;
-        cursor = found + @as(std.zig.Ast.TokenIndex, @intCast(marker_tokens.len));
-    }
-    return count;
-}
-
-fn expectFileFnMarkerCount(
-    allocator: std.mem.Allocator,
-    source: [:0]const u8,
-    fn_name: []const u8,
-    marker: []const u8,
-    expected: usize,
-) !void {
-    try std.testing.expectEqual(expected, try fileFnMarkerCount(allocator, source, fn_name, marker));
-}
-
 fn tokenizeMarker(allocator: std.mem.Allocator, marker: []const u8) ![]std.zig.Token.Loc {
     var tokens: std.ArrayList(std.zig.Token.Loc) = .empty;
     errdefer tokens.deinit(allocator);
@@ -12814,31 +12722,6 @@ test "scanCoreMutexDirectCalls flags direct lock but not wrappers/fields/pointer
         var v: usize = 0;
         scanCoreMutexDirectCalls("self.mutex.lockUncancelable(self.io);", "test", &v, false);
         try std.testing.expectEqual(@as(usize, 0), v);
-    }
-}
-
-test "마커 프리뷰: 여는 자리·그리는 자리·푸는 자리가 모두 «그 pane» 을 본다" {
-    // **계약**: docs/agent-image-marker-preview.md §4.2 — 프리뷰는 비활성 pane 의 마커도 눌리고,
-    // 「눌린다」로 끝나면 안 된다. 그리는 쪽과 디코드를 거는 쪽이 `activePane()` 을 보면 그 마커는
-    // **열리기만 하고 아무도 그리지 않는다**(사용자 제보 2026-09-20: Codex pane 이 비활성일 때
-    // 안 열렸다. 계측은 `click … staged=true` 11 건에 `decode` 0 건).
-    //
-    // **0 건만 세지 않는다.** 「`activePane` 이 없다」만 보면 그 함수가 pane 을 **아예 안 찾는**
-    // 퇴행도 통과한다 — 그래서 **찾는 자리(`markerPreviewTarget`)가 있는지**도 함께 센다.
-    const allocator = std.testing.allocator;
-    // F18 이 이 넷을 `app_session/marker_preview_view.zig` 로 옮겼다 — 컨테이너 메서드가 아니라
-    // 파일 스코프 함수가 됐으므로 파일 전체를 한 «컨테이너» 로 보고 센다.
-    const view = try readZigFileZ(allocator, "src/platform/macos/app_session/marker_preview_view.zig");
-    defer allocator.free(view);
-
-    inline for (.{
-        "pumpMarkerPreviewOpen",
-        "appendMarkerPreviewImage",
-        "collectMarkerPreviewDraws",
-        "markerPreviewDockJumpAt",
-    }) |method| {
-        try expectFileFnMarkerCount(allocator, view, method, "pane_ops.activePane(", 0);
-        try expectFileFnMarkerCount(allocator, view, method, "markerPreviewTarget(", 1);
     }
 }
 

@@ -168,7 +168,7 @@ def run(app, output, n, sidebar=False, pane_tabs=False, dock_header=False, file_
                             if not preferred:raise RuntimeError('missing real file mode candidate '+str(file_mode(n)))
                         elif dock_header:
                             sidebar_before=[v for v in all_nodes if v['source']=='dock_header']
-                            wanted=0x444f434b00000000+(0x100+(n-2) if n in (2,3) else 1+(1 if n==1 else (n-1)%6))
+                            wanted=0x444f434b00000000+(0x100+(n-2) if n in (2,3) else 1+n%5)
                             preferred=[v for v in candidates if v['source']=='dock_header' and v['id']==wanted]
                             if not preferred:raise RuntimeError('missing real dock header candidate '+str(wanted))
                         elif pane_tabs:

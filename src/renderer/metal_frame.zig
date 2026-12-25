@@ -1016,8 +1016,8 @@ pub const quad_layer = struct {
     /// **떠 있는 그림의 뒤판** — 터미널 셀 앞이면서 텍스트-앞 이미지(`pass >= 2`) 뒤.
     ///
     /// 이 한 자리가 없으면 화면 위에 뜨는 이미지가 자기 배경을 가질 수 없다: `bottom` 은 셀 뒤라
-    /// 터미널 글자가 판 위로 올라오고, `under`·`over` 는 이미지를 덮는다(마커 프리뷰가 「뒤 글자가
-    /// 비친다」로 보이던 자리 — 2026-09-15 사용자 제보).
+    /// 터미널 글자가 판 위로 올라오고, `under`·`over` 는 이미지를 덮는다. 지금 쓰는 곳은
+    /// 줄여 보이는 웹 화면의 바깥 어둡게·테두리(`web_ops.appendEmulationFrames`)다.
     pub const image_backdrop: u32 = 5;
     /// Independent inspector scene; the host chooses attached/main-only/tool-only presentation.
     pub const inspector: u32 = 6;

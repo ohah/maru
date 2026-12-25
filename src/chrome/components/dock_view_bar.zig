@@ -17,7 +17,7 @@ pub const Rect = struct { x: u32, y: u32, w: u32, h: u32 };
 /// v1 슬롯 수. 어떤 뷰가 몇 번째인지는 **호출자(session)가 안다** — chrome은 도메인 enum을 모르고 자리만 센다
 /// (레이어 경계: chrome 컴포넌트는 session을 import하지 않는다). 목업의 나머지 칸은 **그리지 않는다** —
 /// 누를 수 없는 아이콘을 띄우지 않는다(§3.5).
-pub const slot_count: usize = 6;
+pub const slot_count: usize = 5;
 
 /// 슬롯 하나의 **기준** 셀 수 — 칸 수를 고정하는 픽스처·테스트(`Grid.fixedCols`)가 쓴다(제품은 pt 토큰에서 환산한다). **아이콘이 2셀**(사이드바 에이전트 아이콘과
 /// 같은 `width=2` — 합성 아이콘은 슬롯 크기에 맞춰 스케일되므로 2칸이면 또렷하고 크다)이고 좌우 여백 1셀씩이라
@@ -177,9 +177,11 @@ test "바가 접혔거나 폭이 모자라면 슬롯을 하나도 그리지 않�
     try testing.expect(slotRect(.{ .x = 0, .y = 0, .w = slots_px - 4, .h = 18 }, g, 0) == null);
     try testing.expect(slotRect(.{ .x = 0, .y = 0, .w = slots_px, .h = 18 }, g, 0) != null);
     try testing.expect(slotRect(.{ .x = 0, .y = 0, .w = 200, .h = 18 }, cellGrid(0), 0) == null);
-    const fitted = g.fitWidth(180);
+    // 네 칸은 안 들어가고 세 칸은 들어가는 폭 — 이것도 `slot_count` 에서 유도한다(6→5 때 적어 둔 180 이 깨졌다).
+    const three_cols_px: u32 = @intCast(3 * 8 * slot_count + 4);
+    const fitted = g.fitWidth(three_cols_px);
     try testing.expectEqual(@as(u32, 3), fitted.slot_cols);
-    try testing.expect(slotRect(.{ .x = 0, .y = 0, .w = 180, .h = 18 }, fitted, slot_count - 1) != null);
+    try testing.expect(slotRect(.{ .x = 0, .y = 0, .w = three_cols_px, .h = 18 }, fitted, slot_count - 1) != null);
     try testing.expectEqual(@as(u32, 0), g.fitWidth(icon_cols * g.cell_width_px * @as(u32, @intCast(slot_count)) - 1).slot_cols);
     try testing.expectEqual(g.slot_cols, g.fitWidth(1000).slot_cols);
 }

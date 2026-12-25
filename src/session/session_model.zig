@@ -19,7 +19,6 @@ const agent_hook_mode = @import("agent_hook_mode.zig");
 const agent_state_arbiter = @import("agent_state_arbiter.zig");
 const agent_hook_command = @import("agent_hook_command.zig"); // RA5: 원격 pane 신원 상수·대조
 const remote_agent_stream = @import("remote_agent_stream.zig"); // RA5: 원격 이벤트 채널 수명
-const agent_image_index = @import("agent_image_index.zig");
 const workspace = @import("workspace.zig"); // OS-중립 직렬화 모델(session.workspace.v1) — TreeNode 변환용
 const control_surface = @import("control_surface.zig");
 const dock_panel = @import("dock_panel.zig"); // FP16: 파일 entry 소유를 Term으로 옮긴다(§1). 의존은 workspace.zig 경유로 이미 존재. // SurfaceKind(terminal|web)·PanelKind 열거 재사용(web-panel.md §6 4e)
@@ -81,11 +80,6 @@ pub const HookSlot = struct {
     /// 사이드바 에이전트 행의 **마지막 대화**(프롬프트·응답) 캐시 + 세션 기록 파일 매핑
     /// (docs/sidebar-agent-list.md §7). 고정 크기라 힙을 잡지 않아 destroyTerm이 따로 해제하지 않는다.
     transcript: agent_transcript_mod.Cache = .{},
-    /// 이미지 갤러리가 읽을 트랜스크립트 절대 경로(docs/agent-image-gallery.md §4.1). 훅
-    /// `transcript_path` 가 통째로 주므로 추측이 없다 — `agent_transcript.Cache.name` 은 파일 **이름**
-    /// 뿐이라 디렉터리를 다시 조립해야 하고, 그 조립이 과거에 «다른 세션의 대화를 붙이는» 사고를 냈다.
-    /// 고정 크기라 destroyTerm 이 따로 해제하지 않는다.
-    image_source: agent_image_index.Source = .{},
     pub fn acceptRemoteStreamEvent(self: *HookSlot, replay: bool) bool {
         if (replay) return !self.remote_live_seen;
         self.remote_live_seen = true;

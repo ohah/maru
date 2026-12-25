@@ -1015,7 +1015,6 @@ fn iconKindForDockView(view: dock_panel.View) file_tree_icon.IconKind {
         .explorer => .folder,
         .source_control => .git,
         .agent_sessions => .code,
-        .agent_activity => .image,
         .outline => .document,
         .project_search => .document,
     };
@@ -1386,7 +1385,7 @@ test "좁으면 검색 줄도 안 낸다 — 아이콘 줄과 같은 문턱" {
     try std.testing.expectEqual(@as(usize, 0), cells.items.len);
 }
 
-test "뷰 바는 슬롯 수만큼 아이콘을 내고, 갤러리 칸은 image 아이콘이다 (IG1)" {
+test "뷰 바는 슬롯 수만큼 아이콘을 내고, 칸마다 그 뷰의 아이콘이다" {
     const allocator = std.testing.allocator;
     const c: terminal.Color = .{ .rgb = .{ .r = 1, .g = 1, .b = 1 } };
     // 격자는 hit-test 와 같은 자리에서 온다. 여기서는 칸 수를 고정한 격자(`fixedCols` 4칸)로 슬롯 수 계약만 본다.
@@ -1400,10 +1399,23 @@ test "뷰 바는 슬롯 수만큼 아이콘을 내고, 갤러리 칸은 image �
     // 칸만 늘고 아이콘이 모자라 마지막 칸이 빈다.
     try std.testing.expectEqual(@as(usize, dock_view_bar.slot_count), list.cells.len);
 
-    // 갤러리 칸의 글리프가 image 아이콘이다.
-    const activity_slot = dock_panel.View.agent_activity.slot();
-    const want = file_tree_icon.codepointFromRaw(@backingInt(file_tree_icon.IconKind.image)).?;
-    try std.testing.expectEqual(want, list.cells[activity_slot].codepoint);
+    // 칸의 글리프가 그 칸이 여는 뷰의 것이다 — 뷰를 더하거나 뺄 때 한 칸씩 밀리면 여기서 걸린다.
+    // 기대값을 제품 함수로 셈하지 않고 여기 적는다(같은 함수로 셈하면 함께 틀려도 통과한다).
+    const icon = struct {
+        fn of(kind: file_tree_icon.IconKind) u21 {
+            return file_tree_icon.codepointFromRaw(@backingInt(kind)).?;
+        }
+    }.of;
+    for (list.cells, 0..) |cell, i| {
+        const want: u21 = switch (dock_panel.View.forSlot(i).?) {
+            .explorer => icon(.folder),
+            .source_control => icon(.git),
+            .agent_sessions => icon(.code),
+            .outline => icon(.document),
+            .project_search => icons.codepoint(.search),
+        };
+        try std.testing.expectEqual(want, cell.codepoint);
+    }
 
     // 각 아이콘은 자기 슬롯 안에 있다(그린 자리와 눌리는 자리가 갈라지지 않는다).
     for (list.cells, 0..) |cell, i| {

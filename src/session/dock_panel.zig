@@ -11,8 +11,8 @@ pub const Side = enum { right, bottom };
 /// 옛 버전이 새 파일을 만나도 창을 통째로 버리지 않는다.
 /// ⚠️ **뷰를 더하면 「활성 pane 을 어떻게 따라가는가」를 답해야 한다.**
 ///
-/// 사용자가 이 축을 신고한 이유가 그것이다(2026-08-31): 이미지 갤러리에는 그 답이 **없어서**, pane 을
-/// 옮겨도 격자가 옛 pane 의 것으로 남았다. 나머지 셋은 답을 갖고 있었는데 **함수 이름도 파일도 서로
+/// 사용자가 이 축을 신고한 이유가 그것이다(2026-08-31): 한 뷰(그때의 이미지 갤러리)에 그 답이 **없어서**, pane 을
+/// 옮겨도 화면이 옛 pane 의 것으로 남았다. 나머지 셋은 답을 갖고 있었는데 **함수 이름도 파일도 서로
 /// 달라**, 더하는 사람이 「여기도 필요하다」를 알 길이 없었다.
 ///
 /// | 뷰 | 추종 진입점 |
@@ -20,7 +20,6 @@ pub const Side = enum { right, bottom };
 /// | `explorer` | `app_session/file_panel.zig` · `followActiveTerminalCwd` |
 /// | `source_control` | `app_session/git.zig` · `followActiveTerminalRepo` |
 /// | `agent_sessions` | `app_session/agent_dock.zig` · `refreshAgentSessionArchiveProjectScopeForFocus` |
-/// | `agent_activity` | `app_session/agent_activity.zig` · `refreshForFocus` |
 /// | `outline` | `app_session/editor/outline.zig` · `refreshForFocus` |
 ///
 /// 이 표를 판정자가 **exhaustive switch 로** 물고 있다(`app_session.zig` — 「도크 뷰는 전부 활성 pane 을
@@ -30,8 +29,6 @@ pub const View = enum {
     explorer,
     source_control,
     agent_sessions,
-    /// IG1: 에이전트와 주고받은 이미지 격자(docs/agent-image-gallery.md). 범위는 **활성 pane**이다.
-    agent_activity,
     /// 활성 편집 문서의 함수·클래스 계층.
     outline,
     project_search,
@@ -46,9 +43,8 @@ pub const View = enum {
             0 => .explorer,
             1 => .source_control,
             2 => .agent_sessions,
-            3 => .agent_activity,
-            4 => .outline,
-            5 => .project_search,
+            3 => .outline,
+            4 => .project_search,
             else => null,
         };
     }
@@ -59,9 +55,8 @@ pub const View = enum {
             .explorer => 0,
             .source_control => 1,
             .agent_sessions => 2,
-            .agent_activity => 3,
-            .outline => 4,
-            .project_search => 5,
+            .outline => 3,
+            .project_search => 4,
         };
     }
 

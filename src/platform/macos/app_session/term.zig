@@ -28,7 +28,6 @@ const maru = @import("maru");
 
 const chrome = maru.chrome;
 const app_session_mod = @import("../app_session.zig");
-const marker_view_ops = @import("marker_preview_view.zig");
 const AppSession = app_session_mod.AppSession;
 const buildPastePreview = AppSession.buildPastePreview;
 const session_host = app_session_mod.session_host;
@@ -822,13 +821,6 @@ fn destroyTermWithAbandonBackend(
 ) void {
     const surface_id = term.surface.id;
     if (term.surface.remote == null) @import("../control_agent_messages.zig").runtimeEnded(surface_id);
-    // **마커 프리뷰의 스테이징과 열린 프리뷰를 거둔다**(계약 §4.2 A18). 안 거두면 죽은 surface 의
-    // PNG 바이트가 세션 끝까지 남고, 열린 프리뷰는 다시 활성이 될 수 없는 pane 을 가리킨 채 픽셀을
-    // 든다. 닫는 자리에서 텍스처 회수 표시도 함께 선다(`closeMarkerPreview`).
-    if (self.marker_preview_open) |o| {
-        if (o.surface_id == surface_id) marker_view_ops.closeMarkerPreview(self);
-    }
-    self.marker_preview.dropSurface(self.allocator, surface_id);
     // 원격 tmux pane 슬롯도 이 Term 의 것이다(RA7 조각 2) — surface 가 죽으면 그 슬롯을 비운다(밀림으로 세지 않는다).
     self.remote_agent_panes.dropSurface(surface_id);
     // 탭 드래그 preview는 `*Term`을 **프레임 간 캐시**하는 유일한 자리라, 다른 Term 포인터 보유 상태

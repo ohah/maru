@@ -143,9 +143,7 @@ macOS 로컬 shell 1개 surface
 - [에이전트 턴 변경분 단계 계획](plans/agent-turn-changes.md)
 - [에이전트 세션 도크 카드 구현 계획](plans/agent-session-list.md)
 - [에이전트 영역과 Pane 총괄 구현 계획](plans/agent-control-hub.md) · [영속화·모델·창별 운영과 실제 AI 검증](plans/agent-hub-completion.md) · [병렬 실행·복수 허브·셸 지원](plans/agent-hub-parallel.md)
-- [에이전트 활동 뷰 구현 계획](plans/agent-activity-view.md)
-- [원격 에이전트 활동 뷰(RAV1~RAV8 — ssh 너머 세션의 활동을 여기서 읽는다)](plans/remote-agent-activity.md) — **RAV1~RAV8 착지(2026-09-12, RAV8b-2 d621c5020)**. 결정 넷은 2026-09-11 제안대로 확정(§7)
-- [에이전트 이미지 갤러리 구현 계획](plans/agent-image-gallery.md)
+- 에이전트 활동 뷰·이미지 갤러리·터미널 마커 이미지 프리뷰·원격 활동(RAV1~RAV8) — **2026-12-25 지움**(사용자 결정: 이미지를 다시 보는 기능은 이제 안 쓰고, 활동 화면이 답하던 것은 작업 목록·변경 화면·AI 자신의 기록이 답한다). 계약·계획 문서도 함께 지웠다
 - [사이드바 그룹 단계 분해](plans/sidebar-groups.md)
 - [웹 패널 구현 계획](plans/web-panel.md)
 - [웹 OSR 백엔드 구현 계획(W1~W9 — `.browser` 를 CEF 창 없는 렌더링 sidecar 로)](plans/web-osr-backend.md) — **W1a~W2 구현됨(codec·sidecar·브라우저·픽셀 링), D1(브라우저는 항상 로컬)·D2(따로 설치, 기본은 `auto` — 설치가 있고 쓸 수 있으면 Chromium, 아니면 WKWebView)·D6(로그인 유지 — WKWebView 는 macOS 14+)·D7(mock keychain)·D9(GPU 안 되면 거부) 확정, 사용자 결정 셋(D3~D5)이 열려 있다 — D8(dmg·Intel 도 `brew install ohah/maru/maru-chromium`)은 W7 착수 때 정했다**
@@ -1765,8 +1763,6 @@ restore 설정 alias, 과거 hook/mapping cleanup과 전용 환경변수 차단�
 - [주소창 실제 포인터 workflow](plans/address-field-ime-pointer.md): fixture의 선택·focus 이동을 실제 클릭·드래그/Shift+Right·Escape·다른 pane 클릭으로 대체하고 후보창 5회 PNG/OCR·한자 선택·터미널 복귀를 검증했다.
 
 - [Inspector 검색창 IME 범위 문맥](plans/inspector-search-ime.md): 고정 버퍼·실시간 조합 필터와 attached/detached 소유를 유지하는 범위 편집·후보 anchor 검증.
-
-- [에이전트 활동 뷰 검색창 IME 문맥](plans/activity-search-ime.md): 확정 라벨 필터와 별도 Enter의 본문 검색을 보존하는 범위 projection·owner·실패 원자성과 실제 후보창 검증.
 
 - [심볼 피커 IME 문맥](plans/symbol-picker-ime.md): 파일/형제 범위 검색의 범위 교체·owner·원자적 필터 publication과 후보 Return 격리.
 

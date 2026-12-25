@@ -75,7 +75,7 @@ test "dock header publication shares grid slots actions and semantic generations
     var m: Model = .{ .rect = .{ .x = 10, .y = 20, .w = 325, .h = 24 }, .grid = bar.Grid.fixedCols(8, 4), .active = 0, .actions = &.{ 1, 2 } };
     f.publish(m);
     const generation = f.generation;
-    try std.testing.expectEqual(@as(usize, 9), f.len);
+    try std.testing.expectEqual(1 + bar.slot_count + m.actions.len, f.len);
     for (0..bar.slot_count) |i| try std.testing.expectEqualDeep(bar.slotRect(m.rect, m.grid, i).?, f.rect(slotId(i)).?);
     for (0..2) |i| try std.testing.expectEqualDeep(bar.actionRect(m.rect, m.grid, 2, i).?, f.rect(actionId(i)).?);
     try std.testing.expectEqual(@as(u32, 330), f.rect(actionId(1)).?.x + f.rect(actionId(1)).?.w);

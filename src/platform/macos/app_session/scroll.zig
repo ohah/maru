@@ -38,7 +38,6 @@ const dock_ops = @import("dock.zig");
 const project_search_ops = @import("editor/search/dock.zig");
 const outline_ops = @import("editor/outline.zig");
 const web_ops = @import("web.zig");
-const agent_activity_ops = @import("agent_activity.zig");
 const scm_dock_ops = @import("scm_dock.zig");
 const overlay_scroll_max_entries = app_session_mod.overlay_scroll_max_entries;
 const tab_ops = @import("tab.zig");
@@ -284,20 +283,6 @@ pub fn scrollWheel(self: *AppSession, delta_y: f64, delta_x: f64, precise: bool,
     }
     // W4b: Chromium(OSR) 탭 본문 위의 휠은 그 페이지를 굴린다(오버레이 게이트 뒤 — 위에서 이미 막혔다).
     if (web_ops.osrWheel(self, delta_y, delta_x, precise, x_px, y_px)) return;
-    // 갤러리 크게 보기 위의 휠은 **확대·축소**다. 목록이 아니라 한 장을 보고 있으므로 굴릴 것이
-    // 없고, 아무 일도 안 하면 「휠이 안 먹는다」로 읽힌다. 격자일 때는 아직 스크롤이 없어 흘려보낸다.
-    if (dock_ops.dockVisible(self) and self.dock.view == .agent_activity and
-        layout_math.pointInRect(x_px, y_px, dock_ops.dockGeometry(self).tree_content))
-    {
-        const scaled = delta_y * @as(f64, self.appearance.scroll_multiplier);
-        if (self.agent_activity.open != null) {
-            agent_activity_ops.wheelZoom(self, scaled, precise, x_px, y_px);
-            return;
-        }
-        // 격자에서는 **굴린다**. 굴릴 것이 없으면 소비하지 않고 흘려보낸다(도크 위에서 휠이
-        // 통째로 막히면 뒤 터미널 스크롤백이 죽는다).
-        if (agent_activity_ops.wheelScroll(self, scaled, precise, x_px, y_px)) return;
-    }
     const session_dock_wheel_target = dock_ops.dockVisible(self) and self.dock.view == .agent_sessions and
         layout_math.pointInRect(x_px, y_px, dock_ops.dockGeometry(self).tree_content);
     // Do not carry a sub-pixel trackpad remainder from the dock into a later re-entry. The
@@ -822,9 +807,6 @@ fn updateDockScrollAreaFade(self: *AppSession, visible_ticks: u32, fade_done_tic
     const offset: u32 = if (!dock_ops.dockVisible(self)) 0 else switch (self.dock.view) {
         .agent_sessions => self.agent_session_archive_scroll.offset_y_px,
         .source_control => scmEffectiveScrollPx(self),
-        // 갤러리는 아직 ScrollArea 스크롤바를 발행하지 않는다(격자를 직접 그린다) — 발행이 붙는 날
-        // 이 갈래가 그냥 돌게 자리만 둔다.
-        .agent_activity => self.agent_activity.scroll.offset_y_px,
         .explorer, .outline, .project_search => 0, // 두 목록의 스크롤바는 공통 dock_list 경로다.
     };
     if (!dock_ops.dockVisible(self) or self.dock.view == .explorer or self.dock.view == .outline or self.dock.view == .project_search) {

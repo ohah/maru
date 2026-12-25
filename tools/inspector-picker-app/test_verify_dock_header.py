@@ -19,7 +19,7 @@ class DockHeaderArtifacts(unittest.TestCase):
             def node(identity,role,parent=None):
                 return dict(source='dock_header',id=identity,parent_id=parent,generation=2,role=role,rect=copy.deepcopy(box),visible_rect=copy.deepcopy(box))
             nodes=[node(base,'group')]
-            identity=base+(0x100+(n-2) if n in (2,3) else 1+(1 if n==1 else (n-1)%6))
+            identity=base+(0x100+(n-2) if n in (2,3) else 1+n%5)
             target=node(identity,'button' if n in (2,3) else 'tab',base)
             nodes.append(target);expected=target
             if n==15:

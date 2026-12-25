@@ -56,7 +56,6 @@ const git_backend_mod = app_session_mod.git_backend_mod;
 const is_macos = app_session_mod.is_macos;
 const pane_ops = @import("pane.zig");
 const tab_ops = @import("tab.zig");
-const agent_activity_ops = @import("agent_activity.zig");
 
 /// 에이전트 턴이 끝났다 — 그 순간의 작업트리를 tree 하나로 굳힌다(§6.1). 실패하면 그냥 안 찍힌 것이고
 /// 다음 턴에 다시 시도한다(스냅샷 실패가 목록·diff를 막지 않는다).
@@ -1336,35 +1335,6 @@ pub fn pollAgentTranscript(self: *AppSession, term: *Term, displayed: bool) void
     if (displayed) self.metal_dirty = true;
 }
 
-/// 갤러리 소스를 **훅 없이** 채운다(계약 §4.4 폴백).
-///
-/// 훅이 `transcript_path` 를 주는 것이 기본 경로다. 하지만 훅이 설치 전이거나 codex 승인 대기이거나
-/// 에이전트가 창보다 먼저 떠 있었으면 그 값이 영영 안 온다 — 그때 갤러리는 「이미지가 없습니다」로
-/// 조용히 비고, 사용자에게는 고장과 구분되지 않는다.
-///
-/// **추측은 하지 않는다.** 여기서 쓰는 것은 사이드바 대화 라벨이 이미 자식 env 신원으로 확정해 둔
-/// 바로 그 파일(`term.hook.transcript`)이다. 신원이 없으면 폴백도 없다 — 「그 디렉터리의 최신 파일」
-/// 추측은 §7.2 가 이미 기각했다(새 터미널에 직전 세션 대화가 붙었다).
-///
-/// 이미 소스가 있으면 아무것도 하지 않는다. 훅이 나중에 오면 그 값이 이긴다(같은 파일이면 무동작).
-pub fn adoptFallbackImageSource(term: *Term) void {
-    if (!term.hook.image_source.isEmpty()) return;
-    const cache = &term.hook.transcript;
-    if (cache.identity_len == 0 or cache.name_len == 0) return;
-
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    // 캐시한 `fileName()` 은 두 provider 모두 **뿌리 기준 상대 경로**다 — claude 는 `projects` 아래 `<폴더>/<id>.jsonl`
-    // (id 로 찾았다), codex 는 `sessions` 아래 날짜 계층. 뿌리는 대화 줄과 **같은 함수**로 얻는다(`CODEX_HOME` 포함).
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_path = switch (term.agent_kind) {
-        .none => return,
-        .codex => codexSessionsRootPath(&root_buf),
-        .claude => claudeProjectsRootPath(&root_buf),
-    } orelse return;
-    const path = std.fmt.bufPrint(&buf, "{s}/{s}", .{ root_path, cache.fileName() }) catch return;
-    _ = term.hook.image_source.set(path);
-}
-
 /// 자식 프로세스 env에서 세션 신원을 읽는다(§7.2.1 — 기본 경로, 사용자 파일 무침습).
 pub fn agentIdentityFromChildEnv(self: *AppSession, term: *Term, key: []const u8, buf: []u8) ?[]const u8 {
     _ = self;
@@ -2179,17 +2149,6 @@ fn adoptHookSessionIdentity(self: *AppSession, slot: *HookSlot, ev: maru.session
     self.workspaceChanged(.agent_session); // RB2: 저장되는 `agent-resume` 의 신원이 바뀌었다
 }
 
-/// 이미지 갤러리가 읽을 파일을 훅 payload 에서 채택한다(docs/agent-image-gallery.md §4.4).
-/// `transcript_path` 는 provider 가 **절대 경로를 통째로** 주므로 디렉터리 조립도 추측도 없다 —
-/// 바로 위 `adoptHookSessionIdentity` 가 `session_id` 로 하는 일의 짝이다.
-///
-/// **경로가 바뀌면 그 Term 의 인덱스가 무효다.** `/clear` 는 새 파일을 만들고(실측: 직전 세션 종료
-/// 46 ms 뒤 새 세션 시작), 옛 파일의 바이트 오프셋은 새 파일에서 아무 뜻이 없다. 지금은 갤러리가
-/// 스캔을 들고 있지 않으므로 다시 그리기만 요청한다 — 인덱스 무효화는 소비자가 생길 때 여기 붙는다.
-///
-/// 버퍼가 상한보다 하나 큰 이유는 `adoptHookSessionIdentity` 와 같다: 넘치는 값이 상한에 딱 맞게 잘려
-/// **통과해 버리는** 것을 막는다. `Source.set` 이 그 길이를 거절해 **비운다** — 자른 경로는 없는 파일이거나
-/// 더 나쁘게는 다른 파일이다.
 /// 이 pane 이 **지금** 원격인가 — 그 대화 파일은 이쪽 기계에 없다는 뜻이다.
 ///
 /// **채널이 열렸다는 사실이 원격의 증거다**(계약 §11.1). ssh 너머는 `agent_kind` 가 영영 `none` 이고
@@ -2197,17 +2156,6 @@ fn adoptHookSessionIdentity(self: *AppSession, slot: *HookSlot, ev: maru.session
 /// (`app_session.zig` 의 `remoteUploadContextFor` 분기) 이 값은 래치가 아니다.
 pub fn isRemoteAgentPane(term: *const Term) bool {
     return term.agent_remote_channel != null;
-}
-
-fn adoptHookImageSource(self: *AppSession, slot: *HookSlot, ev: maru.session.agent_hook_event.Event) void {
-    if (ev.transcript_path.len == 0) return;
-    var buf: [maru.session.agent_image_index.max_source_path_bytes + 1]u8 = undefined;
-    const value = maru.session.agent_hook_event.decodeInto(&buf, ev.transcript_path);
-    if (!slot.image_source.set(value)) return;
-    self.metal_dirty = true;
-    // 갤러리를 **보고 있을 때만** 다시 훑는다. 안 보는 뷰 때문에 1.6 GB 를 읽지 않는다 —
-    // 다음에 들어올 때 `refresh` 가 경로 불일치를 보고 알아서 훑는다.
-    agent_activity_ops.onSourceChanged(self);
 }
 
 /// codex 가 대화(rollout)를 쌓는 뿌리(`$CODEX_HOME/sessions`, 없으면 `~/.codex/sessions`) — 대화 줄과 재부팅
@@ -3463,7 +3411,7 @@ fn applyHookEvent(self: *AppSession, term: *Term, ev: maru.session.agent_hook_ev
 }
 
 /// Term 을 **대표하는** 훅 슬롯(RA7 조각 3). pane 슬롯이 하나라도 있으면 그중 **가장 최근에 이벤트를 받은 pane**, 없으면
-/// Term 인라인 슬롯. 대화 줄·활동·이미지 갤러리·SCM 의 «활성 세션» 처럼 «이 Term 의 에이전트 하나» 를 묻는 자리가 쓴다.
+/// Term 인라인 슬롯. 대화 줄·SCM 의 «활성 세션» 처럼 «이 Term 의 에이전트 하나» 를 묻는 자리가 쓴다.
 /// tmux 안 원격 Term 은 모든 이벤트가 pane 을 달고 오므로 인라인은 비어 있고, tmux 밖·구버전 원격·로컬은 인라인뿐이다.
 pub fn primaryHookSlot(self: *AppSession, term: *Term) *HookSlot {
     if (self.remote_agent_panes.latestFor(term.surfaceId())) |e| return &e.slot;
@@ -3567,7 +3515,6 @@ fn applyHookEventTo(self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.se
         slot.progress.adoptSession(ev);
         slot.notice.clear();
     }
-    adoptHookImageSource(self, slot, ev);
     // **훅이 알려 준 작업 디렉터리를 담는다.** 원격 pane 에서 OSC 7 은 `precmd` 라 전면 TUI 가 붙어
     // 있는 동안 발화하지 못해 값이 접속 직전에서 멈춘다(ssh-integration.md §9.5) — 훅은 그 구간에도
     // **매 턴** 오므로 이 값이 그 자리를 메운다. 로컬은 커널 조회가 이미 정확해서 소비하지 않는다.

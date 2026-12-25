@@ -173,7 +173,7 @@ pub fn findNext(self: *AppSession) void { find.nextMatch(self); }
 | **F15** ✅ | git · SCM(저장소 탐지·브랜치/상태 갱신·SCM 뷰 행·diff term) | 292(메서드) | 낮음 | 2026-08-09 완료 → `app_session/git.zig`, pub 순증 3, ABI facade 0 |
 | **F16** ✅ | term · surface(생성/파괴·등록·조회·포커스·종료) | 654(메서드) | 중 | 2026-08-10 완료 → `app_session/term.zig`, pub 순증 6, ABI facade 8. **후보 55개 중 18개를 걸렀다** |
 | **F17** ✅ | 상태바 + 그 안의 리소스 표시(CPU·메모리 표본·메뉴) | 892(메서드) | 낮음 | 2026-09-22 완료 → `app_session/status_bar.zig` 1,057줄, pub 순증 38 |
-| **F18** ✅ | 터미널 마커 프리뷰(열기·배치·그리기·번호/히트 수집) | 약 480(메서드) | 낮음 | 2026-09-22 완료 → `app_session/marker_preview_view.zig` 579줄, pub 순증 17 |
+| **F18** ✅ | 터미널 마커 프리뷰(열기·배치·그리기·번호/히트 수집) | 약 480(메서드) | 낮음 | 2026-09-22 완료 → `app_session/marker_preview_view.zig` 579줄, pub 순증 17. **2026-12-25 기능째 지움** |
 | **F19** ✅ | 원격 에이전트 채널(host 수명·Term 연결·줄 공급·정리) | 약 400(메서드) | 낮음 | 2026-09-22 완료 → `app_session/remote_agent.zig` 458줄, pub 순증 19 |
 
 > **F17~F19 를 F16 까지 못 찾은 이유 — 이름이 동사로 시작한다(2026-09-22).**

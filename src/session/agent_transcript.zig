@@ -280,43 +280,6 @@ pub fn trimToCharBoundary(text: []const u8) usize {
     return 0;
 }
 
-/// codex `session_meta` 가 밝히는 **부모 세션**. 재개/fork 로 이어진 세션이면 이전 대화가 그쪽에 있다.
-///
-/// 실측(2026-08-30, rollout 296 파일): fork/재개가 **172개(58%)**로 일상이고, 부모 id 가 파일명에 박혀
-/// 있는 비율이 **100%**다. 그래서 파일을 열어 볼 필요 없이 **이름으로** 찾는다.
-pub fn parseCodexParentId(head: []const u8, out: []u8) []const u8 {
-    // `session_meta` 는 첫 줄이다 — 그 줄만 본다. 뒤 레코드에도 같은 키가 있으면 남의 부모를 집는다.
-    const line = head[0..(std.mem.indexOfScalar(u8, head, '\n') orelse head.len)];
-    if (std.mem.indexOf(u8, line, "\"session_meta\"") == null) return "";
-    // `parent_thread_id` 가 먼저다 — `forked_from_id` 는 같은 값을 다른 이름으로 싣는 경우가 있어
-    // 하나를 골라야 하고, 실측에서 둘 다 있을 때 값이 같았다.
-    for ([_][]const u8{ "\"parent_thread_id\":\"", "\"forked_from_id\":\"" }) |key| {
-        const at = std.mem.indexOf(u8, line, key) orelse continue;
-        const start = at + key.len;
-        const end = std.mem.indexOfScalarPos(u8, line, start, '"') orelse continue;
-        const v = line[start..end];
-        if (v.len == 0 or v.len > out.len) continue;
-        @memcpy(out[0..v.len], v);
-        return out[0..v.len];
-    }
-    return "";
-}
-
-/// 그 파일명이 이 thread id 의 rollout 인가. 실측 이름 꼴은
-/// `rollout-<ISO 시각>-<thread_id>.jsonl` 이라 **접미사**로 판정한다.
-///
-/// 접두사(`rollout-`)까지 요구하지 않는 이유는 이름 규칙이 바뀌어도 id 만 맞으면 그 파일이 맞기 때문이고,
-/// 그렇다고 «id 를 포함» 으로 느슨하게 보면 다른 세션의 이름 안에 우연히 들어간 경우를 집는다.
-pub fn isCodexRolloutOf(file_name: []const u8, thread_id: []const u8) bool {
-    if (thread_id.len == 0) return false;
-    if (!std.mem.endsWith(u8, file_name, ".jsonl")) return false;
-    const stem = file_name[0 .. file_name.len - ".jsonl".len];
-    if (!std.mem.endsWith(u8, stem, thread_id)) return false;
-    // id 앞은 구분자여야 한다 — 안 그러면 `…-Xabc123` 이 `abc123` 의 것으로 읽힌다.
-    const at = stem.len - thread_id.len;
-    return at == 0 or stem[at - 1] == '-';
-}
-
 /// codex 세션 파일이 밝히는 신원 — 첫 `session_meta` 레코드에서 뽑는다.
 ///
 /// claude는 디렉터리 **이름**이 작업 디렉터리를 말해주지만 codex는 날짜 계층(`YYYY/MM/DD`)이라 **파일을 열어야**
@@ -451,12 +414,12 @@ pub fn parseCodexTail(allocator: std.mem.Allocator, tail: []const u8, out: *Owne
 /// 필요도 없다. 상대 경로를 `out`에 쓰고 반환한다. 없으면 null(아직 파일이 안 생겼거나 다른 기계의 세션).
 /// 🔥 **하위 디렉터리도 `.iterate = true` 로 열어야 한다.** 안 주면 리눅스에서 `iterate()` 가 빈 손으로
 /// 돌아와 **순회가 통째로 실패한다** — macOS 는 관대해서 그냥 도므로 **로컬에서는 영영 안 드러난다**.
-/// RAV4 의 체인 판정자가 리눅스 CI 에서만 빨개져 잡혔다(colima 로 재현).
+/// 리눅스 CI 에서만 빨개져 잡혔다(colima 로 재현).
 ///
 /// 🔥 **`d_type` 을 안 주는 파일시스템이 있다.** 리눅스의 `getdents` 는 ext2/ext3·일부 오버레이에서
 /// `DT_UNKNOWN` 을 주고, 그때 `kind` 는 `.unknown` 이다 — `!= .directory` 로 거르면 **디렉터리 순회가
 /// 통째로 빈다**. macOS(APFS)는 언제나 채워 주므로 로컬에서는 안 드러나고 **리눅스 CI 에서만** 빨개진다
-/// (실제로 RAV4 의 체인 판정자가 그렇게 걸렸다 · colima ext2/ext3 로 재현).
+/// (실제로 그렇게 걸렸다 · colima ext2/ext3 로 재현).
 ///
 /// 이 저장소는 같은 부류의 함정을 이미 겪었다 — `nftw` 의 `FTW_D` 가 libc 마다 달라 원격 감시자가
 /// watch 를 하나도 안 걸던 판(build.zig 의 그 주석). 그래서 **열어 보고 판정한다**: `.unknown` 은
@@ -485,7 +448,7 @@ pub fn findCodexByThreadId(io: std.Io, root: std.Io.Dir, suffix: []const u8, out
                 while ((files.next(io) catch break)) |f| {
                     if (f.kind != .file and f.kind != .unknown) continue;
                     if (!std.mem.endsWith(u8, f.name, suffix)) continue;
-                    // **id 앞은 구분자여야 한다**(`isCodexRolloutOf` 와 같은 규칙) — 안 그러면 `…-Xabc123.jsonl` 이
+                    // **id 앞은 구분자여야 한다** — 안 그러면 `…-Xabc123.jsonl` 이
                     // `abc123` 의 것으로 읽혀, 재부팅 부활(RB2)이 **남의 세션**의 권한 모드로 재개 플래그를 만든다.
                     const at = f.name.len - suffix.len;
                     if (at != 0 and f.name[at - 1] != '-') continue;
@@ -867,46 +830,6 @@ test "Owned: 같은 버퍼에 거듭 써도 값이 사라지지 않는다" {
     }
     try testing.expectEqualStrings("배포 스크립트 고쳐줘 — 사용자가 친 문장이 이만큼 길 수 있다", owned.prompt());
     try testing.expectEqualStrings(reply, owned.reply());
-}
-
-test "codex 부모 신원: session_meta 첫 줄에서만 읽는다" {
-    var buf: [64]u8 = undefined;
-    const forked =
-        \\{"type":"session_meta","payload":{"id":"child-1","parent_thread_id":"parent-9","cwd":"/x"}}
-        \\{"type":"response_item","payload":{"parent_thread_id":"NOT-MINE"}}
-    ;
-    try testing.expectEqualStrings("parent-9", parseCodexParentId(forked, &buf));
-
-    // `forked_from_id` 만 있어도 읽는다.
-    const only_forked =
-        \\{"type":"session_meta","payload":{"id":"c","forked_from_id":"p-2"}}
-    ;
-    try testing.expectEqualStrings("p-2", parseCodexParentId(only_forked, &buf));
-
-    // 부모가 없으면 빈 값 — 독립 세션이다(실측 296 중 124개).
-    const plain =
-        \\{"type":"session_meta","payload":{"id":"solo","cwd":"/x"}}
-    ;
-    try testing.expectEqualStrings("", parseCodexParentId(plain, &buf));
-
-    // **첫 줄이 session_meta 가 아니면 안 본다.** 뒤 레코드의 같은 키를 집으면 남의 부모가 붙는다.
-    const not_meta =
-        \\{"type":"response_item","payload":{"parent_thread_id":"NOT-MINE"}}
-    ;
-    try testing.expectEqualStrings("", parseCodexParentId(not_meta, &buf));
-    try testing.expectEqualStrings("", parseCodexParentId("", &buf));
-}
-
-test "codex rollout 이름 판정: 접미사이고 앞이 구분자여야 한다" {
-    try testing.expect(isCodexRolloutOf("rollout-2026-07-25T02-26-31-abc-123.jsonl", "abc-123"));
-    // 앞이 구분자가 아니면 남의 파일이다(`Xabc-123` 이 `abc-123` 으로 읽히면 안 된다).
-    try testing.expect(!isCodexRolloutOf("rollout-2026-07-25T02-26-31-Xabc-123.jsonl", "abc-123"));
-    // 가운데에 있는 것도 아니다.
-    try testing.expect(!isCodexRolloutOf("rollout-abc-123-more.jsonl", "abc-123"));
-    try testing.expect(!isCodexRolloutOf("rollout-abc-123.txt", "abc-123"));
-    try testing.expect(!isCodexRolloutOf("rollout-abc-123.jsonl", ""));
-    // id 만으로 된 이름도 받는다(이름 규칙이 바뀌어도 id 가 맞으면 그 파일이다).
-    try testing.expect(isCodexRolloutOf("abc-123.jsonl", "abc-123"));
 }
 
 test "RB2-5 readTail: 중간에서 잘라 읽으면 잘린 첫 줄을 버리고, 파일 전체면 첫 줄을 지킨다" {

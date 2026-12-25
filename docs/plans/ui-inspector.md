@@ -123,7 +123,7 @@
   첫 paint 전이나 레이아웃 변경 직후에는 기존 계산으로 입력을 처리하며 Inspector에는 낡은 tree를 내보내지 않는다.
 - root → tab/button 부모 구조와 빈 label만 저장한다. 사용자 경로·이름·본문·native pointer는 보관하지 않는다.
   geometry·활성 뷰·동작 목록의 의미/순서가 바뀌면 publication generation이 바뀌어 이전 선택은 null이다.
-- 고정 배열(root 1개 + view 6개 + action 최대 8개)로 할당 없이 발행한다.
+- 고정 배열(root 1개 + view 5개 + action 최대 8개)로 할당 없이 발행한다.
   지원 한도를 넘는 동작 목록·숨김·높이/폭 0은 전체 publication을 폐기한다.
   좁은 바에서 그려지지 않는 버튼은 tree에도 없고 클릭되지 않는다. 기존 512-node 보고 한도는 유지한다.
 - 같은 collector가 GUI와 `session inspect --json`의 nodes/tree/hovered/selected를 제공한다.

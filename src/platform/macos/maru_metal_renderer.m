@@ -1113,7 +1113,7 @@ static void maru_draw_terminal_layer(const MaruDrawPass *c) {
         }
     }
     // 1.4 이미지 뒤판 quad(layer 5) — 셀은 이미 그려졌고 텍스트-앞 이미지는 아직이다. **이 틈이 유일한
-    //     자리다**: 떠 있는 그림(마커 프리뷰)이 터미널 글자를 가리고 자기 배경을 갖게 한다.
+    //     자리다**: 셀을 덮으면서 텍스트-앞 이미지보다 뒤인 판(줄여 보이는 웹 화면의 바깥)을 그린다.
     if (c->quad_vertex_buffer != nil)
         MARU_DRAW_QUADS(c->bottom_vertex_count + c->under_vertex_count + c->header_vertex_count, c->backdrop_vertex_count);
     MARU_DRAW_IMAGES(c->image_above_start, c->gpu_image_n);                        // 1.5 kitty 이미지(텍스트 앞)
@@ -1645,7 +1645,7 @@ bool maru_metal_renderer_draw(
     const size_t bottom_vertex_count = bottom_quad_n * 6; // C4b-5: 탭 밴드(part1 앞 패스)
     const size_t under_vertex_count = under_quad_n * 6;
     const size_t header_vertex_count = header_quad_n * 6; // 헤더 quad(알림 배지) — bg strip 뒤·헤더 글리프 앞 패스
-    // 이미지 뒤판 quad(layer 5) — **터미널 셀 앞 · 텍스트-앞 이미지 뒤**. 떠 있는 이미지(마커 프리뷰)가
+    // 이미지 뒤판 quad(layer 5) — **터미널 셀 앞 · 텍스트-앞 이미지 뒤**. 떠 있는 그림이
     // 불투명한 판 위에 놓이게 하는 유일한 패스다: 0·1 은 이미지를 덮고, 2 는 셀 뒤라 글자가 판 위로 올라온다.
     const size_t backdrop_vertex_count = backdrop_quad_n * 6;
 

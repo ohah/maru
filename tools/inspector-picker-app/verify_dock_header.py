@@ -24,7 +24,7 @@ def verify(output):
         elif n==17:assert selected['picking'] and selected['hovered'] is None and selected['selected'] is None
         else:assert not selected['picking'] and selected['selected']==expected
         target=r['target'];root_id=0x444f434b00000000
-        wanted=root_id+(0x100+(n-2) if n in (2,3) else 1+(1 if n==1 else (n-1)%6))
+        wanted=root_id+(0x100+(n-2) if n in (2,3) else 1+n%5)
         assert target['id']==wanted and target['parent_id']==root_id
         assert target['role']==('button' if n in (2,3) else 'tab')
         before_nodes=r['sidebar_before']

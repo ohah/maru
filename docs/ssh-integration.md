@@ -154,7 +154,7 @@ flowchart TD
 
 ## SSH 출력 수집 중 메모리 부족
 
-`runArgvCapped`와 `runRemoteCappedCancelable`는 출력 append 실패를 EOF로 취급하지
+`runArgvCapped`와 `runRemoteCapped`는 출력 append 실패를 EOF로 취급하지
 않고 `OutOfMemory`를 반환한다. 읽기 FD를 닫고 자식을 회수한 뒤 최종 slice 할당을
 수행하므로 최종 할당 실패도 자식을 남기지 않는다. `runRemoteScript`도 수집 오류를
 빈 성공 응답으로 바꾸지 않는다. argv 등록 실패 시 임시 문자열을 정리하며
@@ -346,14 +346,14 @@ flowchart TD
 #### 9.4.1 cwd만이 원격 경로는 아니다
 
 위 표는 **전수**를 약속한다. 그런데 그 전수는 **`cwd` 축에 한정된 전수**였고, 그래서 다른 축으로 들어온
-원격 경로를 놓쳤다 — 실제로 **이미지 갤러리**가 그 구멍으로 샜다(2026-09-01).
+원격 경로를 놓쳤다 — 실제로 **이미지 갤러리**(2026-12-25 지움)가 그 구멍으로 샜다(2026-09-01).
 
 | 원격 경로의 다른 출처 | 소비처 | 지금 배선 |
 |---|---|---|
-| provider 훅의 `transcript_path`(원격 pane 이면 **저쪽 기계**의 절대 경로) | 이미지 갤러리 | **읽지 않는다** — `activeSourcePath` 가 `agent_ops.isRemoteAgentPane(term)` 이면 소스를 거절하고, 문구도 「없다」가 아니라 「원격이라 못 읽는다」로 가른다([agent-image-gallery.md §4.1.2](agent-image-gallery.md)) |
+| provider 훅의 `transcript_path`(원격 pane 이면 **저쪽 기계**의 절대 경로) | **없다** — 이 값을 읽던 이미지 갤러리·활동 뷰를 지웠다(2026-12-25) | 훅 파서가 값을 받아 두기만 한다. 새 소비처를 만들면 `agent_ops.isRemoteAgentPane(term)` 이 참일 때 로컬에서 열지 않는다 |
 | provider 훅의 `cwd`(같은 payload 의 다른 필드 — 원격 pane 이면 **저쪽 기계**의 절대 경로) | 폴더줄·사이드바·창 제목, 그리고 **원격 SCM**(RS6) | **로컬 파일시스템에 안 댄다.** 표시는 그대로 그리고(§9.3 의 host 접두가 붙는다), 원격 SCM 은 그 경로를 **저쪽에서** `git -C` 로 연다. 값은 `(host, path)` 쌍으로만 산다 — 기계가 다르면 `git_ops.remoteCwd` 가 관측으로 되돌아간다(§9.5) |
 
-**왜 놓쳤는가**: 갤러리는 `cwd` 를 안 쓴다. 훅이 준 `transcript_path` 를 쓴다. 그래서 위 표의 그물에
+**왜 놓쳤는가**: 갤러리는 `cwd` 를 안 썼다. 훅이 준 `transcript_path` 를 썼다. 그래서 위 표의 그물에
 걸리지 않았고, 스캐너·디코더가 `Dir.cwd().openFile` 로 **로컬**을 여는 바람에 같은 모양의 경로가 이쪽에
 있으면 **다른 대화의 이미지가 원격 세션 이름표 밑에 떴다.**
 

@@ -80,7 +80,7 @@ test "원격 감시자는 libc 상수로 디렉터리를 판정하지 않는다"
     try std.testing.expect(std.mem.indexOf(u8, code, "maru-remote-watch: no-repo - ") != null);
     // **판이 올라야 원격 바이너리가 갈린다.** 옛 판이 깔린 원격은 계속 `unsupported` 를 내므로,
     // 판을 안 올리면 이 수정이 그 호스트에 영영 닿지 않는다(설치 쪽이 이름에 판을 박는다).
-    try std.testing.expect(std.mem.indexOf(u8, code, "maru-remote-watch 17") != null);
+    try std.testing.expect(std.mem.indexOf(u8, code, "maru-remote-watch 18") != null);
     // ⚠️ **다이제스트는 도크가 읽는 것과 «같은 범위» 여야 한다**(§11.3). `status` 하나만 보면 다른
     // 곳에서 만든 브랜치·워크트리를 못 잡아 inotify 보다 좁아진다 — 셋을 합쳐도 0.04 s 다(실측).
     const reads = try bodyOf(src, "const digest_reads = [_]DigestRead{", "\n};", 2048);
@@ -241,37 +241,6 @@ test "빌드가 만드는 변종과 앱이 찾는 변종이 같다" {
     try std.testing.expect(std.mem.indexOf(u8, build_zig, "remote watcher variant missing or empty") != null);
     // 경로 조립은 **한 곳**이다 — 앱이 문자열을 다시 짜면 그 자리가 또 어긋난다.
     try std.testing.expect(std.mem.indexOf(u8, install, "pub fn assetRelPath") != null);
-}
-
-test "읽다 죽은 파일에는 자국을 안 찍는다 (RAV7b · 적대적 A1)" {
-    // 🔥 **실물로는 못 만든다.** `Truncated` 는 읽기 실패나 OOM 에서만 나므로 픽스처로 재현할 수
-    // 없고, 그래서 이 계약은 **소스에서만** 셀 수 있다(§6.3 게이트와 같은 자리·같은 이유).
-    //
-    // **막는 것**: 머리 파일을 읽다 중간에 죽었는데 그 자리를 자국으로 찍으면, 신선도가 그 자리에서
-    // 1 바이트를 청해 **언제나 바이트를 받는다**(파일이 더 크니까) — 그것을 「자랐다」로 읽어
-    // **매 주기마다 통째로 다시 훑는다**. RAV7b 가 없애려던 바로 그것이 되돌아온다.
-    const allocator = std.testing.allocator;
-    const src = try read(allocator, "tools/remote-watch/main.zig", 256 * 1024);
-    defer allocator.free(src);
-    const code = try stripComments(allocator, src);
-    defer allocator.free(code);
-
-    // ⑴ 자국을 찍는 자리가 **읽기 실패를 본다**. `at == 0` 만 보면 위 결함이 그대로 산다.
-    try std.testing.expect(std.mem.indexOf(u8, code, "if (head_broke)") != null);
-    // ⑵ 그 깃발이 **머리 파일의** 실패에서만 선다 — 부모가 깨졌다고 머리 자국을 버리면 신선도가
-    //    쓸데없이 꺼진다(부모는 어차피 안 자란다).
-    try std.testing.expect(std.mem.indexOf(u8, code, "head_broke = at == 0;") != null);
-    // ⑶ 자국 **셋이 함께** 움직인다(RAV7b-3 적대적 13). 깨졌을 때 `resumed_from` 만 남기면
-    //    `head_bytes` 가 0 인 채 「거기부터 읽었다」를 주장하게 되고, 인코더의 순서 가드가 걸려
-    //    **`S` 줄 자체가 안 나간다** — 「부분적으로 봤다」가 「형식이 깨졌다」로 뜬다.
-    //
-    // ⚠️ needle 은 **유일해야 한다**. `if (at == 0)` 은 이 파일에 셋이라(머리를 못 열었을 때 ·
-    // 이어읽기 판정 · 자국) `bodyOf` 가 첫 매치를 잡아 **엉뚱한 본문**을 읽는다 — 실제로 한 번
-    // 그렇게 빨갰다(RAV7a 적대적 T4 의 뮤테이션이 겪은 그 함정과 같은 모양이다).
-    const guarded = try bodyOf(code, "if (head_broke)", "\n        }\n    }", 1024);
-    try std.testing.expect(std.mem.indexOf(u8, guarded, "resumed_from = 0;") != null);
-    try std.testing.expect(std.mem.indexOf(u8, guarded, "head_bytes = resumed_from +") != null);
-    try std.testing.expect(std.mem.indexOf(u8, guarded, "resume_offset = scanner.resumeOffset") != null);
 }
 
 /// 줄 주석(`//`)을 벗긴다. 문자열 안의 `//` 는 이 소스에 없다 — 생기면 이 헬퍼부터 고쳐야 한다.

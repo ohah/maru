@@ -3110,6 +3110,15 @@ test "workspace: 도크 뷰는 왕복하고 모르는 뷰는 탐색기로 clamp�
     defer future.deinit();
     try std.testing.expectEqual(dock_panel.View.explorer, future.workspace.windows[0].dock.view);
     try std.testing.expectEqual(@as(u32, 321), future.workspace.windows[0].dock.size);
+
+    // 지운 뷰 이름도 같다 — 「활동」(`agent_activity`, 2026-12-25 에 지웠다)을 보던 창이 저장된 파일은 탐색기로 열리고,
+    // 도크를 펴 둔 상태와 크기는 그대로다.
+    var removed = try parse(std.testing.allocator, header ++ "\nwindow tabs=0 active-tab=0 dock-size=420 dock-presented=1 dock-view=agent_activity\n");
+    defer removed.deinit();
+    try std.testing.expectEqual(@as(usize, 1), removed.workspace.windows.len);
+    try std.testing.expectEqual(dock_panel.View.explorer, removed.workspace.windows[0].dock.view);
+    try std.testing.expect(removed.workspace.windows[0].dock.presented);
+    try std.testing.expectEqual(@as(u32, 420), removed.workspace.windows[0].dock.size);
 }
 
 test "workspace: 헤더만 있는 저장은 창 0 개다 — 마지막 창을 닫고 Dock 에 남은 앱의 저장 (window.quit-after-last-window-closed)" {

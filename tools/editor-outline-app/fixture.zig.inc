@@ -22,7 +22,7 @@ export fn maru_editor_outline_probe(stage: u32) callconv(.c) i32 {
     if (stage >= 6 and stage <= 8 and std.mem.indexOf(u8, doc.file.content, "shared_") == null) return -1;
     if (stage == 5 and (term.surfaceId() == editor_outline_owner or state.key.?.source.surface_id != term.surfaceId())) return -1;
     if (stage == 7 and term.surfaceId() != editor_outline_owner) return -1;
-    if (stage == 8 and (self.dock.side != .bottom or state.scroll.offset_y_px == 0)) return -1;
+    if (stage == 8 and state.scroll.offset_y_px == 0) return -1;
     if (stage == 9 and (state.status != .empty or state.model.items.items.len != 0)) return -1;
     std.debug.print("EDITOR_OUTLINE stage={d} surface={d} rows={d} visible={d} active={any} scroll={d} revision={d}\n", .{ stage, term.surfaceId(), state.model.items.items.len, state.model.visible.items.len, state.active, state.scroll.offset_y_px, doc.file.revision });
     return 1;
@@ -34,7 +34,6 @@ export fn maru_editor_outline_action(stage: u32) callconv(.c) void {
         4 => self.dispatchAppAction(.split_editor_right),
         6 => self.dispatchAppAction(.focus_pane_left),
         7 => {
-            self.dispatchAppAction(.toggle_file_panel_dock_side);
             @import("editor/outline.zig").setScroll(self, 1000000);
         },
         8 => self.dispatchAppAction(.new_editor_tab),

@@ -3592,13 +3592,9 @@ fn visibleCols(self: *AppSession, body: maru.session.SplitRect, term: *Term, rig
 /// | pane divider | tick coalescer가 최종 좌표 하나를 적용 | `InteractionState`(CIM2) |
 /// | dock 바깥 경계 | `dock_ops.setDockSizeFromPointer` | `PointerGestureOwner.dock_outer_divider` |
 ///
-/// **dock을 빠뜨렸다가 적대적 검증에서 잡았다**(2026-08-18) — `setDockSizeFromPointer`는 dock이
-/// `.right`면 x축을 끌고 `resizeTabPanes`로 전 탭 pane을 다시 재운다. 그 경로에서만 저하가 안 걸려
+/// **dock을 빠뜨렸다가 적대적 검증에서 잡았다**(2026-08-18) — `setDockSizeFromPointer`는
+/// x축을 끌고 `resizeTabPanes`로 전 탭 pane을 다시 재운다. 그 경로에서만 저하가 안 걸려
 /// 큰 문서가 여전히 프레임당 수십 ms였다.
-///
-/// dock이 `.bottom`이면 높이만 바뀌어 캐시 키(줄 배열·본문 폭·랩·탭 폭)가 그대로다. 그때는 `hold`가
-/// 켜져도 캐시가 맞아 저하 분기를 타지 않으므로, side를 따로 보지 않는다 — 판정을 늘리면 그 자리가
-/// 또 하나의 "빠뜨릴 수 있는 조건"이 된다.
 fn widthDragActive(self: *const AppSession) bool {
     return self.pointerGestureIs(.sidebar_divider) or
         self.pointerGestureIs(.dock_outer_divider) or
@@ -33295,7 +33291,7 @@ test "폭 드래그 중에는 시각 행을 다시 세지 않고, 놓으면 정�
     by_sidebar.dl.deinit(allocator);
     try testing.expectEqual(before, fx.term.rt.editor_total_visual_rows);
 
-    // **dock도 같은 축이다** — `setDockSizeFromPointer`는 dock이 `.right`면 x를 끌고 `resizeTabPanes`로
+    // **dock도 같은 축이다** — `setDockSizeFromPointer`는 x를 끌고 `resizeTabPanes`로
     // 전 탭 pane을 다시 재운다. 첫 구현이 이 경로를 빠뜨렸고 적대적 검증이 잡았다.
     fx.session.pointer_gesture_owner = .{ .dock_outer_divider = .{ .offset_px = 0 } };
     var by_dock = appendPaneFrame(fx.session, held, fx.term) orelse return error.EditorPaneDidNotDraw;
@@ -63579,7 +63575,6 @@ test "OUTLINE7 휠과 스크롤바는 같은 범위를 쓰고 스크롤 뒤 옛 
     try testing.expect(outline_test_ops.publish(fx.session));
     const tree = chrome.ui.tree.UiRectTree{ .entries = fx.session.editor_outline.entries.items };
     try testing.expect(tree.find(chrome.components.outline.build.rowId(49)) != null);
-    fx.session.dock.side = .bottom;
     _ = try fx.session.resize(1200, 700, 1000);
     try testing.expect(outline_test_ops.publish(fx.session));
     try testing.expect(fx.session.editor_outline.scroll.offset_y_px <= outline_test_ops.scrollExtent(fx.session).max_offset_px);
@@ -63714,7 +63709,7 @@ test "OUTLINE13 발행 중 어느 할당이 실패해도 옛 동작을 거두고
 
 test "OUTLINE14 배치와 배율 및 창 포커스 교체는 이전 누름을 취소한다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
-    for (0..4) |change| {
+    for (0..3) |change| {
         var fx = try outlineFixture(false);
         defer fx.deinit(testing.allocator);
         const row = try outlinePoint(&fx, 1);
@@ -63725,11 +63720,10 @@ test "OUTLINE14 배치와 배율 및 창 포커스 교체는 이전 누름을 �
             0 => {
                 _ = try fx.session.resize(1500, 900, 1000);
             },
-            1 => fx.session.dispatchAppAction(.toggle_file_panel_dock_side),
-            2 => {
+            1 => {
                 _ = try fx.session.resize(1200, 700, 2000);
             },
-            3 => {
+            2 => {
                 fx.session.focusChanged(false);
                 fx.session.focusChanged(true);
             },

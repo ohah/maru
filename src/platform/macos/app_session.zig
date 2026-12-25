@@ -8718,10 +8718,7 @@ pub const AppSession = struct {
         p.top +|= independent.y -| self.titlebar_strip_px;
         p.bottom +|= (self.backing_height_px -| status_bar_ops.statusBarHeightPx(self)) -| independent.y -| independent.h;
         const g = dock_ops.dockGeometry(self);
-        if (g.dock.w > 0) switch (self.dock.side) {
-            .right => p.right +|= g.divider.w + g.dock.w,
-            .bottom => p.bottom +|= g.divider.h + g.dock.h,
-        };
+        if (g.dock.w > 0) p.right +|= g.divider.w + g.dock.w;
         return p;
     }
 
@@ -11697,7 +11694,6 @@ pub const AppSession = struct {
             .show_project_search => if (!self.tabsBlocked()) project_search_ops.open(self),
             .show_editor_outline => if (!self.tabsBlocked()) dock_ops.openDockTo(self, .outline),
             .open_file_panel => file_panel_ops.requestFilePanelPick(self),
-            .toggle_file_panel_dock_side => file_panel_ops.toggleFilePanelDockSide(self),
             .toggle_file_panel_focus => file_panel_ops.toggleFilePanelFocus(self),
             .toggle_file_panel_mode => file_panel_ops.toggleActiveFilePanelMode(self),
             .focus_file_tree => file_panel_ops.focusFileTree(self),
@@ -15162,7 +15158,7 @@ pub const AppSession = struct {
         // 후속 drag/up을 같은 responder에 보내고, visible WKWebView는 surfaceDiff reframe으로 경계를 라이브 추종한다.
         if (self.pointerGestureIs(.dock_outer_divider) and (kind == 2 or kind == 3)) {
             if (kind == 2) {
-                dock_ops.setDockSizeFromPointer(self, x_px, y_px);
+                dock_ops.setDockSizeFromPointer(self, x_px);
             } else {
                 self.metal_dirty = true;
                 self.finishPointerGesture();
@@ -15710,7 +15706,7 @@ pub const AppSession = struct {
                 // sizePtForPointer의 권위 경계는 dock 본문 시작점이다(divider의 dock 쪽 edge). 포인터가 확장
                 // hit band 어디에 있든 이 간격을 보존해 경계가 클릭점으로 순간 이동하지 않게 한다.
                 // 그 보정은 `sizePtForPointer` 의 짝이라 부호를 함께 고정한 중립 `grabOffsetPx` 하나다(Windows 도 같은 것을 부른다 — layering §3.5).
-                const offset_px = dock_layout.grabOffsetPx(g, self.dock.side, x_px, y_px);
+                const offset_px = dock_layout.grabOffsetPx(g, x_px);
                 self.beginPointerGesture(.{ .dock_outer_divider = .{ .offset_px = offset_px } });
                 self.drag_autoscroll = 0;
                 self.mouse_drag_selecting = false;
@@ -18858,10 +18854,7 @@ pub const AppSession = struct {
         if (pane_ops.dockDividerAtPoint(self, x_px, y_px)) {
             tab_ops.setHoveredTab(self, null);
             self.clearHoverUrlAnchor();
-            return switch (self.dock.side) {
-                .right => .resize_h,
-                .bottom => .resize_v,
-            };
+            return .resize_h;
         }
         if (dock_ops.dockVisible(self)) {
             const dg = dock_ops.dockGeometry(self);
@@ -54178,7 +54171,6 @@ test "Session Dock search owns committed text and IME preedit instead of leaking
     // exact `InputFocus.agent_session_search` owner.
     session.dock.presented = true;
     session.dock.collapsed = false;
-    session.dock.side = .right;
     session.agent_session_archive_initialized = false;
     dock_ops.setDockView(session, .agent_sessions);
     session.agent_session_archive_initialized = true;
@@ -57716,33 +57708,6 @@ test "FP3 파일 도크: right/bottom 기하·surface diff 소스·presence·hit
     session.mouse(3, outer_grab_x - 80, outer_divider_y, 0, 0);
     try std.testing.expect(!session.pointerGestureIs(.dock_outer_divider));
 
-    // 세로 모니터/좁은 창용 구조 전환: 같은 파일 상태를 유지한 채 right↔bottom을 오가고
-    // 각 방향의 기본 크기를 다시 계산한다. 커맨드 실행 즉시 terminal 영역도 재배치된다.
-    session.dispatchAppAction(.toggle_file_panel_dock_side);
-    try std.testing.expectEqual(dock_panel.Side.bottom, session.dock.side);
-    try std.testing.expectEqual(@as(u32, 0), session.dock.size);
-    try std.testing.expect(dock_ops.dockGeometry(session).dock.h > 0);
-    session.dispatchAppAction(.toggle_file_panel_dock_side);
-    try std.testing.expectEqual(dock_panel.Side.right, session.dock.side);
-    try std.testing.expectEqual(@as(u32, 0), session.dock.size);
-    try std.testing.expect(dock_ops.dockGeometry(session).dock.w > 0);
-
-    session.dock.side = .bottom;
-    session.dock.size = 220;
-    const bottom = dock_ops.dockGeometry(session);
-    // 작업영역은 이제 창 바닥이 아니라 **상태바 윗변**에서 끝난다 — 세 조각의 합이 그만큼 줄어든다.
-    try std.testing.expect(bottom.dock.h > 0 and bottom.terminal.h + bottom.divider.h + bottom.dock.h ==
-        900 - session.titlebar_strip_px - bottom.status_bar.h);
-    const chrome_workspace = chrome.props.workspaceRect(session.buildCellMetrics());
-    try std.testing.expectEqual(bottom.workspace.x, chrome_workspace.x);
-    try std.testing.expectEqual(bottom.workspace.y, chrome_workspace.y);
-    try std.testing.expectEqual(bottom.workspace.w, chrome_workspace.w);
-    try std.testing.expectEqual(bottom.workspace.h, chrome_workspace.h);
-    try std.testing.expectEqual(bottom.terminal.h + bottom.divider.h + bottom.dock.h, chrome_workspace.h);
-    surfaces.clearRetainingCapacity();
-    try web_ops.collectWebSurfaces(session, &surfaces);
-    try std.testing.expectEqual(@as(u8, 4 | 1), surfaces.items[0].seam_edges); // workspace 하단이 dock divider에 맞닿음 + 왼쪽 사이드바 폭 조절 띠
-
     // titlebar 띠 우측 끝 단일 토글로 닫고 다시 연다(탭바 접기 버튼을 일원화 — 팽창 상태에도 토글 표시).
     try std.testing.expectEqual(AppSession.FilePanelDockControlAction.collapse, file_panel_ops.filePanelDockControlAction(session).?);
     const collapse_toggle = file_panel_ops.filePanelDockControlRect(session).?;
@@ -57753,7 +57718,7 @@ test "FP3 파일 도크: right/bottom 기하·surface diff 소스·presence·hit
     session.fileEntryAt(0).?.dirty = true;
     session.mouse(1, collapse_x, collapse_y, 0, 0);
     try std.testing.expect(session.dock.collapsed);
-    try std.testing.expectEqual(@as(u32, 0), dock_ops.dockGeometry(session).dock.h);
+    try std.testing.expectEqual(@as(u32, 0), dock_ops.dockGeometry(session).dock.w);
     surfaces.clearRetainingCapacity();
     try web_ops.collectWebSurfaces(session, &surfaces);
     try std.testing.expectEqual(@as(usize, 3), surfaces.items.len);
@@ -57782,7 +57747,7 @@ test "FP3 파일 도크: right/bottom 기하·surface diff 소스·presence·hit
     // 캡처가 "어느 파일이 활성인가"를 싣는지 보려면 파일 탭을 다시 활성으로 둔다(지금은 브라우저가 활성).
     term_ops.focusTerm(session, 3); // [terminal, browser, alpha.md, beta.html]
     const win = try workspace_ops.captureWorkspaceWindow(session, arena.allocator(), false, null);
-    try std.testing.expectEqual(dock_panel.Side.bottom, win.dock.side);
+    try std.testing.expect(win.dock.size > 0); // 끌어 바꾼 폭이 그대로 실린다
     try std.testing.expectEqual(@as(usize, 2), win.dock.entries.len);
     try std.testing.expect(win.dock.entries[1].active);
 }
@@ -64811,7 +64776,6 @@ test "automatic agent sessions dock width reflows the live pane without persisti
     // the already-initialized shared dock directly so this test isolates the layout contract.
     session.dock.presented = true;
     session.dock.collapsed = false;
-    session.dock.side = .right;
     session.dock.size = 0;
     session.dock.view = .explorer;
     for (session.tabs.items) |tab| pane_ops.resizeTabPanes(session, tab);
@@ -89136,10 +89100,9 @@ test "archive smoke probe returns only the pointer-hittable clipped capability r
 
 /// 아카이브 worker를 띄우지 않고 오른쪽 에이전트 세션 도크만 연다(레이아웃/라우팅 격리 —
 /// `automatic agent sessions dock width` 테스트와 같은 규율).
-fn openAgentSessionsDockForRouting(session: *AppSession, side: dock_panel.Side) void {
+fn openAgentSessionsDockForRouting(session: *AppSession) void {
     session.dock.presented = true;
     session.dock.collapsed = false;
-    session.dock.side = side;
     session.dock.size = 0;
     session.agent_session_archive_initialized = false;
     dock_ops.setDockView(session, .agent_sessions);
@@ -89148,7 +89111,7 @@ fn openAgentSessionsDockForRouting(session: *AppSession, side: dock_panel.Side) 
     pane_ops.recomputeActivePaneRect(session);
 }
 
-fn initDockedRoutingSession(allocator: std.mem.Allocator, side: dock_panel.Side) !*AppSession {
+fn initDockedRoutingSession(allocator: std.mem.Allocator) !*AppSession {
     const session = try allocator.create(AppSession);
     errdefer allocator.destroy(session);
     try session.init(std.Io.Threaded.global_single_threaded.io(), allocator, .{
@@ -89161,7 +89124,7 @@ fn initDockedRoutingSession(allocator: std.mem.Allocator, side: dock_panel.Side)
     errdefer session.deinit();
     session.window_padding_px = .{};
     _ = try session.resize(1600, 900, 1000);
-    openAgentSessionsDockForRouting(session, side);
+    openAgentSessionsDockForRouting(session);
     return session;
 }
 
@@ -89355,7 +89318,7 @@ test "divider capture와 PointerGestureOwner는 같은 stream에 공존하지 �
 test "라이브 divider 드래그는 도크 위를 지나도 ratio를 계속 추적하고 up에서 풀린다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator, .right);
+    const session = try initDockedRoutingSession(allocator);
     defer allocator.destroy(session);
     defer session.deinit();
     try std.testing.expect(dock_ops.dockVisible(session));
@@ -89392,7 +89355,7 @@ test "라이브 divider 드래그는 도크 위를 지나도 ratio를 계속 추
 test "라이브 Term 탭 드래그는 도크 위를 지나도 좌표를 계속 받고 up에서 풀린다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator, .right);
+    const session = try initDockedRoutingSession(allocator);
     defer allocator.destroy(session);
     defer session.deinit();
 
@@ -89422,7 +89385,7 @@ test "라이브 Term 탭 드래그는 도크 위를 지나도 좌표를 계속 �
 test "라이브 pane 드래그는 도크 위를 지나도 좌표를 계속 받고 up에서 풀린다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator, .right);
+    const session = try initDockedRoutingSession(allocator);
     defer allocator.destroy(session);
     defer session.deinit();
 
@@ -89495,7 +89458,7 @@ fn appendFixtureArchiveRecordN(session: *AppSession, allocator: std.mem.Allocato
 // 든 기존 테스트는 파일 트리 것이다). §2가 residue를 ScrollArea 소유로 적었으므로 SV1c가 이 코드를
 // 옮기는데, 판정자 없이 옮기면 옮기다 깨져도 아무도 모른다.
 fn dockWheelFixture(allocator: std.mem.Allocator) !*AppSession {
-    const session = try initDockedRoutingSession(allocator, .right);
+    const session = try initDockedRoutingSession(allocator);
     errdefer allocator.destroy(session);
     errdefer session.deinit();
     const card_count = 20;
@@ -89526,7 +89489,7 @@ test "정렬 토글은 그룹 안 순서를 뒤집고 가장 오래된 기록의
     };
     // record 는 최신순으로 온다. cwds[i] 가 record i 의 그룹이다.
     for ([_][]const []const u8{ &.{ "/work/a", "/work/a", "/work/b" }, &.{ "/work/a", "/work/b", "/work/a" } }, 0..) |cwds, case| {
-        const session = try initDockedRoutingSession(allocator, .right);
+        const session = try initDockedRoutingSession(allocator);
         defer allocator.destroy(session);
         defer session.deinit();
         for (cwds, 0..) |cwd, index| {
@@ -89564,7 +89527,7 @@ test "정렬 토글은 그룹 안 순서를 뒤집고 가장 오래된 기록의
 test "정렬 토글은 맨 위로 스크롤하고, 스캔 결과의 순서는 건드리지 않는다 (AS6-b)" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator, .right);
+    const session = try initDockedRoutingSession(allocator);
     defer allocator.destroy(session);
     defer session.deinit();
     const count = 40;
@@ -89844,7 +89807,7 @@ test "도크 휠의 분수 잔여는 한 번만 소비되고 방향이 바뀌면
 test "도크가 스크롤 모듈에 넘기는 항목 높이·간격·개수가 도크 metrics와 일치한다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator, .right);
+    const session = try initDockedRoutingSession(allocator);
     defer allocator.destroy(session);
     defer session.deinit();
 
@@ -89948,7 +89911,7 @@ fn dockTreeItemRects(
 test "스크롤이 예약한 높이가 발행 tree의 카드 rect와 정확히 같다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator, .right);
+    const session = try initDockedRoutingSession(allocator);
     defer allocator.destroy(session);
     defer session.deinit();
 
@@ -90023,7 +89986,7 @@ fn expectDockTreeMatchesScroll(
 test "펼친 카드는 스크롤 좌표에서도 펼친 높이를 예약한다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator, .right);
+    const session = try initDockedRoutingSession(allocator);
     defer allocator.destroy(session);
     defer session.deinit();
 
@@ -90056,7 +90019,7 @@ test "펼친 카드는 스크롤 좌표에서도 펼친 높이를 예약한다" 
 test "도크 키보드 포커스가 없으면 Enter가 세션 카드가 아니라 터미널로 간다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator, .right);
+    const session = try initDockedRoutingSession(allocator);
     defer allocator.destroy(session);
     defer session.deinit();
 
@@ -90139,7 +90102,7 @@ test "도크 키보드 포커스가 없으면 Enter가 세션 카드가 아니�
 test "도크 ⌘ 단축키는 실제로 실행할 때만 키를 소비한다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator, .right);
+    const session = try initDockedRoutingSession(allocator);
     defer allocator.destroy(session);
     defer session.deinit();
 
@@ -90174,7 +90137,7 @@ test "도크 ⌘ 단축키는 실제로 실행할 때만 키를 소비한다" {
 test "라이브 사이드바 카드 드래그는 도크 위를 지나도 소유권을 지키고 up에서 풀린다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator, .right);
+    const session = try initDockedRoutingSession(allocator);
     defer allocator.destroy(session);
     defer session.deinit();
 
@@ -90196,43 +90159,6 @@ test "라이브 사이드바 카드 드래그는 도크 위를 지나도 소유�
 
     session.mouse(3, dock_center.x, dock_center.y, 0, 0);
     try std.testing.expect(!session.pointerGestureIs(.sidebar_tab));
-    _ = try session.tick();
-}
-
-// 우측 도크는 경계 divider zone이 우측 스크롤바 위를 덮어 down 자체가 `dock_outer_divider`로 간다(별개 축).
-// 스크롤바 라우팅만 격리하려고 도크를 아래에 연다.
-test "라이브 스크롤바 thumb 드래그는 도크 위를 지나도 소유권을 지키고 up에서 풀린다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator, .bottom);
-    defer allocator.destroy(session);
-    defer session.deinit();
-
-    // 스크롤바는 스크롤백이 있어야 존재한다.
-    for (0..200) |i| {
-        var buf: [32]u8 = undefined;
-        const line = try std.fmt.bufPrint(&buf, "line {d}\r\n", .{i});
-        try term_ops.activeSurface(session).core.write(line);
-    }
-    const rect = session.active_pane_rect;
-    const grab_x: f64 = @floatFromInt(rect.x + rect.w - 2);
-    const grab_y: f64 = @floatFromInt(rect.y + rect.h / 2);
-    try std.testing.expect(scroll_ops.scrollbarGrabAt(session, grab_x, grab_y) != null);
-
-    session.mouse(1, grab_x, grab_y, 0, 0);
-    try std.testing.expect(session.pointerGestureIs(.scrollbar));
-
-    // 다른 네 gesture와 달리 이동 지표(offset 변화)는 쓰지 않는다. 우측 도크는 경계 divider zone이 스크롤바
-    // 위를 덮어 down 자체가 안 되고, 하단 도크는 content가 트랙의 세로 범위 밖이라 clamp 결과가 down이 만든
-    // 값과 같아질 수 있다. 소유권 유지와 **up 해제**만으로 도크 가로채기를 고정한다 — 가로채이면 up이 도크로
-    // 가서 owner가 armed로 남는다.
-    const dock_center = dockContentCenter(session);
-    session.mouse(2, dock_center.x, dock_center.y, 0, 0);
-    try std.testing.expect(session.pointerGestureIs(.scrollbar));
-    try std.testing.expect(session.agent_session_dock_interaction.capture == null);
-
-    session.mouse(3, dock_center.x, dock_center.y, 0, 0);
-    try std.testing.expect(!session.pointerGestureIs(.scrollbar));
     _ = try session.tick();
 }
 
@@ -90258,7 +90184,6 @@ test "Session Dock 검색은 사이드바 검색과 같은 입력 소유 판정�
 
     session.dock.presented = true;
     session.dock.collapsed = false;
-    session.dock.side = .right;
     session.agent_session_archive_initialized = false;
     dock_ops.setDockView(session, .agent_sessions);
     session.agent_session_archive_initialized = true;
@@ -90540,7 +90465,6 @@ fn activateSoleFocus(session: *AppSession, focus: AppSession.InputFocus) bool {
         .agent_session_search => {
             session.dock.presented = true;
             session.dock.collapsed = false;
-            session.dock.side = .right;
             session.agent_session_archive_initialized = false;
             dock_ops.setDockView(session, .agent_sessions);
             session.agent_session_archive_initialized = true;

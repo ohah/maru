@@ -188,7 +188,6 @@ pub fn dockGeometry(self: *const AppSession) dock_layout.Geometry {
         // 식을 물려받는 게 아니라, 터미널 탭 바가 도크가 쓰던 40pt를 함께 본다. 모든 뷰가 이 값 하나를
         // 쓰므로 뷰 전환도, 터미널 폰트 변경도 아이콘 위치를 움직이지 않는다.
         .view_bar_px = self.chromeBarHeightPx(),
-        .side = if (self.dock_initialized) self.dock.side else .right,
         .size_pt = if (self.dock_initialized) self.dock.size else 0,
         .visible = dockVisible(self),
         .view = if (self.dock_initialized) self.dock.view else .explorer,
@@ -478,7 +477,7 @@ pub fn setDockView(self: *AppSession, view: dock_panel.View) void {
     // agent_sessions(640pt) 사이에서는 창 resize를 기다리지 않고 같은 event에서 모든 pane의
     // grid와 Swift에 돌려주는 active rect를 갱신해야 한다. 수동 폭은 하나의 persisted state라
     // view 전환만으로 resize하지 않는다.
-    const auto_right_width_changed = dockVisible(self) and self.dock.side == .right and self.dock.size == 0 and
+    const auto_right_width_changed = dockVisible(self) and self.dock.size == 0 and
         dock_layout.defaultRightPtForView(self.dock.view) != dock_layout.defaultRightPtForView(view);
     if (self.dock.view == .agent_sessions and view != .agent_sessions) agent_dock.cancelAgentSessionArchive(self);
     // 소스 컨트롤을 떠나면 커밋 상자 편집을 뗀다. 남겨 두면 조합 중이던 글자가 확정되지 않은 채
@@ -617,17 +616,15 @@ pub fn requestDockEntryFocus(self: *AppSession, entry: *const dock_panel.Entry) 
     self.file_tree_restore_surface_pending = null;
 }
 
-pub fn setDockSizeFromPointer(self: *AppSession, x_px: f64, y_px: f64) void {
+pub fn setDockSizeFromPointer(self: *AppSession, x_px: f64) void {
     if (!self.dock_initialized or self.scale_milli == 0) return;
     // grab band의 어느 지점에서 시작했든 `pointer delta == divider delta`가 되게 down 때 저장한 간격을 더한다.
-    // right는 x, bottom은 y 한 축만 보정한다. 이 보정이 없으면 첫 mouseDragged에서 최대 grab-band 폭만큼 점프한다.
+    // 이 보정이 없으면 첫 mouseDragged에서 최대 grab-band 폭만큼 점프한다.
     const offset_px = switch (self.pointer_gesture_owner) {
         .dock_outer_divider => |drag| drag.offset_px,
         else => return,
     };
-    const adjusted_x = if (self.dock.side == .right) x_px + offset_px else x_px;
-    const adjusted_y = if (self.dock.side == .bottom) y_px + offset_px else y_px;
-    const candidate = dock_layout.sizePtForPointer(dockGeometry(self), self.dock.side, adjusted_x, adjusted_y, self.scale_milli) orelse return;
+    const candidate = dock_layout.sizePtForPointer(dockGeometry(self), x_px + offset_px, self.scale_milli) orelse return;
     const before = self.dock.size;
     self.dock.size = candidate;
     // 손상·과대 입력은 순수 layout이 보장하는 terminal floor로 clamp한 실효 크기를 저장한다. tree write-back과

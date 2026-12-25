@@ -572,7 +572,6 @@ fn writeWindow(w: *std.Io.Writer, win: Window) !void {
     if (win.frame) |fr| try w.print(" win-x={d} win-y={d} win-w={d} win-h={d}", .{ fr.x, fr.y, fr.w, fr.h });
     // 도크는 새 line kind가 아니라 window 라인의 옵션/반복 키다. 옛 reader는 모르는 key를 skip하므로 뒤 창을
     // 잃지 않고, 기본값은 생략돼 기존 파일 byte 고정점도 유지된다(file-panel.md §5).
-    if (win.dock.side != .right) try w.print(" dock-side={s}", .{@tagName(win.dock.side)});
     if (win.dock.size != 0) try w.print(" dock-size={d}", .{win.dock.size});
     if (win.dock.collapsed) try w.writeAll(" dock-collapsed=1");
     // 기본값(explorer)은 쓰지 않는다 — 옛 리더가 모르는 키를 만나지 않게 하고 파일도 짧게 유지한다.
@@ -921,16 +920,9 @@ fn parseWindow(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Par
         .h = try f.getInt("win-h", i32, 0),
     } else null;
 
-    var dock_supported = true;
-    const dock_side: dock_panel.Side = if (f.find("dock-side")) |field| blk: {
-        if (field.is_quoted) return error.BadLine;
-        if (std.mem.eql(u8, field.raw, "right")) break :blk .right;
-        if (std.mem.eql(u8, field.raw, "bottom")) break :blk .bottom;
-        // 미래 side는 이 버전이 도크를 해석할 수 없다는 뜻이다. terminal workspace 전체를 버리지 않고 도크만 기본값으로.
-        dock_supported = false;
-        break :blk .right;
-    } else .right;
-    const dock_size = try f.getUint("dock-size", u32, 0);
+    // 하단 도크는 없앴다(2026-12-25). `dock-side` 는 하단일 때만 쓰던 키라, 있으면 함께 적힌 크기는 폭이 아니라 높이다 —
+    // 둘 다 버리고 기본 폭으로 연다. 창·터미널·나머지 도크 값은 그대로 살린다.
+    const dock_size = if (f.find("dock-side") == null) try f.getUint("dock-size", u32, 0) else 0;
     const dock_collapsed = (try f.getUint("dock-collapsed", u8, 0)) != 0;
     // 모르는 뷰 이름은 `explorer`로 clamp한다(docs/file-explorer.md §3.5). side와 달리 도크 전체를 포기하지
     // 않는 이유는 뷰가 **표시 선택**일 뿐이라, 못 그리는 뷰를 만나도 탐색기로 열면 사용자가 잃는 게 없기 때문이다.
@@ -948,7 +940,6 @@ fn parseWindow(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Par
     // 그 경로를 무기한 유지할 이유가 없다. 그 키가 남은 아주 오래된 파일은 **아래 unknown-field 관용**으로
     // 조용히 무시된다(창·터미널은 복원되고 그때 열려 있던 파일 탭만 안 살아난다).
     const dock: dock_panel.PersistedState = .{
-        .side = dock_side,
         .size = dock_size,
         .collapsed = dock_collapsed,
         .view = dock_view,
@@ -3085,7 +3076,6 @@ test "workspace dock FP1: 기본 상태는 키를 생략하고 옛 파일은 기
     var parsed = try parse(std.testing.allocator, text);
     defer parsed.deinit();
     const dock = parsed.workspace.windows[0].dock;
-    try std.testing.expectEqual(dock_panel.Side.right, dock.side);
     try std.testing.expectEqual(@as(u32, 0), dock.size);
     try std.testing.expect(!dock.collapsed);
     try std.testing.expectEqual(dock_panel.View.explorer, dock.view);
@@ -3242,12 +3232,31 @@ test "workspace Explorer v137: streaming decoded cap and allocation failure degr
     try std.testing.expect(failing.has_induced_failure);
 }
 
+test "workspace: 없앤 하단 도크의 값은 조용히 버리고 창과 나머지 도크 값은 살린다" {
+    const old = header ++ "\n" ++
+        "window tabs=1 active-tab=0 dock-side=bottom dock-size=220 dock-collapsed=1 dock-view=source_control dock-presented=1\n" ++
+        "tab panes=1 custom-name=\"kept\"\n" ++
+        "tree-node leaf pane=0\n" ++
+        "pane surfaces=1 custom-name=\"\"\n" ++
+        "surface custom-name=\"\" title=\"\" cwd=\"/work\" command=\"/bin/zsh\" cols=80 rows=24\n";
+    var parsed = try parse(std.testing.allocator, old);
+    defer parsed.deinit();
+    const win = parsed.workspace.windows[0];
+    try std.testing.expectEqualStrings("kept", win.tabs[0].custom_name);
+    try std.testing.expectEqual(@as(u32, 0), win.dock.size); // 220 은 높이였다 — 폭으로 읽지 않고 기본 폭으로 연다
+    try std.testing.expect(win.dock.collapsed and win.dock.presented);
+    try std.testing.expectEqual(dock_panel.View.source_control, win.dock.view);
+    const again = try serialize(std.testing.allocator, parsed.workspace);
+    defer std.testing.allocator.free(again);
+    try std.testing.expect(std.mem.indexOf(u8, again, "dock-side") == null); // 다음 저장부터 사라진다
+}
+
 test "workspace: 옛 창-레벨 dock 파일 키는 무시되고 capture 불변식은 그대로다" {
     // 옛 `dock-entry`/`dock-entry-v2`/`dock-node`/`dock-group-*` 읽기 경로는 제거했다(2026-07-29). 그 키가 남은
     // 아주 오래된 파일은 unknown-field 관용으로 **조용히 무시**되고 창·탭·터미널은 정상 복원된다 — 손상된
     // 길이/중복 active 같은 옛 거부 규칙도 함께 사라진다(파싱하지 않으므로 판단할 대상이 없다).
     const legacy = header ++ "\n" ++
-        "window tabs=1 active-tab=0 dock-side=bottom dock-entry=\"markdown:read:1:99:/tmp/a.md\" dock-group-count=2 dock-node=\"leaf:0\"\n" ++
+        "window tabs=1 active-tab=0 dock-entry=\"markdown:read:1:99:/tmp/a.md\" dock-group-count=2 dock-node=\"leaf:0\"\n" ++
         "tab panes=1 custom-name=\"kept\"\n" ++
         "tree-node leaf pane=0\n" ++
         "pane surfaces=1 custom-name=\"\"\n" ++
@@ -3256,7 +3265,6 @@ test "workspace: 옛 창-레벨 dock 파일 키는 무시되고 capture 불변�
     defer parsed.deinit();
     const win = parsed.workspace.windows[0];
     try std.testing.expectEqual(@as(usize, 0), win.dock.entries.len); // 옛 파일 목록은 안 살아난다
-    try std.testing.expectEqual(dock_panel.Side.bottom, win.dock.side); // 배치 상태는 그대로 읽는다
     try std.testing.expectEqual(@as(usize, 1), win.tabs.len);
     try std.testing.expectEqualStrings("kept", win.tabs[0].custom_name);
 
@@ -3277,7 +3285,7 @@ test "workspace FP16: file-term이 pane 줄에서 왕복하고 창 줄엔 파일
     const panes = [_]Pane{.{ .active_term = 1, .surfaces = &surfaces, .file_terms = &file_terms }};
     const tabs = [_]Tab{.{ .active_pane = 0, .panes = &panes, .tree = &.{.{ .leaf = 0 }} }};
     const windows = [_]Window{.{
-        .dock = .{ .side = .bottom, .size = 420, .collapsed = true },
+        .dock = .{ .size = 420, .collapsed = true },
         .tabs = &tabs,
     }};
     const text = try serialize(std.testing.allocator, .{ .windows = &windows });

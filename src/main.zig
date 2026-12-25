@@ -2014,7 +2014,6 @@ test "도크 divider: Windows 기하가 macOS 와 같은 두께·누르는 띠�
         .cell_height_px = 19,
         .scale_milli = 1000,
         .divider_px = dock_layout.dividerThicknessPx((maru.config.theme.Config{}).split_divider_thickness, 1000),
-        .side = .right,
         .size_pt = 0,
         .visible = true,
         .view = .explorer,
@@ -5311,7 +5310,6 @@ fn dockGeometryFor(
         // `compute` 가 `Geometry.divider_hit` 으로 낸다 — 예전에는 그 띠(10px)를 두께로 넘겨 10px 막대를 그리고
         // 작업영역 10px 를 먹었다. 두께 설정(`split.divider-thickness`)은 아직 이 경로에 안 들어와 기본값이다.
         .divider_px = dock_layout.dividerThicknessPx((maru.config.theme.Config{}).split_divider_thickness, 1000),
-        .side = .right,
         .size_pt = size_pt,
         .visible = visible,
         .view = view,
@@ -10412,9 +10410,7 @@ fn runWin32Terminal(io: std.Io, allocator: std.mem.Allocator, stdout: *std.Io.Wr
                     } else if (m.kind == .moved) {
                         const cand = maru.session.dock_layout.sizePtForPointer(
                             geom,
-                            .right,
                             @as(f64, @floatFromInt(m.x_px)) + off,
-                            @floatFromInt(m.y_px),
                             1000,
                         );
                         if (cand) |pt| if (pt != dock_size_pt) {
@@ -10457,7 +10453,7 @@ fn runWin32Terminal(io: std.Io, allocator: std.mem.Allocator, stdout: *std.Io.Wr
                     }
                 }
                 if (region == .divider and m.kind == .left_down) {
-                    divider_drag = maru.session.dock_layout.grabOffsetPx(geom, .right, @floatFromInt(m.x_px), @floatFromInt(m.y_px));
+                    divider_drag = maru.session.dock_layout.grabOffsetPx(geom, @floatFromInt(m.x_px));
                     divider_grabs += 1;
                     continue;
                 }

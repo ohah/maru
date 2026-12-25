@@ -1259,9 +1259,6 @@ pub fn maybeDebugOpenFilePanel(self: *AppSession) void {
     const path = std.mem.span(raw);
     if (path.len == 0) return;
     if (self.openFilePanelPath(path) != .opened) return;
-    if (std.c.getenv("MARU_FILE_PANEL_DOCK")) |side| {
-        if (std.mem.eql(u8, std.mem.span(side), "bottom")) self.dock.side = .bottom;
-    }
     self.debug_file_panel_opened = true;
     self.metal_dirty = true;
 }

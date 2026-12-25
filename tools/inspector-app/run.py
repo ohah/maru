@@ -133,7 +133,7 @@ def scenario(n, out):
         hover(6,'ibeam');place(1,'redocked')
     elif n == 19:
         for index in [4,3,0,2,1]:
-            lines.extend(['action toggle_file_panel_dock_side','sleep 200']);place(index)
+            place(index)
         capture('ordinary-dock-coexistence')
     elif n == 21:
         for index in [0,3,2,1,4]:

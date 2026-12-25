@@ -22,5 +22,5 @@
 ## 실행 경로
 
 - `mise exec -- zig build test-editor-outline`: 중립 모델·컴포넌트 9개(등록 진입점 포함), 제품 문서 수명 20개(등록 진입점 4개 포함)를 개수 가드로 실행한다.
-- `python3 tools/editor-outline-app/run.py --output /tmp/maru-outline-app-<새이름>`: 격리 HOME의 실제 앱에서 명령 열기, AppKit 클릭·행 밖 드래그 취소, 접힘, 편집, 공유 분할과 원래 뷰 전환, 하단 도크 끝 스크롤, 빈 문서를 관측한다. 원본 파일을 저장하지 않았는지도 확인한다.
+- `python3 tools/editor-outline-app/run.py --output /tmp/maru-outline-app-<새이름>`: 격리 HOME의 실제 앱에서 명령 열기, AppKit 클릭·행 밖 드래그 취소, 접힘, 편집, 공유 분할과 원래 뷰 전환, 목록 끝 스크롤, 빈 문서를 관측한다. 원본 파일을 저장하지 않았는지도 확인한다.
 - 캡처는 제품 Metal readback이며 PNG·관측 로그·소스와 바이너리 SHA-256을 남긴다. 물리 한국어 입력기와 VoiceOver 검증은 이 경로가 증명하지 않는다.

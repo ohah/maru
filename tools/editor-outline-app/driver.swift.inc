@@ -52,7 +52,7 @@ extension MaruAppHostController {
             DispatchQueue.main.async { NSApp.terminate(nil) }
         }
         guard ready == 1 else { finish(false); return }
-        let labels = ["before", "outline", "navigated", "collapsed", "edited", "split", "shared-edit", "original-view", "bottom-scrolled", "empty"]
+        let labels = ["before", "outline", "navigated", "collapsed", "edited", "split", "shared-edit", "original-view", "end-scrolled", "empty"]
         guard editorOutlineCapture(labels[Int(stage)]) else { finish(false); return }
         switch stage {
         case 1:

@@ -101,7 +101,6 @@ export fn maru_editor_project_search_probe(stage: u32) callconv(.c) i32 {
     }
     if (stage >= 12 and stage <= 20) {
         const preview = &state.preview;
-        if (stage >= 18 and self.dock.side != .right) return -1;
         if (stage == 12) return if (state.result.phase == .complete) 1 else 0;
         if (stage == 13) return if (state.result.phase == .complete and state.replacing and state.focused == 3) 1 else -1;
         if (stage == 15 or stage == 20) return if (preview.phase == .conflict and preview.plan != null) 1 else -1;
@@ -148,7 +147,7 @@ export fn maru_editor_project_search_probe(stage: u32) callconv(.c) i32 {
         return -1;
     }
     if (stage == 3 and (term.rt.editor_selection == null or term.rt.editor_selection.?.isEmpty())) return -1;
-    if (stage == 4 and (self.dock.side != .bottom or state.scroll.offset_y_px != @min(@as(u32, 1000000), @import("editor/search/dock.zig").scrollExtent(self).max_offset_px))) return -1;
+    if (stage == 4 and (state.scroll.offset_y_px != @min(@as(u32, 1000000), @import("editor/search/dock.zig").scrollExtent(self).max_offset_px))) return -1;
     if (stage == 5) {
         if (state.nav != null or state.result.phase != .complete) return 0;
         if (term.surfaceId() == editor_project_search_original_surface) return -1;
@@ -207,7 +206,7 @@ export fn maru_editor_project_search_action(stage: u32) callconv(.c) void {
                 break;
             };
         },
-        17 => self.dispatchAppAction(.toggle_file_panel_dock_side),
+        17 => {},
         18 => {
             @import("editor/search/preview.zig").back(self);
             for (self.editor_search.result.model.visible.items, 0..) |visible, index| if (visible == .file and self.editor_search.result.model.groups.items[visible.file].source == .model) {
@@ -249,7 +248,6 @@ export fn maru_editor_project_search_action(stage: u32) callconv(.c) void {
         },
         0 => self.dispatchAppAction(.show_project_search),
         3 => {
-            self.dispatchAppAction(.toggle_file_panel_dock_side);
             @import("editor/search/dock.zig").setScroll(self, 1000000);
         },
         4 => {

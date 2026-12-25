@@ -292,15 +292,13 @@ pub fn collectWebSurfaces(self: *AppSession, out: *std.ArrayList(web_panel_layou
                     inset.left = seam; // 왼쪽에 형제 pane(세로 divider) — 브라우저·두께 0 이면 seam=0(시각 inset 없음)
                     seam_edges |= 1;
                 }
-                const at_right_dock = dock_ops.dockVisible(self) and self.dock.side == .right and
+                const at_right_dock = dock_ops.dockVisible(self) and
                     lr.rect.x + lr.rect.w == tr.x + tr.w and dg.divider.w > 0;
                 if ((sibling_seam and lr.rect.x + lr.rect.w < tr.x + tr.w) or (seam > 0 and at_right_dock)) {
                     inset.right = seam; // 오른쪽 세로 divider
                     seam_edges |= 2;
                 }
-                const at_bottom_dock = dock_ops.dockVisible(self) and self.dock.side == .bottom and
-                    lr.rect.y + lr.rect.h == tr.y + tr.h and dg.divider.h > 0;
-                if ((sibling_seam and lr.rect.y + lr.rect.h < tr.y + tr.h) or (seam > 0 and at_bottom_dock)) {
+                if (sibling_seam and lr.rect.y + lr.rect.h < tr.y + tr.h) {
                     inset.bottom = seam; // 아래 가로 divider
                     seam_edges |= 4;
                 }
@@ -328,16 +326,13 @@ pub fn collectWebSurfaces(self: *AppSession, out: *std.ArrayList(web_panel_layou
                 }
                 if ((seam_edges & 2) != 0) {
                     const target = if (at_right_dock)
-                        pane_ops.dividerTargetRect(dock_layout.outerDividerHitRect(dg, .right, pane_ops.dockDividerGrabBandPx(self)))
+                        pane_ops.dividerTargetRect(dock_layout.outerDividerHitRect(dg, pane_ops.dockDividerGrabBandPx(self)))
                     else
                         pane_ops.paneDividerTarget(self, lr.rect, .right);
                     grab_bands.right = pane_ops.dividerBandPt(self, content_rect, target, .right);
                 }
                 if ((seam_edges & 4) != 0) {
-                    const target = if (at_bottom_dock)
-                        pane_ops.dividerTargetRect(dock_layout.outerDividerHitRect(dg, .bottom, pane_ops.dockDividerGrabBandPx(self)))
-                    else
-                        pane_ops.paneDividerTarget(self, lr.rect, .bottom);
+                    const target = pane_ops.paneDividerTarget(self, lr.rect, .bottom);
                     grab_bands.bottom = pane_ops.dividerBandPt(self, content_rect, target, .bottom);
                 }
                 try out.append(self.allocator, .{

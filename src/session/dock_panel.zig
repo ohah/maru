@@ -2,10 +2,6 @@ const std = @import("std");
 const i18n = @import("../i18n.zig"); // 표시 문자열 단일 출처
 const split_tree = @import("split_tree.zig");
 
-/// 파일 패널 도크의 창-로컬 배치. 실제 rect 계산과 config 기본 크기는 FP3가 소유하며, `size == 0`은 그
-/// 런타임 기본을 사용한다는 뜻이다. FP1이 아직 정해지지 않은 픽셀/point 정책을 선점하지 않게 하는 sentinel이다.
-pub const Side = enum { right, bottom };
-
 /// 도크가 담는 뷰. 도크는 하나이고 그 안에서 무엇을 그릴지만 고른다(docs/file-explorer.md §3.5) — 폭·접기·포커스·
 /// 영속은 뷰와 무관하게 도크가 계속 소유한다. 새 뷰를 더할 때 workspace 리더는 **모르는 값을 `explorer`로 clamp**해
 /// 옛 버전이 새 파일을 만나도 창을 통째로 버리지 않는다.
@@ -378,7 +374,7 @@ pub const PersistedEntry = struct {
 };
 
 pub const PersistedState = struct {
-    side: Side = .right,
+    /// 0 이면 뷰별 기본 폭(`dock_layout.defaultRightPtForView`)이다.
     size: u32 = 0,
     collapsed: bool = false,
     view: View = .explorer,
@@ -396,7 +392,6 @@ pub const PersistedState = struct {
 pub const DockPanel = struct {
     allocator: std.mem.Allocator,
     entry_ids: *EntryIdAllocator,
-    side: Side = .right,
     size: u32 = 0,
     collapsed: bool = false,
     presented: bool = false,
@@ -429,7 +424,6 @@ pub const DockPanel = struct {
         if (state.entries.len > max_entries) return error.InvalidPersistedState;
         var panel = try DockPanel.init(allocator, entry_ids);
         errdefer panel.deinit();
-        panel.side = state.side;
         panel.size = state.size;
         panel.collapsed = state.collapsed;
         panel.presented = state.presented;

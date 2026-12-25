@@ -65,7 +65,6 @@ pub const entries = [_]Entry{
     .{ .action = .split_editor_left, .key = "split_editor_left", .title = "Editor: Split Left", .search_ko = "편집기 왼쪽 분할" },
     .{ .action = .split_editor_down, .key = "split_editor_down", .title = "Editor: Split Down", .search_ko = "편집기 아래쪽 분할" },
     .{ .action = .split_editor_up, .key = "split_editor_up", .title = "Editor: Split Up", .search_ko = "편집기 위쪽 분할" },
-    .{ .action = .toggle_file_panel_dock_side, .key = "toggle_file_panel_dock_side", .title = "Move File Panel Right/Bottom", .search_ko = "파일 패널 위치 변경" },
     .{ .action = .toggle_file_panel_focus, .key = "toggle_file_panel_focus", .title = "Toggle File Panel Focus", .search_ko = "파일 패널 포커스 전환" },
     .{ .action = .toggle_file_panel_mode, .key = "toggle_file_panel_mode", .title = "Toggle File Panel Mode", .search_ko = "파일 패널 모드 전환" },
     .{ .action = .focus_file_tree, .key = "focus_file_tree", .title = "Focus File Tree", .search_ko = "파일 트리 포커스" },

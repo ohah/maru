@@ -102,7 +102,7 @@ def main():
     if (code != 0 or "EDITOR_OUTLINE_FINISH passed=true" not in transcript or
             "EDITOR_OUTLINE_CANCEL passed=true caret=0 history=0" not in transcript or document.read_bytes() != original):
         raise RuntimeError("Product verification failed; inspect app.log")
-    expected = ("before", "outline", "cancelled-drag", "navigated", "collapsed", "edited", "split", "shared-edit", "original-view", "bottom-scrolled", "empty")
+    expected = ("before", "outline", "cancelled-drag", "navigated", "collapsed", "edited", "split", "shared-edit", "original-view", "end-scrolled", "empty")
     for label in expected:
         ppm = artifacts / (label + ".ppm")
         if not ppm.exists() or ppm.stat().st_size < 1000:

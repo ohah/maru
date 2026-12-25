@@ -17,9 +17,6 @@ pub const default_right_pt: u32 = 180;
 /// explorer/source-control보다 넓게 시작한다. 수동으로 저장한 nonzero size는 이 값으로 덮지 않는다.
 pub const default_agent_sessions_right_pt: u32 = 640;
 pub const min_right_pt: u32 = 120;
-/// bottom은 가로 띠라 성격이 다르다(폭이 아니라 높이). 트리 행이 몇 줄은 보여야 하므로 그대로 둔다.
-pub const default_bottom_pt: u32 = 300;
-pub const min_bottom_pt: u32 = 160;
 /// dock Zig divider target을 넓히는 최대 logical-point 폭. native에는 이 값을 그대로 내리지 않고,
 /// `AppSession.collectWebSurfaces`가 최종 padded frame과 이 target의 edge별 교집합만 ABI로 전달한다.
 pub const divider_grab_band_pt: u32 = 10;
@@ -301,7 +298,6 @@ pub const Input = struct {
     cell_height_px: u32,
     scale_milli: u32,
     divider_px: u32,
-    side: dock_panel.Side,
     size_pt: u32,
     visible: bool,
     /// `size_pt == 0`일 때만 자동 기본 폭을 고르는 현재 view. 수동 폭은 계속 하나의 dock state가 소유한다.
@@ -387,7 +383,7 @@ fn contains(r: Rect, x_px: f64, y_px: f64) bool {
 pub fn compute(in: Input) Geometry {
     var g = computeLayout(in);
     // 누르는 띠는 배치가 끝난 divider 에서 유도한다 — 띠 폭은 배율에서 나오고(10pt), 작업영역 밖으로는 안 나간다.
-    g.divider_hit = outerDividerHitRect(g, in.side, dividerGrabBandPx(in.scale_milli));
+    g.divider_hit = outerDividerHitRect(g, dividerGrabBandPx(in.scale_milli));
     if (in.available_override != null) g.sidebar = .{ .x = 0, .y = 0, .w = in.sidebar_width_px, .h = in.backing_height_px -| in.status_bar_px };
     return g;
 }
@@ -412,63 +408,30 @@ fn computeLayout(in: Input) Geometry {
     // 경계선을 맞춰 놔도 시작이 다르면 여전히 어긋나 보인다(사용자 보고). 상태바가 먹은 높이는 `usable_h`가
     // 이미 반영했으므로 기준선은 이 rect 하나로 끝난다.
     const scale = if (in.scale_milli == 0) 1000 else in.scale_milli;
-    const requested_pt = if (in.size_pt != 0) in.size_pt else switch (in.side) {
-        .right => defaultRightPtForView(in.view),
-        .bottom => default_bottom_pt,
-    };
+    const requested_pt = if (in.size_pt != 0) in.size_pt else defaultRightPtForView(in.view);
     const requested_px = layout_math.ptToPx(requested_pt, scale);
-    const divider = @min(in.divider_px, switch (in.side) {
-        .right => available.w,
-        .bottom => available.h,
-    });
+    const divider = @min(in.divider_px, available.w);
     const chrome_h = @min(in.cell_height_px, available.h);
 
-    return switch (in.side) {
-        .right => right: {
-            const min_dock = layout_math.ptToPx(min_right_pt, scale);
-            const min_terminal = @max(2 * in.cell_width_px, layout_math.ptToPx(320, scale));
-            const max_dock = available.w -| divider -| min_terminal;
-            const dock_w = @min(@max(requested_px, @min(min_dock, max_dock)), max_dock);
-            if (dock_w == 0) break :right .{ .workspace = available, .sidebar = sidebarOf(available), .terminal = available, .status_bar = status_bar };
-            const term_w = available.w -| divider -| dock_w;
-            const dock_x = available.x + term_w + divider;
-            const dock = Rect{ .x = dock_x, .y = available.y, .w = dock_w, .h = available.h };
-            break :right fromDock(
-                available,
-                .{ .x = available.x, .y = available.y, .w = term_w, .h = available.h },
-                dock,
-                .{ .x = available.x + term_w, .y = available.y, .w = divider, .h = available.h },
-                status_bar,
-                chrome_h,
-                dock_w,
-                in.cell_width_px,
-                scale,
-                in.view_bar_px,
-            );
-        },
-        .bottom => bottom: {
-            const min_dock = layout_math.ptToPx(min_bottom_pt, scale);
-            const min_terminal = @max(2 * in.cell_height_px, layout_math.ptToPx(180, scale));
-            const max_dock = available.h -| divider -| min_terminal;
-            const dock_h = @min(@max(requested_px, @min(min_dock, max_dock)), max_dock);
-            if (dock_h == 0) break :bottom .{ .workspace = available, .sidebar = sidebarOf(available), .terminal = available, .status_bar = status_bar };
-            const term_h = available.h -| divider -| dock_h;
-            const dock_y = available.y + term_h + divider;
-            const dock = Rect{ .x = available.x, .y = dock_y, .w = available.w, .h = dock_h };
-            break :bottom fromDock(
-                available,
-                .{ .x = available.x, .y = available.y, .w = available.w, .h = term_h },
-                dock,
-                .{ .x = available.x, .y = available.y + term_h, .w = available.w, .h = divider },
-                status_bar,
-                chrome_h,
-                dock_h,
-                in.cell_width_px,
-                scale,
-                in.view_bar_px,
-            );
-        },
-    };
+    const min_dock = layout_math.ptToPx(min_right_pt, scale);
+    const min_terminal = @max(2 * in.cell_width_px, layout_math.ptToPx(320, scale));
+    const max_dock = available.w -| divider -| min_terminal;
+    const dock_w = @min(@max(requested_px, @min(min_dock, max_dock)), max_dock);
+    if (dock_w == 0) return .{ .workspace = available, .sidebar = sidebarOf(available), .terminal = available, .status_bar = status_bar };
+    const term_w = available.w -| divider -| dock_w;
+    const dock_x = available.x + term_w + divider;
+    return fromDock(
+        available,
+        .{ .x = available.x, .y = available.y, .w = term_w, .h = available.h },
+        .{ .x = dock_x, .y = available.y, .w = dock_w, .h = available.h },
+        .{ .x = available.x + term_w, .y = available.y, .w = divider, .h = available.h },
+        status_bar,
+        chrome_h,
+        dock_w,
+        in.cell_width_px,
+        scale,
+        in.view_bar_px,
+    );
 }
 
 fn fromDock(workspace: Rect, terminal: Rect, dock: Rect, divider: Rect, status_bar: Rect, chrome_h: u32, dock_size_px: u32, cell_width_px: u32, scale_milli: u32, view_bar_px: u32) Geometry {
@@ -497,23 +460,13 @@ fn fromDock(workspace: Rect, terminal: Rect, dock: Rect, divider: Rect, status_b
     };
 }
 
-/// terminal↔dock 외곽 divider의 실제 mouse target. render 선보다 넓은 영역과 bottom 쪽 비대칭 정책을
-/// `dockDividerAtPoint`와 WebView native pass-through projection이 함께 소비한다.
-pub fn outerDividerHitRect(g: Geometry, side: dock_panel.Side, hit_slop: u32) Rect {
+/// terminal↔dock 외곽 divider의 실제 mouse target — 그리는 선보다 넓다. `dockDividerAtPoint`와 WebView native
+/// pass-through projection이 함께 소비한다.
+pub fn outerDividerHitRect(g: Geometry, hit_slop: u32) Rect {
     if (g.divider.w == 0 or g.divider.h == 0) return .{ .x = 0, .y = 0, .w = 0, .h = 0 };
-    return switch (side) {
-        .right => blk: {
-            const start = @max(g.workspace.x, g.divider.x -| hit_slop);
-            const end = @min(g.workspace.x +| g.workspace.w, g.divider.x +| g.divider.w +| hit_slop);
-            break :blk .{ .x = start, .y = g.divider.y, .w = end -| start, .h = g.divider.h };
-        },
-        // dock 쪽은 tab/header라 WebView와 맞닿지 않고, 클릭을 훔치지 않도록 terminal 쪽만 확장한다.
-        .bottom => blk: {
-            const start = @max(g.workspace.y, g.divider.y -| hit_slop);
-            const end = @min(g.workspace.y +| g.workspace.h, g.divider.y +| g.divider.h);
-            break :blk .{ .x = g.divider.x, .y = start, .w = g.divider.w, .h = end -| start };
-        },
-    };
+    const start = @max(g.workspace.x, g.divider.x -| hit_slop);
+    const end = @min(g.workspace.x +| g.workspace.w, g.divider.x +| g.divider.w +| hit_slop);
+    return .{ .x = start, .y = g.divider.y, .w = end -| start, .h = g.divider.h };
 }
 
 /// clamp된 실효 backing-px 폭을 다시 영속 pt로 되돌린다. **내부·max 경계는 올림** — 내림하면 1.5x처럼 px/pt가
@@ -530,24 +483,18 @@ pub fn sizePtForEffectiveWidth(width_px: u32, min_px: u32, scale_milli: u32) u32
 
 /// 잡기 띠의 **어느 지점에서 시작했든** `포인터 이동량 == 디바이더 이동량`이 되게 하는 보정.
 ///
-/// `sizePtForPointer(g, side, x + grabOffsetPx(g, side, x, y), y, scale)` 가 **누른 순간의 크기를
+/// `sizePtForPointer(g, x + grabOffsetPx(g, x), scale)` 가 **누른 순간의 크기를
 /// 그대로** 내도록 맞춘 값이다. 이 보정이 없으면 첫 이동에서 잡기 띠 폭만큼 막대가 튄다.
 ///
 /// **부호가 함정이라 여기 둔다.** `sizePtForPointer` 의 짝이고, 아래 왕복 테스트가 그 둘을 함께
 /// 고정한다 — 각자 적으면 한쪽 부호만 틀려도 "끌면 반대로 간다" 가 된다.
-pub fn grabOffsetPx(g: Geometry, side: dock_panel.Side, x_px: f64, y_px: f64) f64 {
-    return switch (side) {
-        .right => @as(f64, @floatFromInt(g.dock.x)) - x_px,
-        .bottom => @as(f64, @floatFromInt(g.dock.y)) - y_px,
-    };
+pub fn grabOffsetPx(g: Geometry, x_px: f64) f64 {
+    return @as(f64, @floatFromInt(g.dock.x)) - x_px;
 }
 
-pub fn sizePtForPointer(g: Geometry, side: dock_panel.Side, x_px: f64, y_px: f64, scale_milli: u32) ?u32 {
-    if (!std.math.isFinite(x_px) or !std.math.isFinite(y_px)) return null;
-    const raw: f64 = switch (side) {
-        .right => @as(f64, @floatFromInt(g.dock.x + g.dock.w)) - x_px,
-        .bottom => @as(f64, @floatFromInt(g.dock.y + g.dock.h)) - y_px,
-    };
+pub fn sizePtForPointer(g: Geometry, x_px: f64, scale_milli: u32) ?u32 {
+    if (!std.math.isFinite(x_px)) return null;
+    const raw: f64 = @as(f64, @floatFromInt(g.dock.x + g.dock.w)) - x_px;
     const px: u32 = if (raw <= 0) 0 else @intFromFloat(@min(raw, @as(f64, @floatFromInt(std.math.maxInt(u32)))));
     const scale = if (scale_milli == 0) 1000 else scale_milli;
     // pt 0은 compute의 "미설정=기본값" 센티널이다. 라이브 드래그가 이 값을 만들면(포인터가 도크 반대 경계를 지나
@@ -556,8 +503,8 @@ pub fn sizePtForPointer(g: Geometry, side: dock_panel.Side, x_px: f64, y_px: f64
     return @max(@as(u32, 1), @as(u32, @intCast((@as(u64, px) * 1000) / scale)));
 }
 
-test "right and bottom dock geometry share terminal and chrome boundaries" {
-    const base = Input{ .backing_width_px = 1600, .backing_height_px = 1000, .sidebar_width_px = 240, .titlebar_height_px = 40, .cell_width_px = 10, .cell_height_px = 20, .scale_milli = 2000, .divider_px = 4, .side = .right, .size_pt = 300, .visible = true };
+test "dock geometry shares terminal and chrome boundaries" {
+    const base = Input{ .backing_width_px = 1600, .backing_height_px = 1000, .sidebar_width_px = 240, .titlebar_height_px = 40, .cell_width_px = 10, .cell_height_px = 20, .scale_milli = 2000, .divider_px = 4, .size_pt = 300, .visible = true };
     const right = compute(base);
     try std.testing.expectEqual(Rect{ .x = 240, .y = 40, .w = 1360, .h = 960 }, right.workspace);
     try std.testing.expectEqual(@as(u32, 600), right.dock.w);
@@ -571,12 +518,6 @@ test "right and bottom dock geometry share terminal and chrome boundaries" {
     try std.testing.expectEqual(right.dock.w, right.tree.w);
     try std.testing.expectEqual(right.tree, right.tree_content); // 제목 행이 없어 본문이 뷰 영역 전체다
     try std.testing.expectEqual(@as(u32, 0), right.view_bar.h); // view_bar_px 미지정 → 바 없음
-
-    const bottom = compute(.{ .backing_width_px = base.backing_width_px, .backing_height_px = base.backing_height_px, .sidebar_width_px = base.sidebar_width_px, .titlebar_height_px = base.titlebar_height_px, .cell_width_px = base.cell_width_px, .cell_height_px = base.cell_height_px, .scale_milli = base.scale_milli, .divider_px = base.divider_px, .side = .bottom, .size_pt = 200, .visible = true });
-    try std.testing.expectEqual(right.workspace, bottom.workspace);
-    try std.testing.expectEqual(@as(u32, 400), bottom.dock.h);
-    try std.testing.expectEqual(bottom.divider.y + bottom.divider.h, bottom.dock.y);
-    try std.testing.expectEqual(base.sidebar_width_px, bottom.dock.x);
 }
 
 test "낮은 도크에서는 뷰 바부터 접어 콘텐츠를 남긴다" {
@@ -611,7 +552,6 @@ test "dock and terminal share one top origin whatever the title strip is" {
         .scale_milli = 1000,
         .divider_px = 2,
         .view_bar_px = 40,
-        .side = .right,
         .size_pt = 400,
         .visible = true,
     });
@@ -623,7 +563,7 @@ test "dock and terminal share one top origin whatever the title strip is" {
     try std.testing.expectEqual(@as(u32, 104), tall.tree_content.y); // 64 + 40
 
     // 사이드바 접힘처럼 title strip이 **다른 값**으로 바뀌어도 갈래가 생기지 않는다.
-    var collapsed_in = @as(Input, .{
+    const collapsed = compute(.{
         .backing_width_px = 1600,
         .backing_height_px = 1000,
         .sidebar_width_px = 0, // 접힘 = 사이드바 폭 0
@@ -633,32 +573,24 @@ test "dock and terminal share one top origin whatever the title strip is" {
         .scale_milli = 1000,
         .divider_px = 2,
         .view_bar_px = 40,
-        .side = .right,
         .size_pt = 400,
         .visible = true,
     });
-    const collapsed = compute(collapsed_in);
     try std.testing.expectEqual(@as(u32, 60), collapsed.terminal.y);
     try std.testing.expectEqual(collapsed.terminal.y, collapsed.dock.y);
     try std.testing.expectEqual(collapsed.terminal.y, collapsed.divider.y);
-
-    // bottom 도크도 같은 기준선을 쓴다(원래 그랬고, 기준선 통합으로 깨지지 않았는지 고정한다).
-    collapsed_in.side = .bottom;
-    const bottom = compute(collapsed_in);
-    try std.testing.expectEqual(@as(u32, 60), bottom.terminal.y);
-    try std.testing.expectEqual(bottom.terminal.y + bottom.terminal.h, bottom.divider.y);
 }
 
 test "dock geometry collapses and clamps to leave a terminal floor" {
-    const hidden = compute(.{ .backing_width_px = 800, .backing_height_px = 600, .sidebar_width_px = 200, .titlebar_height_px = 30, .cell_width_px = 8, .cell_height_px = 16, .scale_milli = 1000, .divider_px = 2, .side = .right, .size_pt = 700, .visible = false });
+    const hidden = compute(.{ .backing_width_px = 800, .backing_height_px = 600, .sidebar_width_px = 200, .titlebar_height_px = 30, .cell_width_px = 8, .cell_height_px = 16, .scale_milli = 1000, .divider_px = 2, .size_pt = 700, .visible = false });
     try std.testing.expectEqual(@as(u32, 600), hidden.terminal.w);
     try std.testing.expectEqual(@as(u32, 0), hidden.dock.w);
 
-    const clamped = compute(.{ .backing_width_px = 800, .backing_height_px = 600, .sidebar_width_px = 200, .titlebar_height_px = 30, .cell_width_px = 8, .cell_height_px = 16, .scale_milli = 1000, .divider_px = 2, .side = .right, .size_pt = 700, .visible = true });
+    const clamped = compute(.{ .backing_width_px = 800, .backing_height_px = 600, .sidebar_width_px = 200, .titlebar_height_px = 30, .cell_width_px = 8, .cell_height_px = 16, .scale_milli = 1000, .divider_px = 2, .size_pt = 700, .visible = true });
     try std.testing.expect(clamped.terminal.w >= 320);
     try std.testing.expectEqual(clamped.terminal.w + clamped.divider.w + clamped.dock.w, hidden.terminal.w);
 
-    const damaged = compute(.{ .backing_width_px = 800, .backing_height_px = 600, .sidebar_width_px = 200, .titlebar_height_px = 30, .cell_width_px = 8, .cell_height_px = 16, .scale_milli = 1000, .divider_px = 2, .side = .right, .size_pt = std.math.maxInt(u32), .visible = true });
+    const damaged = compute(.{ .backing_width_px = 800, .backing_height_px = 600, .sidebar_width_px = 200, .titlebar_height_px = 30, .cell_width_px = 8, .cell_height_px = 16, .scale_milli = 1000, .divider_px = 2, .size_pt = std.math.maxInt(u32), .visible = true });
     try std.testing.expect(damaged.terminal.w >= 320); // 손상 workspace의 u32 max도 overflow 없이 실효 크기로 clamp.
     try std.testing.expectEqual(damaged.terminal.w + damaged.divider.w + damaged.dock.w, hidden.terminal.w);
 }
@@ -673,13 +605,12 @@ test "auto right dock widens only the agent sessions view and preserves explicit
         .cell_height_px = 16,
         .scale_milli = 1000,
         .divider_px = 2,
-        .side = .right,
         .size_pt = 0,
         .visible = true,
     };
     const explorer = compute(base);
-    const archive = compute(.{ .backing_width_px = base.backing_width_px, .backing_height_px = base.backing_height_px, .sidebar_width_px = base.sidebar_width_px, .titlebar_height_px = base.titlebar_height_px, .cell_width_px = base.cell_width_px, .cell_height_px = base.cell_height_px, .scale_milli = base.scale_milli, .divider_px = base.divider_px, .side = base.side, .size_pt = 0, .visible = true, .view = .agent_sessions });
-    const explicit = compute(.{ .backing_width_px = base.backing_width_px, .backing_height_px = base.backing_height_px, .sidebar_width_px = base.sidebar_width_px, .titlebar_height_px = base.titlebar_height_px, .cell_width_px = base.cell_width_px, .cell_height_px = base.cell_height_px, .scale_milli = base.scale_milli, .divider_px = base.divider_px, .side = base.side, .size_pt = 220, .visible = true, .view = .agent_sessions });
+    const archive = compute(.{ .backing_width_px = base.backing_width_px, .backing_height_px = base.backing_height_px, .sidebar_width_px = base.sidebar_width_px, .titlebar_height_px = base.titlebar_height_px, .cell_width_px = base.cell_width_px, .cell_height_px = base.cell_height_px, .scale_milli = base.scale_milli, .divider_px = base.divider_px, .size_pt = 0, .visible = true, .view = .agent_sessions });
+    const explicit = compute(.{ .backing_width_px = base.backing_width_px, .backing_height_px = base.backing_height_px, .sidebar_width_px = base.sidebar_width_px, .titlebar_height_px = base.titlebar_height_px, .cell_width_px = base.cell_width_px, .cell_height_px = base.cell_height_px, .scale_milli = base.scale_milli, .divider_px = base.divider_px, .size_pt = 220, .visible = true, .view = .agent_sessions });
 
     try std.testing.expectEqual(@as(u32, default_right_pt), explorer.dock.w);
     try std.testing.expectEqual(@as(u32, default_agent_sessions_right_pt), archive.dock.w);
@@ -687,10 +618,10 @@ test "auto right dock widens only the agent sessions view and preserves explicit
 }
 
 test "resize pointer maps backing pixels to persisted points and rejects non-finite" {
-    const g = compute(.{ .backing_width_px = 1200, .backing_height_px = 800, .sidebar_width_px = 200, .titlebar_height_px = 40, .cell_width_px = 10, .cell_height_px = 20, .scale_milli = 2000, .divider_px = 2, .side = .right, .size_pt = 300, .visible = true });
+    const g = compute(.{ .backing_width_px = 1200, .backing_height_px = 800, .sidebar_width_px = 200, .titlebar_height_px = 40, .cell_width_px = 10, .cell_height_px = 20, .scale_milli = 2000, .divider_px = 2, .size_pt = 300, .visible = true });
     const expected_pt: u32 = @intCast((@as(u64, g.dock_size_px + 100) * 1000) / 2000);
-    try std.testing.expectEqual(@as(?u32, expected_pt), sizePtForPointer(g, .right, @floatFromInt(g.dock.x - 100), 0, 2000));
-    try std.testing.expectEqual(@as(?u32, null), sizePtForPointer(g, .right, std.math.nan(f64), 0, 2000));
+    try std.testing.expectEqual(@as(?u32, expected_pt), sizePtForPointer(g, @floatFromInt(g.dock.x - 100), 2000));
+    try std.testing.expectEqual(@as(?u32, null), sizePtForPointer(g, std.math.nan(f64), 2000));
 }
 
 test "markdown 헤더는 상태 글리프가 모두 보여도 세 mode 라벨 폭을 지킨다" {
@@ -842,7 +773,6 @@ test "SB1-S1: status_bar_px가 0이면 나머지 기하가 seam 이전과 같다
         .cell_height_px = 20,
         .scale_milli = 1000,
         .divider_px = 4,
-        .side = .right,
         .size_pt = 300,
         .visible = true,
     };
@@ -872,7 +802,6 @@ test "SB1-S1: status_bar_px는 작업영역·도크·divider를 그만큼 짧게
         .cell_height_px = 20,
         .scale_milli = 1000,
         .divider_px = 4,
-        .side = .bottom,
         .size_pt = 300,
         .visible = true,
     };
@@ -887,24 +816,16 @@ test "SB1-S1: status_bar_px는 작업영역·도크·divider를 그만큼 짧게
     // 작업영역이 정확히 그만큼 줄고, 바닥이 상태바 윗변과 맞닿는다(겹침도 틈도 없다).
     try std.testing.expectEqual(zero.workspace.h - 24, bar.workspace.h);
     try std.testing.expectEqual(bar.status_bar.y, bar.workspace.y + bar.workspace.h);
-    // bottom 도크도 함께 올라와 상태바를 침범하지 않는다.
+    // 도크는 높이를 `available.h` 통째로 받는다 — 상태바를 침범하지 않아야 한다.
+    try std.testing.expect(bar.dock.h > 0); // 계약이 공허하지 않은지(도크가 실제로 섰는지) 먼저 본다
     try std.testing.expect(bar.dock.y + bar.dock.h <= bar.status_bar.y);
     try std.testing.expect(bar.divider.y + bar.divider.h <= bar.status_bar.y);
-
-    // **right 도크도 같은 계약을 진다.** bottom만 보면 "세로로 자르는 쪽만 맞다"에 그친다 — right는 폭을
-    // 나누지만 높이는 `available.h`를 통째로 받으므로 상태바를 침범할 수 있는 경로가 따로 있다.
-    var right_in = base;
-    right_in.side = .right;
-    right_in.status_bar_px = 24;
-    const right = compute(right_in);
-    try std.testing.expect(right.dock.h > 0); // 계약이 공허하지 않은지(도크가 실제로 섰는지) 먼저 본다
-    try std.testing.expect(right.dock.y + right.dock.h <= right.status_bar.y);
-    try std.testing.expect(right.terminal.y + right.terminal.h <= right.status_bar.y);
+    try std.testing.expect(bar.terminal.y + bar.terminal.h <= bar.status_bar.y);
 }
 
-// 조기 반환 셋(`!visible`·`dock_w==0`·`dock_h==0`)도 상태바를 날라야 한다. `Geometry.status_bar`에 기본값을
-// 안 준 이유가 이것이다 — 기본값이 있으면 이 세 경로만 조용히 빈 rect를 흘린다(가장 흔한 상태가 도크 숨김이다).
-test "SB1-S1: 도크가 없거나 0폭·0높이여도 상태바 rect는 그대로 나온다" {
+// 조기 반환 둘(`!visible`·`dock_w==0`)도 상태바를 날라야 한다. `Geometry.status_bar`에 기본값을
+// 안 준 이유가 이것이다 — 기본값이 있으면 이 두 경로만 조용히 빈 rect를 흘린다(가장 흔한 상태가 도크 숨김이다).
+test "SB1-S1: 도크가 없거나 0폭이어도 상태바 rect는 그대로 나온다" {
     const base = Input{
         .backing_width_px = 1600,
         .backing_height_px = 1000,
@@ -914,7 +835,6 @@ test "SB1-S1: 도크가 없거나 0폭·0높이여도 상태바 rect는 그대�
         .cell_height_px = 20,
         .scale_milli = 1000,
         .divider_px = 4,
-        .side = .right,
         .size_pt = 300,
         .visible = false, // 조기 반환 ①: 도크 숨김
         .status_bar_px = 24,
@@ -932,16 +852,6 @@ test "SB1-S1: 도크가 없거나 0폭·0높이여도 상태바 rect는 그대�
     try std.testing.expectEqual(@as(u32, 0), squeezed.dock.w);
     try std.testing.expectEqual(@as(u32, 24), squeezed.status_bar.h);
     try std.testing.expectEqual(@as(u32, 260), squeezed.status_bar.w);
-
-    // 조기 반환 ③: bottom에서 높이 하한에 밀려 dock_h가 0이 되는 낮은 창.
-    var flat = base;
-    flat.visible = true;
-    flat.side = .bottom;
-    flat.backing_height_px = 90; // titlebar 28 + 상태바 24를 빼면 도크가 설 자리가 없다
-    const flattened = compute(flat);
-    try std.testing.expectEqual(@as(u32, 0), flattened.dock.h);
-    try std.testing.expectEqual(@as(u32, 24), flattened.status_bar.h);
-    try std.testing.expectEqual(@as(u32, 90 - 24), flattened.status_bar.y);
 }
 
 // 상태바가 창보다 크게 요청되면 창 높이로 clamp한다 — 작업영역 0은 허용하되 underflow는 없다.
@@ -955,7 +865,6 @@ test "SB1-S1: 창보다 큰 상태바 요청은 창 높이로 clamp된다" {
         .cell_height_px = 20,
         .scale_milli = 1000,
         .divider_px = 4,
-        .side = .bottom,
         .size_pt = 300,
         .visible = true,
         .status_bar_px = 5000,
@@ -985,7 +894,6 @@ fn regionFixture() Geometry {
         .cell_height_px = 19,
         .scale_milli = 1000,
         .divider_px = dividerThicknessPx(1.0, 1000), // 보이는 선(1px) — 누르는 띠는 `divider_hit`
-        .side = .right,
         .size_pt = 0,
         .visible = true,
         .view = .explorer,
@@ -1033,7 +941,6 @@ test "regionAt: 도크가 없으면 전부 터미널이다" {
         .cell_height_px = 19,
         .scale_milli = 1000,
         .divider_px = dividerGrabBandPx(1000),
-        .side = .right,
         .size_pt = 0,
         .visible = true,
         .view = .explorer,
@@ -1059,8 +966,8 @@ test "grabOffsetPx: 잡기 띠 어디를 눌러도 누른 순간 크기가 안 �
     var x = g.divider_hit.x;
     while (x < g.divider_hit.x + g.divider_hit.w) : (x += 1) {
         const px: f64 = @floatFromInt(x);
-        const off = grabOffsetPx(g, .right, px, 100);
-        const got = sizePtForPointer(g, .right, px + off, 100, 1000).?;
+        const off = grabOffsetPx(g, px);
+        const got = sizePtForPointer(g, px + off, 1000).?;
         try region_testing.expectEqual(want_pt, got);
     }
 }
@@ -1068,13 +975,13 @@ test "grabOffsetPx: 잡기 띠 어디를 눌러도 누른 순간 크기가 안 �
 test "grabOffsetPx: 왼쪽으로 끌면 도크가 넓어진다 — 부호" {
     const g = regionFixture();
     const start: f64 = @floatFromInt(g.divider.x + g.divider.w / 2);
-    const off = grabOffsetPx(g, .right, start, 100);
-    const at_start = sizePtForPointer(g, .right, start + off, 100, 1000).?;
+    const off = grabOffsetPx(g, start);
+    const at_start = sizePtForPointer(g, start + off, 1000).?;
     // 왼쪽(더 작은 x)으로 20px 끌면 도크가 20pt 넓어진다.
-    const moved = sizePtForPointer(g, .right, start - 20 + off, 100, 1000).?;
+    const moved = sizePtForPointer(g, start - 20 + off, 1000).?;
     try region_testing.expectEqual(at_start + 20, moved);
     // 오른쪽으로 끌면 좁아진다.
-    const shrunk = sizePtForPointer(g, .right, start + 20 + off, 100, 1000).?;
+    const shrunk = sizePtForPointer(g, start + 20 + off, 1000).?;
     try region_testing.expectEqual(at_start - 20, shrunk);
 }
 
@@ -1088,7 +995,6 @@ test "사이드바가 자기 영역을 갖는다 — 띠를 포함해 창 맨 �
         .cell_height_px = 19,
         .scale_milli = 1000,
         .divider_px = 10,
-        .side = .right,
         .size_pt = 220,
         .visible = true,
     });
@@ -1114,7 +1020,6 @@ test "regionAt: 사이드바·띠·터미널이 갈린다" {
         .cell_height_px = 19,
         .scale_milli = 1000,
         .divider_px = 10,
-        .side = .right,
         .size_pt = 220,
         .visible = true,
     });
@@ -1141,7 +1046,6 @@ test "상태바가 서면 사이드바가 그만큼 짧아진다 — 둘이 안 
         .cell_height_px = 19,
         .scale_milli = 1000,
         .divider_px = 10,
-        .side = .right,
         .size_pt = 220,
         .visible = true,
         .status_bar_px = 27,
@@ -1168,7 +1072,6 @@ test "도크를 접어도 사이드바는 남는다" {
         .cell_height_px = 19,
         .scale_milli = 1000,
         .divider_px = 10,
-        .side = .right,
         .size_pt = 220,
         .visible = false,
     };
@@ -1179,7 +1082,7 @@ test "도크를 접어도 사이드바는 남는다" {
 }
 
 test "inspector available override preserves sidebar and status bar ownership" {
-    var input: Input = .{ .backing_width_px = 1200, .backing_height_px = 800, .sidebar_width_px = 200, .titlebar_height_px = 28, .status_bar_px = 24, .cell_width_px = 8, .cell_height_px = 16, .scale_milli = 1000, .divider_px = 1, .visible = true, .side = .right, .size_pt = 180 };
+    var input: Input = .{ .backing_width_px = 1200, .backing_height_px = 800, .sidebar_width_px = 200, .titlebar_height_px = 28, .status_bar_px = 24, .cell_width_px = 8, .cell_height_px = 16, .scale_milli = 1000, .divider_px = 1, .visible = true, .size_pt = 180 };
     const ordinary = compute(input);
     input.available_override = .{ .x = 560, .y = 28, .w = 640, .h = 748 };
     const independent = compute(input);

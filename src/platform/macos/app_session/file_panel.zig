@@ -100,24 +100,6 @@ pub fn setFileTreeSelection(self: *AppSession, index: usize) bool {
     return true;
 }
 
-/// 세로 폭이 좁은 창에서는 Artifact의 우측 column 대신 하단 band가 더 읽기 쉽다. 파일 도크의
-/// tree/entry 상태는 그대로 두고 side만 바꾸며, side별 기본 크기를 다시 쓰도록 명시 크기는 비운다.
-/// 커맨드 팔릿에서 실행하므로 색/테마와 무관한 구조 전환이고, 모든 terminal pane의 grid를 즉시 갱신한다.
-pub fn toggleFilePanelDockSide(self: *AppSession) void {
-    if (!self.dock_initialized or !self.dock.presented) return;
-    self.dock.side = switch (self.dock.side) {
-        .right => .bottom,
-        .bottom => .right,
-    };
-    self.dock.size = 0;
-    for (self.tabs.items) |tab| pane_ops.resizeTabPanes(self, tab);
-    pane_ops.recomputeActivePaneRect(self);
-    self.last_resize_size = null;
-    self.file_tree_rows_dirty = true;
-    self.metal_dirty = true;
-    self.workspaceChanged(.dock);
-}
-
 pub fn fileTreeMutationTarget(row: file_tree.Row) ?file_tree_mutation.Target {
     return switch (row) {
         .root => |v| .{ .kind = .root, .path = v.path, .identity = v.identity },
@@ -933,7 +915,6 @@ pub fn persistFilePanelState(self: *AppSession, arena: std.mem.Allocator) !dock_
     }
     if (count > 0) entries[active_index].active = true;
     return .{
-        .side = self.dock.side,
         .size = self.dock.size,
         .collapsed = self.dock.collapsed,
         .presented = self.dock.presented,

@@ -8,7 +8,6 @@ fn editorBatchProbe(self: *AppSession, stage: u32) i32 {
     if (retrying and stage >= 32 and stage <= 36) {
         const failed: usize = if (stage <= 34) 1 else 0;
         if (st.batch.phase != .completed or st.batch.result.save_failed != failed or st.batch.result.saved != wanted + 2 - failed) return -1;
-        if ((stage >= 33 and stage <= 35) != (self.dock.side == .right)) return -1;
         return 1;
     }
     if (stage == 29) return if (st.result.phase == .complete) 1 else 0;
@@ -16,7 +15,6 @@ fn editorBatchProbe(self: *AppSession, stage: u32) i32 {
         if (st.batch.phase == .building) return 0;
         std.debug.print("BATCH_OBSERVE stage={d} phase={s} files={d} closed={d} failure={any}\n", .{stage, @tagName(st.batch.phase), st.batch.files, st.batch.closed, st.batch.failure});
         if (st.batch.phase != .ready or st.batch.files != wanted + 2 or st.batch.closed != 2) return -1;
-        if ((stage == 30) != (self.dock.side == .right)) return -1;
         var input_bytes: usize = 0;
         var output_bytes: usize = 0;
         var plan_rows: usize = 0;
@@ -30,7 +28,6 @@ fn editorBatchProbe(self: *AppSession, stage: u32) i32 {
     }
     if (stage == 32 or stage == 33) {
         if (st.batch.phase != .completed or st.batch.result.saved != wanted + 2 or st.batch.result.save_failed != 0) return -1;
-        if ((stage == 33) != (self.dock.side == .right)) return -1;
         std.debug.print("BATCH_SAVED files={d} saved={d} failed={d}\n", .{st.batch.files, st.batch.result.saved, st.batch.result.save_failed});
         return 1;
     }
@@ -64,7 +61,7 @@ fn editorBatchAction(self: *AppSession, stage: u32) void {
         }
     }
     if (retrying and stage == 33) return;
-    if (retrying and stage == 35) { self.dispatchAppAction(.toggle_file_panel_dock_side); return; }
+    if (retrying and stage == 35) return;
     if (stage == 28) {
         // 앞 단일 파일 시나리오가 열었던 disk 탭을 닫아 ‘두 모델 + 닫힌 두 파일’을 만든다.
         close_disk: for (self.tabs.items, 0..) |tab, ti| for (tab.panes.items) |pane| for (pane.terms.items, 0..) |term, i| {
@@ -102,7 +99,6 @@ fn editorBatchAction(self: *AppSession, stage: u32) void {
         self.editor_search.focused = 3;
         d.run(self);
     } else if (stage == 30 or stage == 32) {
-        self.dispatchAppAction(.toggle_file_panel_dock_side);
     } else if (stage == 33) {
         const term = pane_ops.activePane(self).activeTerm();
         if (!editor_ops.undoEdit(self, term)) return;

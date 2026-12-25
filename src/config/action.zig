@@ -43,9 +43,6 @@ pub const Action = union(enum) {
     // Markdown/HTML 파일 선택창을 열어 현재 창의 전역 도크에 연다. 기본 Cmd+O(macOS Open 관례), 커맨드 팔릿·메뉴와
     // 사용자 keybind에서도 같은 액션을 쓴다. 파일 선택/경로 I/O는 Swift, 종류·도크 라우팅 정책은 Zig가 소유한다.
     open_file_panel,
-    // FP8 도크 editor group 전용 커맨드. 일반 pane split과 구분해 팔릿에서 포커스와 무관하게 명시 실행할 수 있고,
-    // 기본 키바인딩은 두지 않는다. 새 group은 빈 leaf로 생성되어 다음 파일 열기/트리 클릭의 target이 된다.
-    toggle_file_panel_dock_side,
     // workspace terminal/browser pane과 파일 도크(tree 포함) 사이를 왕복한다. 기본 Cmd+Shift+E이며 command
     // catalog/settings에 노출되어 사용자 rebind/unbind가 가능하다.
     toggle_file_panel_focus,
@@ -366,7 +363,6 @@ pub fn parseAction(value: []const u8) ?Action {
     if (std.mem.eql(u8, value, "lsp_show_server_info")) return .lsp_show_server_info;
     if (std.mem.eql(u8, value, "show_formatter_info")) return .show_formatter_info;
     if (std.mem.eql(u8, value, "lsp_show_environment_names")) return .lsp_show_environment_names;
-    if (std.mem.eql(u8, value, "toggle_file_panel_dock_side")) return .toggle_file_panel_dock_side;
     if (std.mem.eql(u8, value, "toggle_file_panel_focus")) return .toggle_file_panel_focus;
     if (std.mem.eql(u8, value, "toggle_file_panel_mode")) return .toggle_file_panel_mode;
     if (std.mem.eql(u8, value, "focus_file_tree")) return .focus_file_tree;
@@ -536,7 +532,6 @@ test "parse configured actions" {
     try std.testing.expectEqual(Action.new_web_tab, parseAction("new_web_tab").?);
     try std.testing.expectEqual(Action.new_editor_tab, parseAction("new_editor_tab").?);
     try std.testing.expectEqual(Action.open_file_panel, parseAction("open_file_panel").?);
-    try std.testing.expectEqual(Action.toggle_file_panel_dock_side, parseAction("toggle_file_panel_dock_side").?);
     try std.testing.expectEqual(Action.focus_file_tree, parseAction("focus_file_tree").?);
     try std.testing.expectEqual(Action.new_file, parseAction("new_file").?);
     try std.testing.expectEqual(Action.new_directory, parseAction("new_directory").?);

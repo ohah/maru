@@ -7707,6 +7707,15 @@ test "Zig 는 플랫폼 접근성 어휘를 갖지 않는다 — 투영은 adapt
 //
 // 그래서 macOS 잡이 `zig build test-macos-only` 로 그것들을 돈다. 등록을 빠뜨리면 그 게이트는 **다시
 // CI 밖**이 되므로, 여기서 짝이 맞는지 센다.
+//
+// **CI 로 가는 길은 둘이다**(2026-12-25). 앱 모듈을 필터만 바꿔 다시 컴파일하던 판정자는 전수 스위트 바이너리로 골라 세고
+// (`build/support.zig` `SuiteRecount`) `app_suite_judges` 에 붙는다 — file explorer 잡의 `test-macos-app-host-abi` 가 그것을
+// 돈다. 그 연결 자체는 `tests/macos_app_host_abi_shards_boundary.zig` 가 잠근다.
+fn attachesToMacosCi(text: []const u8) bool {
+    return std.mem.indexOf(u8, text, "macos_only_test_step.dependOn(") != null or
+        std.mem.indexOf(u8, text, "app_suite_judges.dependOn(") != null;
+}
+
 test "macOS 전용 «판정자 스텝»은 하나도 CI 밖에 안 남는다" {
     // 🔥 **짝 게이트의 구멍을 막는다**(계획 §28). 그쪽은 「`test_step` 에 붙은 줄 **다음**」만 보므로
     // **어디에도 안 붙은** 이름 스텝은 셀 대상이 아니었다 — 그래서 아홉 개가 CI 밖에 남았고, 그중
@@ -7714,7 +7723,7 @@ test "macOS 전용 «판정자 스텝»은 하나도 CI 밖에 안 남는다" {
     // 맞췄는데 아무도 안 봤다).
     //
     // **여기서는 스텝 «이름»을 센다**: `if (macos)` 블록 안에서 `b.step("test-…")` 로 만들어진 것은
-    // 전부 `macos_only_test_step` 에 닿거나 CI yml 이 직접 불러야 한다.
+    // 전부 `macos_only_test_step`·`app_suite_judges` 에 닿거나 CI yml 이 직접 불러야 한다.
     const allocator = std.testing.allocator;
     const source = try build_source_mod.readZ(allocator);
     defer allocator.free(source);
@@ -7760,9 +7769,9 @@ test "macOS 전용 «판정자 스텝»은 하나도 CI 밖에 안 남는다" {
         //    빌려** 새 고아가 통과했다 — 적대적 CA1 이 가짜 스텝을 넣어 그것을 드러냈다.
         const scan_from = cursor + at;
         const next_step = std.mem.indexOfPos(u8, source, scan_from + 1, "b.step(") orelse source.len;
-        if (std.mem.indexOf(u8, source[scan_from..next_step], "macos_only_test_step.dependOn(") != null) continue;
+        if (attachesToMacosCi(source[scan_from..next_step])) continue;
 
-        std.debug.print("🔥 `{s}` 가 CI 밖이다 — `macos_only_test_step` 에 붙이거나 ci.yml 이 부르게 하라.\n", .{name});
+        std.debug.print("🔥 `{s}` 가 CI 밖이다 — `macos_only_test_step`(또는 `app_suite_judges`)에 붙이거나 ci.yml 이 부르게 하라.\n", .{name});
         orphans += 1;
     }
 
@@ -7830,7 +7839,7 @@ test "macOS 전용 게이트는 test 와 test-macos-only 에 짝으로 붙는다
             unpaired += 1;
         }
         if (pending_pair) {
-            if (std.mem.indexOf(u8, line, "macos_only_test_step.dependOn(") != null) {
+            if (attachesToMacosCi(line)) {
                 paired += 1;
             } else {
                 unpaired += 1;

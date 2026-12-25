@@ -131,6 +131,44 @@ pub fn addProjectTest(b: *std.Build, options: std.Build.TestOptions) *std.Build.
     return b.addTest(configured);
 }
 
+/// **이미 컴파일된 전수 스위트로 골라 센다** — 필터만 바꿔 같은 앱 모듈을 다시 컴파일하던 CI 판정자의 대역.
+///
+/// 앱 크기 모듈의 필터 바이너리(`addProjectTest(.{ .root_module = 앱, .filters = … })`)는 하나마다 CI 에서 17~60 초를
+/// 컴파일하는데, 거기 든 시험은 전수 스위트(`test-macos-app-host-abi`)가 같은 Debug 로 이미 돈다. 그래도 따로 둔 이유는
+/// **개수**다: 스위트는 판정자가 사라지거나 SKIP 돼도 초록이다(2026-08-31 에 필터 회귀가 실제로 CI 를 통과했다).
+/// 그래서 세는 일만 스위트 바이너리의 새 프로세스에서 한다 — 컴파일은 0 이고, 시험·모드·개수 가드는 그대로다.
+///
+/// `add(손 실행, 통과 수)` 한 줄이 손 단계의 바이너리와 스위트 양쪽에 **같은 필터와 같은 수**를 건다. 필터는 손 바이너리의
+/// `.filters` 를 그대로 읽으므로 두 벌로 갈라지지 않는다. 세는 것은 이름 있는 시험뿐이다(이름 없는 `test` 블록은 남의
+/// 파일 사정에 늘고 준다). 돌려받은 실행은 `app_suite_judges` 에 매단다 — CI 의 file explorer 잡이 그것을 돈다.
+///
+/// ⚠️ 스위트와 env·fixture·링크가 달라 스위트에서 SKIP 되는 시험이 있거나, 스위트에 없는 시험이 든 단계는 옮기지 않는다
+/// (`run_turn_capture_wiring`·`run_parse_view`·`run_backup_discovery_tests`). 옮기기 전에 두 바이너리가 고르는 이름을 대조한다.
+pub const SuiteRecount = struct {
+    suite: *std.Build.Step.Compile,
+    /// 스위트의 샤드 넷이 다 끝난 뒤에 센다.
+    after: *std.Build.Step,
+
+    pub fn add(self: SuiteRecount, focused: *std.Build.Step.Run, passed: usize) *std.Build.Step.Run {
+        const b = self.suite.step.owner;
+        const filters = focused.producer.?.filters;
+        // 필터가 없으면 스위트를 통째로 한 번 더 돌게 된다.
+        if (filters.len == 0) @panic("SuiteRecount 는 필터가 걸린 시험 바이너리만 받는다");
+        const recount = b.addRunArtifact(self.suite);
+        recount.step.name = b.fmt("suite recount: {s}", .{filters[0]});
+        recount.setCwd(b.path("."));
+        recount.step.dependOn(self.after);
+        const names = std.mem.join(b.allocator, "\n", filters) catch @panic("OOM");
+        for ([_]*std.Build.Step.Run{ focused, recount }) |run| {
+            // 러너는 macOS 에서만 이 env 를 읽는다. 다른 OS 에서는 고르지 못하니 수도 걸지 않는다.
+            if (self.suite.rootModuleTarget().os.tag != .macos) continue;
+            run.setEnvironmentVariable(test_selection_env.keep_only_containing, names);
+            run.addArg(b.fmt("--maru-expect-passed={d}", .{passed}));
+        }
+        return recount;
+    }
+};
+
 /// **설정(configure) 결과를 env 와 상관없이 재사용하지 못하게 한다.** `build()` 맨 앞에서 한 번 부른다.
 ///
 /// Zig 0.17 은 `build.zig` 를 따로 도는 configurer 가 실행해 그래프를 파일로 직렬화하고, 그 파일을 **캐시**한다.

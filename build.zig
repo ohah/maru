@@ -2064,8 +2064,6 @@ pub fn build(b: *std.Build) void {
         "W9b③ 적대 리뷰 1 회차: 탭 op",
     } });
     const run_automation_native = b.addRunArtifact(automation_native_tests);
-    run_automation_native.addArg("--maru-expect-tests=14");
-    if (target.result.os.tag == .macos) run_automation_native.addArg("--maru-expect-passed=14");
     b.step("test-automation-native", "Verify automation against product AppSession owners").dependOn(&run_automation_native.step);
 
     // **AppSession 스위트는 같은 바이너리를 인덱스 mod N 샤드로 N 개 프로세스에 나눠 병렬로 돈다.** 4,557개를 한
@@ -2089,6 +2087,10 @@ pub fn build(b: *std.Build) void {
     run_macos_app_host_abi_shards.addFileArg(b.path("tools/run-test-shards.sh"));
     run_macos_app_host_abi_shards.addArg(b.fmt("{d}", .{macos_app_host_abi_shards}));
     run_macos_app_host_abi_shards.addArtifactArg(macos_app_host_abi_tests);
+    // 앱 모듈을 필터만 바꿔 다시 컴파일하던 판정자들은 이 스위트 바이너리로 골라 센다(`build/support.zig` `SuiteRecount`).
+    // CI 의 file explorer 잡이 `test-macos-app-host-abi` 로 돈다 — `test-macos-only` 샤드에 두면 스위트를 거기서 또 컴파일한다.
+    const app_suite: support.SuiteRecount = .{ .suite = macos_app_host_abi_tests, .after = &run_macos_app_host_abi_shards.step };
+    const app_suite_judges = b.step("test-macos-app-suite-judges", "Recount the focused AppSession judges on the compiled suite binary (runs the suite shards first)");
     // **session_host.* 판정자도 여기서 돈다.** 이 ABI 바이너리는 app_session 이 그것들을 import 해 딸려온다.
     // 한때(2026-09-06) 「`test-session-host` 잡이 이미 돈다」 며 통째로 건너뛰었는데, 그 잡은 **main push 전용**이라
     // PR 에서는 핵심 상태 기계 판정자 951 개(`remote_runtime`·`client_slot`·`generation_transport` …, 2026-10-01
@@ -2376,7 +2378,7 @@ pub fn build(b: *std.Build) void {
         .filters = &.{ "trust picker IME host", "ABI v192 early app log" },
     });
     const run_trust_picker_ime = b.addRunArtifact(trust_picker_ime_tests);
-    run_trust_picker_ime.addArg("--maru-expect-tests=42");
+    const suite_trust_picker_ime = app_suite.add(run_trust_picker_ime, 37);
     run_trust_picker_ime.setCwd(b.path("."));
     const trust_picker_ime_step = b.step("test-trust-picker-ime", "Validate trust and environment-name picker IME boundaries");
     trust_picker_ime_step.dependOn(&run_trust_picker_ime.step);
@@ -2384,14 +2386,14 @@ pub fn build(b: *std.Build) void {
     trust_ime_artifact_controls.setCwd(b.path("."));
     trust_ime_artifact_controls.has_side_effects = true;
     trust_picker_ime_step.dependOn(&trust_ime_artifact_controls.step);
-    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_trust_picker_ime.step);
+    if (target.result.os.tag == .macos) app_suite_judges.dependOn(&suite_trust_picker_ime.step);
 
     const recovery_picker_ime_tests = addProjectTest(b, .{
         .root_module = macos_app_host_abi_tests.root_module,
         .filters = &.{"recovery picker IME host"},
     });
     const run_recovery_picker_ime = b.addRunArtifact(recovery_picker_ime_tests);
-    run_recovery_picker_ime.addArg("--maru-expect-tests=41");
+    const suite_recovery_picker_ime = app_suite.add(run_recovery_picker_ime, 36);
     run_recovery_picker_ime.setCwd(b.path("."));
     const recovery_picker_ime_step = b.step("test-recovery-picker-ime", "Validate recovery picker IME and source preservation");
     recovery_picker_ime_step.dependOn(&run_recovery_picker_ime.step);
@@ -2399,14 +2401,14 @@ pub fn build(b: *std.Build) void {
     recovery_ime_artifact_controls.setCwd(b.path("."));
     recovery_ime_artifact_controls.has_side_effects = true;
     recovery_picker_ime_step.dependOn(&recovery_ime_artifact_controls.step);
-    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_recovery_picker_ime.step);
+    if (target.result.os.tag == .macos) app_suite_judges.dependOn(&suite_recovery_picker_ime.step);
 
     const reference_picker_ime_tests = addProjectTest(b, .{
         .root_module = macos_app_host_abi_tests.root_module,
         .filters = &.{"reference picker IME host"},
     });
     const run_reference_picker_ime = b.addRunArtifact(reference_picker_ime_tests);
-    run_reference_picker_ime.addArg("--maru-expect-tests=42");
+    const suite_reference_picker_ime = app_suite.add(run_reference_picker_ime, 37);
     run_reference_picker_ime.setCwd(b.path("."));
     const reference_picker_ime_step = b.step("test-reference-picker-ime", "Validate reference picker IME ranges and result ownership");
     reference_picker_ime_step.dependOn(&run_reference_picker_ime.step);
@@ -2414,14 +2416,14 @@ pub fn build(b: *std.Build) void {
     reference_ime_artifact_controls.setCwd(b.path("."));
     reference_ime_artifact_controls.has_side_effects = true;
     reference_picker_ime_step.dependOn(&reference_ime_artifact_controls.step);
-    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_reference_picker_ime.step);
+    if (target.result.os.tag == .macos) app_suite_judges.dependOn(&suite_reference_picker_ime.step);
 
     const symbol_picker_ime_tests = addProjectTest(b, .{
         .root_module = macos_app_host_abi_tests.root_module,
         .filters = &.{"symbol picker IME host"},
     });
     const run_symbol_picker_ime = b.addRunArtifact(symbol_picker_ime_tests);
-    run_symbol_picker_ime.addArg("--maru-expect-tests=31");
+    const suite_symbol_picker_ime = app_suite.add(run_symbol_picker_ime, 26);
     run_symbol_picker_ime.setCwd(b.path("."));
     const symbol_picker_ime_step = b.step("test-symbol-picker-ime", "Validate symbol picker IME ownership and range publication");
     symbol_picker_ime_step.dependOn(&run_symbol_picker_ime.step);
@@ -2429,7 +2431,7 @@ pub fn build(b: *std.Build) void {
     symbol_ime_artifact_controls.setCwd(b.path("."));
     symbol_ime_artifact_controls.has_side_effects = true;
     symbol_picker_ime_step.dependOn(&symbol_ime_artifact_controls.step);
-    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_symbol_picker_ime.step);
+    if (target.result.os.tag == .macos) app_suite_judges.dependOn(&suite_symbol_picker_ime.step);
 
     const inspector_search_ime_step = b.step("test-inspector-search-ime", "Validate Inspector search native ranges and input ownership");
     const inspector_search_ime_tests = addProjectTest(b, .{
@@ -2437,14 +2439,14 @@ pub fn build(b: *std.Build) void {
         .filters = &.{ "inspector search IME host", "Live inspector" },
     });
     const run_inspector_search_ime = b.addRunArtifact(inspector_search_ime_tests);
-    run_inspector_search_ime.addArg("--maru-expect-tests=51");
+    const suite_inspector_search_ime = app_suite.add(run_inspector_search_ime, 46);
     run_inspector_search_ime.setCwd(b.path("."));
     inspector_search_ime_step.dependOn(&run_inspector_search_ime.step);
     const inspector_ime_artifact_controls = b.addSystemCommand(&.{ "python3", "-m", "unittest", "discover", "-s", "tools/inspector-ime", "-p", "test_*.py" });
     inspector_ime_artifact_controls.setCwd(b.path("."));
     inspector_ime_artifact_controls.has_side_effects = true;
     inspector_search_ime_step.dependOn(&inspector_ime_artifact_controls.step);
-    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_inspector_search_ime.step);
+    if (target.result.os.tag == .macos) app_suite_judges.dependOn(&suite_inspector_search_ime.step);
 
     const scm_commit_ime_step = b.step("test-scm-commit-ime", "Validate commit message native IME ranges and repo ownership");
     const scm_commit_ime_tests = addProjectTest(b, .{
@@ -2452,10 +2454,10 @@ pub fn build(b: *std.Build) void {
         .filters = &.{ "scm commit IME host", "커밋 메시지 초안은 저장소마다", "첫 읽기가 늦게 와도", "비운 초안은 남지 않는다" },
     });
     const run_scm_commit_ime = b.addRunArtifact(scm_commit_ime_tests);
-    run_scm_commit_ime.addArg("--maru-expect-tests=39");
+    const suite_scm_commit_ime = app_suite.add(run_scm_commit_ime, 34);
     run_scm_commit_ime.setCwd(b.path("."));
     scm_commit_ime_step.dependOn(&run_scm_commit_ime.step);
-    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_scm_commit_ime.step);
+    if (target.result.os.tag == .macos) app_suite_judges.dependOn(&suite_scm_commit_ime.step);
 
     const sidebar_search_ime_step = b.step("test-sidebar-search-ime", "Validate sidebar search native IME ranges and owner lifetime");
     const sidebar_search_ime_tests = addProjectTest(b, .{
@@ -2465,8 +2467,8 @@ pub fn build(b: *std.Build) void {
     const run_sidebar_search_ime = b.addRunArtifact(sidebar_search_ime_tests);
     run_sidebar_search_ime.setCwd(b.path("."));
     sidebar_search_ime_step.dependOn(&run_sidebar_search_ime.step);
-    run_sidebar_search_ime.addArg("--maru-expect-tests=36");
-    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_sidebar_search_ime.step);
+    const suite_sidebar_search_ime = app_suite.add(run_sidebar_search_ime, 31);
+    if (target.result.os.tag == .macos) app_suite_judges.dependOn(&suite_sidebar_search_ime.step);
 
     const project_search_ime_step = b.step("test-project-search-ime", "Validate project search field IME ranges and ownership");
     const project_search_ime_tests = addProjectTest(b, .{
@@ -2476,8 +2478,8 @@ pub fn build(b: *std.Build) void {
     const run_project_search_ime = b.addRunArtifact(project_search_ime_tests);
     run_project_search_ime.setCwd(b.path("."));
     project_search_ime_step.dependOn(&run_project_search_ime.step);
-    run_project_search_ime.addArg("--maru-expect-tests=34");
-    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_project_search_ime.step);
+    const suite_project_search_ime = app_suite.add(run_project_search_ime, 29);
+    if (target.result.os.tag == .macos) app_suite_judges.dependOn(&suite_project_search_ime.step);
     const find_input_ime_step = b.step("test-find-replace-ime", "Validate find/replace IME commit and view ownership boundaries");
     const find_input_ime_tests = addProjectTest(b, .{
         .root_module = macos_app_host_abi_tests.root_module,
@@ -2486,8 +2488,8 @@ pub fn build(b: *std.Build) void {
     const run_find_input_ime = b.addRunArtifact(find_input_ime_tests);
     run_find_input_ime.setCwd(b.path("."));
     find_input_ime_step.dependOn(&run_find_input_ime.step);
-    run_find_input_ime.addArg("--maru-expect-tests=14");
-    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_find_input_ime.step);
+    const suite_find_input_ime = app_suite.add(run_find_input_ime, 9);
+    if (target.result.os.tag == .macos) app_suite_judges.dependOn(&suite_find_input_ime.step);
 
     const settings_search_ime_step = b.step("test-settings-search-ime", "Validate bounded settings-search IME ranges and owner lifetime");
     const settings_search_ime_tests = addProjectTest(b, .{
@@ -2495,10 +2497,10 @@ pub fn build(b: *std.Build) void {
         .filters = &.{"settings search IME host"},
     });
     const run_settings_search_ime = b.addRunArtifact(settings_search_ime_tests);
-    run_settings_search_ime.addArg("--maru-expect-tests=8");
+    const suite_settings_search_ime = app_suite.add(run_settings_search_ime, 3);
     run_settings_search_ime.setCwd(b.path("."));
     settings_search_ime_step.dependOn(&run_settings_search_ime.step);
-    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_settings_search_ime.step);
+    if (target.result.os.tag == .macos) app_suite_judges.dependOn(&suite_settings_search_ime.step);
 
     const rename_ime_step = b.step("test-inline-rename-ime", "Validate inline rename UTF-16 context and activation ownership");
     const rename_ime_tests = addProjectTest(b, .{
@@ -2514,12 +2516,10 @@ pub fn build(b: *std.Build) void {
         .filters = &.{"remote reconnect failure"},
     });
     const run_remote_failure_tests = b.addRunArtifact(remote_failure_tests);
-    run_remote_failure_tests.setEnvironmentVariable("MARU_TEST_KEEP_ONLY_PREFIX", "app_session.test.remote reconnect failure");
     run_remote_failure_tests.setCwd(b.path("."));
-    run_remote_failure_tests.addArg("--maru-expect-tests=8");
-    run_remote_failure_tests.addArg("--maru-expect-passed=3");
+    const suite_remote_failure = app_suite.add(run_remote_failure_tests, 3);
     b.step("test-remote-agent-failure-paths", "Remote retry and shutdown ownership regression").dependOn(&run_remote_failure_tests.step);
-    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_remote_failure_tests.step);
+    if (target.result.os.tag == .macos) app_suite_judges.dependOn(&suite_remote_failure.step);
 
     const remote_auto_tests = addProjectTest(b, .{
         .root_module = macos_app_host_abi_tests.root_module,
@@ -2917,10 +2917,10 @@ pub fn build(b: *std.Build) void {
     });
     const run_inspector_tests = b.addRunArtifact(inspector_tests);
     run_inspector_tests.setCwd(b.path("."));
-    run_inspector_tests.addArg("--maru-expect-passed=55");
+    const suite_inspector = app_suite.add(run_inspector_tests, 50);
     const inspector_step = b.step("test-inspector", "Verify live inspector UI, shared snapshot and CLI contracts");
     inspector_step.dependOn(&run_inspector_tests.step);
-    if (target.result.os.tag == .macos) macos_only_test_step.dependOn(&run_inspector_tests.step);
+    if (target.result.os.tag == .macos) app_suite_judges.dependOn(&suite_inspector.step);
     const inspector_artifact_controls = b.addSystemCommand(&.{ "python3", "-m", "unittest", "discover", "-s", "tools/inspector-picker-app", "-p", "test_*.py" });
     inspector_artifact_controls.setCwd(b.path("."));
     // The verifier controls create their own fixtures; always run them instead
@@ -2944,12 +2944,11 @@ pub fn build(b: *std.Build) void {
     });
     const run_inspector_header_regressions = b.addRunArtifact(inspector_header_regressions);
     run_inspector_header_regressions.setCwd(b.path("."));
-    // Thirteen product judges plus the five shared import judges are all counted.
-    run_inspector_header_regressions.addArg("--maru-expect-passed=18");
+    const suite_inspector_header = app_suite.add(run_inspector_header_regressions, 13);
     b.step("test-inspector-header-regressions", "Verify native header plates, badge arbitration, search and window dragging").dependOn(&run_inspector_header_regressions.step);
     if (target.result.os.tag == .macos) {
         inspector_step.dependOn(&run_inspector_header_regressions.step);
-        macos_only_test_step.dependOn(&run_inspector_header_regressions.step);
+        app_suite_judges.dependOn(&suite_inspector_header.step);
     }
 
     // Module tests need their own root: imported modules do not contribute tests.
@@ -3033,6 +3032,7 @@ pub fn build(b: *std.Build) void {
     );
     run_macos_shutdown_admin_fresh_tests.step.dependOn(&run_macos_chrome_face_cache_fresh_tests.step);
     test_macos_app_host_abi_step.dependOn(&run_macos_shutdown_admin_fresh_tests.step);
+    test_macos_app_host_abi_step.dependOn(app_suite_judges);
 
     const macos_app_host_abi_lib_step = b.step("macos-app-host-abi-lib", "Build the Zig static library exported to the Swift macOS app host");
     macos_app_host_abi_lib_step.dependOn(&install_macos_app_host_abi_lib.step);
@@ -5288,8 +5288,9 @@ pub fn build(b: *std.Build) void {
     b.step("test-editor-open-cli", "Run one-file CLI arguments, URL encoding and allocation failure tests").dependOn(&run_editor_open_tests.step);
     const automation_control_tests = addProjectTest(b, .{ .root_module = maru_mod, .filters = &.{"automation "} });
     if (target.result.os.tag == .macos) {
-        test_step.dependOn(&run_automation_native.step);
-        macos_only_test_step.dependOn(&run_automation_native.step);
+        const suite_automation_native = app_suite.add(run_automation_native, 9); // 손 단계 `test-automation-native` 의 수도 여기서 건다
+        test_step.dependOn(&suite_automation_native.step);
+        app_suite_judges.dependOn(&suite_automation_native.step);
     }
     const run_automation_control = b.addRunArtifact(automation_control_tests);
     run_automation_control.addArg("--maru-expect-tests=49");
@@ -5727,20 +5728,20 @@ pub fn build(b: *std.Build) void {
         // 미매칭 짝). 같은 스텝에 있어야 한쪽을 건드릴 때 다른 쪽이 말을 한다 — 실측으로도
         // `remote_events_seen` 초기화를 부수면 **RF7 둘과 RF8 이 함께** 빨개진다(적대적 ME4·ME5).
         const run_remote_agent_events = b.addRunArtifact(remote_agent_events_tests);
-        run_remote_agent_events.addArg("--maru-expect-tests=8"); // 이름 있는 다섯(RF7 셋 · RF8 둘) + 이 그래프의 이름 없는 test 블록들
+        const suite_remote_agent_events = app_suite.add(run_remote_agent_events, 5); // RF7 셋 · RF8 둘
         run_remote_agent_events.setCwd(b.path("."));
         b.step("test-remote-agent-events", "Run the remote agent event dispatch judges only (RF7/RF8)").dependOn(&run_remote_agent_events.step);
         // 🔥 **CI 에도 건다**(적대적 E2). 판정자의 **실행**은 `test-macos-app-host-abi` 가 4,781 개를
-        // 필터 없이 돌려 이미 덮지만(실측), **개수 가드는 이 스텝에만 있다** — 전수 스위트는 판정자가
+        // 필터 없이 돌려 이미 덮지만(실측), **개수 가드는 여기에만 있다** — 전수 스위트는 판정자가
         // 조용히 사라져도(4781 → 4780) 아무도 안 센다. 필터가 아무것도 안 고르는 회귀는 실제로 한 번
-        // CI 를 통과했다(2026-08-31, 위 `test-macos-only` 주석).
-        test_step.dependOn(&run_remote_agent_events.step);
-        macos_only_test_step.dependOn(&run_remote_agent_events.step);
+        // CI 를 통과했다(2026-08-31, 위 `test-macos-only` 주석). CI 는 다시 컴파일하지 않고 스위트 바이너리로 센다.
+        test_step.dependOn(&suite_remote_agent_events.step);
+        app_suite_judges.dependOn(&suite_remote_agent_events.step);
 
         // 복원 회계 **수직** 판정자 — 재부팅 뒤 저장이 영영 막히던 교착을 잰다. app_session 전체를
-        // 12 분 돌리지 않고 이 축만 본다. `MARU_TEST_KEEP_ONLY_PREFIX` 로 **이름 있는 것만** 세는
-        // 이유: 참조된 모듈의 이름 없는 `test` 블록이 필터와 무관하게 함께 컴파일돼 개수가 남의
-        // 파일 사정에 흔들린다.
+        // 12 분 돌리지 않고 이 축만 본다. `app_suite.add` 가 **이름 있는 것만** 센다 —
+        // 참조된 모듈의 이름 없는 `test` 블록이 필터와 무관하게 함께 컴파일돼 개수가 남의
+        // 파일 사정에 흔들리기 때문이다.
         const restore_accounting_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/platform/macos/app_session.zig"),
@@ -5762,18 +5763,17 @@ pub fn build(b: *std.Build) void {
             .flags = &.{"-fobjc-arc"},
         });
         const run_restore_accounting = b.addRunArtifact(restore_accounting_tests);
-        run_restore_accounting.setEnvironmentVariable("MARU_TEST_KEEP_ONLY_PREFIX", "app_session.test.복원 교착,app_session.test.종료 placeholder 복원,app_session.test.리소스 팝오버");
-        run_restore_accounting.addArg("--maru-expect-passed=4");
+        const suite_restore_accounting = app_suite.add(run_restore_accounting, 4);
         run_restore_accounting.setCwd(b.path("."));
         b.step("test-restore-accounting", "Restore must not latch on tombstone demotion (reboot deadlock)").dependOn(&run_restore_accounting.step);
-        test_step.dependOn(&run_restore_accounting.step);
-        macos_only_test_step.dependOn(&run_restore_accounting.step);
+        test_step.dependOn(&suite_restore_accounting.step);
+        app_suite_judges.dependOn(&suite_restore_accounting.step);
 
         const run_remote_explorer_tests = b.addRunArtifact(remote_explorer_tests);
-        run_remote_explorer_tests.addArg("--maru-expect-tests=11"); // 이름 있는 8 + 이 그래프의 이름 없는 test 블록들(필터와 무관하게 컴파일된다)
+        const suite_remote_explorer = app_suite.add(run_remote_explorer_tests, 8);
         run_remote_explorer_tests.setCwd(b.path("."));
         b.step("test-remote-explorer", "Run the remote explorer vertical judges only").dependOn(&run_remote_explorer_tests.step);
-        macos_only_test_step.dependOn(&run_remote_explorer_tests.step);
+        app_suite_judges.dependOn(&suite_remote_explorer.step);
 
         // 에이전트 훅·턴 캡처 배선 판정자(AH·AT3·AT4·AT3b) — app_session 전체를 12 분 돌리지 않고 이 축만
         // 잰다(«훅» 이 이름에 든 것 전부 + 턴 스냅샷, 68개 · ~15초). 순수 층(`turn_capture`·`shell_bracket`)은
@@ -11726,12 +11726,12 @@ pub fn build(b: *std.Build) void {
                 .flags = &.{ "-fobjc-arc", "-fno-sanitize=undefined" },
             });
             const run_retention_app_tests = b.addRunArtifact(retention_app_tests);
-            // app_session root/import sentinel 3개와 이름 있는 G2 제품 경로 3개.
-            run_retention_app_tests.addArg("--maru-expect-tests=6");
+            // 이름 있는 G2 제품 경로 3개. 스위트는 `optimize` 한 모드라, 그 모드의 몫만 스위트로 세고 나머지는 자기 바이너리로 돈다.
+            const suite_retention = app_suite.add(run_retention_app_tests, 3);
             run_retention_app_tests.setCwd(b.path("."));
             session_host_config_override_retention_step.dependOn(&run_retention_app_tests.step);
-            test_step.dependOn(&run_retention_app_tests.step);
-            if (retention_optimize == .debug) macos_only_test_step.dependOn(&run_retention_app_tests.step); // test-macos-only 는 Debug 만 — ReleaseFast 는 전용 스텝이 돈다
+            test_step.dependOn(if (retention_optimize == optimize) &suite_retention.step else &run_retention_app_tests.step);
+            if (retention_optimize == optimize) app_suite_judges.dependOn(&suite_retention.step); // CI(Debug)는 Debug 몫만 — ReleaseFast 는 전용 스텝이 돈다
         }
     }
     const session_host_cr6e_budget_validator_tests = addProjectTest(b, .{

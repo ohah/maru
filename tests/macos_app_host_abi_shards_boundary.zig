@@ -78,6 +78,28 @@ test "AppSession suite runs as index shards and fresh process judges wait for ev
     // 있는지**도 잠근다.
     try std.testing.expectEqual(@as(usize, 1), count(build, "b.addRunArtifact(macos_app_host_abi_tests)"));
     try std.testing.expectEqual(@as(usize, 1), count(build, "\"session_host.shutdown_admin_connector.\","));
+    // **골라 세기도 같은 예외다**(2026-12-25, `build/support.zig` `SuiteRecount`). 앱 모듈을 필터만 바꿔 다시 컴파일하던
+    // 판정자들이 이 바이너리를 새 프로세스로 다시 돌리되, 필터가 없으면 거절하고 고른 이름의 통과 수를 센다. 통째로 다시
+    // 돌리는 배선이 아니라는 것(필터 env)과, 조용히 사라짐·SKIP 을 잡는 것(통과 수)이 한 자리에 있는지 잠근다.
+    const support = try read(allocator, "build/support.zig", 256 * 1024);
+    defer allocator.free(support);
+    try std.testing.expectEqual(@as(usize, 1), count(support, "b.addRunArtifact(self.suite)"));
+    try std.testing.expectEqual(@as(usize, 1), count(support, "if (filters.len == 0) @panic("));
+    try std.testing.expectEqual(@as(usize, 1), count(support, "run.setEnvironmentVariable(test_selection_env.keep_only_containing, names);"));
+    try std.testing.expectEqual(@as(usize, 1), count(support, "run.addArg(b.fmt(\"--maru-expect-passed={d}\", .{passed}));"));
+    try std.testing.expect(count(runner, "keep-only text kept no tests") == 1);
+    // 샤드 뒤에 돌고, CI 의 file explorer 잡이 부르는 스텝에 매달려 있다 — 끊기면 `app_suite_judges` 에 붙은 판정자가 전부 CI 밖이다.
+    try std.testing.expectEqual(@as(usize, 1), count(build, ".{ .suite = macos_app_host_abi_tests, .after = &run_macos_app_host_abi_shards.step };"));
+    try std.testing.expect(graph.dependsOn("test_macos_app_host_abi_step", "app_suite_judges"));
+    const ci = try read(allocator, ".github/workflows/ci.yml", 1024 * 1024);
+    defer allocator.free(ci);
+    const mise = try read(allocator, ".mise.toml", 256 * 1024);
+    defer allocator.free(mise);
+    try std.testing.expectEqual(@as(usize, 1), count(ci, "run: mise run test-macos-app-host-abi\n"));
+    try std.testing.expectEqual(@as(usize, 1), count(mise, "run = \"zig build test-macos-app-host-abi\"\n"));
+    // 돌려받은 실행을 매달지 않으면 아무도 안 돈다 — `add` 한 번마다 부착도 한 번이다(편집기 쪽을 옮길 때도 같은 규칙).
+    try std.testing.expectEqual(count(build, "= app_suite.add("), count(build, "app_suite_judges.dependOn(&suite_"));
+    try std.testing.expect(count(build, "= app_suite.add(") >= 18);
     // 그 모듈은 샤드 안에서 **안** 돈다 — 옛 `MARU_TEST_KEEP_PREFIX` 배선이 돌아오면 겹침이 되살아난다.
     try std.testing.expectEqual(@as(usize, 0), count(build, "MARU_TEST_KEEP_PREFIX"));
     // fresh 사슬의 꼬리가 그 스텝이고, top-level 은 그것을 기다린다.

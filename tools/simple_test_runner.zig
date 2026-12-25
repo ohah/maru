@@ -313,6 +313,16 @@ fn matchesPrefix(name: []const u8, csv: ?[]const u8) bool {
     return false;
 }
 
+/// 이름에 줄바꿈으로 나눈 글자들 중 하나라도 들어 있으면 참 — `addTest` 의 `.filters` 와 같은 규칙이다. 다만 컴파일 필터가 늘
+/// 통과시키는 이름 없는 `test` 블록(`….test_0`)은 여기서 빠진다: 큰 바이너리에서 다시 셀 때 남의 파일 사정에 개수가 흔들리지 않게.
+fn containsAny(name: []const u8, lines: []const u8) bool {
+    var it = std.mem.splitScalar(u8, lines, '\n');
+    while (it.next()) |needle| {
+        if (needle.len != 0 and std.mem.indexOf(u8, name, needle) != null) return true;
+    }
+    return false;
+}
+
 /// `MARU_TEST_SHARD="i/n"`: 컴파일된 테스트를 **이름 해시 mod n** 으로 n 개 프로세스에 나눠, 이 프로세스는 자기 몫
 /// (`hash(name) % n == i`)만 돌린다. **인덱스가 아니라 이름**인 이유는 테스트가 하나 늘 때 남의 배정이
 /// 밀리지 않게 하는 것이다(실측 2026-09-10: 밀린 배정이 실 프로세스 스모크를 한 샤드에 몰아 CI 를 세 번
@@ -375,6 +385,9 @@ pub fn main(init: std.process.Init.Minimal) void {
     // 루트만 달리해 컴파일한 바이너리가 다른 바이너리의 테스트를 통째로 다시 도는 «번짐»을, 자기 몫만 남기고 끊는
     // 용도다(예: client_external_rx_read_test_support — 1,589개 중 1,555개가 client_external_pump 바이너리와 동일).
     const keep_only_prefixes = envPrefix(selection_env.keep_only_prefix);
+    // `MARU_TEST_KEEP_ONLY_CONTAINING`: 위와 같은 일을 «이름에 든 글자»로 한다. 7,000 개가 넘는 바이너리를 스무 번 가까이 다시 돌며
+    // 골라 세는 용도라, 빠진 이름마다 FILTERED 줄을 찍지 않고 끝의 합계만 남긴다(찍으면 CI 로그가 13 만 줄 늘어난다).
+    const keep_only_containing = envPrefix(selection_env.keep_only_containing);
     const shard = envShard();
     var kept: usize = 0;
     var filtered: usize = 0;
@@ -397,12 +410,16 @@ pub fn main(init: std.process.Init.Minimal) void {
         // 스모크가 우연히 한 샤드에 모이는 것을 막지 못한다 — 그 보장은 「그 테스트들을 샤드 밖으로」
         // (#3494 가 하나를 그렇게 뺐다)나 락으로 직렬화하는 별개 축이다.
         const mine = if (shard) |s| std.hash.Wyhash.hash(0, test_fn.name) % s.count == s.index else true;
+        if (keep_only_containing) |lines| if (!containsAny(test_fn.name, lines)) {
+            filtered += 1;
+            continue;
+        };
         if (keep_only_prefixes != null and !matchesPrefix(test_fn.name, keep_only_prefixes)) {
             filtered += 1;
             if (!have_tty and mine) std.debug.print("{d}/{d} {s}...FILTERED\n", .{ index + 1, test_functions.len, test_fn.name });
             continue;
         }
-        if (keep_only_prefixes != null) kept += 1;
+        if (keep_only_prefixes != null or keep_only_containing != null) kept += 1;
         if (matchesPrefix(test_fn.name, skip_prefixes) and !matchesPrefix(test_fn.name, keep_prefixes)) {
             filtered += 1;
             if (!have_tty and mine) std.debug.print("{d}/{d} {s}...FILTERED\n", .{ index + 1, test_functions.len, test_fn.name });
@@ -471,11 +488,15 @@ pub fn main(init: std.process.Init.Minimal) void {
         });
     }
     if (logged_errors != 0) std.debug.print("{d} errors were logged.\n", .{logged_errors});
-    if (filtered != 0) std.debug.print("{d} tests filtered by prefix.\n", .{filtered});
+    if (filtered != 0) std.debug.print("{d} tests filtered by {s}.\n", .{ filtered, if (keep_only_containing != null) "name" else "prefix" });
     // skip prefix 를 줬는데 하나도 안 걸렸다 = prefix 오타/이름 규칙 변화. 조용히 시간만 그대로 쓰지 말고 빨개진다.
     // keep-only 를 줬는데 하나도 안 남았다 = prefix 오타. 조용히 «0개 돌리고 초록»이 되지 않게 빨개진다.
     if (keep_only_prefixes != null and kept == 0) {
         std.debug.print("keep-only prefix kept no tests — check MARU_TEST_KEEP_ONLY_PREFIX\n", .{});
+        std.process.exit(1);
+    }
+    if (keep_only_containing != null and kept == 0) {
+        std.debug.print("keep-only text kept no tests — check MARU_TEST_KEEP_ONLY_CONTAINING\n", .{});
         std.process.exit(1);
     }
     if (skip_prefixes != null and filtered == 0) {

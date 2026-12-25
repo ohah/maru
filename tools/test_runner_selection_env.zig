@@ -10,6 +10,10 @@
 
 /// CSV, 이것으로 시작하는 이름 **만** 돌린다.
 pub const keep_only_prefix = "MARU_TEST_KEEP_ONLY_PREFIX";
+/// **줄바꿈**으로 나눈 글자들. 이름에 그중 하나라도 **들어 있는** 것만 돌린다 — `addTest` 의 `.filters` 와 같은 부분 문자열
+/// 규칙이라, 필터로 따로 컴파일하던 판정자를 이미 컴파일된 큰 바이너리에서 그대로 골라낸다(`build/support.zig` `SuiteRecount`).
+/// 쉼표로 나누지 않는 까닭은 시험 이름에 쉼표가 흔해서다.
+pub const keep_only_containing = "MARU_TEST_KEEP_ONLY_CONTAINING";
 /// CSV, 이것으로 시작하는 이름은 건너뛴다.
 pub const skip_prefix = "MARU_TEST_SKIP_PREFIX";
 /// CSV, `skip_prefix` 의 예외.
@@ -17,4 +21,4 @@ pub const keep_prefix = "MARU_TEST_KEEP_PREFIX";
 /// `i/n`, 이름 해시 mod n 이 i 인 것만 돈다.
 pub const shard = "MARU_TEST_SHARD";
 
-pub const names = [_][:0]const u8{ keep_only_prefix, skip_prefix, keep_prefix, shard };
+pub const names = [_][:0]const u8{ keep_only_prefix, keep_only_containing, skip_prefix, keep_prefix, shard };

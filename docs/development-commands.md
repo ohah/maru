@@ -441,10 +441,11 @@ Maru 작업에서 사용하는 기본 명령이다.
 `zig build test`와 이를 호출하는 `mise run test`는 프로젝트의 `tools/simple_test_runner.zig`를 모든 Zig test artifact에 명시적으로 주입한다. Zig 0.16 기본 Build runner의 `--listen=-` IPC 경로가 일부 macOS 환경에서 stdin `EndOfStream`으로 종료되는 문제를 피하기 위한 것이다.
 
 - runner는 `builtin.test_functions` 전체를 실행하고, 테스트별 testing allocator 누수·error log·실패를 exit code로 반환한다. 예외 하나: `MARU_TEST_SKIP_PREFIX`(CSV, 이름 머리 일치)가 걸린 테스트는 `FILTERED`로 찍고 실행하지 않는다 — `MARU_TEST_KEEP_PREFIX`가 그 예외의 예외다. `MARU_TEST_KEEP_ONLY_PREFIX`(CSV)는 반대로 그것으로 시작하는 테스트만 돌린다 — 루트만 다른 바이너리가 다른 바이너리의 테스트를 통째로 다시 도는 번짐을 자기 몫만 남기고 끊는 용도(예: `client_external_rx_read_test_support`). macOS 전용이고, argv가 아니라 env인 이유는 fixture 판정자들이 `_NSGetArgc()`로 «fixture 게이트인가»를 판단하기 때문(`tools/simple_test_runner.zig` 주석이 단일 출처). 현재 유일한 사용처는 `file explorer` 잡의 app-host-abi 바이너리로, `session_host.shutdown_admin_connector.` 하나만 건너뛴다 — 실 프로세스 스모크가 샤드 넷과 동시에 뜨면 5 초 안에 못 떠서, 샤드 뒤 fresh 체인에서 혼자 돈다(`build.zig` 주석이 단일 출처). 나머지 `session_host.*` 판정자는 샤드에서 돈다 — `session host macOS (Debug)` 잡은 main push 전용이라 그것만으로는 PR 에서 핵심 판정자 951 개가 비었고(2026-10-01 대조), 단일 프로세스의 고정 순서는 판정자 사이의 전역 상태 누수를 못 본다. 따라서 `zig build test`의 의존 artifact 범위, test filter, 실패 판정은 줄지 않는다.
+- `MARU_TEST_KEEP_ONLY_CONTAINING`(macOS 전용, **줄바꿈**으로 나눈다)은 이름에 그 글자가 **든** 테스트만 돌린다 — `addTest` 의 `.filters` 와 같은 부분 문자열 규칙이다(시험 이름에 쉼표가 흔해 CSV 가 아니다). 이름 없는 `test` 블록은 빠지고, 빠진 이름은 줄마다 찍지 않고 끝에 개수만 남긴다. 하나도 안 남으면 빨개진다. 쓰는 곳은 아래 [앱 판정자는 스위트로 센다](#앱-판정자는-스위트로-센다)다.
 - **위 선택 변수는 `zig build` 를 부르는 셸에 걸어도 먹는다** — 예: `MARU_TEST_KEEP_ONLY_PREFIX='app_host_abi.test.W9d,web_osr.test.W9d' zig build test-macos-app-host-abi` 는 샤드 넷에서 그 31 개만 돈다(나머지 6,785 개는 `FILTERED`). 스텝이 **자기 값을 심은** 변수(`build.zig` 의 `setEnvironmentVariable`)는 호출자 값보다 이긴다 — 샤드 스텝의 `MARU_TEST_SKIP_PREFIX`, fresh 스텝들의 `MARU_TEST_KEEP_ONLY_PREFIX` 가 그렇다. 이름 목록의 단일 출처는 `tools/test_runner_selection_env.zig` 다(러너와 빌드가 함께 import).
   - ⚠️ **Zig 0.17 에서 한 번 끊겼다**(2026-10-21 리뷰 보고: 좁힌 실행이 6,834 개를 다 돌았다). 0.17 은 `build.zig` 를 configurer 프로세스로 돌려 그래프를 파일로 캐시하는데 그 캐시 키에 env 가 없고, `setEnvironmentVariable` 은 그때의 env **전체**를 그 파일에 복사해 make 단계가 그 사본만 쓴다. 그래서 env 를 심는 run 스텝은 **처음 설정한 셸의 env 를 되풀이**했다 — 호출자 변수가 사라지고, 거꾸로 변수를 건 셸에서 처음 설정하면 이후 안 건 실행이 좁혀진 채 돈다. 지금은 `build()` 가 설정 캐시를 쓰지 않게 해(`build/support.zig` `configureFromCallerEnvironment`) 매 실행 지금 셸의 env 로 다시 설정한다. 대가는 `zig build` 한 번에 약 0.3 초(실측 `zig build -l` 0.06 → 0.37 초).
   - **좁힌 실행은 캐시를 주고받지 않는다.** 결과를 캐시하는 run 스텝(`expectExitCode` 류 — 예: `test-session-host`)은 물려받은 env 를 캐시 키에 넣지 않으므로, 선택 변수가 하나라도 걸린 실행에서는 테스트 바이너리를 도는 run 스텝을 «부작용 있음»으로 바꿔 늘 돌고 결과를 캐시에 쓰지 않게 한다(`uncacheTestRunsWhenNarrowed`). 변수가 없으면 캐시는 그대로다.
-  - 한계: 좁히면 **그 prefix 에 맞는 테스트가 하나도 없는 바이너리**는 `keep-only prefix kept no tests` 로 빨개진다(오타 가드 — 바이너리 하나는 «다른 바이너리에는 있었나» 를 모른다). `test-macos-app-host-abi` 는 샤드 뒤 fresh 사슬의 첫 바이너리(`external_tty`, 8 개)에서 그렇게 멈춘다 — 샤드 결과는 그 앞에 다 찍힌다. 샤드 하나에 몫이 0 개면 `shard ran no tests` 도 같은 이유로 빨개진다. 0.16 때도 같았다.
+  - 한계: 좁히면 **그 prefix 에 맞는 테스트가 하나도 없는 바이너리**는 `keep-only prefix kept no tests` 로 빨개진다(오타 가드 — 바이너리 하나는 «다른 바이너리에는 있었나» 를 모른다). `test-macos-app-host-abi` 는 샤드 뒤 fresh 사슬의 첫 바이너리(`external_tty`, 8 개)에서 그렇게 멈춘다 — 샤드 결과는 그 앞에 다 찍힌다. 샤드 하나에 몫이 0 개면 `shard ran no tests` 도 같은 이유로 빨개진다. 0.16 때도 같았다. 샤드 뒤의 골라 세기([앱 판정자는 스위트로 센다](#앱-판정자는-스위트로-센다))도 좁힌 만큼 수가 모자라 빨개진다.
 - `MARU_TEST_SHARD="i/n"`(macOS 전용)은 컴파일된 테스트를 **이름 해시 mod n**으로 나눠 이 프로세스는 자기 몫만 돌린다
   (인덱스가 아니라 이름인 이유: 테스트가 하나 늘 때 남의 배정이 밀리면 실 프로세스 스모크가 한 샤드에 몰린다 — 2026-09-10 에 CI 를 세 번 막았다). 같은 바이너리를 n번 띄우는 용도라 컴파일은 한 번이고, 러너의 pid 루트 격리가 샤드마다 다른 session-host 네임스페이스를 준다. prefix 필터 뒤에 적용되므로 `kept`·`filtered` 가드와 `--maru-expect-tests`(컴파일 수)는 샤드와 무관하다. 다른 샤드의 몫은 줄을 찍지 않고 끝에 `shard i/n: N tests belong to other shards.`로 요약한다. 샤드가 하나도 안 돌리면 빨개진다. `--maru-expect-passed`와는 함께 쓰지 않는다(그쪽은 한 프로세스가 다 돌았다는 전제). `test-macos-app-host-abi`가 4샤드로 돈다(`build.zig`의 `macos_app_host_abi_shards` — CI 실측 4샤드 172초, 3샤드 249~272초; 부하에 약하던 반복 횟수 대기는 벽시계 마감으로 바꿨다). 샤드 넷은 **run 스텝 하나 안에서** `tools/run-test-shards.sh`가 동시에 띄운다 — Zig 0.16 빌드 러너는 stdio를 물려받는 run 스텝을 stderr 잠금으로 전역 직렬로 돌리므로(run 스텝 넷은 차례로 돈다) 병렬은 스텝 안에서 해야 한다. 각 샤드 줄에는 `[shard i/n] ` 접두가 붙는다.
 - runner는 첫 테스트 전에 **무시(`SIG_IGN`)로 물려받은 SIGINT·SIGQUIT를 기본 처분으로 되돌린다**(`restoreInheritedIgnoredSignals`; 다른 처리기는 건드리지 않는다). `tools/run-test-shards.sh`의 `… &`나 `mise run check &`처럼 비대화형 셸의 비동기 목록으로 뜬 테스트 프로세스는 그 두 신호가 무시 상태로 오고, 셸 쪽 `trap - INT QUIT`로는 못 되돌린다(아래 §테스트가 끝나지 않을 때와 같은 POSIX 규칙 — macOS `/bin/sh`로 실측). 무시 상태가 남으면 `external_tty`가 설계대로 raw 진입을 거부해 그 부류 판정자가 죽는다(2026-09-30 실측: 샤드 실행에서 19개). 샤드 래퍼 아래에서 이 복원을 재는 판정자는 app-host-abi 바이너리에 있다 — 바이너리를 직접 돌리면 무시가 안 물려와 늘 초록이므로 판정력은 래퍼 실행에 있다.
@@ -2459,6 +2460,23 @@ macOS-only CI에는 선택된 optimize 모드가 포함된다. 이는 프로세�
 `python3 tools/ci/macos_shards.py plans full.json part0.json part1.json part2.json`으로
 누락·중복을 확인한다. `compile-macos-only`는 같은 선택의 Zig compile prerequisites만
 빌드한다. 테스트 실행이 warm 그래프에 포함되면 빌드 설정이 실패한다.
+
+### 앱 판정자는 스위트로 센다
+
+앱 크기 모듈을 **이름 필터만 바꿔** 다시 컴파일한 판정자(IME·inspector·원격·자동화·복원·보존 18 묶음, 이름 383 개)는
+`test-macos-only` 가 아니라 `test-macos-app-host-abi` 끝의 `test-macos-app-suite-judges` 에서 센다. 그 시험들은 전수 스위트가
+같은 Debug 로 이미 도니, CI 가 필터 바이너리를 하나씩 더 컴파일할 까닭은 «몇 개가 통과했나» 뿐이었다. 지금은 스위트가 끝난 뒤
+**같은 바이너리**를 묶음마다 새 프로세스로 띄워 이름을 고르고 `--maru-expect-passed` 로 센다 — 판정자가 사라지거나 SKIP 되면
+그대로 빨개지고, 컴파일은 0 이다.
+
+- 배선은 한 줄이다: `const suite_x = app_suite.add(run_x, 통과 수);` 와 `app_suite_judges.dependOn(&suite_x.step);`
+  (`build/support.zig` `SuiteRecount`). 필터는 손 단계의 바이너리에서 그대로 읽고, 수도 두 쪽에 같이 걸린다 — 판정자를 더하면 그 수 하나만
+  고친다. 수는 이름 있는 시험만이다.
+- 손으로 부르는 단계(`test-trust-picker-ime` 등)는 예전처럼 작은 바이너리를 컴파일한다. 스위트 하나를 컴파일하는 값이
+  필터 바이너리의 네 배(로컬 CPU 146 초 대 36 초, 메모리 7 GB)라 고쳐 가며 돌리기에는 그쪽이 빠르다.
+- **샤드에 두지 않은 까닭**도 그 값이다: 샤드에 두면 스위트를 그 기계에서 한 번 더 컴파일해야 한다(file explorer 잡에는 이미 있다).
+- 옮기지 않는 것: 스위트에서 SKIP 되거나(env·fixture) 스위트에 없는 시험이 든 단계(`test-agent-turn-capture` 등). 옮길 때는 두 바이너리가
+  고르는 이름을 먼저 대조한다.
 
 CI의 `macOS-only gates`는 세 worker의 manifest와 실행 receipt를 검증하는 필수 집계다.
 검증된 같은 tree의 main push만 compile-only로 캐시를 보충한다. PR·수동·미검증 main은

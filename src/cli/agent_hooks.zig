@@ -155,6 +155,13 @@ pub const remote_path_prefix = remote_shell.path_prefix;
 /// 토큰의 `!` 는 못 막지만(사용자 경로다) **우리가 고르는 값**은 고를 수 있다.
 pub const no_maru_marker = "--maru-not-installed--";
 
+/// 설치 답에 싣는 훅의 판 번호(`"hooks"`). **옛 maru 의 훅이 사용자의 일을 늦추거나 사건을 잃는 고침**을 했을 때만 올린다 — 앱은 답에 이 칸이
+/// 없거나 자기 것보다 낮으면 「그 컴퓨터의 maru 가 오래됐다」고 한 번 알린다. 1 = 큰 결과를 guard 가 먼저 줄인다(2026-12-25).
+///
+/// 원격의 훅은 **그 컴퓨터의 maru** 가 깔고 돌리므로 앱만 올려서는 고쳐지지 않는다. 석 달 묵은 원격 maru 의 훅이 200 KB 결과마다 2 초를
+/// 채우고 있었는데, 설치는 「성공」이라 아무도 몰랐다.
+pub const hook_revision: u32 = 1;
+
 /// 훅 파일 락을 기다리는 시간.
 ///
 /// ⚠️ **경합을 실패로 보고하면 안 된다.** 임계구역은 작은 파일 하나를 다시 쓰는 일(수 ms)인데, 경합
@@ -182,7 +189,7 @@ pub const install_output_max: usize = 64 * 1024;
 
 /// 원격이 돌려준 한 줄을 읽는다. **`changed` 까지 본다** — 로컬이 «설치가 끝났다» 를 그것으로 판정한다.
 pub const Outcome = union(enum) {
-    ok: struct { changed: bool, mixed_ready: bool = false, replay_ready: bool = false, format_forwarded: bool = false },
+    ok: struct { changed: bool, mixed_ready: bool = false, replay_ready: bool = false, format_forwarded: bool = false, outdated: bool = false },
     /// 원격에 `maru` 가 없다.
     no_maru,
     /// 우리 줄이 아니다(MOTD·rc 잡음, 또는 `ForceCommand` 가 갈아치운 결과).
@@ -197,6 +204,7 @@ pub fn parseOutcome(out: []const u8) Outcome {
     var replay_ready: u2 = 0;
     var forwarded: u2 = 0;
     var seen_native: u2 = 0;
+    var outdated = false;
     while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
         if (line.len == 0) continue;
@@ -246,6 +254,11 @@ pub fn parseOutcome(out: []const u8) Outcome {
                 if (received == .number_string and std.mem.eql(u8, received.number_string, "2")) forwarded |= bit;
             }
         } else if (object.get("native_ready") != null or object.get("received_format") != null) return .unknown;
+        const revision = if (object.get("hooks")) |hooks| switch (hooks) {
+            .number_string => |text| std.fmt.parseInt(u32, text, 10) catch 0,
+            else => 0,
+        } else 0;
+        if (revision < hook_revision) outdated = true;
         const previous = switch (result) {
             .ok => |ok| ok.changed,
             else => false,
@@ -256,6 +269,7 @@ pub fn parseOutcome(out: []const u8) Outcome {
         result.ok.mixed_ready = ready == 3;
         result.ok.replay_ready = replay_ready == 3;
         result.ok.format_forwarded = forwarded == 3;
+        result.ok.outdated = outdated;
     }
     return result;
 }
@@ -460,6 +474,19 @@ test "parseOutcome accumulates provider changes and accepts JSON key order" {
     const reordered = parseOutcome("{\"changed\":false,\"maru-agent-hooks\":1}");
     try testing.expect(reordered == .ok);
     try testing.expect(!reordered.ok.changed);
+}
+
+test "훅 판 번호가 없거나 낮으면 오래된 maru 다 — 한쪽만 그래도, 앱보다 새것은 아니다" {
+    const line = "{\"maru-agent-hooks\":1,\"provider\":\"claude\",\"action\":\"install\",\"changed\":false,\"hooks\":";
+    const now = std.fmt.comptimePrint("{s}{d}}}\n", .{ line, hook_revision });
+    const next = std.fmt.comptimePrint("{s}{d}}}\n", .{ line, hook_revision + 1 });
+    try testing.expect(!parseOutcome(now).ok.outdated);
+    try testing.expect(!parseOutcome(next).ok.outdated);
+    inline for (.{ line ++ "0}\n", line ++ "\"1\"}\n", "{\"maru-agent-hooks\":1,\"changed\":true}\n" }) |old| {
+        try testing.expect(parseOutcome(old).ok.outdated);
+        try testing.expect(parseOutcome(now ++ old).ok.outdated);
+        try testing.expect(parseOutcome(old ++ now).ok.outdated);
+    }
 }
 
 test "native installation readiness requires both providers and forwarded format" {

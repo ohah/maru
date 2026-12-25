@@ -17162,6 +17162,7 @@ pub const AppSession = struct {
         host.install_done = true;
         switch (maru.cli.agent_hooks.parseOutcome(host.install_out.items)) {
             .ok => |o| {
+                if (o.outdated) remote_agent_ops.tellOutdated(self, dest);
                 host.replay_stream = o.replay_ready;
                 if (o.mixed_ready and !host.mixed_stream) {
                     // Drain the existing legacy pipe before changing cursor identity.
@@ -26151,6 +26152,45 @@ test "원격에 maru 가 없으면 축을 안 열고 사유를 남긴다 — 그
     try std.testing.expect(host.install == null);
 
     remote_agent_ops.closeRemoteAgentHost(&session, dest);
+}
+
+test "원격 maru 가 오래됐으면 그 컴퓨터 이름과 함께 한 번만 알린다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const io = std.Io.Threaded.global_single_threaded.io();
+    const a = std.testing.allocator;
+    test_config_text = agent_hooks_on_config;
+    defer test_config_text = "";
+    var session: AppSession = .{ .allocator = a, .io = std.testing.io };
+    try session.init(io, a, .{
+        .abi_version = abi_version,
+        .cols = 20,
+        .rows = 5,
+        .queue_capacity = 16,
+        .command_kind = @backingInt(CommandKind.controlled_smoke),
+    });
+    defer session.deinit();
+
+    const line = "{\"maru-agent-hooks\":1,\"provider\":\"claude\",\"action\":\"install\",\"changed\":false";
+    const now = line ++ std.fmt.comptimePrint(",\"hooks\":{d}}}\n", .{maru.cli.agent_hooks.hook_revision});
+    // 같은 서버에 다시 접속해도(셋째) 되풀이하지 않는다.
+    for ([_]struct { dest: []const u8, reply: []const u8, told: bool }{
+        .{ .dest = "me@new-box", .reply = now, .told = false },
+        .{ .dest = "me@old-box", .reply = line ++ "}\n", .told = true },
+        .{ .dest = "me@old-box", .reply = line ++ "}\n", .told = false },
+    }) |case| {
+        var fds: [2]c_int = undefined;
+        try std.testing.expectEqual(@as(c_int, 0), std.c.pipe(&fds));
+        try std.testing.expect(std.c.write(fds[1], case.reply.ptr, case.reply.len) > 0);
+        _ = std.c.close(fds[1]);
+        // 스트리머가 이미 도는 자리로 둔다 — 시험이 진짜 ssh 를 띄우지 않는다.
+        var host: AppSession.RemoteAgentHost = .{ .install = .{ .pid = 0, .out_fd = fds[0] }, .stream_started = true };
+        defer host.install_out.deinit(a);
+        session.pumpRemoteHookInstall(case.dest, &host, 100);
+        try std.testing.expect(host.install_done and !host.stopped);
+        try std.testing.expectEqual(case.told, session.chrome_host.notice.open);
+        if (case.told) try std.testing.expect(std.mem.indexOf(u8, session.chrome_host.notice.message, case.dest) != null);
+        session.chrome_host.notice.dismiss();
+    }
 }
 
 test "stdout 을 안 닫는 원격은 시한으로 끝낸다 — 안 그러면 축이 영영 «설치 중» 이고 자식이 남는다" {

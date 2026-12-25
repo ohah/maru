@@ -360,7 +360,7 @@ check에 포함되며 결과는 `tests/artifacts/agent-log-stream/`에만 남긴
 `python3 tools/test-remote-agent-native.py --cli <maru> [--old-cli <legacy maru>] [--providers] [--frames-output <private file>]`는 별도 키·HOME·
 sshd로 실제 SSH를 실행해 기존/새 프로세스, 환경 전달 차단, 훅 비활성화, 구 CLI와 설치된
 합성 provider 훅의 파일·혼합 wire를 대조한다. 사용자 설정·인증 정보는 수정하지 않는다.
-기본 하네스는 합성 payload를 사용한다. `--providers`는 설치된 Claude/Codex의 읽기 전용 모델 턴을 명시적으로 실행하고 버전을 기록한다. 실제 macOS 창에서는 `tools/remote-restart-app/prepare.py`로 만든 bundle의 CLI와 앱 실행 파일을 `--providers --gui-providers --gui-app <maru-macos-app> --gui-output <새 디렉터리>`에 전달한다. GUI 준비 뒤 실제 provider를 실행하고 원본 훅·session ID·실행 배지·원격 턴 봉인을 대조한다. `python3 tools/remote-restart-app/test_oracle.py --artifact <GUI artifact>`는 그 실제 trace에서 증거를 제거하거나 바꿔 false-positive를 검사한다. `--frames-output`은 실제 SSH wire를 로컬 전용 파일에 저장한다. `zig build test-remote-agent-log-profile -Dremote-native-frames=<private file>`은 그 wire를 제품 GUI의 배지·턴 캡처 경로에 재생한다.
+기본 하네스는 합성 payload를 사용한다. `--providers`는 설치된 Claude/Codex의 읽기 전용 모델 턴을 명시적으로 실행하고 버전을 기록한다. 실제 macOS 창에서는 `tools/remote-restart-app/prepare.py`로 만든 bundle의 CLI와 앱 실행 파일을 `--providers --gui-providers --gui-app <maru-macos-app> --gui-output <새 디렉터리>`에 전달한다. GUI 준비 뒤 실제 provider를 실행하고 원본 훅·session ID·실행 배지·턴 끝을 대조한다. `python3 tools/remote-restart-app/test_oracle.py --artifact <GUI artifact>`는 그 실제 trace에서 증거를 제거하거나 바꿔 false-positive를 검사한다. `--frames-output`은 실제 SSH wire를 로컬 전용 파일에 저장한다. `zig build test-remote-agent-log-profile -Dremote-native-frames=<private file>`은 그 wire를 제품 GUI의 배지 경로에 재생한다.
 혼합 CLI는 `maru agent-events --stdio --dir=<home>/.cache/maru --log-format=mixed`다.
 `--providers --provider codex`는 실제 모델 턴을 Codex로 한정한다(생략하면 Claude·Codex 모두).
 GUI 증거에도 실제 실행 대상만 기록하며 제외한 provider의 완료를 주장하지 않는다.
@@ -577,7 +577,7 @@ zig build test > /tmp/t.log 2>&1;  mise run test-verdict /tmp/t.log
 - 프로젝트 검색 후보의 opt-in 실측: `zig build editor-project-search-probe -Doptimize=ReleaseFast` 후 `python3 tools/editor-project-search/probe.py --native zig-out/bin/maru-project-search-probe --output zig-out/project-search-probe-<새이름>`. 설치된 rg와 실제 합성 파일을 사용하며 기본 CI/제품에는 연결하지 않는다. `verify.py`는 같은 인자로 전체 일치 범위를 대조하고, `compare.py`는 후보별 첫 결과·전체 시간·자식 프로세스 RSS를 비교한다. 성능 측정은 빌드/스트레스와 분리한다. 명령·결과·미검증 항목은 [검색 설계](plans/editor-project-search.md)를 본다.
   수정 전 바이너리를 보존했다면 `verify.py`·`compare.py`에 `--baseline-native <수정전바이너리>`를 추가해 같은 자료의 전체 범위·비용을 대조한다. 비교기는 경로를 정렬해 수정 전후에 같은 순서로 읽고, 바이너리 해시를 각각 남긴다.
 - 터미널 스크롤백 PCRE2 검색의 soft-wrap·hard break·UTF-8 셀 좌표·스크롤백 재배치·역추적 한도를 집중 검증: `zig build test-terminal-regex`. 코어 테스트 6개를 개수로 고정한다(`test-editor`는 터미널 코어 테스트를 포함하지 않는다). macOS 찾기 UI·실제 원격 호스트 테스트는 기존 `test-macos-app-host-abi` 스위트가 소유한다.
-- 에이전트 턴 캡처 **배선**(AT3·AT4·AT3b — 어느 훅 이벤트가 어느 게이트에서 사본·셸 수·셸 구간을 트리거하나)만 잰다: `zig build test-agent-turn-capture` (app_session 그래프에 «훅»·«턴 스냅샷»·«턴 파일 배지» 필터 — 훅 설치·모드·캡처 배선·배지 join·원격 읽기 대상 68개(하네스 env/실데이터 없이는 원격 스냅샷·실데이터 재생 2개 skip), ~15초). 원격 턴 스냅샷의 실물(loopback sshd)은 `zig build test-remote-scm`(7개) 에 든다. 에이전트 턴 축 전체(원격 훅 설치 → 스트리머 → 스냅샷 → 에이전트 탭)의 **실기 e2e** 는 `sh tools/remote-scm/agent_turn_e2e.sh <out.png>` — 게이트가 아니라 수동 검증 도구다(사용자 `claude` 로그인·`~/.local/bin/maru` 가 이 빌드·`~/.claude/settings.json` 을 실제로 고친다는 전제, 머리말 참조). 순수 층은 `zig test src/session/turn_capture.zig`·`zig test src/session/shell_bracket.zig` 로 단독 확인이 된다. 훅 커맨드 자체는 `zig build check-agent-hook-command`(실제 `/bin/sh`, 계약 23 — 로컬·원격 두 자리와 경로 탈출 없음까지).
+- 에이전트 훅 **배선**(설치·모드·상태·원격 프레임)만 잰다: `zig build test-agent-hook-wiring` (app_session 그래프에 «훅» 필터 — 34개). 원격 축 전체(원격 훅 설치 → 스트리머 → 배지)의 **실기 e2e** 는 `sh tools/remote-scm/remote_agent_e2e.sh <out.png>` — 게이트가 아니라 수동 검증 도구다(사용자 `claude` 로그인·`~/.local/bin/maru` 가 이 빌드·`~/.claude/settings.json` 을 실제로 고친다는 전제, 머리말 참조). 훅 커맨드 자체는 `zig build check-agent-hook-command`(실제 `/bin/sh`, 계약 23 — 로컬·원격 두 자리와 경로 탈출 없음까지).
 - Notification Center release 앱 경로의 closed mode, 격리 root, 실제 delegate→attach 결과 결속과 상속 socket receipt/cleanup을 검증: `zig build test-session-host-notification-app-scenario`.
 - Notification Center release callback/attach pure owner의 exact request/route/time 결속을 검증: `zig build test-session-host-notification-scenario-receipt`.
 - Notification Center app receipt의 canonical pipe payload strict parse, helper-click/identity/kind/deadline 재결속과 absent `0600` exclusive publication을 검증: `zig build test-session-host-notification-app-receipt`.
@@ -1262,7 +1262,6 @@ PNG 캡처 없이 PR 이 올라갔다. 설비는 이미 있었고(원격 하니�
 zig build macos-app-bundle                                   # 앱이 먼저 있어야 한다
 sh tools/remote-scm/capture.sh /tmp/rs7.png                  # 히스토리 목록
 sh tools/remote-scm/capture.sh /tmp/rs7-x.png MARU_FORCE_SCM_COMMIT_EXPAND=0   # 커밋을 펼친 화면
-sh tools/remote-scm/capture.sh /tmp/rs7-a.png MARU_FORCE_SCM_TAB=agent         # 에이전트 탭
 ```
 
 ⚠️ **이 스크립트는 빌드를 안 한다.** 코드를 고치고 곧바로 부르면 **옛 바이너리가 그린 그림**이 나오므로,
@@ -2475,7 +2474,7 @@ macOS-only CI에는 선택된 optimize 모드가 포함된다. 이는 프로세�
 - 손으로 부르는 단계(`test-trust-picker-ime` 등)는 예전처럼 작은 바이너리를 컴파일한다. 스위트 하나를 컴파일하는 값이
   필터 바이너리의 네 배(로컬 CPU 146 초 대 36 초, 메모리 7 GB)라 고쳐 가며 돌리기에는 그쪽이 빠르다.
 - **샤드에 두지 않은 까닭**도 그 값이다: 샤드에 두면 스위트를 그 기계에서 한 번 더 컴파일해야 한다(file explorer 잡에는 이미 있다).
-- 옮기지 않는 것: 스위트에서 SKIP 되거나(env·fixture) 스위트에 없는 시험이 든 단계(`test-agent-turn-capture` 등). 옮길 때는 두 바이너리가
+- 옮기지 않는 것: 스위트에서 SKIP 되거나(env·fixture) 스위트에 없는 시험이 든 단계(`test-agent-hook-wiring` 등). 옮길 때는 두 바이너리가
   고르는 이름을 먼저 대조한다.
 
 CI의 `macOS-only gates`는 세 worker의 manifest와 실행 receipt를 검증하는 필수 집계다.

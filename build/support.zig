@@ -143,7 +143,7 @@ pub fn addProjectTest(b: *std.Build, options: std.Build.TestOptions) *std.Build.
 /// 파일 사정에 늘고 준다). 돌려받은 실행은 `app_suite_judges` 에 매단다 — CI 의 file explorer 잡이 그것을 돈다.
 ///
 /// ⚠️ 스위트와 env·fixture·링크가 달라 스위트에서 SKIP 되는 시험이 있거나, 스위트에 없는 시험이 든 단계는 옮기지 않는다
-/// (`run_turn_capture_wiring`·`run_parse_view`·`run_backup_discovery_tests`). 옮기기 전에 두 바이너리가 고르는 이름을 대조한다.
+/// (`run_agent_hook_wiring`·`run_parse_view`·`run_backup_discovery_tests`). 옮기기 전에 두 바이너리가 고르는 이름을 대조한다.
 pub const SuiteRecount = struct {
     suite: *std.Build.Step.Compile,
     /// 스위트의 샤드 넷이 다 끝난 뒤에 센다.

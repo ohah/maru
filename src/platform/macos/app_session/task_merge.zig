@@ -490,7 +490,7 @@ pub fn dockFiles(self: *AppSession) ?u32 {
 }
 
 /// 「변경 사항」 목록 맨 위에 설 줄들 — 갈라진 자리부터의 커밋과 저장 안 한 변경을 함께 센 파일들. 그 아래의 묶음들은 `HEAD` 와
-/// 견주므로 AI 가 커밋까지 끝낸 작업에서는 빈다. 줄 모양은 에이전트 탭의 턴과 같은 것을 쓴다.
+/// 견주므로 AI 가 커밋까지 끝낸 작업에서는 빈다. 파일 줄 모양은 히스토리의 펼친 커밋과 같은 것을 쓴다.
 pub fn dockItems(self: *AppSession, arena: std.mem.Allocator) []const dock_types.Item {
     const entry = dockEntry(self) orelse return &.{};
     const survey = entry.result() orelse return &.{};
@@ -499,10 +499,10 @@ pub fn dockItems(self: *AppSession, arena: std.mem.Allocator) []const dock_types
     var added: [24]u8 = undefined;
     var removed: [24]u8 = undefined;
     items[0] = .{
-        .turn = .{
+        .task_group = .{
             .title = format(arena, .task_merge_since, &.{.{ .s = if (survey.base.len > 0) survey.base else "HEAD" }}),
             // 수는 아랫줄에 둔다 — 도크의 기본 폭(180pt)에서 제목 옆에 두면 제목이 「mai…」로 잘린다.
-            .reply = std.fmt.allocPrint(arena, "{s} · {s} {s}", .{
+            .detail = std.fmt.allocPrint(arena, "{s} · {s} {s}", .{
                 format(arena, .task_merge_files, &.{.{ .d = survey.files }}),
                 pure.delta(&added, "+", survey.added),
                 pure.delta(&removed, "−", survey.removed),
@@ -527,7 +527,7 @@ pub fn dockItems(self: *AppSession, arena: std.mem.Allocator) []const dock_types
                 .binary = file.binary,
                 .has_delta = file.has_delta,
                 .selected = if (self.task_merge.dock_selected) |at| at.key == entry.key and at.index == n - 1 else false,
-                .from_turn = true, // 누르면 `openFile` 로 온다
+                .from_task = true, // 누르면 `openFile` 로 온다
             },
         };
     }

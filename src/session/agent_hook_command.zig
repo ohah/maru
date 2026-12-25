@@ -192,7 +192,7 @@ pub const pane_token_class: TokenClass = .{ .ranges = &.{ .{ '0', '9' }, .{ 'a',
 /// 만들었다). 글자 범위를 넓히는 변경은 그 둘이 여전히 빠져 있는지만 확인하면 된다.
 pub const instance_token_class: TokenClass = .{ .ranges = &.{ .{ '0', '9' }, .{ 'a', 'z' } }, .extra = "_" };
 
-/// 상한을 넘긴 payload 에서 살려 두는 `tool_use_id` 의 허용 글자(계획 AT3b-1). 두 provider 의 모양
+/// 상한을 넘긴 payload 에서 살려 두는 `tool_use_id` 의 허용 글자. 두 provider 의 모양
 /// (`toolu_01Gx…`·`exec-c7898e4a-…`)은 영숫자·`_`·`-` 뿐이다. 이 값은 우리가 만드는 JSON 문자열 안에
 /// 그대로 들어가므로 **따옴표·역슬래시·제어문자가 빠져 있다는 것**이 지키는 성질이다 — 그것이 섞이면
 /// 파서가 그 줄을 통째로 버려 이름까지 잃는다. `-` 는 bracket 표현 **맨 끝**이어야 글자로 읽힌다(`extra`
@@ -326,50 +326,15 @@ pub const claude_events = [_]Event{
     .{ .name = "Notification" },
     .{ .name = "PermissionRequest", .matcher = "*" },
     .{ .name = "PreToolUse", .matcher = "*" },
-    // **셸 구간의 끝**(계획 AT3b-1). `Bash` 로 좁힌다 — 편집 도구의 `PostToolUse` 는 `originalFile` 을
-    // 실어 상한에 잘리므로 계약 §3.1 대로 여전히 걸지 않는다. `Bash` 의 것은 `tool_response.stdout` 뿐이라
-    // 트랜스크립트 89,685건 중 0.1% 만 상한을 넘긴다(그때도 `tool_use_id` 는 살린다 — 아래 `build`).
-    //
-    // ⚠️ **둘 다 있어야 닫힌다.** claude 는 실패한 도구에 `PostToolUse` 를 **보내지 않고**
-    // `PostToolUseFailure` 를 보낸다(2026-09-19 실측 — `exit 3`). 셸 호출의 1.7% 가 실패이고 그것이
-    // 이 저장소의 일상(테스트·빌드 실패)이라, 실패 변종을 빼면 그 구간이 턴 끝까지 열린다.
-    .{ .name = "PostToolUse", .matcher = shell_tool_matcher },
-    .{ .name = "PostToolUseFailure", .matcher = shell_tool_matcher },
     // 자식 수를 **세는** 유일한 신뢰 신호다(계약 §2). 자식이 도는 동안 lead 의 `Stop` 은 턴 끝이
     // 아니고, 세지 않으면 «자식이 아직 도는데 완료 알림» 이 나간다. 양 provider 열거에 다 있다(실측).
     .{ .name = "SubagentStart" },
     .{ .name = "SubagentStop" },
 };
 
-/// 이 provider 의 로컬 세트가 **셸 구간을 닫을 수 있나** — `PostToolUse` 가 세트에 있는가(계획 AT3b-1).
-///
-/// 배선이 구간을 **열기 전에** 묻는다. 닫을 이벤트가 없는 provider(지금은 codex — AT3b-2 까지)에서 열면 그
-/// 구간은 턴 끝까지 열려 **턴 전체**가 «셸이 돌던 시간» 이 되고, 뒷날 그 데이터를 읽는 쪽이 그것을 근거로
-/// 쓰면 그 턴의 모든 파일이 `✎` 가 된다(적대적 검증 4회차). 세트에서 파생하므로 codex 세트에 `PostToolUse`
-/// 를 넣는 순간 저절로 참이 된다 — 두 곳을 고칠 일이 없다.
-pub fn closesShellBrackets(provider: Provider) bool {
-    for (eventsFor(provider, .local)) |e| {
-        if (std.mem.eql(u8, e.name, "PostToolUse")) return true;
-    }
-    return false;
-}
-
-/// 로그 줄의 표식에서 provider 를 되찾는다(모르면 null).
-pub fn providerFromTag(tag_text: []const u8) ?Provider {
-    inline for (.{ Provider.claude, Provider.codex }) |p| {
-        if (std.mem.eql(u8, tag_text, p.tag())) return p;
-    }
-    return null;
-}
-
-/// 셸 구간을 받는 matcher. 양 provider 모두 셸 도구 이름이 `Bash` 다
-/// (2026-08-26 실측: `exec` 는 0건). `Monitor` 는 넣지 않는다 — 장기 실행이라 `Post` 가 수 분 뒤에
-/// 오거나 안 오고, 그 구간은 턴 전체를 덮어 사용자 편집을 끌어들인다.
-pub const shell_tool_matcher = "Bash";
-
-/// Only the shell and the Codex question response need PostToolUse. Anchored alternatives avoid
-/// receiving large edit-tool payloads or unrelated MCP tools with a similar name (contract §2).
-pub const codex_post_tool_matcher = "^(Bash|request_user_input)$";
+/// Only the Codex question response needs PostToolUse. The anchors avoid receiving large tool
+/// payloads or unrelated MCP tools with a similar name (contract §2).
+pub const codex_post_tool_matcher = "^request_user_input$";
 
 /// codex 세트 — **`Notification` 과 `StopFailure` 가 없다**(2026-08-21 실측). codex 자신에게 물어
 /// 확정했다: app-server `hooks/list` 는 **codex 가 실제로 로드한 것만** 돌려주므로, 모르는 이름을 함께
@@ -378,8 +343,7 @@ pub const codex_post_tool_matcher = "^(Bash|request_user_input)$";
 /// 시험 삼아 넣지 않는다.
 ///
 /// codex 에는 `SessionEnd`·`PreCompact`·`PostCompact` 도 있으나 걸지 않는다 — 지금 쓰는 자리가 없다.
-/// `PostToolUse(Bash)` 는 AT3b-2 에서 넣었다(사용자 결정 2026-09-20): codex 는 실패에도 `PostToolUse` 를 보내고
-/// (실패 변종 없음), `post_tool_use` 의 신뢰 해시는 matcher 를 넣는 규칙이다(실측 — 계약 §2.1 표), `duration_ms` 는 없다.
+/// `PostToolUse` 는 질문 도구에만 건다. 신뢰 해시는 matcher 를 넣는 규칙이다(실측 — 계약 §2.1 표).
 ///
 /// ⚠️ **`StopFailure` 가 없다는 것의 대가는 메울 수 없다**(계약 §9-10, 2026-08-22 종결). codex 는 오류로
 /// 끝난 턴에 `Stop` **도** 보내지 않는다 — 공개 소스에서 오류 경로가 stop 훅을 부르기 전에 반환하고
@@ -397,9 +361,7 @@ pub const codex_events = [_]Event{
     .{ .name = "Interrupt" },
     .{ .name = "PermissionRequest", .matcher = "*" },
     .{ .name = "PreToolUse", .matcher = "*" },
-    // **셸 구간의 끝**(AT3b-2 에서 넣었다 — 사용자 결정 B 의 시점). codex 는 실패에도 이것을 보내므로
-    // `PostToolUseFailure` 는 필요 없고 열거에도 없다. `bashEditDiff` 는 없어 구간만 닫힌다(AT3b-3 폴백의 재료).
-    // 질문 응답도 받아야 blocked가 즉시 풀린다(0.159.0 실측). 편집 도구로 넓히지는 않는다.
+    // 질문 응답을 받아야 blocked가 즉시 풀린다(0.159.0 실측). 다른 도구로 넓히지 않는다 — 도구마다 프로세스가 뜬다.
     .{ .name = "PostToolUse", .matcher = codex_post_tool_matcher },
     // 자식 수를 **세는** 유일한 신뢰 신호다(계약 §2). 자식이 도는 동안 lead 의 `Stop` 은 턴 끝이
     // 아니고, 세지 않으면 «자식이 아직 도는데 완료 알림» 이 나간다. 양 provider 열거에 다 있다(실측).
@@ -407,13 +369,21 @@ pub const codex_events = [_]Event{
     .{ .name = "SubagentStop" },
 };
 
+/// 상한을 넘긴 payload 를 접을 때 **이름을 살려 두는** 이벤트. 셸 커맨드와 native 줄이기(`agent_hook_fold`)가 함께 쓴다.
+///
+/// 거는 세트에서 파생하지 않는다 — 셸 쪽은 이 이름들이 **커맨드 바이트**에 박히므로, 세트를 줄일 때 따라 줄면 Codex 가
+/// 재승인을 요구한다. 두 provider 의 세트를 모두 담아야 한다(빠지면 큰 payload 의 신원을 통째로 잃는다 — 아래 테스트).
+pub const foldable_names = [_][]const u8{
+    "SessionStart", "UserPromptSubmit", "Stop",               "StopFailure",   "Notification", "PermissionRequest",
+    "PreToolUse",   "PostToolUse",      "PostToolUseFailure", "SubagentStart", "SubagentStop", "Interrupt",
+};
+
 /// 훅을 **어디에 거는가**. provider 와 함께 세트를 정하는 두 번째 축이다
 /// ([계획](../../docs/plans/remote-agent-state.md) RA1).
 pub const Scope = enum {
     /// maru 가 자기 pty 에 띄운 에이전트. 지금까지의 유일한 경우다.
     local,
-    /// ssh 너머에서 도는 에이전트. 배지·대화 줄만 쓰고 턴 스냅샷은 안 만든다
-    /// (사용자 결정 2026-08-29 — 계약 [§11](../../docs/agent-hooks.md)).
+    /// ssh 너머에서 도는 에이전트(계약 [§11](../../docs/agent-hooks.md)).
     remote,
 };
 
@@ -423,18 +393,10 @@ pub const Scope = enum {
 /// 뒤처지고**, 그 어긋남이 드러나는 자리는 사용자의 원격 설정 파일뿐이다(§2 가 provider 세트에서
 /// 이미 겪은 실패 방식이다). 그래서 원격은 로컬에서 **파생**시키고, 무엇을 왜 빼는지만 여기 적는다.
 ///
-/// **`PreToolUse` 를 빼는 근거는 셋이다.**
-/// 1. 그것이 만드는 `→ running` 은 `UserPromptSubmit` 이 이미 만든다(`agent_hook_mode.next`).
-///    그것만 주는 두 가지(진행 중 세부·AI 소행 경로)는 턴 스냅샷 축이고, 원격 범위 밖이다.
-/// 2. **비용**: 도구 호출마다 도는 발화가 계약 §3 의 주범이다(턴당 ~90 ms).
-/// 3. **보안**: payload 에 `tool_input.command`(셸 명령 원문)와 `oldString`/`newString`(소스코드)이
-///    실린다(계약 §7). 원격 축에서는 그것이 **네트워크를 건너므로** 로컬보다 훨씬 무겁게 걸린다.
-/// **2026-09-21 — 비운다**(AT3c, 사용자 결정으로 8/29 의 «원격은 배지·대화 줄만» 을 뒤집었다). 이 개발자의
-/// 워크플로가 전부 `maru ssh` 라 원격에 `Pre`/`Post` 가 없으면 턴 목록·`✎`·셸 diff 귀속이 **한 번도 안 뜬다**
-/// (계획 AT3b 재실측 ⑩). 위 셋을 다시 본 결과: ⑴ 상태 전이는 그대로지만 턴 스냅샷 축이 이제 원격 범위 안이다
-/// ⑵ 비용은 원격 기계의 것이라 로컬과 같다 ⑶ payload 는 ssh 위를 지나 로컬 GUI 메모리에 로컬과 같은 수명으로
-/// 남는다(계약 §7 — 실측 스트림 볼륨은 턴당 중앙값 ~12 KB). 배열을 남겨 두는 이유는 `eventsFor` 의 파생 구조와
-/// 그 테스트들이 «원격 = 로컬 − 이 목록» 을 못박기 때문이다 — 뺄 것이 생기면 여기 적는다.
+/// **지금은 비어 있다 — `PreToolUse` 도 원격에 필요하다.** 승인 뒤 배지를 «진행 중» 으로 되돌리는 신호가 원격에서는
+/// 그것뿐이다: 로컬은 화면에서 승인 chrome 이 사라진 것으로도 알지만(권위표 C1) 원격 화면은 읽지 않는다. 진행 중
+/// 세부(도구 이름)와 Codex 질문도 이 이벤트로 온다. 배열을 남겨 두는 이유는 `eventsFor` 의 파생 구조와 그 테스트들이
+/// «원격 = 로컬 − 이 목록» 을 못박기 때문이다 — 뺄 것이 생기면 여기 적는다.
 pub const remote_excluded = [_][]const u8{};
 
 fn isRemoteExcluded(name: []const u8) bool {
@@ -616,7 +578,7 @@ fn buildImpl(
     // 그것만으로는 부족하다 — 디렉터리 권한은 나중에 사용자가 바꿀 수 있고, 파일 자체가 안전해야 한다.
     // `umask` 는 셸 내장이라 프로세스가 늘지 않는다.
     try out.appendSlice(allocator, "umask 077; ");
-    // **길이를 바이트로 센다**(AT3b-2 적대적 검증 2회차). macOS `/bin/sh`(bash 3.2)는 UTF-8 로케일에서 `${#var}` 를
+    // **길이를 바이트로 센다**. macOS `/bin/sh`(bash 3.2)는 UTF-8 로케일에서 `${#var}` 를
     // **글자 수**로 세므로, 한글이 많은 payload 는 32 KiB 를 넘겨도 상한 검사를 지나 통째로 적히고 파서(바이트
     // 상한)가 그 줄을 **통째로 버린다** — 이름도 id 도 잃는다. 실측: 실제 `bashEditDiff` 563건 중 25건이 바이트로
     // 상한을 넘기는데 그중 15건은 글자 수로는 안 넘겼다(개발자 환경은 `LC_ALL=ko_KR.UTF-8`). 훅 셸에만 C 로케일을
@@ -700,7 +662,8 @@ fn buildImpl(
     // be checked against delayed events. Bulk prose is expendable; root identity is not.
     // Keep the original payload for the bounded projection if the Bash diff fast path fails.
     try out.print(allocator, "if [ ${{#mh_p}} -gt {d} ]; then mh_raw=\"$mh_p\"; ", .{payload_budget});
-    // **먼저 hunks 를 잘라낸다**(계획 AT3b-2). `PostToolUse(Bash)` 의 `bashEditDiff` 는 `files`(hunks)·`moreFiles`·
+    // **먼저 hunks 를 잘라낸다.** 지금 거는 이벤트에는 이 필드가 안 오지만 커맨드 바이트를 바꾸면 Codex 재승인이
+    // 뜨므로 남긴다(docs/agent-hooks.md §4.1). `PostToolUse(Bash)` 의 `bashEditDiff` 는 `files`(hunks)·`moreFiles`·
     // `changedFiles` 순이고(실측 528/528) hunks 가 payload 를 32 KiB 너머로 밀어낸다(4.6%). 필요한 것은
     // `changedFiles`(최대 ~7 KB)뿐이라 `"bashEditDiff":{"files":` 앞까지 + `"moreFiles":` 부터를 이어 붙인다.
     // **키 순서는 가정이므로 가드를 둔다**: 이어 붙인 결과에 `"changedFiles":` 가 없으면(순서가 바뀌었거나
@@ -729,8 +692,8 @@ fn buildImpl(
         try out.append(allocator, ' ');
     }
     try out.print(allocator, "mh_p='{{\"hook_event_name\":\"{s}\"}}'; if mh_project; then case \"$mh_ev\" in ", .{event.oversized_marker});
-    for (claude_events) |e| try out.print(allocator, "\"{s}\"|", .{e.name});
-    try out.appendSlice(allocator, "\"Interrupt\") mh_p=\"{\\\"hook_event_name\\\":\\\"$mh_ev\\\"$mh_meta}\" ;; esac; fi; fi; ");
+    for (foldable_names, 0..) |name, i| try out.print(allocator, "{s}\"{s}\"", .{ if (i == 0) "" else "|", name });
+    try out.appendSlice(allocator, ") mh_p=\"{\\\"hook_event_name\\\":\\\"$mh_ev\\\"$mh_meta}\" ;; esac; fi; fi; ");
     // **훅을 띄운 프로세스를 싣는다**(codex 공유 데몬 — `codex_daemon_attribution`).
     //
     // `$PPID` 는 셸 내장이라 프로세스가 늘지 않는다. 앱이 그 pid 의 argv 가 `codex app-server … --managed-daemon` 인지
@@ -1081,7 +1044,7 @@ test "원격 세트는 로컬에서 파생된다 — 부분집합이고 차이�
     for ([_]Provider{ .claude, .codex }) |provider| {
         const local = eventsFor(provider, .local);
         const remote = eventsFor(provider, .remote);
-        // AT3c(2026-09-21)부터 `remote_excluded` 가 비어 **같은 세트**다. 파생 구조는 그대로라 목록에 이름을 넣는
+        // `remote_excluded` 가 비어 **같은 세트**다. 파생 구조는 그대로라 목록에 이름을 넣는
         // 순간 다시 줄어든다 — 그 관계를 아래가 잰다.
         try testing.expectEqual(local.len - excludedIn(local), remote.len);
         for (remote) |r| {
@@ -1104,18 +1067,13 @@ test "원격 세트는 로컬에서 파생된다 — 부분집합이고 차이�
     }
 }
 
-test "원격 세트에도 PreToolUse·PostToolUse 가 있다 — 원격 Term 의 턴 목록·귀속이 여기서 선다 (AT3c)" {
-    // 2026-08-29 의 «원격은 배지·대화 줄만» 을 2026-09-21 사용자 결정으로 뒤집었다. 이 개발자의 워크플로가 전부
-    // `maru ssh` 라(계획 AT3b 재실측 ⑩) 이 셋이 원격에 없으면 AT0~AT3b 가 화면에 한 번도 안 나온다.
+test "원격 세트에도 PreToolUse 가 있다 — 승인 뒤 배지를 푸는 신호가 원격에는 그것뿐이다" {
     for ([_]Provider{ .claude, .codex }) |provider| {
         var pre = false;
-        var post = false;
         for (eventsFor(provider, .remote)) |e| {
             if (std.mem.eql(u8, e.name, "PreToolUse")) pre = true;
-            if (std.mem.eql(u8, e.name, "PostToolUse")) post = true;
         }
         try testing.expect(pre);
-        try testing.expect(post);
         // 원격은 로컬의 파생이다 — 이름·matcher 가 같아야 한다.
         const local = eventsFor(provider, .local);
         const remote = eventsFor(provider, .remote);
@@ -1160,8 +1118,7 @@ test "remote_excluded 의 이름은 실제 세트에 있는 것이어야 한다 
     }
 }
 
-/// 그 세트에서 실제로 빠지는 이름 수 — `remote_excluded` 에는 있지만 그 세트에 없는 이름은 세지 않는다
-/// (`PostToolUse` 계열은 claude 에만 있다).
+/// 그 세트에서 실제로 빠지는 이름 수 — `remote_excluded` 에는 있지만 그 세트에 없는 이름은 세지 않는다.
 fn excludedIn(set: []const Event) usize {
     var n: usize = 0;
     for (set) |e| {
@@ -1184,7 +1141,7 @@ test "파생 배열이 런타임에도 제 값을 갖는다 — comptime 저장�
     }
     try testing.expectEqual(codex_events.len - excludedIn(&codex_events), seen);
     // 두 파생본이 같은 저장소를 가리키면 codex 가 claude 세트를 쓴다.
-    try testing.expect(claude_remote_events.len != codex_remote_events.len);
+    try testing.expect(claude_remote_events.ptr != codex_remote_events.ptr);
 }
 
 test "max_events 는 두 스코프를 모두 담는다 — 원격이 부분집합이라 로컬 상한이 곧 상한이다" {
@@ -1210,16 +1167,6 @@ test "상한을 넘긴 payload는 표식으로 바뀐다 — 파서가 아는 �
     const line = "claude\t{\"hook_event_name\":\"" ++ event.oversized_marker ++ "\"}";
     try testing.expectEqual(event.Kind.oversized, event.parseLine(line).?.kind);
 }
-
-test "셸 구간은 Post 가 세트에 있는 provider 에서만 연다 — 세트에서 파생된다" {
-    try testing.expect(closesShellBrackets(.claude));
-    try testing.expect(closesShellBrackets(.codex)); // AT3b-2 가 codex 세트에 넣어 뒤집혔다 — 세트에서 파생된다는 증거
-    try testing.expectEqual(Provider.claude, providerFromTag("claude").?);
-    try testing.expectEqual(Provider.codex, providerFromTag("codex").?);
-    try testing.expect(providerFromTag("mimo-code") == null);
-    try testing.expect(providerFromTag("") == null);
-}
-
 test "상한 접기는 원문 최상위 신원만 보존하고 프로세스와 비용을 제한한다" {
     const cmd = try buildAlloc("claude", "/tmp/ev", .local);
     defer testing.allocator.free(cmd);
@@ -1274,52 +1221,40 @@ test "표식에 사람이 읽는 안내가 있고, 그 문구는 언어에 따�
 }
 
 test "이벤트 세트는 계약 §2 그대로다 — provider 마다" {
-    // 6 → 9: `StopFailure`(오류로 끝난 턴) + `SubagentStart`/`SubagentStop`(자식 세기).
-    // 9 → 11: `PostToolUse`/`PostToolUseFailure`(`Bash` — 셸 구간의 끝, AT3b-1).
-    try testing.expectEqual(@as(usize, 11), claude_events.len);
-    // codex 에는 `Notification` 이 없다(계약 §2.1 실측).
-    // 5 → 7: 서브에이전트 둘. `StopFailure` 는 codex 열거에 없어 더하지 않는다. 7 → 8: `PostToolUse(Bash)`(AT3b-2).
+    try testing.expectEqual(@as(usize, 9), claude_events.len);
+    // codex 에는 `Notification`·`StopFailure` 가 없다(계약 §2.1 실측). 대신 `Interrupt` 와 질문 응답의 `PostToolUse` 가 있다.
     try testing.expectEqual(@as(usize, 9), codex_events.len);
     for (codex_events) |e| try testing.expect(!std.mem.eql(u8, e.name, "Notification"));
     for (codex_events) |e| try testing.expect(!std.mem.eql(u8, e.name, "StopFailure"));
-    // Interrupt는 Codex 전용이다. 질문 응답의 PostToolUse matcher도 다르다.
     for (codex_events) |c| {
         var found = false;
         for (claude_events) |cl| {
             if (std.mem.eql(u8, c.name, cl.name)) {
                 try testing.expectEqual(cl.matcher == null, c.matcher == null);
-                if (cl.matcher) |m| try testing.expectEqualStrings(
-                    if (std.mem.eql(u8, c.name, "PostToolUse")) codex_post_tool_matcher else m,
-                    c.matcher.?,
-                );
+                if (cl.matcher) |m| try testing.expectEqualStrings(m, c.matcher.?);
                 found = true;
             }
         }
-        try testing.expect(found or std.mem.eql(u8, c.name, "Interrupt"));
+        try testing.expect(found or std.mem.eql(u8, c.name, "Interrupt") or std.mem.eql(u8, c.name, "PostToolUse"));
     }
 
     for ([_]Provider{ .claude, .codex }) |provider| {
         const set = eventsFor(provider, .local);
         var star: usize = 0;
-        var shell: usize = 0;
         for (set) |e| {
-            const m = e.matcher orelse continue;
-            if (std.mem.eql(u8, m, "*")) {
+            // **도구 종료 훅은 Codex 의 질문 응답 하나뿐이다** — 넓히면 도구마다 프로세스가 하나씩 더 뜨고, 편집 도구의
+            // `originalFile` 이 상한에 잘린다(계약 §3.1).
+            if (std.mem.startsWith(u8, e.name, "PostToolUse")) {
+                try testing.expectEqual(Provider.codex, provider);
+                try testing.expectEqualStrings("PostToolUse", e.name);
+                try testing.expectEqualStrings(codex_post_tool_matcher, e.matcher.?);
+            } else if (e.matcher) |m| {
+                try testing.expectEqualStrings("*", m);
                 star += 1;
-            } else {
-                // 종료 훅은 셸과 Codex 질문 응답만 받는다 — `PostToolUse` 계열이 `*` 로 넓어지면
-                // 편집 도구의 `originalFile` 이 실려 상한에 잘린다(계약 §3.1 — 그래서 뺐던 이벤트다).
-                try testing.expectEqualStrings(if (provider == .codex) codex_post_tool_matcher else shell_tool_matcher, m);
-                try testing.expect(std.mem.startsWith(u8, e.name, "PostToolUse"));
-                shell += 1;
             }
         }
         // `*` 가 붙는 것은 도구 이벤트 둘뿐이다(PermissionRequest·PreToolUse).
         try testing.expectEqual(@as(usize, 2), star);
-        // claude 는 **둘 다**(실패 변종이 없으면 실패한 셸의 구간이 안 닫힌다), codex 는 `PostToolUse` 하나
-        // (실패에도 그것이 오고, 실패 변종은 열거에 없다 — 2026-09-20 실측).
-        try testing.expectEqual(@as(usize, if (provider == .claude) 2 else 1), shell);
-        if (provider == .codex) for (set) |e| try testing.expect(!std.mem.eql(u8, e.name, "PostToolUseFailure"));
         // **이름이 겹치면 안 된다.** 겹치면 설치가 그 이벤트에 항목을 둘 넣는데, 설치 판정은 이벤트를 «덮었나»로
         // 세므로 「우리 항목 수 = 세트 크기」가 영영 맞지 않는다 → 시작할 때마다 사용자 파일을 다시 쓴다
         // (`agent_hook_install.planFor`의 마지막 검사). 손으로 보면 안 보이는 종류의 실수라 여기서 막는다.
@@ -1397,6 +1332,17 @@ test "payload 상한이 줄 상한을 넘기지 않는다 — 경계에서만 �
     try line.appendSlice(testing.allocator, "\"}");
     try testing.expect(line.items.len <= event.max_line_bytes);
     try testing.expect(event.parseLine(line.items) != null);
+}
+
+test "접을 때 이름을 살리는 목록이 두 세트를 모두 담는다 — 빠지면 큰 payload 의 신원을 잃는다" {
+    for (claude_events ++ codex_events) |e| {
+        for (foldable_names) |name| {
+            if (std.mem.eql(u8, name, e.name)) break;
+        } else {
+            std.debug.print("\nhook event is not foldable: {s}\n", .{e.name});
+            return error.TestUnexpectedResult;
+        }
+    }
 }
 
 test "세트의 모든 이벤트를 파서가 안다 — 한쪽만 늘면 그 이벤트가 조용히 unknown 이 된다" {

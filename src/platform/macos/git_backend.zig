@@ -18,7 +18,6 @@ const git_locate = maru.session.git_locate;
 const dock_panel = maru.session.dock_panel;
 const repo_path = maru.session.repo_path;
 const safe_open = @import("safe_open.zig");
-const turn_index_cache = @import("turn_index_cache.zig"); // 임시 index 의 수명 — 워커가 오래된 형제를 프로세스당 한 번 쓸어 낸다
 
 /// **이 backend가 쓰는 유일한 allocator.** State·job·argv·결과 버퍼가 전부 여기서 나온다.
 ///
@@ -27,7 +26,7 @@ const turn_index_cache = @import("turn_index_cache.zig"); // 임시 index 의 �
 /// allocator를 붙들지 못한다.** 세션 수명 allocator를 쓰면 세션이 먼저 끝나는 순간 worker가 파괴된 allocator를
 /// 만진다(실측: 누수 2건 + segfault).
 ///
-/// **결과 버퍼도 여기서 나온다** — `Result`/`DiffResult`/`SnapshotResult`/`BranchesResult`를 넘겨받은 쪽은
+/// **결과 버퍼도 여기서 나온다** — `Result`/`DiffResult`/`BranchesResult`를 넘겨받은 쪽은
 /// 반드시 이 allocator로 해제해야 한다(세션 allocator로 해제하면 heap이 깨진다). 그래서 pub이다.
 pub const worker_allocator: std.mem.Allocator = std.heap.smp_allocator;
 
@@ -164,7 +163,6 @@ pub const Result = struct {
     /// `git remote` 출력 — 이 저장소에 원격이 **있는가**(P6). 도크의 `Fetch`를 켤지 정하는 사실이고,
     /// **선택이다**: 못 읽으면 원격이 없는 것으로 보고 버튼을 끈다(없는 것을 눌러 실패로 배우게 하지 않는다).
     remotes: []u8 = &.{},
-    /// 마지막 턴 스냅샷 이후 바뀐 것(§6.1). 스냅샷이 없으면 빈 문자열이고 그 섹션은 안 나온다.
     /// 셋 다 정상 종료했는가. 하나라도 실패하면 부분 결과를 쓰지 않는다(섹션이 서로 다른 시점을 섞지 않게).
     ok: bool = false,
     /// `ok == false` 일 때 **왜**. 화면이 이유를 말할 수 있게 실어 나른다.
@@ -206,13 +204,6 @@ const State = struct {
     result: ?Result = null,
     diff_inflight: usize = 0,
     diff_result: ?DiffResult = null,
-    /// 턴 스냅샷은 **별도 슬롯**이다 — 턴이 끝나는 순간은 사용자가 목록을 보거나 diff를 여는 순간과 겹치는데,
-    /// 슬롯을 공유하면 그때마다 한쪽이 취소돼 "가끔 스냅샷이 안 찍히는" 상태가 된다.
-    snapshot_inflight: usize = 0,
-    snapshot_result: ?SnapshotResult = null,
-    /// AT7 — 되살린 턴 링의 tree 존재 확인. 슬롯 하나(한 세션씩 — 복원은 드물다).
-    tree_check_inflight: usize = 0,
-    tree_check_result: ?TreeCheckResult = null,
     branches_inflight: usize = 0,
     branches_result: ?BranchesResult = null,
     ignore_inflight: usize = 0,
@@ -240,7 +231,6 @@ const State = struct {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         if (self.result) |*r| r.deinit(self.allocator);
         if (self.diff_result) |*r| r.deinit(self.allocator);
-        if (self.snapshot_result) |*r| r.deinit(self.allocator);
         if (self.branches_result) |*r| r.deinit(self.allocator);
         if (self.ignore_result) |*r| r.deinit(self.allocator);
         if (self.repo_status_result) |*r| r.deinit(self.allocator);
@@ -262,14 +252,14 @@ const Job = struct {
     git_exe: []u8,
     repo: []u8,
     request_id: u64,
-    /// 파일 목록 작업이 읽을 rev(커밋 OID 또는 턴 OID 쌍). 상태 갱신 작업은 쓰지 않는다.
-    snapshot_tree: []u8 = &.{},
+    /// 커밋 파일 목록 작업이 읽을 커밋 OID. 다른 작업은 쓰지 않는다.
+    commit_oid: []u8 = &.{},
     /// diff 작업이면 읽을 대상(저장소 루트 기준 상대경로 + 비교 기준). 목록 갱신 작업이면 null이다.
     diff: ?DiffTarget = null,
     /// 히스토리 읽기가 요청한 커밋 수(P4). 다른 작업은 쓰지 않는다.
     limit: u32 = 0,
-    /// 파일 목록 읽기가 쓸 명령(P4b 커밋 · P5 턴). 다른 작업은 쓰지 않는다.
-    file_list_kind: git_command.Kind = .commit_files,
+    /// 브랜치 목록 읽기가 쓸 명령. 다른 작업은 쓰지 않는다.
+    branches_kind: git_command.Kind = .branches,
     /// 비교의 **기준**(owned, 빈 값이면 `origin/HEAD`). ahead/behind·merge-base·브랜치 범위 셋이 이 하나를
     /// 쓴다 — 갈리면 화면의 숫자와 그 아래 목록이 서로 다른 질문의 답이 된다(§3.5).
     /// **여기 오는 값은 이미 `git_command.isSafeBaseRef`를 통과했다**(`submit`이 거른다).
@@ -316,19 +306,16 @@ const Job = struct {
         rel_path: []u8,
         /// rename의 옛 경로(그 외 빈 값). 왼쪽(HEAD)만 이 경로를 쓴다.
         orig_rel_path: []u8,
-        /// 비교의 **왼쪽 rev**. `.commit`은 그 커밋, `.turn_range`는 왼쪽 스냅샷 tree, `.task` 는 작업이 갈라진 커밋이다.
+        /// 비교의 **왼쪽 rev**. `.commit`은 그 커밋, `.task` 는 작업이 갈라진 커밋이다.
         ///
         /// 이름이 `merge_base` 였던 것은 이 자리를 처음 쓴 기준이 「브랜치에 COMMIT 됨」(`merge-base ↔ HEAD`)
         /// 이었기 때문인데, 그 기준이 2026-08-27 에 걷히면서 **merge-base 를 담는 경로가 하나도 없어졌다** —
         /// 남겨 두면 이름이 값을 두고 거짓말한다.
         left_rev: []u8,
-        /// `.turn_range`의 **오른쪽 tree**. 다른 기준에서는 빈 값이다(오른쪽이 작업트리이거나 그 커밋 자신).
-        right_rev: []u8 = &.{},
         base: dock_panel.DiffBase,
     };
 };
 
-/// 턴 스냅샷 결과. `tree`가 비어 있으면 실패다(저장소가 아니거나 git이 거절).
 /// 로컬 브랜치 목록. `for-each-ref` 출력을 **줄 단위 그대로** 담는다 — 쪼개는 것은 소비자(순수 파서)가 한다.
 /// `check-ignore` 결과 — **무시된 경로만** NUL 구분으로 담긴 원문(owned)이다. 파싱은 순수 계층
 /// (`git_status.iterateIgnored`)이 하고, 여기서는 바이트만 나른다(백엔드가 의미를 해석하지 않는다).
@@ -410,15 +397,14 @@ pub const LogResult = struct {
     }
 };
 
-/// **펼친 항목 하나의 파일 목록** 읽기 결과(P4b 커밋 · P5 턴). 목록 읽기와 **다른 슬롯**이다 —
-/// 목록을 다시 읽는 동안에도 펼친 항목의 파일이 남아 있어야 한다.
+/// **펼친 커밋 하나의 파일 목록** 읽기 결과(P4b). 목록 읽기와 **다른 슬롯**이다 —
+/// 목록을 다시 읽는 동안에도 펼친 커밋의 파일이 남아 있어야 한다.
 ///
-/// 슬롯이 하나인 이유: 두 탭 모두 **한 번에 하나만** 펼치므로 동시에 둘을 읽을 일이 없다.
+/// 슬롯이 하나인 이유: **한 번에 하나만** 펼치므로 동시에 둘을 읽을 일이 없다.
 pub const CommitFilesResult = struct {
     request_id: u64,
     ok: bool = false,
-    /// 어느 항목의 답인지 — 커밋이면 그 OID, 턴이면 `<treeA> <treeB>`. 사용자가 빠르게 다른 항목을
-    /// 펼치면 늦게 온 답이 남의 줄을 채운다.
+    /// 어느 커밋의 답인지. 사용자가 빠르게 다른 커밋을 펼치면 늦게 온 답이 남의 줄을 채운다.
     oid: []u8 = &.{},
     /// `git show --name-status` 출력(owned).
     text: []u8 = &.{},
@@ -449,27 +435,6 @@ pub const RepoStatusResult = struct {
         allocator.free(self.text);
         self.repo = &.{};
         self.text = &.{};
-    }
-};
-
-pub const SnapshotResult = struct {
-    tree: []u8 = &.{},
-    surface_id: u64 = 0,
-
-    pub fn deinit(self: *SnapshotResult, allocator: std.mem.Allocator) void {
-        allocator.free(self.tree);
-        self.* = .{};
-    }
-};
-
-/// 되살린 턴 링의 tree 존재 확인 결과(AT7). `ok` 가 거짓이면 **하나라도** 없는 것이다 — 어느 것인지는 묻지 않는다(세션 통째로).
-pub const TreeCheckResult = struct {
-    session: [64]u8 = undefined,
-    session_len: usize = 0,
-    ok: bool = false,
-
-    pub fn sessionId(self: *const TreeCheckResult) []const u8 {
-        return self.session[0..self.session_len];
     }
 };
 
@@ -519,7 +484,7 @@ pub const Backend = struct {
     };
 
     /// 이 읽기를 신뢰 전 규칙으로 돌릴까 — 신뢰 표가 허용이 아니면. 원격(`remote_dest`)은 (목적지, 원격 실제 루트) 키로 본다(계획
-    /// workspace-trust WT7b). 턴 스냅샷처럼 신뢰 전에 아예 안 하는 일은 호출자가 이것으로 거른다.
+    /// workspace-trust WT7b).
     pub fn untrustedFor(self: *const Backend, repo: []const u8, remote_dest: ?[]const u8) bool {
         if (remote_dest) |dest| return self.remoteTrustedRoot(repo, dest) == null;
         // 판정 함수가 없으면 제품에서는 신뢰 전(닫힌 쪽 — 제품은 늘 `initWithTrust` 로 만든다; 판정자가 센다), 판정자에서는
@@ -812,9 +777,6 @@ pub const Backend = struct {
         orig_rel_path: []const u8,
         /// 비교의 **왼쪽 rev**(위 `DiffTarget.left_rev`).
         left_rev: []const u8,
-        /// `.turn_range`의 **오른쪽 tree**(P5). 다른 기준은 빈 문자열이다 — 오른쪽이 작업트리이거나
-        /// 커밋 자신이라 따로 받을 값이 없다.
-        right_rev: []const u8,
         base: dock_panel.DiffBase,
         request_id: u64,
         /// 원격(SSH) 대상과 그 저장소 루트(RS3). null 이면 로컬이다. 루트는 **작업트리 쪽**을 읽을 때만
@@ -842,7 +804,6 @@ pub const Backend = struct {
         job.diff = .{ .rel_path = owned_path, .orig_rel_path = &.{}, .left_rev = &.{}, .base = base };
         job.diff.?.orig_rel_path = state.allocator.dupe(u8, orig_rel_path) catch return self.releaseDiffJob(job);
         job.diff.?.left_rev = state.allocator.dupe(u8, left_rev) catch return self.releaseDiffJob(job);
-        job.diff.?.right_rev = state.allocator.dupe(u8, right_rev) catch return self.releaseDiffJob(job);
         // 원격이면 대상을 **셋 다** 싣는다(목적지·소켓·루트). 하나라도 복사에 실패하면 전부 비운다 —
         // 반쪽 원격 대상으로는 `runOn` 이 로컬로 돌아, 원격 diff 를 보는 화면에 로컬 파일이 실린다.
         if (remote) |r| {
@@ -881,8 +842,6 @@ pub const Backend = struct {
         return false;
     }
 
-    /// 턴 스냅샷을 찍는다(별도 슬롯). 실패하면 그냥 안 찍힌 것이고, 다음 턴에 다시 시도한다 —
-    /// 스냅샷 실패로 목록·diff가 영향을 받지 않게 결과 슬롯을 나눠 뒀다.
     /// 로컬 브랜치 목록을 비동기로 읽는다. 읽기 전용이라 index/네트워크를 안 건드린다(git_command.branches 계약).
     /// 이미 하나가 돌고 있거나 결과가 안 걷혔으면 **거절한다**(false) — 클릭 연타로 프로세스가 쌓이지 않게.
     /// 파일 탐색기의 **무시된 항목 판정**을 건다(사용자 결정 2026-08-18). 이미 하나가 돌고 있거나 결과가
@@ -1048,7 +1007,7 @@ pub const Backend = struct {
         state.mutex.unlock(state.io);
 
         const job = state.allocator.create(Job) catch return self.abandonBranches();
-        job.* = .{ .state = state, .git_exe = &.{}, .repo = &.{}, .request_id = request_id, .file_list_kind = kind };
+        job.* = .{ .state = state, .git_exe = &.{}, .repo = &.{}, .request_id = request_id, .branches_kind = kind };
         job.git_exe = state.allocator.dupe(u8, git_exe) catch return self.releaseBranchesJob(job);
         job.repo = state.allocator.dupe(u8, repo) catch return self.releaseBranchesJob(job);
         job.untrusted = self.untrustedFor(repo, null); // 계획 workspace-trust WT6b-1a — 신뢰 판정(메인 스레드)
@@ -1190,38 +1149,9 @@ pub const Backend = struct {
         request_id: u64,
         remote: ?git_command.Remote,
     ) bool {
-        return self.submitFileList(git_exe, repo, .commit_files, oid, request_id, remote);
-    }
-
-    /// 턴 하나가 바꾼 파일 목록(P5). 키는 `<treeA> <treeB>`이고 **둘 다 hex여야 한다**.
-    ///
-    /// **tree 가 있는 기계에서 읽는다**(AT3c). 원격 Term 의 턴은 `captureTurnSnapshot` 이 저쪽에 찍으므로 그
-    /// object 는 저쪽에만 있다 — 호출자가 링의 저장소 키(`turn_snapshot.machineOf`)로 기계를 고른다. 로컬 tree 를
-    /// 원격에 묻거나 그 반대는 «없는 object» 실패다(RS7c §18.4 가 막았던 자리).
-    pub fn submitTurnFiles(
-        self: *Backend,
-        git_exe: []const u8,
-        repo: []const u8,
-        pair: []const u8,
-        request_id: u64,
-        remote: ?git_command.Remote,
-    ) bool {
-        return self.submitFileList(git_exe, repo, .turn_name_status, pair, request_id, remote);
-    }
-
-    /// 펼친 항목 하나의 파일 목록을 읽는다(커밋·턴 공용).
-    fn submitFileList(
-        self: *Backend,
-        git_exe: []const u8,
-        repo: []const u8,
-        kind: git_command.Kind,
-        key: []const u8,
-        request_id: u64,
-        remote: ?git_command.Remote,
-    ) bool {
         // **rev 자리에 넣어도 되는 값인지 여기서 막는다**(§6 심층 방어). blob spec 둘은 같은 술어로
-        // 이미 걸러지지만, 이 명령들은 rev를 그대로 인자로 실으므로 그 검사가 여기 없으면 유일한 구멍이 된다.
-        if (!isRevKey(key)) return false;
+        // 이미 걸러지지만, 이 명령은 rev를 그대로 인자로 실으므로 그 검사가 여기 없으면 유일한 구멍이 된다.
+        if (!git_command.isHexRev(oid)) return false;
         const state = self.state orelse return false;
         state.mutex.lockUncancelable(state.io);
         if (state.shutting_down or state.commit_files_inflight > 0 or state.commit_files_result != null) {
@@ -1233,10 +1163,10 @@ pub const Backend = struct {
         state.mutex.unlock(state.io);
 
         const job = state.allocator.create(Job) catch return self.abandonCommitFiles();
-        job.* = .{ .state = state, .git_exe = &.{}, .repo = &.{}, .request_id = request_id, .file_list_kind = kind };
+        job.* = .{ .state = state, .git_exe = &.{}, .repo = &.{}, .request_id = request_id };
         job.git_exe = state.allocator.dupe(u8, git_exe) catch return self.releaseCommitFilesJob(job);
         job.repo = state.allocator.dupe(u8, repo) catch return self.releaseCommitFilesJob(job);
-        job.snapshot_tree = state.allocator.dupe(u8, key) catch return self.releaseCommitFilesJob(job);
+        job.commit_oid = state.allocator.dupe(u8, oid) catch return self.releaseCommitFilesJob(job);
         // **원격 두 축은 쌍으로 든다**(하나만 들면 `remoteTarget()` 이 로컬로 읽는다).
         if (remote) |r| {
             job.remote_dest = state.allocator.dupe(u8, r.dest) catch return self.releaseCommitFilesJob(job);
@@ -1252,7 +1182,7 @@ pub const Backend = struct {
         const state = job.state;
         state.allocator.free(job.git_exe);
         state.allocator.free(job.repo);
-        if (job.snapshot_tree.len > 0) state.allocator.free(job.snapshot_tree);
+        if (job.commit_oid.len > 0) state.allocator.free(job.commit_oid);
         job.freeRemote(state.allocator); // 원격 두 축도 여기서 푼다(RS7c)
         state.allocator.destroy(job);
         return self.abandonCommitFiles();
@@ -1315,153 +1245,6 @@ pub const Backend = struct {
         return result;
     }
 
-    pub fn submitSnapshot(
-        self: *Backend,
-        git_exe: []const u8,
-        repo: []const u8,
-        index_file: []const u8,
-        surface_id: u64,
-        /// 원격 Term 이면 그 목적지(AT3c). `index_file` 은 그때 **원격 경로**다(로컬 파일이 아니다).
-        remote: ?git_command.Remote,
-        /// 원격이면 그 목적지에서 허용한 원격 루트들(줄로 이음 — WT7c-2). 워커가 이 안에 그 저장소의 루트가 있을 때만 찍는다.
-        trusted_roots: []const u8,
-    ) bool {
-        const state = self.state orelse return false;
-        state.mutex.lockUncancelable(state.io);
-        if (state.shutting_down or state.snapshot_inflight >= max_inflight or state.snapshot_result != null) {
-            state.mutex.unlock(state.io);
-            return false;
-        }
-        state.snapshot_inflight += 1;
-        _ = state.refs.fetchAdd(1, .monotonic);
-        state.mutex.unlock(state.io);
-
-        const job = state.allocator.create(SnapshotJob) catch return self.abandonSnapshot();
-        job.* = .{ .state = state, .git_exe = &.{}, .repo = &.{}, .index_file = &.{}, .surface_id = surface_id };
-        job.git_exe = state.allocator.dupe(u8, git_exe) catch return self.releaseSnapshotJob(job);
-        job.repo = state.allocator.dupe(u8, repo) catch return self.releaseSnapshotJob(job);
-        job.index_file = state.allocator.dupe(u8, index_file) catch return self.releaseSnapshotJob(job);
-        if (remote) |r| {
-            job.remote_dest = state.allocator.dupe(u8, r.dest) catch return self.releaseSnapshotJob(job);
-            job.remote_ctl = state.allocator.dupe(u8, r.control_path) catch return self.releaseSnapshotJob(job);
-            if (trusted_roots.len > 0) job.trusted_roots = state.allocator.dupe(u8, trusted_roots) catch return self.releaseSnapshotJob(job);
-        }
-        // 원격은 워커가 다시 판정한다(`remoteSnapshotTrusted` — 이 값은 신뢰 전으로 시작하는 닫힌 쪽이다).
-        job.untrusted = self.untrustedFor(repo, if (remote) |r| r.dest else null); // 계획 workspace-trust WT6b-1a·WT7b — 신뢰 판정(메인 스레드)
-        const thread = std.Thread.spawn(.{}, snapshotWorker, .{job}) catch return self.releaseSnapshotJob(job);
-        thread.detach();
-        return true;
-    }
-
-    fn releaseSnapshotJob(self: *Backend, job: *SnapshotJob) bool {
-        const state = job.state;
-        if (job.trusted_roots.len > 0) state.allocator.free(job.trusted_roots);
-        if (job.remote_ctl.len > 0) state.allocator.free(job.remote_ctl);
-        if (job.remote_dest.len > 0) state.allocator.free(job.remote_dest);
-        if (job.index_file.len > 0) state.allocator.free(job.index_file);
-        if (job.repo.len > 0) state.allocator.free(job.repo);
-        if (job.git_exe.len > 0) state.allocator.free(job.git_exe);
-        state.allocator.destroy(job);
-        return self.abandonSnapshot();
-    }
-
-    fn abandonSnapshot(self: *Backend) bool {
-        const state = self.state orelse return false;
-        state.mutex.lockUncancelable(state.io);
-        state.snapshot_inflight -= 1;
-        state.mutex.unlock(state.io);
-        state.release();
-        return false;
-    }
-
-    pub fn takeSnapshotResult(self: *Backend) ?SnapshotResult {
-        const state = self.state orelse return null;
-        state.mutex.lockUncancelable(state.io);
-        defer state.mutex.unlock(state.io);
-        const result = state.snapshot_result orelse return null;
-        state.snapshot_result = null;
-        return result;
-    }
-
-    /// 되살린 링의 tree 들이 아직 있나(AT7). `trees` 는 공백으로 붙인 hex rev 들(≤ `git_command.tree_exists_max`) — 하나라도
-    /// hex 가 아니면 거절한다(§6 심층 방어, `isRevKey` 와 같은 이유). 슬롯이 차 있으면 `false` — 호출자가 다음 tick 에 다시 낸다.
-    pub fn submitTreeCheck(
-        self: *Backend,
-        git_exe: []const u8,
-        repo: []const u8,
-        trees: []const u8,
-        session_id: []const u8,
-        remote: ?git_command.Remote,
-    ) bool {
-        if (session_id.len == 0 or session_id.len > 64) return false;
-        var it = std.mem.tokenizeScalar(u8, trees, ' ');
-        var n: usize = 0;
-        while (it.next()) |part| : (n += 1) {
-            if (!git_command.isHexRev(part)) return false;
-        }
-        if (n == 0 or n > git_command.tree_exists_max) return false;
-        const state = self.state orelse return false;
-        state.mutex.lockUncancelable(state.io);
-        if (state.shutting_down or state.tree_check_inflight > 0 or state.tree_check_result != null) {
-            state.mutex.unlock(state.io);
-            return false;
-        }
-        state.tree_check_inflight += 1;
-        _ = state.refs.fetchAdd(1, .monotonic);
-        state.mutex.unlock(state.io);
-
-        const job = state.allocator.create(TreeCheckJob) catch return self.abandonTreeCheck();
-        job.* = .{ .state = state, .git_exe = &.{}, .repo = &.{}, .trees = &.{} };
-        @memcpy(job.session[0..session_id.len], session_id);
-        job.session_len = session_id.len;
-        job.git_exe = state.allocator.dupe(u8, git_exe) catch return self.releaseTreeCheckJob(job);
-        job.repo = state.allocator.dupe(u8, repo) catch return self.releaseTreeCheckJob(job);
-        job.trees = state.allocator.dupe(u8, trees) catch return self.releaseTreeCheckJob(job);
-        if (remote) |r| {
-            job.remote_dest = state.allocator.dupe(u8, r.dest) catch return self.releaseTreeCheckJob(job);
-            job.remote_ctl = state.allocator.dupe(u8, r.control_path) catch return self.releaseTreeCheckJob(job);
-        }
-        job.untrusted = self.untrustedFor(repo, if (remote) |r| r.dest else null); // 계획 workspace-trust WT6b-1a·WT7b — 신뢰 판정(메인 스레드)
-        const thread = std.Thread.spawn(.{}, treeCheckWorker, .{job}) catch return self.releaseTreeCheckJob(job);
-        thread.detach();
-        return true;
-    }
-
-    fn releaseTreeCheckJob(self: *Backend, job: *TreeCheckJob) bool {
-        const state = job.state;
-        job.freeAll();
-        state.allocator.destroy(job);
-        return self.abandonTreeCheck();
-    }
-
-    fn abandonTreeCheck(self: *Backend) bool {
-        const state = self.state orelse return false;
-        state.mutex.lockUncancelable(state.io);
-        state.tree_check_inflight -= 1;
-        state.mutex.unlock(state.io);
-        state.release();
-        return false;
-    }
-
-    /// 판정자 전용 — tree 확인 결과를 **git 없이** 심는다(AT7 배선 판정: 결과가 오면 세션을 통째로 접는가). 제품 경로는 안 부른다.
-    pub fn testInjectTreeCheckResult(self: *Backend, res: TreeCheckResult) bool {
-        const state = self.state orelse return false;
-        state.mutex.lockUncancelable(state.io);
-        defer state.mutex.unlock(state.io);
-        if (state.tree_check_result != null) return false;
-        state.tree_check_result = res;
-        return true;
-    }
-
-    pub fn takeTreeCheckResult(self: *Backend) ?TreeCheckResult {
-        const state = self.state orelse return null;
-        state.mutex.lockUncancelable(state.io);
-        defer state.mutex.unlock(state.io);
-        const result = state.tree_check_result orelse return null;
-        state.tree_check_result = null;
-        return result;
-    }
-
     /// 완료된 diff 본문의 소유권을 넘긴다. frame tick에서 불러도 syscall이 없다.
     pub fn takeDiffResult(self: *Backend) ?DiffResult {
         const state = self.state orelse return null;
@@ -1491,123 +1274,6 @@ pub const Backend = struct {
         return result;
     }
 };
-
-/// 비교 기준에 따라 두 쪽을 모은다(docs/editor-surface-dock.md §3.5 표).
-///   staged   : `HEAD:<path>` ↔ `:<path>`   (커밋된 것 ↔ 스테이지된 것)
-///   unstaged : `:<path>`     ↔ 작업트리 파일 (스테이지된 것 ↔ 지금 파일)
-///   untracked: 없음          ↔ 작업트리 파일 (비교 대상이 없다 — 왼쪽은 빈 문서)
-const SnapshotJob = struct {
-    /// `Job.untrusted` 와 같다(스냅샷은 신뢰한 저장소에서만 찍지만 — 호출자가 거른다 — 판정을 같은 자리로 싣는다).
-    untrusted: bool = true,
-    state: *State,
-    git_exe: []u8,
-    repo: []u8,
-    index_file: []u8,
-    surface_id: u64,
-    /// 원격 Term 의 턴(AT3c) — 비면 로컬. 둘 다 있어야 원격이다(`remoteTarget`).
-    remote_dest: []u8 = &.{},
-    remote_ctl: []u8 = &.{},
-    /// 원격 턴의 신뢰 판정 재료(계획 workspace-trust WT7c-2) — 제출할 때 그 목적지에서 허용한 원격 루트들(줄로 이음). 신뢰 표는 메인 스레드
-    /// 전용이라 워커는 이것과 그 왕복에서 읽은 루트·홈으로 판정한다(`remoteSnapshotTrusted`). 로컬 턴은 비어 있다(호출자가 이미 걸렀다).
-    trusted_roots: []u8 = &.{},
-
-    fn remoteTarget(self: *const SnapshotJob) ?git_command.Remote {
-        if (self.remote_dest.len == 0 or self.remote_ctl.len == 0) return null;
-        return .{ .dest = self.remote_dest, .control_path = self.remote_ctl };
-    }
-};
-
-const TreeCheckJob = struct {
-    /// `Job.untrusted` 와 같다.
-    untrusted: bool = true,
-    state: *State,
-    git_exe: []u8,
-    repo: []u8,
-    trees: []u8,
-    session: [64]u8 = undefined,
-    session_len: usize = 0,
-    remote_dest: []u8 = &.{},
-    remote_ctl: []u8 = &.{},
-
-    fn remoteTarget(self: *const TreeCheckJob) ?git_command.Remote {
-        if (self.remote_dest.len == 0 or self.remote_ctl.len == 0) return null;
-        return .{ .dest = self.remote_dest, .control_path = self.remote_ctl };
-    }
-
-    fn freeAll(self: *TreeCheckJob) void {
-        const a = self.state.allocator;
-        if (self.remote_ctl.len > 0) a.free(self.remote_ctl);
-        if (self.remote_dest.len > 0) a.free(self.remote_dest);
-        if (self.trees.len > 0) a.free(self.trees);
-        if (self.repo.len > 0) a.free(self.repo);
-        if (self.git_exe.len > 0) a.free(self.git_exe);
-    }
-};
-
-fn treeCheckWorker(job: *TreeCheckJob) void {
-    read_untrusted = job.untrusted; // 계획 workspace-trust WT6b-1a — 이 스레드의 읽기 정책(러너가 읽는다)
-    const state = job.state;
-    var result: TreeCheckResult = .{ .session_len = job.session_len };
-    @memcpy(result.session[0..job.session_len], job.session[0..job.session_len]);
-    // 출력은 안 본다 — exit 0 이면 전부 있고, 128 이면 하나라도 없다(`git_command.Kind.tree_exists`).
-    if (runOn(state.allocator, job.remoteTarget(), .tree_exists, job.git_exe, job.repo, job.trees)) |out| {
-        state.allocator.free(out.bytes);
-        result.ok = true;
-    } else |_| {}
-    job.freeAll();
-    state.allocator.destroy(job);
-
-    state.mutex.lockUncancelable(state.io);
-    if (!state.shutting_down and state.tree_check_result == null) state.tree_check_result = result;
-    state.tree_check_inflight -= 1;
-    state.mutex.unlock(state.io);
-    state.release();
-}
-
-fn snapshotWorker(job: *SnapshotJob) void {
-    read_untrusted = job.untrusted; // 계획 workspace-trust WT6b-1a — 이 스레드의 읽기 정책(러너가 읽는다)
-    const state = job.state;
-    var result: SnapshotResult = .{ .surface_id = job.surface_id };
-    // 오래된 형제 index(크래시로 남은 다른 창의 것)를 프로세스당 한 번 거둔다 — 메인이 아니라 여기인 이유는
-    // 수천 개를 `stat` 하는 비용이 프레임에 들어가면 안 되기 때문이다. 쓰기 **앞**이라 방금 쓴 파일은 후보가 아니다.
-    if (job.remoteTarget()) |remote| {
-        // **원격 턴**(AT3c): 임시 index 는 원격 `/tmp` 의 파일이고 세 명령이 각각 ControlMaster 위 exec 하나다.
-        // 형제 index 정리는 로컬 파일 세계의 일이라 여기선 없다.
-        // **신뢰한 원격 저장소에서만 찍는다**(계획 workspace-trust WT7c-2) — 판정은 이 왕복의 루트·홈으로(그 사이 cwd 의 저장소가 바뀌었을
-        // 수 있다); 아니면 찍지 않는다(실패한 스냅샷처럼 링에 안 든다). 찍을 때는 신뢰 규칙이다(지연 가져오기를 막으면 `read-tree HEAD`
-        // 가 실패해 저장소 전체를 「턴 변경」으로 담는다 — 그래서 신뢰 전엔 아예 안 찍는다).
-        read_untrusted = true;
-        if (remoteSnapshotTrusted(state.allocator, remote, job)) {
-            read_untrusted = false;
-            if (takeTurnSnapshotRemote(state.allocator, remote, job.repo, job.index_file)) |tree| {
-                result.tree = tree;
-            } else |_| {}
-        }
-    } else {
-        _ = turn_index_cache.sweepStaleSiblingsOnce(state.io, job.index_file);
-        if (takeTurnSnapshot(state.allocator, job.git_exe, job.repo, job.index_file)) |tree| {
-            result.tree = tree;
-        } else |_| {}
-    }
-
-    if (job.trusted_roots.len > 0) state.allocator.free(job.trusted_roots);
-    if (job.remote_ctl.len > 0) state.allocator.free(job.remote_ctl);
-    if (job.remote_dest.len > 0) state.allocator.free(job.remote_dest);
-    state.allocator.free(job.index_file);
-    state.allocator.free(job.repo);
-    state.allocator.free(job.git_exe);
-    state.allocator.destroy(job);
-
-    state.mutex.lockUncancelable(state.io);
-    if (!state.shutting_down and state.snapshot_result == null) {
-        state.snapshot_result = result;
-    } else {
-        result.deinit(state.allocator);
-    }
-    state.snapshot_inflight -= 1;
-    state.mutex.unlock(state.io);
-    state.release();
-}
 
 fn repoStatusWorker(job: *Job) void {
     read_untrusted = job.untrusted; // 계획 workspace-trust WT6b-1a — 이 스레드의 읽기 정책(러너가 읽는다)
@@ -1674,24 +1340,13 @@ fn logWorker(job: *Job) void {
     state.release();
 }
 
-/// rev 키로 넘겨도 되는 값인가. 커밋은 hex 하나, 턴은 hex 둘(공백 구분)이다 — **둘 다** 검사한다.
-fn isRevKey(key: []const u8) bool {
-    var it = std.mem.tokenizeScalar(u8, key, ' ');
-    var n: usize = 0;
-    while (it.next()) |part| : (n += 1) {
-        if (!git_command.isHexRev(part)) return false;
-    }
-    return n == 1 or n == 2;
-}
-
 fn commitFilesWorker(job: *Job) void {
     read_untrusted = job.untrusted; // 계획 workspace-trust WT6b-1a — 이 스레드의 읽기 정책(러너가 읽는다)
     const state = job.state;
     var result: CommitFilesResult = .{ .request_id = job.request_id };
-    // 커밋 OID는 `snapshot_tree` 자리를 빌린다 — 그 필드는 "이 작업이 읽을 rev"라는 같은 뜻이다.
-    result.oid = state.allocator.dupe(u8, job.snapshot_tree) catch &.{};
-    // **원격 인지 러너를 쓴다**(RS7c). 턴 축은 호출자가 막으므로 여기 오는 원격은 커밋뿐이다.
-    if (runOn(state.allocator, job.remoteTarget(), job.file_list_kind, job.git_exe, job.repo, job.snapshot_tree)) |out| {
+    result.oid = state.allocator.dupe(u8, job.commit_oid) catch &.{};
+    // **원격 인지 러너를 쓴다**(RS7c).
+    if (runOn(state.allocator, job.remoteTarget(), .commit_files, job.git_exe, job.repo, job.commit_oid)) |out| {
         result.text = out.bytes;
         result.truncated = out.truncated;
         result.ok = true;
@@ -1701,8 +1356,7 @@ fn commitFilesWorker(job: *Job) void {
         // 는 부모 쪽 blob 을 읽어야 하는데 신뢰 전엔 가져오지 않는다. tree 끼리의 `--raw` 는 blob 을 안 읽는다.
         if (read_untrusted and isPartialClone(state.allocator, job.remoteTarget(), job.git_exe, job.repo)) {
             result.failure = .partial_clone;
-            const raw_kind: git_command.Kind = if (job.file_list_kind == .turn_name_status) .turn_name_status_raw else .commit_files_raw;
-            if (runOn(state.allocator, job.remoteTarget(), raw_kind, job.git_exe, job.repo, job.snapshot_tree)) |out| {
+            if (runOn(state.allocator, job.remoteTarget(), .commit_files_raw, job.git_exe, job.repo, job.commit_oid)) |out| {
                 result.text = out.bytes;
                 result.truncated = out.truncated;
                 result.ok = true; // `failure = .partial_clone` 은 남긴다 — 줄여 읽었다는 사실
@@ -1711,7 +1365,7 @@ fn commitFilesWorker(job: *Job) void {
     }
     state.allocator.free(job.git_exe);
     state.allocator.free(job.repo);
-    if (job.snapshot_tree.len > 0) state.allocator.free(job.snapshot_tree);
+    if (job.commit_oid.len > 0) state.allocator.free(job.commit_oid);
     job.freeRemote(state.allocator);
     state.allocator.destroy(job);
 
@@ -1785,7 +1439,7 @@ fn branchesWorker(job: *Job) void {
     var result: BranchesResult = .{ .request_id = job.request_id };
     // 어떤 목록인지는 **호출자가 정한다**(전환용 로컬 브랜치 / 기준 후보 — §3.5). 여기서 고르면
     // 같은 워커가 두 뜻을 갖고, 부르는 쪽은 무엇이 올지 모른 채 결과를 받는다.
-    if (run(state.allocator, job.file_list_kind, job.git_exe, job.repo)) |out| {
+    if (run(state.allocator, job.branches_kind, job.git_exe, job.repo)) |out| {
         result.text = out.bytes;
         result.ok = true;
     } else |_| {}
@@ -1868,9 +1522,9 @@ fn runMarkersBatch(allocator: std.mem.Allocator, job: *const Job, paths: []const
     const o = if (job.remoteTarget()) |target| blk: {
         var remote_buf: [git_command.max_argv][]const u8 = undefined;
         var cmd_buf: [git_command.max_remote_command_bytes]u8 = undefined;
-        const argv = git_command.buildRemoteWithConfig(local, target, null, null, read_untrusted, &remote_buf, &cmd_buf) orelse return false;
-        break :blk runArgvWithEnv(allocator, argv, null, true, null, true) catch return false;
-    } else runArgvWithEnv(allocator, local, null, false, null, true) catch return false;
+        const argv = git_command.buildRemoteWithConfig(local, target, null, read_untrusted, &remote_buf, &cmd_buf) orelse return false;
+        break :blk runArgvWithEnv(allocator, argv, true, null, true) catch return false;
+    } else runArgvWithEnv(allocator, local, false, null, true) catch return false;
     defer allocator.free(o.bytes);
     // ⚠️ **로컬 e2e 로 못 가르는 셋**(S4 적대적 2회차 B7·B8·B9): ① 이 잘림 가드 — 상한이 커서 경로 몇 개로는
     // 안 잘린다, ② 원격 갈래의 `empty_on_exit_1` — 원격 저장소가 판정자에 없다, ③ 비충돌 행을 grep 에
@@ -1880,6 +1534,10 @@ fn runMarkersBatch(allocator: std.mem.Allocator, job: *const Job, paths: []const
     return true;
 }
 
+/// 비교 기준에 따라 두 쪽을 모은다(docs/editor-surface-dock.md §3.5 표).
+///   staged   : `HEAD:<path>` ↔ `:<path>`   (커밋된 것 ↔ 스테이지된 것)
+///   unstaged : `:<path>`     ↔ 작업트리 파일 (스테이지된 것 ↔ 지금 파일)
+///   untracked: 없음          ↔ 작업트리 파일 (비교 대상이 없다 — 왼쪽은 빈 문서)
 fn diffWorker(job: *Job) void {
     read_untrusted = job.untrusted; // 계획 workspace-trust WT6b-1a — 이 스레드의 읽기 정책(러너가 읽는다)
     const state = job.state;
@@ -1900,29 +1558,6 @@ fn diffWorker(job: *Job) void {
     const left_parent: ?[]const u8 = if (git_command.isHexRev(left_trim)) std.fmt.bufPrint(&parent_buf, "{s}^", .{left_trim}) catch null else null;
 
     // untracked는 비교 대상 자체가 없다 — 왼쪽을 읽지 않는다(읽으면 같은 경로가 추적 중일 때 엉뚱한 내용이 실린다).
-    if (target.base == .turn_range) {
-        // 턴 하나: 스냅샷 tree 둘. **양쪽 다 tree라** 작업트리를 읽지 않는다 — 그 턴의 결과가 지금
-        // 파일 상태와 무관하게 고정된다(§3.5.4).
-        if (commitSide(state.allocator, job, target.left_rev)) |out| {
-            result.original = out.bytes;
-            if (out.truncated) truncated = true;
-            had_side = true;
-        } else |_| if (treeUnfetched(state.allocator, job, &probed, left_trim, old_path)) {
-            unfetched = true;
-        }
-        if (commitSide(state.allocator, job, target.right_rev)) |out| {
-            result.modified = out.bytes;
-            if (out.truncated) truncated = true;
-            had_side = true;
-        } else |_| if (treeUnfetched(state.allocator, job, &probed, std.mem.trim(u8, target.right_rev, " \t\r\n"), old_path)) {
-            unfetched = true;
-        }
-        result.ok = had_side and !unfetched;
-        result.truncated = truncated;
-        finishDiff(state, job, target, result);
-        return;
-    }
-
     if (target.base == .commit) {
         // 히스토리에서 고른 커밋: `커밋^ ↔ 커밋`(P4b). 둘 다 커밋이라 작업트리를 읽지 않는다 —
         // 그 커밋 시점의 두 쪽이라 지금 파일이 무엇이든 화면이 바뀌지 않아야 한다.
@@ -2001,10 +1636,10 @@ fn diffWorker(job: *Job) void {
         // 충돌은 왼쪽이 HEAD다 — index엔 stage 0이 없어 `:<경로>`가 실패한다(실측).
         const side: git_command.BlobSide = switch (target.base) {
             .staged, .conflict => .head,
-            // `.commit`·`.turn_range`는 위에서 이미 돌려보냈다 — 여기 오면 그 자체가 버그다.
+            // `.commit`은 위에서 이미 돌려보냈다 — 여기 오면 그 자체가 버그다.
             // `.save_conflict` 은 **git 을 부르지 않는다**(세션이 직접 채운다) — 여기 오면 그 자체가
             // 버그다. `.index` 로 떨어뜨리면 그 버그가 「index 내용이 왼쪽에 뜬다」로 조용히 나타난다.
-            .unstaged, .untracked, .commit, .turn_range, .task, .merge_stages, .save_conflict => .index,
+            .unstaged, .untracked, .commit, .task, .merge_stages, .save_conflict => .index,
         };
         if (blobSide(state.allocator, job, side)) |out| {
             result.original = out.bytes;
@@ -2049,7 +1684,6 @@ fn finishDiff(state: *State, job: *Job, target: Job.DiffTarget, result_in: DiffR
     state.allocator.free(target.rel_path);
     if (target.orig_rel_path.len > 0) state.allocator.free(target.orig_rel_path);
     if (target.left_rev.len > 0) state.allocator.free(target.left_rev);
-    if (target.right_rev.len > 0) state.allocator.free(target.right_rev);
     job.freeRemote(state.allocator);
     state.allocator.free(job.git_exe);
     state.allocator.free(job.repo);
@@ -2068,120 +1702,6 @@ fn finishDiff(state: *State, job: *Job, target: Job.DiffTarget, result_in: DiffR
 }
 
 /// `Output`을 그대로 돌려준다 — `truncated`를 버리면 상한에서 잘린 내용이 온전한 파일처럼 보인다(리뷰 지적).
-/// 턴 스냅샷을 찍고 tree OID를 돌려준다(호출자 소유). 세 명령이 **같은 임시 index**를 공유한다:
-/// `read-tree HEAD` → `add -A` → `write-tree`. 진짜 index·작업트리는 안 바뀐다(실측으로 확인).
-///
-/// **임시 index는 저장소 밖**이어야 한다 — 안에 두면 그 파일 자체가 `add -A`에 잡혀 스냅샷이 자기를 포함한다.
-pub fn takeTurnSnapshot(
-    allocator: std.mem.Allocator,
-    git_exe: []const u8,
-    repo: []const u8,
-    index_file: []const u8,
-) ![]u8 {
-    // `read-tree HEAD`는 **커밋이 하나도 없는 저장소에서 실패한다** — 그건 오류가 아니라 "기준이 빈 트리"라는
-    // 뜻이다(에이전트가 새 프로젝트를 만드는 흔한 경우). 실패해도 그대로 두면 임시 index가 빈 채로 남고,
-    // 이어지는 `add -A`가 작업트리 전체를 담아 정확히 우리가 원하는 스냅샷이 된다. 여기서 접으면 첫 커밋 전까지
-    // "에이전트가 방금 바꾼 것"이 통째로 안 뜬다.
-    {
-        const out = runWithEnv(allocator, .snapshot_read_tree, git_exe, repo, null, index_file) catch null;
-        if (out) |ok| {
-            allocator.free(ok.bytes);
-        } else {
-            // 실패했으면 임시 index를 **지우고** 시작한다. 이 파일은 턴마다 재사용하므로(그래야 24 ms다),
-            // 남겨 두면 지난 턴의 항목이 남아 스냅샷이 "그때 있던 파일 + 지금 파일"이 된다.
-            var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-            if (std.fmt.bufPrintSentinel(&path_buf, "{s}", .{index_file}, 0)) |path_z| {
-                _ = std.c.unlink(path_z.ptr);
-            } else |_| {}
-        }
-    }
-    {
-        const out = try runWithEnv(allocator, .snapshot_add, git_exe, repo, null, index_file);
-        allocator.free(out.bytes); // 출력이 없다(실패는 종료 코드로 온다)
-    }
-    const written = try runWithEnv(allocator, .snapshot_write_tree, git_exe, repo, null, index_file);
-    errdefer allocator.free(written.bytes);
-    const trimmed = std.mem.trim(u8, written.bytes, " \t\r\n");
-    if (trimmed.len == 0) {
-        allocator.free(written.bytes);
-        return error.GitFailed;
-    }
-    const oid = try allocator.dupe(u8, trimmed);
-    allocator.free(written.bytes);
-    return oid;
-}
-
-/// `takeTurnSnapshot` 의 **원격판**(AT3c). 같은 세 단계를 `runOnWithIndex` 로 원격에서 돌린다 — `GIT_INDEX_FILE` 은
-/// 원격 명령 문자열에 실리고(`git_command.buildRemoteWithIndex`), 그 경로는 원격 `/tmp` 의 파일이다.
-///
-/// 로컬과 다른 점 하나: `read-tree HEAD` 가 실패한 unborn 저장소에서 로컬은 index 파일을 `unlink` 하지만 원격에는
-/// 그 손이 없다 — git 자신에게 `read-tree --empty` 로 비우게 한다. 그것도 실패하면(index 파일을 못 만드는 곳)
-/// `add -A` 가 실패해 스냅샷이 없다고 드러난다 — 지난 턴의 항목이 섞인 스냅샷을 내지는 않는다.
-pub fn takeTurnSnapshotRemote(
-    allocator: std.mem.Allocator,
-    remote: git_command.Remote,
-    repo: []const u8,
-    index_file: []const u8,
-) ![]u8 {
-    {
-        const out = runOnWithIndex(allocator, remote, .snapshot_read_tree, repo, index_file) catch null;
-        if (out) |ok| {
-            allocator.free(ok.bytes);
-        } else {
-            const cleared = try runOnWithIndex(allocator, remote, .snapshot_read_tree_empty, repo, index_file);
-            allocator.free(cleared.bytes);
-        }
-    }
-    {
-        const out = try runOnWithIndex(allocator, remote, .snapshot_add, repo, index_file);
-        allocator.free(out.bytes);
-    }
-    const written = try runOnWithIndex(allocator, remote, .snapshot_write_tree, repo, index_file);
-    errdefer allocator.free(written.bytes);
-    const trimmed = std.mem.trim(u8, written.bytes, " \t\r\n");
-    if (trimmed.len == 0) {
-        allocator.free(written.bytes);
-        return error.GitFailed;
-    }
-    const oid = try allocator.dupe(u8, trimmed);
-    allocator.free(written.bytes);
-    return oid;
-}
-
-/// 원격 턴을 찍어도 되나(계획 workspace-trust WT7c-2) — 이 왕복에서 루트(`rev-parse --show-toplevel`)와 원격 홈을 읽어, 루트가 제출 때
-/// 실어 온 허용 목록(`SnapshotJob.trusted_roots`)에 있고 묻지 않는 root(홈 자체·그 조상 — `trust.remoteRootRefused`)가 아닐 때만 참.
-/// 어느 하나라도 못 읽으면 거짓(닫힌 쪽). 호출자가 이 읽기를 신뢰 전 규칙으로 돌린다.
-fn remoteSnapshotTrusted(allocator: std.mem.Allocator, remote: git_command.Remote, job: *const SnapshotJob) bool {
-    if (job.trusted_roots.len == 0) return false;
-    const out = runOn(allocator, remote, .repo_root, job.git_exe, job.repo, null) catch return false;
-    defer allocator.free(out.bytes);
-    const root = std.mem.trim(u8, out.bytes, " \t\r\n");
-    if (root.len == 0) return false;
-    const home = readRemoteHome(allocator, remote);
-    defer allocator.free(home);
-    if (home.len == 0 or maru.session.editor.lsp.trust.remoteRootRefused(root, home)) return false;
-    var it = std.mem.splitScalar(u8, job.trusted_roots, '\n');
-    while (it.next()) |allowed| if (allowed.len > 0 and std.mem.eql(u8, allowed, root)) return true;
-    return false;
-}
-
-/// `runOn` + 원격 임시 index(AT3c). 원격 전용이다 — 로컬 index 는 `runWithEnv` 가 자식 env 로 건다. 신뢰 전 env 는 이 스레드의 읽기
-/// 정책을 따른다(WT7c-2 — 원격 턴은 신뢰한 저장소에서만 찍으므로 실제로는 신뢰 규칙이다).
-fn runOnWithIndex(
-    allocator: std.mem.Allocator,
-    remote: git_command.Remote,
-    kind: git_command.Kind,
-    repo: []const u8,
-    index_file: []const u8,
-) !Output {
-    var argv_buf: [git_command.max_argv][]const u8 = undefined;
-    const local = git_command.build(kind, git_command.remote_git_exe, repo, null, &argv_buf);
-    var remote_buf: [git_command.max_argv][]const u8 = undefined;
-    var cmd_buf: [git_command.max_remote_command_bytes]u8 = undefined;
-    const argv = git_command.buildRemoteWithConfig(local, remote, index_file, null, read_untrusted, &remote_buf, &cmd_buf) orelse return error.GitFailed;
-    return runArgvWithEnv(allocator, argv, null, true, null, false) catch |err| return mapRemoteExitError(err);
-}
-
 /// 그 커밋의 blob(브랜치 섹션 왼쪽). rename이면 옛 경로를 읽는다 — 새 경로는 그 커밋에 없다.
 fn commitSide(allocator: std.mem.Allocator, job: *Job, rev: []const u8) !Output {
     var spec_buf: [std.fs.max_path_bytes + 72]u8 = undefined;
@@ -2239,7 +1759,7 @@ fn worktreeSideOn(allocator: std.mem.Allocator, job: *Job, rel_path: []const u8)
     // **이 읽기도 원격이다**(적대적 검증 1회차). `runOn` 만 배선하고 여기를 빼면, 소켓이 죽어 diff 가
     // 안 열려도 화면은 「읽지 못함」만 말한다 — 목록은 「연결이 끊겼다」라고 말하는데 diff 는 딴소리를
     // 하는 셈이라, 사용자는 둘 중 무엇을 믿을지 알 수 없다.
-    const out = runArgvWithEnv(allocator, argv, null, true, null, false) catch |err| return mapRemoteExitError(err);
+    const out = runArgvWithEnv(allocator, argv, true, null, false) catch |err| return mapRemoteExitError(err);
     // ⚠️ **잘림을 원격 상한으로 다시 판정한다**(RS3a 적대적 검증 3회차). `runArgvWithEnv` 는 로컬 상한
     // (`max_output_bytes`, 16 MiB)으로만 보는데 원격은 그 전에 `head -c` 로 **4 MiB 에서 잘린다** —
     // 그대로 두면 잘린 파일이 `truncated = false` 로 와서 **온전한 파일처럼** 화면에 뜬다(뷰어는 잘린
@@ -2393,7 +1913,7 @@ fn mapRemoteExitError(err: anyerror) anyerror {
 
 /// 이 스레드의 읽기 정책(계획 workspace-trust WT6b-1a) — 읽기 워커가 시작할 때 작업의 판정으로 세우고(`Job.untrusted`),
 /// 러너(`runArgvWithEnv`)가 신뢰 전이면 `git_command.untrusted_env_overrides` 를 싣는다. 인자로 넘기지 않는 이유는 러너를
-/// 부르는 자리가 수십 곳이라서다 — 대신 **읽기 워커 아홉이 모두 세운다**(판정자가 센다). 워커가 아닌 스레드(메인·쓰기 워커·
+/// 부르는 자리가 수십 곳이라서다 — 대신 **읽기 워커 일곱이 모두 세운다**(판정자가 센다). 워커가 아닌 스레드(메인·쓰기 워커·
 /// 판정자)는 기본값(신뢰)이다 — 쓰기의 신뢰 전 처리는 신뢰 시트다(WT6b-2). 원격 읽기는 이 값과 무관하게 늘 싣는다
 /// (`git_command.buildRemote`).
 threadlocal var read_untrusted: bool = false;
@@ -2466,12 +1986,12 @@ fn runFilterProbe(allocator: std.mem.Allocator, remote: ?git_command.Remote, kin
     if (remote) |target| {
         var remote_buf: [git_command.max_argv][]const u8 = undefined;
         var cmd_buf: [git_command.max_remote_command_bytes]u8 = undefined;
-        const argv = git_command.buildRemoteWithConfig(local, target, null, config, true, &remote_buf, &cmd_buf) orelse return error.GitFailed; // 대체 조회도 `COUNT=0` — 읽기와 같은 상속 env; 조회는 신뢰 전 읽기만 한다
-        return runArgvWithEnv(allocator, argv, null, true, null, true) catch |err| return mapRemoteExitError(err);
+        const argv = git_command.buildRemoteWithConfig(local, target, config, true, &remote_buf, &cmd_buf) orelse return error.GitFailed; // 대체 조회도 `COUNT=0` — 읽기와 같은 상속 env; 조회는 신뢰 전 읽기만 한다
+        return runArgvWithEnv(allocator, argv, true, null, true) catch |err| return mapRemoteExitError(err);
     }
     read_filter_env = config;
     defer read_filter_env = &.{};
-    return runArgvWithEnv(allocator, local, null, false, null, true);
+    return runArgvWithEnv(allocator, local, false, null, true);
 }
 
 /// 신뢰 전 읽기가 실패한 뒤 — 그 저장소가 partial clone 인가(promisor 원격이 있나 — `git_command.Kind.partial_clone_probe`).
@@ -2564,7 +2084,7 @@ fn readRemoteHome(allocator: std.mem.Allocator, remote: git_command.Remote) []u8
     var argv_buf: [git_command.max_argv][]const u8 = undefined;
     var cmd_buf: [git_command.max_remote_command_bytes]u8 = undefined;
     const argv = git_command.buildRemoteHome(remote, &argv_buf, &cmd_buf) orelse return &.{};
-    const out = runArgvWithEnv(allocator, argv, null, true, null, false) catch return &.{};
+    const out = runArgvWithEnv(allocator, argv, true, null, false) catch return &.{};
     defer allocator.free(out.bytes);
     const line = std.mem.trimEnd(u8, out.bytes, "\n");
     if (line.len == 0 or line[0] != '/' or std.mem.indexOfScalar(u8, line, '\n') != null or out.truncated) return &.{};
@@ -2595,7 +2115,7 @@ fn runOn(
     const target = remote orelse {
         read_filter_env = filters;
         defer read_filter_env = &.{};
-        return runArgvWithEnv(allocator, local, null, false, null, false);
+        return runArgvWithEnv(allocator, local, false, null, false);
     };
     var remote_buf: [git_command.max_argv][]const u8 = undefined;
     var cmd_buf: [git_command.max_remote_command_bytes]u8 = undefined;
@@ -2603,33 +2123,17 @@ fn runOn(
     // 를 조회와 읽기가 **똑같이** 버려야, 조회가 못 본 저장소를 읽기가 보는 일이 없다(적대적 검증 WT6b-1b-ii 1회차 실측 —
     // 상속한 `safe.directory` 로 읽기만 저장소를 열고 덮어쓰기 없이 필터를 돌렸다). 원격 셸의 env 는 우리가 못 읽어 뒤에 잇지 못한다.
     const remote_config: ?[]const git_command.ConfigPair = if (read_untrusted and git_command.kindRunsFilters(kind)) filters else null;
-    const argv = git_command.buildRemoteWithConfig(local, target, null, remote_config, read_untrusted, &remote_buf, &cmd_buf) orelse
+    const argv = git_command.buildRemoteWithConfig(local, target, remote_config, read_untrusted, &remote_buf, &cmd_buf) orelse
         return if (filters.len > 0) error.RepoFiltersRefused else error.GitFailed; // 명령 상한 — 끄지 못한 채로는 안 돌린다
     // **원격에서만 종료 코드를 이야기로 바꾼다.** 로컬 git 이 127·255 를 내는 일은 없고, 낸다면 그것은
     // git 이 한 말이라 우리가 다시 해석하면 안 된다.
-    return runArgvWithEnv(allocator, argv, null, true, null, false) catch |err| return mapRemoteExitError(err);
-}
-
-/// `index_file`이 있으면 `GIT_INDEX_FILE`로 걸어 **그 index에만** 쓰게 한다(턴 스냅샷). 진짜 index를 안 건드리는
-/// 근거가 이 한 줄이므로, 스냅샷 명령은 반드시 이 경로로만 돈다.
-fn runWithEnv(
-    allocator: std.mem.Allocator,
-    kind: git_command.Kind,
-    git_exe: []const u8,
-    repo: []const u8,
-    arg: ?[]const u8,
-    index_file: ?[]const u8,
-) !Output {
-    var argv_buf: [git_command.max_argv][]const u8 = undefined;
-    const argv_slices = git_command.build(kind, git_exe, repo, arg, &argv_buf);
-    return runArgvWithEnv(allocator, argv_slices, index_file, false, null, false);
+    return runArgvWithEnv(allocator, argv, true, null, false) catch |err| return mapRemoteExitError(err);
 }
 
 /// **argv 를 직접 받는 진입점.** `check-ignore` 는 경로가 argv 뒤에 붙어 kind 하나로 만들 수 없어
-/// (`git_command.buildCheckIgnore`) 이 자리를 쓴다. 아래 본문은 원래 `runWithEnv` 의 것 그대로다 —
-/// 실행 방식(fork+exec+pipe·환경 덮어쓰기·exit code 해석)을 두 벌로 만들지 않기 위해 갈랐다.
+/// (`git_command.buildCheckIgnore`) 이 자리를 쓴다.
 fn runArgv(allocator: std.mem.Allocator, argv_slices: []const []const u8) !Output {
-    return runArgvWithEnv(allocator, argv_slices, null, false, null, false);
+    return runArgvWithEnv(allocator, argv_slices, false, null, false);
 }
 
 /// `check-ignore` 전용 진입점 — 경로를 stdin 으로 보내고, **exit 1 을 빈 답으로 받는다.**
@@ -2637,13 +2141,12 @@ fn runArgv(allocator: std.mem.Allocator, argv_slices: []const []const u8) !Outpu
 /// 그 둘을 한 함수로 묶는 이유: 둘 다 **이 명령 하나의 계약**이라 다른 읽기에 새면 안 된다.
 /// exit 1 을 일반 읽기에 열어 주면 「git 이 거부했다」가 조용히 빈 목록으로 보인다.
 fn runArgvCheckIgnore(allocator: std.mem.Allocator, argv_slices: []const []const u8, stdin_bytes: []const u8) !Output {
-    return runArgvWithEnv(allocator, argv_slices, null, false, stdin_bytes, true);
+    return runArgvWithEnv(allocator, argv_slices, false, stdin_bytes, true);
 }
 
 fn runArgvWithEnv(
     allocator: std.mem.Allocator,
     argv_slices: []const []const u8,
-    index_file: ?[]const u8,
     /// **원격 명령일 때만 참.** 127·255 를 이름 있는 오류로 올릴지 정한다(RS4 §2.2 ⑺).
     ///
     /// ⚠️ **로컬에서 켜면 거짓말이 된다.** 우리 자식은 `execve` 가 실패하면 스스로 **127** 로 끝난다
@@ -2664,7 +2167,7 @@ fn runArgvWithEnv(
     // **POSIX 갈래는 한 줄도 안 건드린다.** 돌아가는 검증된 경로를 옮기지 않는 것이 이 배선의 전제다 —
     // 옮기면 검증할 수 없는 코드로 검증된 코드를 바꾸는 일이 된다(Windows 호스트에서는 POSIX 테스트를
     // 못 돌린다).
-    if (comptime builtin.os.tag == .windows) return runArgvWithEnvWindows(allocator, argv_slices, index_file, remote_exit_codes, stdin_bytes, empty_on_exit_1);
+    if (comptime builtin.os.tag == .windows) return runArgvWithEnvWindows(allocator, argv_slices, remote_exit_codes, stdin_bytes, empty_on_exit_1);
 
     // **posix fork+exec+pipe로 띄운다**(update_check.zig·ssh_upload.zig와 같은 결). `std.process.run`은 0.16에서
     // io 기반인데 앱 Io가 `init_single_threaded`(할당기 없음·동시성 미지원)라 그 자리에서 OutOfMemory로 실패한다 —
@@ -2711,8 +2214,7 @@ fn runArgvWithEnv(
             .count => continue :outer,
             .entry => |idx| if (idx >= inherited_config_count) continue :outer,
         };
-        // 사용자 환경의 `GIT_INDEX_FILE`은 **항상 버린다**. 남겨 두면 우리 명령이 그 index에 쓰게 되어, 스냅샷이
-        // 아닌 명령까지 남의 index를 건드린다(스냅샷은 아래에서 우리 값을 명시적으로 건다).
+        // 사용자 환경의 `GIT_INDEX_FILE`은 **항상 버린다** — 남겨 두면 우리 명령이 남의 index를 읽는다.
         if (std.mem.eql(u8, pair[0..eq], "GIT_INDEX_FILE")) continue :outer;
         const copy = allocator.dupeSentinel(u8, pair, 0) catch return error.GitFailed;
         env_store.append(allocator, copy) catch return error.GitFailed;
@@ -2741,11 +2243,6 @@ fn runArgvWithEnv(
                 env_ptrs.append(allocator, joined.ptr) catch return error.GitFailed;
             }
         }
-    }
-    if (index_file) |path| {
-        const joined = std.fmt.allocPrintSentinel(allocator, "GIT_INDEX_FILE={s}", .{path}, 0) catch return error.GitFailed;
-        env_store.append(allocator, joined) catch return error.GitFailed;
-        env_ptrs.append(allocator, joined.ptr) catch return error.GitFailed;
     }
     env_ptrs.append(allocator, null) catch return error.GitFailed;
 
@@ -2792,7 +2289,6 @@ fn runArgvWithEnv(
 fn runArgvWithEnvWindows(
     allocator: std.mem.Allocator,
     argv_slices: []const []const u8,
-    index_file: ?[]const u8,
     /// POSIX 갈래와 같은 뜻 — 원격 명령일 때만 127·255 를 이름 있는 오류로 올린다.
     remote_exit_codes: bool,
     /// ⚠️ **이 갈래는 아직 stdin 을 안 보낸다.** 캡처 러너(`win32_process`)에 그 배관이 없다.
@@ -2839,9 +2335,6 @@ fn runArgvWithEnvWindows(
             overrides.append(allocator, .{ .name = value_name, .value = pair.value }) catch return error.GitFailed;
         }
     }
-    if (index_file) |path| {
-        overrides.append(allocator, .{ .name = "GIT_INDEX_FILE", .value = path }) catch return error.GitFailed;
-    }
 
     var result = win32_process.capture(
         allocator,
@@ -2849,8 +2342,7 @@ fn runArgvWithEnvWindows(
         null, // git 은 `-C <repo>` 로 저장소를 받는다 — cwd 를 또 바꾸면 판정의 주인이 둘이 된다.
         .stdout_only,
         overrides.items,
-        // 덮어쓰기에 이미 있으면 그쪽이 이기므로 중복이 아니다. 없을 때(스냅샷이 아닌 명령) 사용자
-        // 환경의 값을 **빼는** 것이 이 자리의 일이다.
+        // 사용자 환경의 값을 **빼는** 것이 이 자리의 일이다.
         &.{"GIT_INDEX_FILE"},
         max_output_bytes,
     ) catch return error.GitFailed;
@@ -3551,7 +3043,7 @@ test "diff 본문을 기준별로 읽는다(end-to-end)" {
 
     // 커밋돼 있는 파일이라 `HEAD:` 와 작업트리 양쪽에서 읽힌다. 내용 자체가 아니라 **비지 않았는지**를 본다
     // (내용을 고정하면 이 파일을 고칠 때마다 테스트가 깨진다).
-    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", "", "", .staged, 1, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", "", .staged, 1, null, ""));
     const staged = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     var staged_result = staged;
     defer staged_result.deinit(worker_allocator);
@@ -3559,7 +3051,7 @@ test "diff 본문을 기준별로 읽는다(end-to-end)" {
     try testing.expect(staged_result.original.len > 0); // HEAD:build.zig
     try testing.expect(staged_result.modified.len > 0); // :build.zig(index)
 
-    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", "", "", .unstaged, 2, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", "", .unstaged, 2, null, ""));
     const unstaged = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     var unstaged_result = unstaged;
     defer unstaged_result.deinit(worker_allocator);
@@ -3567,7 +3059,7 @@ test "diff 본문을 기준별로 읽는다(end-to-end)" {
     try testing.expect(unstaged_result.modified.len > 0); // 작업트리 파일(git을 안 거친다)
 
     // untracked는 왼쪽이 **없는 것이 정상**이다 — 실패로 접지 않는다.
-    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", "", "", .untracked, 3, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", "", .untracked, 3, null, ""));
     const untracked = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     var untracked_result = untracked;
     defer untracked_result.deinit(worker_allocator);
@@ -3576,7 +3068,7 @@ test "diff 본문을 기준별로 읽는다(end-to-end)" {
     try testing.expect(untracked_result.modified.len > 0);
 
     // 없는 경로는 실패를 **결과로** 싣는다(in-flight가 풀려야 화면이 "여는 중"에 안 갇힌다).
-    try testing.expect(backend.submitDiff(exe, repo, "no/such/file.txt", "", "", "", .staged, 4, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "no/such/file.txt", "", "", .staged, 4, null, ""));
     const missing = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     var missing_result = missing;
     defer missing_result.deinit(worker_allocator);
@@ -3708,7 +3200,7 @@ test "진짜 충돌에서 세 판을 읽는다 — :1:·:2:·:3: (S3a end-to-end
 
     var backend = try Backend.init(std.Io.Threaded.global_single_threaded.io());
     defer backend.deinit();
-    try testing.expect(backend.submitDiff(exe, repo, "f.txt", "", "", "", .merge_stages, 11, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "f.txt", "", "", .merge_stages, 11, null, ""));
     var result = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer result.deinit(worker_allocator);
 
@@ -3727,7 +3219,7 @@ test "진짜 충돌에서 세 판을 읽는다 — :1:·:2:·:3: (S3a end-to-end
     // **rename 의 옛 경로는 stage 에 안 쓴다.** 왼쪽이 HEAD 인 기준에서는 옛 경로로 읽어야 blob 이
     // 잡히지만(그쪽 규칙이다), 충돌 stage 는 **지금 경로**에 실린다 — 옛 경로로 읽으면 세 판이 전부
     // 안 잡혀 충돌을 못 연다. 여기서는 index 에 없는 옛 경로를 일부러 실어 그 갈림을 드러낸다.
-    try testing.expect(backend.submitDiff(exe, repo, "f.txt", "gone.txt", "", "", .merge_stages, 15, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "f.txt", "gone.txt", "", .merge_stages, 15, null, ""));
     var renamed = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer renamed.deinit(worker_allocator);
     try testing.expect(renamed.ok);
@@ -3741,7 +3233,7 @@ test "진짜 충돌에서 세 판을 읽는다 — :1:·:2:·:3: (S3a end-to-end
     // `:1:a/../f.txt` → `does not exist`). 즉 그 방어를 지운 변이는 이 갈래에서 **등가**다. 방어는
     // 그대로 둔다(git 이 거절하는 것에 기대는 것보다 우리가 안 보내는 편이 낫다). 여기서 재는 것은
     // 「깨끗하게 실패하고 결과가 **한 번** 도착한다」 — 그것이 화면을 「여는 중」에서 풀어 준다.
-    try testing.expect(backend.submitDiff(exe, repo, "../escape.txt", "", "", "", .merge_stages, 12, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "../escape.txt", "", "", .merge_stages, 12, null, ""));
     var escaped = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer escaped.deinit(worker_allocator);
     try testing.expect(!escaped.ok);
@@ -3764,7 +3256,7 @@ test "조상이 «빈 파일»이어도 3-way 다 — 길이로 가르지 않는
 
     var backend = try Backend.init(std.Io.Threaded.global_single_threaded.io());
     defer backend.deinit();
-    try testing.expect(backend.submitDiff(exe, repo, "f.txt", "", "", "", .merge_stages, 16, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "f.txt", "", "", .merge_stages, 16, null, ""));
     var result = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer result.deinit(worker_allocator);
 
@@ -3806,7 +3298,7 @@ test "상한을 넘는 판은 «잘린 채로» 도착한다 (S3a end-to-end)" {
 
     var backend = try Backend.init(std.Io.Threaded.global_single_threaded.io());
     defer backend.deinit();
-    try testing.expect(backend.submitDiff(exe, repo, "f.txt", "", "", "", .merge_stages, 14, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "f.txt", "", "", .merge_stages, 14, null, ""));
     var result = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer result.deinit(worker_allocator);
 
@@ -3867,7 +3359,7 @@ test "add/add 충돌에는 조상이 «없다» — 2-way 로 저하한다 (S3a 
 
     var backend = try Backend.init(std.Io.Threaded.global_single_threaded.io());
     defer backend.deinit();
-    try testing.expect(backend.submitDiff(exe, repo, "f.txt", "", "", "", .merge_stages, 13, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "f.txt", "", "", .merge_stages, 13, null, ""));
     var result = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer result.deinit(worker_allocator);
 
@@ -3899,7 +3391,7 @@ test "충돌이 «아닌» 파일에 3-way 를 걸면 깨끗하게 실패한다 
     var backend = try Backend.init(std.Io.Threaded.global_single_threaded.io());
     defer backend.deinit();
 
-    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", "", "", .merge_stages, 7, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", "", .merge_stages, 7, null, ""));
     const got = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     var result = got;
     defer result.deinit(worker_allocator);
@@ -3913,7 +3405,7 @@ test "충돌이 «아닌» 파일에 3-way 를 걸면 깨끗하게 실패한다 
     try testing.expectEqual(@as(u64, 7), result.request_id);
 
     // **다음 요청을 받는다** — in-flight 가 풀렸다는 뜻이다(안 풀리면 그 자리에서 화면이 멈춘다).
-    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", "", "", .staged, 8, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", "", .staged, 8, null, ""));
     var next = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer next.deinit(worker_allocator);
     try testing.expect(next.ok);
@@ -3966,12 +3458,12 @@ test "diff 왼쪽 rev 는 hex 만 받는다(end-to-end — 인자 주입 차단)
     // 대조군이 없으면 경로가 통째로 죽어도(예: spec 을 아무도 안 만들어도) 이 테스트는 초록이다.
     var head_buf: [64]u8 = undefined;
     const head_oid = headOid(exe, repo, &head_buf) orelse return error.SkipZigTest;
-    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", head_oid, "", .commit, 1, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", head_oid, .commit, 1, null, ""));
     var good = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer good.deinit(worker_allocator);
     try testing.expect(good.modified.len > 0); // `<oid>:build.zig`
 
-    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", "origin/HEAD", "", .commit, 2, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "build.zig", "", "origin/HEAD", .commit, 2, null, ""));
     var bad = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer bad.deinit(worker_allocator);
     try testing.expectEqual(@as(usize, 0), bad.original.len);
@@ -4016,7 +3508,7 @@ test "충돌 파일도 diff가 열린다(HEAD ↔ 작업트리)" {
 
     var backend = try Backend.init(std.Io.Threaded.global_single_threaded.io());
     defer backend.deinit();
-    try testing.expect(backend.submitDiff(exe, repo, "f.txt", "", "", "", .conflict, 1, null, ""));
+    try testing.expect(backend.submitDiff(exe, repo, "f.txt", "", "", .conflict, 1, null, ""));
     var result = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer result.deinit(worker_allocator);
 
@@ -4266,7 +3758,7 @@ fn writeFileAt(dir: []const u8, name: []const u8, content: []const u8) !void {
 pub const testRunQuiet = runQuiet;
 /// argv를 돌려 성공이면 stdout(호출자가 free), 아니면 null — 판정자가 저장소 상태를 대조하는 자리(제품 러너를 지난다).
 pub fn testRunCapture(allocator: std.mem.Allocator, argv: []const []const u8) ?[]u8 {
-    const out = runArgvWithEnv(allocator, argv, null, false, null, false) catch return null;
+    const out = runArgvWithEnv(allocator, argv, false, null, false) catch return null;
     return out.bytes;
 }
 pub const testWriteFile = writeFileAt;
@@ -4361,51 +3853,6 @@ test "저장소 밖을 가리키는 symlink는 읽지 않는다" {
     // 문자열 단계에서 걸리는 것들.
     try testing.expectError(error.UnsafePath, worktreeSide(testing.allocator, repo, "../outside.txt"));
     try testing.expectError(error.UnsafePath, worktreeSide(testing.allocator, repo, "/etc/hosts"));
-}
-
-test "턴 스냅샷은 진짜 index와 작업트리를 건드리지 않는다(end-to-end)" {
-    // 이 기능의 안전 근거가 "임시 index만 쓴다"이므로, 실제 저장소에서 **진짜 index가 그대로인지**를 확인한다.
-    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const exe = locate(&exe_buf) orelse return error.SkipZigTest;
-
-    var repo_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const repo = tmpRepoPath(&repo_buf, "tmp-turn-snapshot") orelse return error.SkipZigTest;
-    var rm_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const rm_path = std.fmt.bufPrintSentinel(&rm_buf, "{s}", .{repo}, 0) catch return error.SkipZigTest;
-    _ = runQuiet(&.{ "/bin/rm", "-rf", rm_path });
-    defer _ = runQuiet(&.{ "/bin/rm", "-rf", rm_path });
-
-    if (!runQuiet(&.{ exe, "init", "-q", "-b", "main", repo })) return error.SkipZigTest;
-    if (!runQuiet(&.{ exe, "-C", repo, "config", "user.email", "t@t" })) return error.SkipZigTest;
-    if (!runQuiet(&.{ exe, "-C", repo, "config", "user.name", "t" })) return error.SkipZigTest;
-    writeFileAt(repo, "a.txt", "v1\n") catch return error.SkipZigTest;
-    if (!runQuiet(&.{ exe, "-C", repo, "add", "a.txt" })) return error.SkipZigTest;
-    if (!runQuiet(&.{ exe, "-C", repo, "commit", "-qm", "base" })) return error.SkipZigTest;
-
-    // 턴이 끝난 시점: 추적되는 파일 수정 + 새 파일(추적되지 않음).
-    writeFileAt(repo, "a.txt", "v2\n") catch return error.SkipZigTest;
-    writeFileAt(repo, "b.txt", "new\n") catch return error.SkipZigTest;
-
-    // 임시 index는 **저장소 밖**에 둔다(안에 두면 자기가 스냅샷에 잡힌다).
-    var index_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const index_file = std.fmt.bufPrint(&index_buf, "{s}-index", .{repo}) catch return error.SkipZigTest;
-    var idx_rm_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const idx_rm = std.fmt.bufPrintSentinel(&idx_rm_buf, "{s}", .{index_file}, 0) catch return error.SkipZigTest;
-    _ = runQuiet(&.{ "/bin/rm", "-f", idx_rm });
-    defer _ = runQuiet(&.{ "/bin/rm", "-f", idx_rm });
-
-    const snapshot = try takeTurnSnapshot(testing.allocator, exe, repo, index_file);
-    defer testing.allocator.free(snapshot);
-    try testing.expect(snapshot.len >= 40); // tree OID
-
-    // **진짜 index는 그대로다**: a.txt는 여전히 스테이지 안 됨(`.M`), b.txt는 여전히 추적 안 됨(`?`).
-    var status_buf: [git_command.max_argv][]const u8 = undefined;
-    const status_argv = git_command.build(.status, exe, repo, null, &status_buf);
-    _ = status_argv;
-    const status = try runWithArg(testing.allocator, .status, exe, repo, null);
-    defer testing.allocator.free(status.bytes);
-    try testing.expect(std.mem.indexOf(u8, status.bytes, "1 .M") != null);
-    try testing.expect(std.mem.indexOf(u8, status.bytes, "? b.txt") != null);
 }
 
 // ── 쓰기 end-to-end (실제 임시 저장소) ─────────────────────────────────────────
@@ -4949,16 +4396,6 @@ test "commit_files 읽기는 hex가 아닌 rev를 거절한다 (P4b 적대적 �
     _ = allocator;
 }
 
-test "파일 목록 읽기는 hex가 아닌 rev를 거절한다(커밋·턴 둘 다) (P5)" {
-    var backend = try Backend.init(fixture_io);
-    defer backend.deinit();
-    const good = "650a0bbef96a1dd562e0d39f262260ae002c1545";
-    try std.testing.expect(!backend.submitTurnFiles("/usr/bin/git", "/repo", "HEAD HEAD~1", 1, null));
-    try std.testing.expect(!backend.submitTurnFiles("/usr/bin/git", "/repo", good ++ " --upload-pack=x", 2, null));
-    // 셋 이상도 거절한다 — 인자가 하나 더 붙는 길을 열지 않는다.
-    try std.testing.expect(!backend.submitTurnFiles("/usr/bin/git", "/repo", good ++ " " ++ good ++ " " ++ good, 3, null));
-}
-
 test "원격 쓰기 실패: ssh 가 한 말과 git 이 한 말을 가른다 (RS4a 5회차)" {
     // `ssh` 는 **자기 실패에만** 255 를 쓴다(실측 2026-09-01: 소켓이 죽으면
     // `Host key verification failed.` + 255). 그 stderr 를 저장소 이야기로 보여 주면 사용자가 자기
@@ -5312,9 +4749,9 @@ test "check-ignore 는 진짜 git 을 통과한다 — 무시된 것, 없는 것
 /// 뜻이다. 실측(적대적 검증 13 회차): 전역에 `*.zig` 를 넣으면 이 파일의 실-git 판정자들이 무더기로
 /// 빨개진다. 저장소 로컬 값이 전역을 이기므로 여기서 끊는다(`WriteFixture.init` 과 같은 규율).
 pub fn initRepoForTest(allocator: std.mem.Allocator, git_exe: []const u8, repo: []const u8) bool {
-    const init_out = runArgvWithEnv(allocator, &.{ git_exe, "-C", repo, "init", "-q" }, null, false, null, false) catch return false;
+    const init_out = runArgvWithEnv(allocator, &.{ git_exe, "-C", repo, "init", "-q" }, false, null, false) catch return false;
     allocator.free(init_out.bytes);
-    const cfg = runArgvWithEnv(allocator, &.{ git_exe, "-C", repo, "config", "core.excludesFile", "" }, null, false, null, false) catch return false;
+    const cfg = runArgvWithEnv(allocator, &.{ git_exe, "-C", repo, "config", "core.excludesFile", "" }, false, null, false) catch return false;
     allocator.free(cfg.bytes);
     return true;
 }
@@ -5331,7 +4768,7 @@ fn wt6Raw(allocator: std.mem.Allocator, git_exe: []const u8, args: []const []con
     var argv: [32][]const u8 = undefined;
     argv[0] = git_exe;
     @memcpy(argv[1..][0..args.len], args);
-    const out = runArgvWithEnv(allocator, argv[0 .. 1 + args.len], null, false, null, false) catch return null;
+    const out = runArgvWithEnv(allocator, argv[0 .. 1 + args.len], false, null, false) catch return null;
     return out.bytes;
 }
 
@@ -5588,15 +5025,15 @@ test "WT6b-1a 신뢰 전 partial clone — 읽기는 지연 가져오기를 안 
 
     // ⑶ 신뢰 전 diff — 안 받은 면(수정된 a.txt 의 옛 blob)은 「없는 면」이 아니라 실패다(통째로 추가된 것처럼 보이면 틀린 답이다).
     // 정말 없는 면(그 커밋이 더한 n.txt 의 부모 쪽)은 예전 그대로 한쪽만 선다.
-    try std.testing.expect(backend.submitDiff(git_exe, untrusted_dir, "a.txt", "", second, "", .commit, 5, null, ""));
+    try std.testing.expect(backend.submitDiff(git_exe, untrusted_dir, "a.txt", "", second, .commit, 5, null, ""));
     var d1 = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer d1.deinit(worker_allocator);
     try std.testing.expect(!d1.ok);
-    try std.testing.expect(backend.submitDiff(git_exe, untrusted_dir, "a.txt", "", "", "", .staged, 6, null, ""));
+    try std.testing.expect(backend.submitDiff(git_exe, untrusted_dir, "a.txt", "", "", .staged, 6, null, ""));
     var d2 = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer d2.deinit(worker_allocator);
     try std.testing.expect(!d2.ok);
-    try std.testing.expect(backend.submitDiff(git_exe, untrusted_dir, "n.txt", "", second, "", .commit, 7, null, ""));
+    try std.testing.expect(backend.submitDiff(git_exe, untrusted_dir, "n.txt", "", second, .commit, 7, null, ""));
     var d3 = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer d3.deinit(worker_allocator);
     try std.testing.expect(d3.ok);
@@ -5605,7 +5042,7 @@ test "WT6b-1a 신뢰 전 partial clone — 읽기는 지연 가져오기를 안 
     // 루트 커밋의 부모 쪽은 정말 없는 면이다(`<c>^` 가 없다 — tree 를 못 읽은 것과 가른다).
     const first_raw = wt6Raw(allocator, git_exe, &.{ "-C", untrusted_dir, "rev-parse", "HEAD" }) orelse return error.SkipZigTest;
     defer allocator.free(first_raw);
-    try std.testing.expect(backend.submitDiff(git_exe, untrusted_dir, "k.txt", "", std.mem.trim(u8, first_raw, " \n"), "", .commit, 8, null, ""));
+    try std.testing.expect(backend.submitDiff(git_exe, untrusted_dir, "k.txt", "", std.mem.trim(u8, first_raw, " \n"), .commit, 8, null, ""));
     var d4 = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer d4.deinit(worker_allocator);
     try std.testing.expect(d4.ok);
@@ -5613,7 +5050,7 @@ test "WT6b-1a 신뢰 전 partial clone — 읽기는 지연 가져오기를 안 
     // unborn HEAD(`checkout --orphan` — index 는 남는다)의 staged diff 도 왼쪽은 정말 없는 면이다(적대적 검증 2회차 — `ls-tree HEAD`
     // 가 실패한다고 「안 받음」으로 읽어 통째로 실패했다).
     if (!wt6Run(allocator, git_exe, &.{ "-C", untrusted_dir, "checkout", "-q", "--orphan", "fresh" })) return error.SkipZigTest;
-    try std.testing.expect(backend.submitDiff(git_exe, untrusted_dir, "n.txt", "", "", "", .staged, 9, null, ""));
+    try std.testing.expect(backend.submitDiff(git_exe, untrusted_dir, "n.txt", "", "", .staged, 9, null, ""));
     var d5 = waitForDiff(&backend) orelse return error.DiffNeverCompleted;
     defer d5.deinit(worker_allocator);
     try std.testing.expect(d5.ok);
@@ -5779,126 +5216,14 @@ test "WT7b SSH 목록 읽기 — 루트를 먼저 묻고(신뢰 전 규칙) 그 
     try std.testing.expect(bare.untrustedFor(cwd, "box"));
 }
 
-// 이름에 「원격」·「턴 스냅샷」을 넣지 않는다 — `test-remote-scm`(실 sshd 하네스, 「원격」)·`test-agent-turn-capture`(「턴 스냅샷」)가 이름으로 골라
-// 수를 센다; 이 판정자는 가짜 ssh 로 돈다.
-test "WT7c-2 SSH 턴 찍기는 신뢰한 저장소에서만 — 그 왕복의 루트가 허용 목록에 있고 그 기계의 홈이 아닐 때만 신뢰 규칙으로 찍고, 아니면 루트·홈만 읽고 멈춘다 (계획 workspace-trust)" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const base = root_buf[0 .. tmp.dir.realPath(io, &root_buf) catch return error.SkipZigTest];
-    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const git_exe = locate(&exe_buf) orelse return error.SkipZigTest;
-    var b1: [std.fs.max_path_bytes]u8 = undefined;
-    var b2: [std.fs.max_path_bytes]u8 = undefined;
-    var b3: [std.fs.max_path_bytes]u8 = undefined;
-    var b4: [std.fs.max_path_bytes]u8 = undefined;
-    var b5: [std.fs.max_path_bytes]u8 = undefined;
-    const repo = try std.fmt.bufPrint(&b1, "{s}/repo", .{base});
-    const cwd = try std.fmt.bufPrint(&b2, "{s}/repo/sub", .{base});
-    const log_path = try std.fmt.bufPrint(&b3, "{s}/ssh.log", .{base});
-    const home = try std.fmt.bufPrint(&b4, "{s}/home", .{base});
-    const index_file = try std.fmt.bufPrint(&b5, "{s}/turn.idx", .{base});
-    try tmp.dir.createDirPath(io, "repo/sub");
-    try tmp.dir.createDirPath(io, "home");
-    try tmp.dir.createDirPath(io, "bin");
-    if (!initRepoForTest(allocator, git_exe, repo)) return error.SkipZigTest;
-    var fb: [std.fs.max_path_bytes]u8 = undefined;
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&fb, "{s}/f.txt", .{repo}), .data = "x\n" });
-    // 가짜 ssh — 원격 명령 줄을 적고 그대로 이 기계의 sh 로 돌린다. 그 기계의 홈은 `MARU_WT7C2_HOME`(장면마다 바꾼다).
-    var script_buf: [2 * std.fs.max_path_bytes]u8 = undefined;
-    const script = try std.fmt.bufPrint(&script_buf, "#!/bin/sh\nprintf '%s\\n' \"$6\" >> '{s}'\nHOME=\"$MARU_WT7C2_HOME\"; export HOME\nexec /bin/sh -c \"$6\"\n", .{log_path});
-    var ssh_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const ssh_path = try std.fmt.bufPrint(&ssh_buf, "{s}/bin/ssh", .{base});
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = ssh_path, .data = script });
-    var ssh_z: [std.fs.max_path_bytes + 1]u8 = undefined;
-    if (std.c.chmod((try std.fmt.bufPrintSentinel(&ssh_z, "{s}", .{ssh_path}, 0)).ptr, 0o755) != 0) return error.SkipZigTest;
-    const saved_path: ?[:0]u8 = if (std.c.getenv("PATH")) |p| try allocator.dupeSentinel(u8, std.mem.span(p), 0) else null;
-    defer if (saved_path) |p| allocator.free(p);
-    var path_z: [8 * std.fs.max_path_bytes]u8 = undefined;
-    _ = setenv("PATH", (try std.fmt.bufPrintSentinel(&path_z, "{s}/bin:{s}", .{ base, if (saved_path) |p| p else "/usr/bin:/bin" }, 0)).ptr, 1);
-    defer if (saved_path) |p| {
-        _ = setenv("PATH", p.ptr, 1);
-    };
-    var home_z: [std.fs.max_path_bytes + 1]u8 = undefined;
-    _ = setenv("MARU_WT7C2_HOME", (try std.fmt.bufPrintSentinel(&home_z, "{s}", .{home}, 0)).ptr, 1);
-    defer _ = unsetenv("MARU_WT7C2_HOME");
-    inline for (.{ "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL" }) |name| _ = setenv(name, "maru-test", 1);
-    defer inline for (.{ "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL" }) |name| {
-        _ = unsetenv(name);
-    };
-    const remote: git_command.Remote = .{ .dest = "box", .control_path = "/tmp/maru-wt7c2-ctl" };
-    var backend = try Backend.init(io);
-    defer backend.deinit();
-    const Take = struct {
-        fn tree(b: *Backend, id: u64) !usize {
-            var spins: usize = 0;
-            while (spins < 1000) : (spins += 1) {
-                if (b.takeSnapshotResult()) |taken| {
-                    var result = taken;
-                    defer result.deinit(worker_allocator);
-                    try std.testing.expectEqual(id, result.surface_id);
-                    return result.tree.len;
-                }
-                var ts: std.c.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
-                _ = std.c.nanosleep(&ts, null);
-            }
-            return error.SnapshotNeverCompleted;
-        }
-    };
-    var log_buf: [256 * 1024]u8 = undefined;
-    var roots_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
-
-    // ⑴ 허용 목록에 그 루트가 없다 — 루트·홈만 읽고(신뢰 전 규칙) 임시 index 는 손대지 않는다.
-    try std.testing.expect(backend.submitSnapshot(git_exe, cwd, index_file, 1, remote, "/srv/other\n"));
-    try std.testing.expectEqual(@as(usize, 0), try Take.tree(&backend, 1));
-    const untrusted_log = try std.Io.Dir.cwd().readFile(io, log_path, &log_buf);
-    try std.testing.expect(std.mem.indexOf(u8, untrusted_log, "'--show-toplevel'") != null);
-    try std.testing.expect(std.mem.indexOf(u8, untrusted_log, "'read-tree'") == null);
-    try std.testing.expect(std.mem.indexOf(u8, untrusted_log, "GIT_INDEX_FILE") == null);
-
-    // ⑵ 그 루트가 그 기계의 홈이다 — 허용 목록에 있어도 찍지 않는다(묻지 않는 root).
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = log_path, .data = "" });
-    _ = setenv("MARU_WT7C2_HOME", (try std.fmt.bufPrintSentinel(&home_z, "{s}", .{repo}, 0)).ptr, 1);
-    try std.testing.expect(backend.submitSnapshot(git_exe, cwd, index_file, 2, remote, try std.fmt.bufPrint(&roots_buf, "/srv/other\n{s}\n", .{repo})));
-    try std.testing.expectEqual(@as(usize, 0), try Take.tree(&backend, 2));
-    try std.testing.expect(std.mem.indexOf(u8, try std.Io.Dir.cwd().readFile(io, log_path, &log_buf), "'read-tree'") == null);
-    _ = setenv("MARU_WT7C2_HOME", (try std.fmt.bufPrintSentinel(&home_z, "{s}", .{home}, 0)).ptr, 1);
-
-    // ⑶ 허용 목록에 그 루트가 있다(cwd 는 하위 폴더 — 루트로 대 본다) — 찍는다. 루트 읽기만 신뢰 전 규칙이고 스냅샷 명령은 신뢰 규칙이다
-    //    (지연 가져오기 금지 env 가 없다), 임시 index 는 그 자리에 선다.
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = log_path, .data = "" });
-    try std.testing.expect(backend.submitSnapshot(git_exe, cwd, index_file, 3, remote, try std.fmt.bufPrint(&roots_buf, "/srv/other\n{s}\n", .{repo})));
-    try std.testing.expect(try Take.tree(&backend, 3) >= 40);
-    const trusted_log = try std.Io.Dir.cwd().readFile(io, log_path, &log_buf);
-    var it = std.mem.splitScalar(u8, trusted_log, '\n');
-    var snapshot_lines: usize = 0;
-    while (it.next()) |line| {
-        if (std.mem.indexOf(u8, line, "GIT_INDEX_FILE") == null) continue;
-        snapshot_lines += 1;
-        try std.testing.expect(std.mem.indexOf(u8, line, "GIT_NO_LAZY_FETCH") == null);
-    }
-    try std.testing.expect(snapshot_lines >= 3); // read-tree · add -A · write-tree
-    _ = try std.Io.Dir.cwd().statFile(io, index_file, .{});
-}
-
-test "WT6b-1a 신뢰 전 정책은 읽기 워커 아홉이 모두 세우고, 제품은 판정 함수 없이 백엔드를 만들지 않으며, 신뢰 전 저장소는 스냅샷 제출 전에 돌아간다 (계획 workspace-trust)" {
+test "WT6b-1a 신뢰 전 정책은 읽기 워커 일곱이 모두 세우고, 제품은 판정 함수 없이 백엔드를 만들지 않는다 (계획 workspace-trust)" {
     const src = @embedFile("git_backend.zig");
-    // 허용된 자리를 센다 — 워커 진입마다 한 번(아홉), 다른 데서 세우지 않는다.
-    try std.testing.expectEqual(@as(usize, 9), std.mem.count(u8, src, "    read_untrusted = job" ++ ".untrusted; // 계획"));
-    try std.testing.expectEqual(@as(usize, 9), std.mem.count(u8, src, "job.untrusted = self" ++ ".untrustedFor(repo, "));
+    // 허용된 자리를 센다 — 워커 진입마다 한 번(일곱), 다른 데서 세우지 않는다.
+    try std.testing.expectEqual(@as(usize, 7), std.mem.count(u8, src, "    read_untrusted = job" ++ ".untrusted; // 계획"));
+    try std.testing.expectEqual(@as(usize, 7), std.mem.count(u8, src, "job.untrusted = self" ++ ".untrustedFor(repo, "));
     for ([_][]const u8{ @embedFile("app_session.zig"), @embedFile("app_session/agent.zig"), @embedFile("app_session/editor/merge.zig"), @embedFile("app_session/git.zig"), @embedFile("app_session/scm_dock.zig"), @embedFile("app_session/settings.zig") }) |product| {
         try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, product, "self.git_backend = git_backend_mod.Backend.init(self.io)"));
     }
-    const agent = @embedFile("app_session/agent.zig");
-    const skip = std.mem.indexOf(u8, agent, "if (remote == null and self.git_backend.?.untrustedFor(repo, null)) return;") orelse return error.MissingSnapshotTrustSkip;
-    // 원격은 허용한 루트가 하나도 없으면 왕복 없이 돌아가고(WT7c-2), 있으면 그 목록을 실어 워커가 판정한다.
-    const remote_skip = std.mem.indexOf(u8, agent, "if (remote != null and allowed_roots.items.len == 0) return;") orelse return error.MissingRemoteSnapshotTrustSkip;
-    try std.testing.expect(remote_skip < std.mem.indexOf(u8, agent, "self.git_backend.?.submitSnapshot(").?);
-    const submit = std.mem.indexOf(u8, agent, "self.git_backend.?.submitSnapshot(") orelse return error.MissingSnapshotSubmit;
-    try std.testing.expect(skip < submit);
 }
 
 // ── 계획 workspace-trust WT6b-1b — 신뢰 전 읽기는 저장소가 정의한 필터와 submodule 안을 안 돌린다 ─────────────────
@@ -6142,7 +5467,7 @@ test "WT6b-1b SSH 읽기도 같은 필터 덮어쓰기를 명령에 싣는다 �
     // 원격 실물은 하네스(`tools/remote-scm/ssh_harness.sh`)에서만 돈다. 여기선 `runOn` 이 조회한 덮어쓰기를 **원격 빌더에도** 넘기는지
     // 그 한 줄을 센다(빌더 자체는 `git_command` 판정자가 잰다) — 로컬만 싣고 원격을 빠뜨리면 원격 저장소의 필터가 돈다.
     const src = @embedFile("git_backend.zig");
-    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, src, "git_command.buildRemoteWithConfig(local, target, null, remote_config" ++ ", read_untrusted, &remote_buf, &cmd_buf)"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, src, "git_command.buildRemoteWithConfig(local, target, remote_config" ++ ", read_untrusted, &remote_buf, &cmd_buf)"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, src, "const remote_config: ?[]const git_command.ConfigPair = if (read_untrusted and git_command.kindRunsFilters(kind)) filters" ++ " else null;"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, src, "git_command.buildOpts(kind, git_exe, repo, arg, &argv_buf, .{ .ignore_dirty_submodules = read" ++ "_untrusted })"));
 }
@@ -6215,7 +5540,7 @@ test "원격 커밋: 512 KiB 메시지가 stdin 으로 가고, hook 이 stderr �
     try std.testing.expect(out.stderr_bytes.len > 64 * 1024); // hook 이 실제로 쏟았다(겹침이 일어났다)
 
     // **바이트가 그대로 도착했나.** 원격이 loopback 이라 그 저장소를 직접 읽어 대조할 수 있다.
-    const head = try runArgvWithEnv(allocator, &.{ "/usr/bin/git", "-C", hx.repo, "log", "-1", "--format=%B" }, null, false, null, false);
+    const head = try runArgvWithEnv(allocator, &.{ "/usr/bin/git", "-C", hx.repo, "log", "-1", "--format=%B" }, false, null, false);
     defer allocator.free(head.bytes);
     try std.testing.expect(std.mem.startsWith(u8, head.bytes, "RS4b-STDIN"));
     try std.testing.expect(head.bytes.len >= big.len - 2); // 잘리지 않았다
@@ -6344,90 +5669,6 @@ test "원격 커밋의 파일 목록도 저쪽 기계에서 온다 (RS7c)" {
     return error.RemoteCommitFilesDeadSocketNeverCompleted;
 }
 
-// [AT3c] **원격 턴 스냅샷이 저쪽 기계에서 찍힌다.** 임시 index 는 원격 경로이고 명령 문자열의 env 로 실린다
-// (`buildRemoteWithIndex`). 진짜 index 는 건드리지 않는다 — 로컬 e2e 판정자와 같은 안전 근거를 원격에서 다시 잰다.
-test "원격 턴 스냅샷: 임시 index 로 tree 를 굳히고 진짜 index 는 그대로다 (AT3c)" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const hx = remoteScmHarness() orelse return error.SkipZigTest;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    const remote: git_command.Remote = .{ .dest = hx.dest, .control_path = hx.ctl };
-
-    // 턴이 끝난 시점의 작업트리: 추적 안 되는 새 파일 하나(매번 다른 이름 — 앞 판정자가 남긴 것과 안 섞이게).
-    var name_buf: [64]u8 = undefined;
-    const name = try std.fmt.bufPrint(&name_buf, "at3c-{d}.txt", .{std.Io.Clock.awake.now(io).nanoseconds});
-    var file_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const file = try std.fmt.bufPrint(&file_buf, "{s}/{s}", .{ hx.repo, name });
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = "turn\n" });
-    defer std.Io.Dir.cwd().deleteFile(io, file) catch {};
-
-    // 임시 index 는 **원격 `/tmp`** — 제품이 쓰는 모양 그대로(`remoteTurnIndexPath`). 끝나면 지운다.
-    var index_buf: [96]u8 = undefined;
-    const index_file = try std.fmt.bufPrint(&index_buf, "/tmp/maru-turn-test-{d}.idx", .{std.c.getpid()});
-    defer std.Io.Dir.cwd().deleteFile(io, index_file) catch {};
-
-    const oid = try takeTurnSnapshotRemote(allocator, remote, hx.repo, index_file);
-    defer allocator.free(oid);
-    try std.testing.expect(oid.len >= 40);
-
-    // ⑴ **tree 에 그 파일이 있다** — `add -A` 가 임시 index 를 채웠다. 제품이 턴 목록에 쓰는 **바로 그 명령**
-    //    (`turn_name_status`, `HEAD <tree>`)으로 저쪽 git 에게 묻는다 — 목록 읽기가 원격 tree 에 닿는다는 증거다.
-    var pair_buf: [128]u8 = undefined;
-    const pair = try std.fmt.bufPrint(&pair_buf, "HEAD {s}", .{oid});
-    const listed = try runOn(allocator, remote, .turn_name_status, git_command.remote_git_exe, hx.repo, pair);
-    defer allocator.free(listed.bytes);
-    try std.testing.expect(std.mem.indexOf(u8, listed.bytes, name) != null);
-
-    // ⑵ **진짜 index 는 그대로다** — 그 파일은 여전히 추적되지 않는다(`?`).
-    const status = try runOn(allocator, remote, .status, git_command.remote_git_exe, hx.repo, null);
-    defer allocator.free(status.bytes);
-    var q_buf: [96]u8 = undefined;
-    const untracked = try std.fmt.bufPrint(&q_buf, "? {s}", .{name});
-    try std.testing.expect(std.mem.indexOf(u8, status.bytes, untracked) != null);
-
-    // ⑶ **임시 index 가 원격 경로에 생겼다**(loopback 이라 같은 파일시스템 — 대조에서만 직접 본다).
-    _ = try std.Io.Dir.cwd().statFile(io, index_file, .{});
-
-    // ⑷ **`submitSnapshot` 배선** — job 이 원격 두 축을 worker 까지 나른다. 원격 턴은 **신뢰한 저장소에서만** 찍는다(계획 workspace-trust
-    // WT7c-2): 허용 목록이 비면 tree 가 없고, 그 저장소의 실제 루트가 목록에 있으면 찍는다.
-    var backend = try Backend.init(io);
-    defer backend.deinit();
-    const root_out = try runOn(allocator, remote, .repo_root, git_command.remote_git_exe, hx.repo, null);
-    defer allocator.free(root_out.bytes);
-    var roots_buf: [std.fs.max_path_bytes + 2]u8 = undefined;
-    const roots = try std.fmt.bufPrint(&roots_buf, "{s}\n", .{std.mem.trim(u8, root_out.bytes, " \t\r\n")});
-    try std.testing.expect(backend.submitSnapshot(git_command.remote_git_exe, hx.repo, index_file, 76, remote, ""));
-    var untrusted_spins: usize = 0;
-    while (untrusted_spins < 1000) : (untrusted_spins += 1) {
-        if (backend.takeSnapshotResult()) |taken| {
-            var result = taken;
-            defer result.deinit(worker_allocator);
-            try std.testing.expectEqual(@as(u64, 76), result.surface_id);
-            try std.testing.expectEqual(@as(usize, 0), result.tree.len); // 신뢰 전 — 안 찍는다
-            break;
-        }
-        var ts: std.c.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
-        _ = std.c.nanosleep(&ts, null);
-    } else return error.RemoteSnapshotNeverCompleted;
-    try std.testing.expect(backend.submitSnapshot(git_command.remote_git_exe, hx.repo, index_file, 77, remote, roots));
-    var spins: usize = 0;
-    while (spins < 1000) : (spins += 1) {
-        if (backend.takeSnapshotResult()) |taken| {
-            var result = taken;
-            defer result.deinit(worker_allocator);
-            try std.testing.expectEqual(@as(u64, 77), result.surface_id);
-            try std.testing.expectEqualStrings(oid, result.tree); // 같은 작업트리 = 같은 tree
-            break;
-        }
-        var ts: std.c.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
-        _ = std.c.nanosleep(&ts, null);
-    } else return error.RemoteSnapshotNeverCompleted;
-
-    // ⑸ **대조군** — 죽은 소켓이면 실패해야 한다(로컬로 새면 loopback 저장소가 있어 여전히 성공한다).
-    const dead: git_command.Remote = .{ .dest = hx.dest, .control_path = "/nonexistent/sock" };
-    try std.testing.expectError(error.RemoteTransportFailed, takeTurnSnapshotRemote(allocator, dead, hx.repo, index_file));
-}
-
 test "원격 읽기 실패: git 이 없는 것과 연결이 끊긴 것을 가른다 (RS4 §2.2 ⑺)" {
     if (builtin.os.tag == .windows) return error.SkipZigTest;
     const allocator = std.testing.allocator;
@@ -6451,7 +5692,7 @@ test "원격 읽기 실패: git 이 없는 것과 연결이 끊긴 것을 가른
         &argv_buf,
         "'sh' '-c' 'exit 127'",
     ).?;
-    try std.testing.expectError(error.ExitCommandNotFound, runArgvWithEnv(allocator, missing, null, true, null, false));
+    try std.testing.expectError(error.ExitCommandNotFound, runArgvWithEnv(allocator, missing, true, null, false));
     // 그리고 `runOn` 이 그것을 **이야기로 바꾼다** — 두 조각을 따로 세야 「원격을 못 만든다」는 사정이
     // 규칙 자체를 안 보는 핑계가 되지 않는다.
     try std.testing.expectEqual(@as(anyerror, error.RemoteGitMissing), mapRemoteExitError(error.ExitCommandNotFound));
@@ -6464,12 +5705,12 @@ test "원격 읽기 실패: git 이 없는 것과 연결이 끊긴 것을 가른
     //    화면에 「원격에 git 을 깔라」고 적으면 사용자는 **엉뚱한 기계**를 손본다.
     try std.testing.expectError(
         error.GitFailed,
-        runArgvWithEnv(allocator, &.{"/definitely/not/a/binary"}, null, false, null, false),
+        runArgvWithEnv(allocator, &.{"/definitely/not/a/binary"}, false, null, false),
     );
     // 같은 명령을 **원격 해석으로** 부르면 그때는 이름이 붙는다 — 갈리는 것은 그 스위치 하나다.
     try std.testing.expectError(
         error.ExitCommandNotFound,
-        runArgvWithEnv(allocator, &.{"/definitely/not/a/binary"}, null, true, null, false),
+        runArgvWithEnv(allocator, &.{"/definitely/not/a/binary"}, true, null, false),
     );
 
     // ⑶ **원격 파일 읽기(diff 오른쪽)도 같은 이름을 받는다**(적대적 검증 1회차). `runOn` 만 배선하면
@@ -6481,7 +5722,7 @@ test "원격 읽기 실패: git 이 없는 것과 연결이 끊긴 것을 가른
         const fr = git_command.buildRemoteFileRead("/etc/hosts", dead, &fr_buf, &fr_cmd).?;
         try std.testing.expectError(
             error.ExitTransportFailed,
-            runArgvWithEnv(allocator, fr, null, true, null, false),
+            runArgvWithEnv(allocator, fr, true, null, false),
         );
     }
 

@@ -7,13 +7,10 @@
 
 - 계약의 단일 출처는 [에이전트 훅 통합](../agent-hooks.md) **§11**(원격 SSH 세션)이다. 이 문서는 그
   §11.6 이 «아직 설계 전» 으로 남겨 둔 축의 **단계 분해**다.
-- ~~**범위는 둘뿐이다** — 사이드바 **배지**(`running`/`blocked`/`idle`)와 사이드바 **대화 줄**(마지막
-  프롬프트·응답). **턴 경계 스냅샷은 비범위다**(사용자 결정 2026-08-29).~~ **2026-09-21 뒤집힘**: 재실측으로
-  이 개발자의 에이전트 12개가 전부 다른 기기에서 `maru ssh` 로 들어온 원격 Term 이라(로컬 훅 파이프라인이
-  한 번도 안 돌았다) 턴 스냅샷·`✎` 귀속을 원격에 넣었다 — [턴 변경분 계획 AT3c](agent-turn-changes.md).
-- ~~그 결정이 설계를 가볍게 만든다. 스냅샷을 빼면 **AI 소행 경로**(`PreToolUse.tool_input.file_path`)와
-  **진행 중 세부**가 함께 빠지고, 그러면 `PreToolUse` 자체가 필요 없어진다(RA1).~~ AT3c 뒤 원격 세트는 로컬과
-  같다(`remote_excluded` 비움).
+- **범위는 둘이다** — 사이드바 **배지**(`running`/`blocked`/`idle`)와 사이드바 **대화 줄**(마지막
+  프롬프트·응답).
+- **원격 세트는 로컬과 같다**(`remote_excluded` 비움) — 원격 화면은 읽지 않으므로 승인 뒤 배지를 푸는 신호가
+  `PreToolUse` 뿐이고, 진행 중 세부도 그 이벤트로 온다.
 - 지금 원격 pane 의 알림은 OSC 로 온다(§11.4·§11.5). **이 축이 서면 그 Term 은 훅 모드가 되어 OSC 를
   버린다**(§1.1) — 즉 현행 OSC 설정은 **이 축이 설 때까지의 다리**다. 전환은 RA6 이 함께 다룬다.
 
@@ -25,7 +22,7 @@
   `Notification`(claude 전용)·`SubagentStart`/`SubagentStop`. 근거는 `agent_hook_mode.next` 가 상태를
   옮기는 이벤트와 대화 줄이 읽는 두 필드(`UserPromptSubmit.prompt`·`Stop.last_assistant_message`)뿐이다.
 - **`PreToolUse` 를 빼는 것이 이 단계의 요점이다.** 그것이 만드는 `→ running` 은 `UserPromptSubmit` 이
-  이미 만들고, 그것만 주는 두 가지(진행 중 세부·AI 소행 경로)는 §0 의 비범위다. 빼면 셋을 얻는다.
+  이미 만들고, 그것만 주는 진행 중 세부는 이 단계의 비범위다. 빼면 셋을 얻는다.
   - **비용**: 도구 호출마다 도는 발화가 사라진다([계약](../agent-hooks.md) §3 — 턴당 ~90 ms 의 주범).
   - **보안**: `tool_input.command`(셸 명령 원문)·`oldString`/`newString`(소스코드)이 **네트워크를 안
     건넌다**(§7 이 경고한 그 payload 다). 원격 축에서는 이것이 로컬보다 훨씬 무겁게 걸린다.
@@ -36,14 +33,11 @@
 - ⚠️ **2026-09-20 관찰 — 같은 기계가 로컬이자 ssh 대상이면 두 설치기가 한 파일을 두고 핑퐁한다.** 개발자
   머신의 `~/.claude/settings.json` 에 **원격 세트**(`LC_MARU_PANE`·`remote-agent-events`, `PreToolUse` 없음)가
   서 있었다 — `maru ssh localhost` 류가 `maru agent-hooks` 로 덮어쓴 것이다. 로컬 앱은 켤 때마다 로컬 세트로
-  되돌리고, 다음 ssh 가 다시 뒤집는다. 그 사이 로컬 훅 모드는 `PreToolUse` 없이 돌아 AT3 캡처가 빈다. 해법
+  되돌리고, 다음 ssh 가 다시 뒤집는다. 그 사이 로컬 훅 모드는 `PreToolUse` 없이 돌아 진행 중 세부가 빈다. 해법
   후보: 두 세트를 **공존**시키기(각 훅이 자기 env 가 없으면 `exit 0` 하므로 항목 둘이 함께 있어도 무해하다 —
   설치기가 «우리 표식 전부 걷고 한 scope 만 넣는」 규율을 scope 별로 나누면 된다) 또는 원격 설치기가 로컬 세트가
   이미 있는 기계를 건너뛰기. 이 축이 정한다.
-- **2026-09-20**: AT3b-1 이 로컬 claude 세트에 넣은 `PostToolUse`·`PostToolUseFailure`(`Bash`) 도 같은 세
-  이유로 `remote_excluded` 에 든다 — 주는 것이 셸 구간의 끝(턴 스냅샷 축)뿐이고 `tool_response` 가 명령 출력
-  원문이다. 원격 세트는 그대로 여섯이다.
-- **2026-09-21 — 뒤집힘(AT3c).** 위 세 이유를 하나씩 다시 봤다: 비용은 원격 기계의 것으로 로컬과 같고, payload 는
+- **2026-09-21 — 뒤집힘: 원격에도 `PreToolUse` 를 건다.** 위 세 이유를 하나씩 다시 봤다: 비용은 원격 기계의 것으로 로컬과 같고, payload 는
   ssh 위를 지나 로컬 GUI 메모리에서 로컬과 같은 수명이며(사용자는 이미 RS3a 로 파일 전체를 건넌다), codex 재승인은
   `applyEntries` 가 값을 갱신하므로 프롬프트가 없다(2026-09-20 실측). `remote_excluded` 는 **빈 배열**이고 원격 세트는
   로컬과 같다. 핑퐁(위 2026-09-20 관찰)은 이벤트 세트가 같아졌으니 남는 차이가 커맨드의 경로·신원 env 뿐이다 —
@@ -448,7 +442,7 @@ pane 만으로 「어느 Term 인가」가 정해진다. instance 칸이 필요�
 | --- | --- |
 | ⓐ Term 에 고정 배열 | pane 4개만 잡아도 Term 당 **4.4KB** 이고, **원격 pane 이 없는 로컬 Term 도 똑같이 진다.** Term 은 수십 개가 산다 |
 | ⓑ Term 에 힙 포인터 | 낭비는 없지만 「Term 은 고정 크기라 힙을 안 잡는다」(`PendingNotice` 주석) 규율을 깬다 |
-| ⓒ **`AppSession` 에 모아 두고 Term 은 참조만** | 원격 pane 총수는 **앱 전체에서** 수십 개라 한 곳에 두면 낭비가 없다. `turn_ring` 이 이미 같은 모양이다 |
+| ⓒ **`AppSession` 에 모아 두고 Term 은 참조만** | 원격 pane 총수는 **앱 전체에서** 수십 개라 한 곳에 두면 낭비가 없다. |
 
 **ⓒ 를 택한다.** 근거는 「누가 그 자원을 얼마나 쓰는가」다 — pane 은 Term 의 속성이 아니라 **원격 세션
 전체의 자원**이고, 로컬 Term 이 0개를 드는 것이 그 사실과 맞다. ⓐ 는 안 쓰는 쪽이 값을 치르고, ⓑ 는
@@ -468,14 +462,12 @@ Term 수명마다 할당·해제가 붙어 그 규율이 막으려던 것을 그
   반론이 성립하는지 봤는데, **선례가 없다.** Term 의 원격 전용 필드 `agent_remote_channel: ?Channel` 은
   포인터가 아니라 **작은 값 타입**이라 이 경우의 근거가 못 된다. 선례 없이 규율을 비켜 가는 쪽은
   `deinit` 누락이 곧 누수가 되는 축을 하나 더 만든다.
-- **ⓒ 를 공격했더니 선례가 막았다.** 「수명 관리를 손으로 해야 하고 조회에 스캔이 붙는다」가 약점인데,
-  `AppSession.turn_rings`(`turn_snapshot.RingMap`)가 **정확히 같은 모양**이다 — AppSession 의 고정 배열,
-  identity 로 `find`, 상한을 넘으면 퇴출, 그리고 `wasEvicted` 로 **말없이 밀리지 않는다.**
+- **ⓒ 의 약점은 「수명 관리를 손으로 해야 하고 조회에 스캔이 붙는다」다.** 그래서 모양을 이렇게 못박는다 —
+  AppSession 의 고정 배열, identity 로 `find`, 상한을 넘으면 퇴출, 그리고 **말없이 밀리지 않는다.**
 
-**상한도 그 선례가 답한다.** `RingMap` 은 8(`max_sessions`)로 작게 잡고 **가장 오래 안 쓴 것부터** 버리며,
-밀린 신원을 `evicted` 로 남겨 화면이 말하게 한다. 「몇 개까지 열리는가」를 미리 알아서 정한 값이 아니라
-**작게 잡고 밀리는 것을 보이게 한 것**이다. `max_remote_panes` 도 같은 규율을 따른다 — 값은 구현할 때
-정하되 **퇴출과 그 고지를 함께** 넣는다.
+**상한은 작게 잡고 가장 오래 안 쓴 것부터 버리며**, 밀린 수를 남겨 화면이 말하게 한다. 「몇 개까지 열리는가」를 미리
+알아서 정한 값이 아니라 **작게 잡고 밀리는 것을 보이게 한 것**이다 — `max_remote_panes` 는 **퇴출과 그 고지를 함께**
+넣는다.
 
 #### RA7.4 아직 재보지 않은 것
 
@@ -533,22 +525,21 @@ pane 이 `%7` 하나뿐이면 pane 행은 **아예 없어야** 하는데, 죽은
 |---|---|---|---|
 | ① | 이 Mac 의 tmux 배치 | 서버 1(`/private/tmp/tmux-501/default`), 세션 **11개 전부 창 1·pane 1**, 각각 따로 attach. 에이전트 pane 9(claude 2.1.26x~271)가 **모두 다른 세션**에 하나씩. 같은 세션에 에이전트 pane 둘 이상: **0** | 실측(`tmux list-panes -a`) |
 | ② | 스풀 옆 파일 | `t8·t15·t16·t18·t19·t20·t24·t27·t37` 전부 다른 pane — 같은 세션 겹침 0 | 실측 |
-| ③ | 지금 플로우(세션당 pane 1)는 실기로 서는가 | **선다** — `MARU_E2E_TMUX_PANES=1 tools/remote-scm/agent_turn_e2e.sh`: `LC_MARU_PANE` 없이 뜬 tmux 서버의 pane 에서 claude 한 턴 → 훅이 `t0.ndjson`+`.tmux`(`/tmp/maru-e2e-tmux.<pid>,<pid>,0 %0`) 로 적고 → 스트리머 역조회(RA6)가 attach 클라이언트의 `LC_MARU_PANE` 으로 주인을 찾아 → 에이전트 탭 «2개 파일 · ✎ AI 편집 2», 원격 스냅샷 idx 생성 | 실기 |
-| ④ | RA7 플로우(한 세션에 pane 2)는 지금 어떻게 보이나 | `MARU_E2E_TMUX_PANES=2`: 두 pane 이 각각 claude 한 턴(`t0`·`t1` 스풀, 세션 id 둘) → GUI 는 **Term 하나·에이전트 행 하나**, 에이전트 탭은 한 세션의 턴만(«3개 파일 · ✎ 2» — 3개는 두 턴이 바꾼 파일 합, ✎2 는 그 세션 몫), 알림 배지 2. 다른 세션의 턴은 링에 있지만 화면에 없다 — RA7.3 착지 상태 그대로 | 실기 |
+| ③ | 지금 플로우(세션당 pane 1)는 실기로 서는가 | **선다** — `MARU_E2E_TMUX_PANES=1 tools/remote-scm/remote_agent_e2e.sh`: `LC_MARU_PANE` 없이 뜬 tmux 서버의 pane 에서 claude 한 턴 → 훅이 `t0.ndjson`+`.tmux`(`/tmp/maru-e2e-tmux.<pid>,<pid>,0 %0`) 로 적고 → 스트리머 역조회(RA6)가 attach 클라이언트의 `LC_MARU_PANE` 으로 주인을 찾아 → 그 Term 의 배지가 선다 | 실기 |
+| ④ | RA7 플로우(한 세션에 pane 2)는 지금 어떻게 보이나 | `MARU_E2E_TMUX_PANES=2`: 두 pane 이 각각 claude 한 턴(`t0`·`t1` 스풀, 세션 id 둘) → GUI 는 **Term 하나·에이전트 행 하나**, 알림 배지 2. RA7.3 착지 상태 그대로 | 실기 |
 | ⑤ | 훅 상태가 Term 에 몇 개나 박혀 있나 | `applyHookEvent` 가 만지는 Term 필드: `agent_transcript`(신원·대화) 22 · `agent_kind` 21 · `agent_hook_state` 12 · `agent_hook_progress` 12 · `agent_hook_notice` 10 · `agent_hook_backlog_catchup` 9 · `agent_state` 8 · `agent_hook_tool` 5 · `agent_hook_turn_opened_wall_ns`·`agent_hook_turn_seq`·`agent_hook_cwd`·`agent_image_source` — «상태 자리가 Term 당 하나» 가 실체다 | 코드 확인 |
 
 **설계 (RA7.2·RA7.3 그대로, 조각으로 나눈다)**
 
 1. **`HookSlot`** — 위 ⑤ 의 훅 모드 상태를 한 구조체로 뽑는다(`session_model` 의 Term 에 하나 인라인). `applyHookEvent(self, term, slot, ev)`
    가 Term 대신 slot 을 쓴다. 로컬·원격(pane 하나)은 Term 의 인라인 slot — **동작 불변**(이 조각만으로 PR 하나, 판정자 전부 그대로).
-2. **pane 테이블** — `AppSession.remote_agent_panes: [max]RemotePaneEntry{surface_id, pane, slot}`(RA7.3.2 ⓒ, `RingMap` 과 같은 모양 —
+2. **pane 테이블** — `AppSession.remote_agent_panes: [max]RemotePaneEntry{surface_id, pane, slot}`(RA7.3.2 ⓒ —
    상한·LRU 퇴출·`evicted` 고지). `consumeRemoteAgentLines` 가 `e.pane` 이 비어 있지 않으면 그 pane 의 slot 으로 보낸다(없으면 만든다);
-   비면 Term 인라인 slot(지금과 같다). 턴 캡처·링은 세션 id 키라 그대로 갈린다.
+   비면 Term 인라인 slot(지금과 같다).
 3. **Term 집계** — 배지: 하위 slot 중 하나라도 `running` 이면 running, 아니면 blocked, 아니면 idle(RA7.3 결정 1). 대화 줄: 가장 최근
    이벤트의 slot. 알림: slot 마다(지금 실기 ④ 에서 배지 2 가 뜬 것과 같다).
-4. **사이드바** — 원격 Term 행 아래 pane 행(«%0 · 상태 · 대화 한 줄»), 클릭은 Term 까지(결정 2) + `rememberAgentSession(그 pane 의 세션)`
-   → 에이전트 탭이 그 세션의 링을 보인다. 닫힌 pane 은 접지 않는다(결정 4 — 스풀 7일 회수).
-5. 검증: `MARU_E2E_TMUX_PANES=2` 가 «행 둘·각각 ✎·탭 전환» 을 찍는다; 조각 1 은 캡처 게이트 56 + 원격 판정자 전부 불변이 증거.
+4. **사이드바** — 원격 Term 행 아래 pane 행(«%0 · 상태 · 대화 한 줄»), 클릭은 Term 까지(결정 2) + 그 pane 을 대표로 올린다. 닫힌 pane 은 접지 않는다(결정 4 — 스풀 7일 회수).
+5. 검증: `MARU_E2E_TMUX_PANES=2` 가 «행 둘» 을 찍는다; 조각 1 은 원격 판정자 전부 불변이 증거.
 
 **조각 1 ✅ (2026-09-21)** — `session_model.HookSlot`(state·progress·notice·backlog_catchup·turn_seq·turn_opened_wall_ns·tool·cwd·
 transcript·image_source), Term 은 `hook: HookSlot` 인라인 하나. 참조 9 파일 기계 치환(`term.agent_hook_state` → `term.hook.state`),
@@ -599,7 +590,7 @@ pane 행 `"   %0  ✓ 대기중"` 이 13칸 — 들여쓰기 3→1, 이름 뒤 2
 `more: u16` — `name_len == 0 ∧ more > 0` 이면 **고지 행** «+N pane 밀림»(`sb_panes_evicted`), pane 행들 맨 뒤에 하나, «둘 이상» 규칙과
 무관(이 Term 의 pane 이 하나만 남았거나 전부 밀렸어도 밀린 사실은 말한다). 클릭 라우팅의 ✕ 판정은 이름이 아니라 **행 종류**(`isPaneRow`)로
 끈다 — 이름 없는 고지 행의 ✕ 자리 클릭이 Term 을 닫으면 안 된다(공격 ④). 낡음 판정이 고지 행의 `more` 를 지금 값과 비교한다. 헤드리스
-픽스처 `MARU_FORCE_REMOTE_PANES=<n>[,<evicted>]`(17개째가 밀리는 화면은 실기로 못 만든다 — `MARU_FORCE_SCM_TURNS_EVICTED` 와 같은 이유;
+픽스처 `MARU_FORCE_REMOTE_PANES=<n>[,<evicted>]`(17개째가 밀리는 화면은 실기로 못 만든다;
 훅 모드가 서야 하므로 가짜 원격 채널을 연다). 판정자: 순수 «밀린 자취는 surface 별로 세고 …»(밀린 쪽에 자취·되돌아오면 지움·drop·상한) +
 배선 «슬롯 상한에 밀린 pane 은 «+N pane 밀림» 고지 행으로 남고, 돌아오면 고지가 사라진다»(고지 행 ✕ 클릭이 `pending_confirm` 을 안 세움 —
 마지막 Term 의 닫기는 종료 확인 모달이라 Term 수만 보면 못 잡는다; 행 수 불변·수만 1→2 인 tick; 밀린 채 drop). 뮤턴트 7: N1 `evictedFor`
@@ -620,7 +611,7 @@ surface 를 안 가름 잡힘. 캡처 게이트 60.
 
 | # | 공격 | 결과 |
 |---|---|---|
-| A | 조각 1(HookSlot 추출)이 «동작 불변» 이라는 말을 무엇이 증명하나 | `test-agent-turn-capture`·`test-provider-session-removal`·app_session 훅 판정자 전부와 실기 e2e(0·1 pane) 가 바이트 하나 안 바뀌고 초록 — 그것이 증거다. 필드 이름이 바뀌므로 판정자는 손대지만 단언은 그대로 |
+| A | 조각 1(HookSlot 추출)이 «동작 불변» 이라는 말을 무엇이 증명하나 | `test-agent-hook-wiring`·`test-provider-session-removal`·app_session 훅 판정자 전부와 실기 e2e(0·1 pane) 가 바이트 하나 안 바뀌고 초록 — 그것이 증거다. 필드 이름이 바뀌므로 판정자는 손대지만 단언은 그대로 |
 | B | 한 배치에 두 pane 의 이벤트가 섞이면 `TurnBatch` 가 갈린다 | `TurnBatch` 는 slot 별로 든다(pane 마다 하나) — 지금 Term 별로 하나인 것과 같은 규율. `facts.session` 이 세션 id 라 스냅샷은 애초에 갈린다(실기 ④ 에서 두 idx 가 각각 생겼다) |
 | C | 같은 pane 번호가 다른 tmux **서버**에 있다(`t0` 가 두 서버에) | 스풀 이름은 같지만 옆 파일의 `$TMUX` 소켓이 다르다 — 스트리머가 역조회로 nonce 를 되찾으니 wire 의 `pane` 은 «그 nonce 의 서버 안 pane» 이다. 테이블 키는 (surface_id, pane) 이고 surface_id 가 이미 nonce(=Term) 을 가르니 충돌 없음. 단 **같은 Term 이 서버를 바꾸면**(tmux 를 껐다 켬) 옛 `%0` 과 새 `%0` 이 같은 키 — 결정 4 대로 접지 않으므로 옛 slot 을 새 이벤트가 이어받는다(무해: 상태는 최신 이벤트가 정한다) |
 | D | pane 행이 생기면 사이드바 높이 재투영 비용(RA7.4) | pane 행은 원격 Term 에만, 실기 상한은 세션당 pane 수 — 이 사용자 0~2. `max_remote_panes` 를 16 으로 작게 잡고 퇴출을 고지한다 |
@@ -723,7 +714,7 @@ refresh 로 읽으므로 서로의 것을 매번 덮는다.
 | R3 | 로컬 분기가 인스턴스 칸을 검증하지 않는다 | 잡힘 — 게이트 5c |
 | R4 | 옆 파일을 로컬 분기에서도 적는다 | 잡힘 — 단위 + 게이트 2 |
 | R5 | 원격 자리에 로컬 디렉터리를 박는다 | 잡힘 — 단위 «두 디렉터리가 각자» + 게이트 7 |
-| R6 | `hookCacheBaseAlloc` 이 XDG 를 본다(HOME 규칙 되돌림) | 잡힘 — `test-agent-turn-capture`(픽스처가 `home/.cache` 를 본다) |
+| R6 | `hookCacheBaseAlloc` 이 XDG 를 본다(HOME 규칙 되돌림) | 잡힘 — `test-agent-hook-wiring`(픽스처가 `home/.cache` 를 본다) |
 | e2e | 제품 바이너리 `maru agent-hooks` 가 심은 바이트 = 골든(HOME 규칙), XDG 무시, 두 자리 생성, 재설치 무변경 | 게이트 8 통과 |
 
 **남은 손**: 이 Mac 의 `~/.local/bin/maru`(09-03 빌드)가 ssh 대상 CLI 다 — 새 빌드로 바꿔야 원격 설치기가 새 바이트를 쓴다.

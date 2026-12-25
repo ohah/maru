@@ -162,7 +162,7 @@ DocumentState {
     (`takeDiffResult`), 해제도 `git_backend` 의 worker allocator 가 한다. 저장 충돌의 두 쪽은
     **(메모리 버퍼, 디스크 바이트)** 라 git 이 관여하지 않으므로, 채우는 갈래와 **소유·해제 규칙**을
     함께 정해야 한다 — 같은 필드를 다른 allocator 로 채우면 해제가 엉킨다. `dock_panel.DiffBase`
-    열거도 **전부 git 기준**이라(`staged`·`unstaged`·`untracked`·`commit`·`turn_range`·`merge_stages`)
+    열거도 **전부 git 기준**이라(`staged`·`unstaged`·`untracked`·`commit`·`merge_stages`)
     이 갈래가 없다.
     - **소유 규칙은 «하나로 남긴다»**(2026-09-22 코드 대조). 해제하는 쪽(`freeDiffContent`)이 쓰는
       `git_backend.worker_allocator` 는 **전역 `std.heap.smp_allocator`** 다 — 워커 스레드 전용 arena 가

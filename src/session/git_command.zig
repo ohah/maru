@@ -77,16 +77,6 @@ pub const Kind = enum {
     /// 두 상태의 답이 다르다 — 앞은 사용자가 기준을 골라야 하고, 뒤는 첫 커밋을 하면 저절로 풀린다.
     /// 이 읽기는 unborn 저장소에서도 성공하므로(원격 HEAD는 로컬 HEAD와 무관하다) 그 둘을 가른다.
     default_base,
-    /// 턴 스냅샷 ①: 임시 index를 HEAD로 채운다(`read-tree HEAD`). 진짜 index는 안 건드린다 — `GIT_INDEX_FILE`이
-    /// 가리키는 파일만 쓴다. 그 파일은 **저장소 밖**에 둔다(안에 두면 그 파일 자체가 diff에 잡힌다).
-    snapshot_read_tree,
-    /// 턴 스냅샷 ①′: 임시 index 를 **비운다**(`read-tree --empty`). ①이 실패한 unborn 저장소에서 지난 턴의 항목이
-    /// 남지 않게 — 로컬은 파일을 `unlink` 하지만 원격에는 그 손이 없어(AT3c) git 자신에게 비우게 한다.
-    snapshot_read_tree_empty,
-    /// 턴 스냅샷 ②: 그 임시 index에 작업트리를 반영한다(`add -A`). 작업트리는 안 바뀐다.
-    snapshot_add,
-    /// 턴 스냅샷 ③: 그 index를 tree 하나로 굳힌다(`write-tree`). 이 tree OID가 "그 턴이 끝난 순간"이다.
-    snapshot_write_tree,
     /// 로컬 브랜치 목록(`for-each-ref refs/heads/`). 상태바 브랜치 항목을 눌렀을 때 고를 목록이다.
     ///
     /// **왜 `branch --list`가 아닌가**: `branch`는 pager·색·컬럼을 타는 porcelain이라 출력이 설정과 터미널 폭에
@@ -144,13 +134,6 @@ pub const Kind = enum {
     /// blob 이 없어 증감을 못 셀 때 다시 읽는 모양이다(계획 workspace-trust WT6b-1a — 증감·내용 유사도는 blob 을 읽어야
     /// 하고, 신뢰 전에는 지연 가져오기를 막았다). tree 끼리의 비교라 blob 을 안 읽는다.
     commit_files_raw,
-    /// 턴 하나가 바꾼 파일들(P5): `git diff --raw --numstat <treeA> <treeB>`.
-    ///
-    /// **양쪽 다 tree다** — 그래서 작업트리가 어떻게 바뀌든 그 턴의 목록은 고정된다(§3.5.4가 타임라인을
-    /// 두 스냅샷 사이로 잡은 이유). 두 rev는 `arg`에 `<A> <B>`로 붙여 넘긴다.
-    turn_name_status,
-    /// `turn_name_status` 를 증감 없이(`commit_files_raw` 와 같은 이유).
-    turn_name_status_raw,
     /// `status` 를 rename 판정 없이(`--no-renames`) — 신뢰 전 partial clone 에서 `status` 가 실패했을 때만 다시 읽는다
     /// (계획 workspace-trust WT6b-1a). 내용이 바뀐 staged rename 은 판정에 HEAD 쪽 blob 을 읽어야 해서, 그 blob 을 안 받은
     /// 신뢰 전 저장소에선 `status` 가 통째로 실패한다(적대적 검증 1회차 실측). rename 은 삭제·추가 두 행으로 보인다.
@@ -183,14 +166,7 @@ pub const Kind = enum {
     /// diff 본문 한쪽(원본)을 통째로: `git show <spec>`. spec은 `blobSpec`이 만든 `HEAD:<경로>` 또는 `:<경로>`다.
     /// **worktree 쪽은 이 경로로 읽지 않는다** — 디스크 파일을 그대로 읽으면 되고, git을 한 번 덜 띄운다.
     show_blob,
-    /// 되살린 턴 링의 tree 들이 **아직 있나**(AT7 — 계약 §6.3): `git show --format= --no-patch <tree>…`. 하나라도 없으면
-    /// exit 128 이라 **한 번에** 답이 난다(`rev-parse` 는 없는 40-hex 도 되돌려 주고, `cat-file -e` 는 인자를 하나만
-    /// 받는다 — 실측 2026-09-22). 출력은 각 tree 의 최상위 목록뿐이라 작다. rev 들은 `arg` 에 공백으로 붙여 넘긴다(≤ `tree_exists_max`).
-    tree_exists,
 };
-
-/// `tree_exists` 가 한 번에 묻는 tree 수 상한 — 링 용량(`turn_snapshot.capacity`)과 같다. argv 예약(kind 별 최대 10)에 든다.
-pub const tree_exists_max: usize = 8;
 
 /// 워크트리 하나. 문자열은 전부 `text`를 빌린다(할당 없음).
 pub const Worktree = struct {
@@ -717,29 +693,16 @@ pub fn buildRemote(
     buf: *[max_argv][]const u8,
     cmd_buf: []u8,
 ) ?[]const []const u8 {
-    return buildRemoteWithConfig(local_argv, remote, null, null, true, buf, cmd_buf);
+    return buildRemoteWithConfig(local_argv, remote, null, true, buf, cmd_buf);
 }
 
-/// `buildRemote` + **원격 임시 index**(AT3c 턴 스냅샷). 로컬은 `GIT_INDEX_FILE` 을 자식 env 로 거는데
-/// (`runArgvWithEnv`), 원격 셸은 우리 env 를 물려받지 않으므로 다른 override 와 같은 자리에 **명령 문자열로**
-/// 싣는다. 경로에 제어문자·작은따옴표가 있으면 만들지 않는다(env 값 규칙과 같다 — 잘린 명령은 다른 명령이다).
-pub fn buildRemoteWithIndex(
-    local_argv: []const []const u8,
-    remote: Remote,
-    index_file: ?[]const u8,
-    buf: *[max_argv][]const u8,
-    cmd_buf: []u8,
-) ?[]const []const u8 {
-    return buildRemoteWithConfig(local_argv, remote, index_file, null, true, buf, cmd_buf);
-}
-
-/// `buildRemoteWithIndex` + **신뢰 전 필터 덮어쓰기**(계획 workspace-trust WT6b-1b) — `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n` 을 다른
+/// `buildRemote` + **신뢰 전 필터 덮어쓰기**(계획 workspace-trust WT6b-1b) — `GIT_CONFIG_COUNT`/`KEY_n`/`VALUE_n` 을 다른
 /// env 와 같은 자리에 싣는다. `config` 가 null 이 아니면 비어도 `GIT_CONFIG_COUNT=0` 을 싣는다 — 원격 셸이 물려준 `GIT_CONFIG_*` 를
 /// 조회와 필터 읽기가 똑같이 버리게(적대적 검증 WT6b-1b-ii 1회차). 드라이버 이름·전역 값엔 `'`·공백이 들 수 있어 `K=V` 를 통째로 `quoteAppend` 로 인용한다. 명령 상한을
 /// 넘으면 null — 호출자는 그 읽기를 하지 않는다(끄지 못한 필터가 원격에서 도는 일이 없게).
 ///
 /// `untrusted` 면 신뢰 전 env(`untrusted_env_overrides` — 지연 가져오기·전송 금지)도 싣는다. 신뢰한 원격 저장소의 읽기만 끈다(계획
-/// workspace-trust WT7b — 판정은 읽기 워커의 `read_untrusted`); `buildRemote`·`buildRemoteWithIndex` 는 늘 싣는다(닫힌 쪽).
+/// workspace-trust WT7b — 판정은 읽기 워커의 `read_untrusted`); `buildRemote` 는 늘 싣는다(닫힌 쪽).
 fn appendEnvToken(cmd_buf: []u8, at: usize, token: []const u8) ?usize {
     if (at >= cmd_buf.len) return null;
     cmd_buf[at] = ' ';
@@ -749,7 +712,6 @@ fn appendEnvToken(cmd_buf: []u8, at: usize, token: []const u8) ?usize {
 pub fn buildRemoteWithConfig(
     local_argv: []const []const u8,
     remote: Remote,
-    index_file: ?[]const u8,
     config_or_null: ?[]const ConfigPair,
     untrusted: bool,
     buf: *[max_argv][]const u8,
@@ -799,22 +761,6 @@ pub fn buildRemoteWithConfig(
             n = appendEnvToken(cmd_buf, n, std.fmt.bufPrint(&tok, "GIT_CONFIG_KEY_{d}={s}", .{ i, pair.key }) catch return null) orelse return null;
             n = appendEnvToken(cmd_buf, n, std.fmt.bufPrint(&tok, "GIT_CONFIG_VALUE_{d}={s}", .{ i, pair.value }) catch return null) orelse return null;
         }
-    }
-    if (index_file) |path| {
-        if (!remoteTokenIsSafe(path) or std.mem.indexOfScalar(u8, path, '\'') != null or path.len == 0) return null;
-        if (n + 1 + "'GIT_INDEX_FILE='".len + path.len + 1 > cmd_buf.len) return null;
-        cmd_buf[n] = ' ';
-        n += 1;
-        for ("'GIT_INDEX_FILE=") |c| {
-            cmd_buf[n] = c;
-            n += 1;
-        }
-        for (path) |c| {
-            cmd_buf[n] = c;
-            n += 1;
-        }
-        cmd_buf[n] = '\'';
-        n += 1;
     }
     if (n >= cmd_buf.len) return null;
     cmd_buf[n] = ' ';
@@ -1031,28 +977,6 @@ fn buildPlain(kind: Kind, git_exe: []const u8, repo: []const u8, arg: ?[]const u
                 n += 1;
             }
         },
-        .snapshot_read_tree => {
-            buf[n] = "read-tree";
-            n += 1;
-            buf[n] = "HEAD";
-            n += 1;
-        },
-        .snapshot_read_tree_empty => {
-            buf[n] = "read-tree";
-            n += 1;
-            buf[n] = "--empty";
-            n += 1;
-        },
-        .snapshot_add => {
-            buf[n] = "add";
-            n += 1;
-            buf[n] = "-A";
-            n += 1;
-        },
-        .snapshot_write_tree => {
-            buf[n] = "write-tree";
-            n += 1;
-        },
         .repo_root => {
             buf[n] = "rev-parse";
             n += 1;
@@ -1162,18 +1086,6 @@ fn buildPlain(kind: Kind, git_exe: []const u8, repo: []const u8, arg: ?[]const u
             buf[n] = arg orelse "HEAD";
             n += 1;
         },
-        .turn_name_status_raw => {
-            for ([_][]const u8{ "diff", "--raw", "--no-renames", "--no-ext-diff", "--no-textconv" }) |t| {
-                buf[n] = t;
-                n += 1;
-            }
-            const pair = arg orelse "";
-            const sep = std.mem.indexOfScalar(u8, pair, ' ') orelse pair.len;
-            buf[n] = pair[0..sep];
-            n += 1;
-            buf[n] = if (sep < pair.len) pair[sep + 1 ..] else "";
-            n += 1;
-        },
         .status_no_renames => {
             for ([_][]const u8{ "status", "--porcelain=v2", "--branch", "--untracked-files=all", "--no-renames" }) |t| {
                 buf[n] = t;
@@ -1225,30 +1137,6 @@ fn buildPlain(kind: Kind, git_exe: []const u8, repo: []const u8, arg: ?[]const u
                 n += 1;
             }
         },
-        .turn_name_status => {
-            buf[n] = "diff";
-            n += 1;
-            // 커밋 파일 목록과 **같은 형식**이다(위 `commit_files` 주석) — 두 탭이 같은 파서·같은 화면
-            // 모양을 쓰므로 출력이 갈리면 한쪽에만 증감이 선다.
-            buf[n] = "--raw";
-            n += 1;
-            buf[n] = "--numstat";
-            n += 1;
-            buf[n] = "--find-renames";
-            n += 1;
-            buf[n] = "--no-ext-diff";
-            n += 1;
-            buf[n] = "--no-textconv";
-            n += 1;
-            // 두 tree는 **각각의 인자**여야 한다(`A..B`는 커밋 범위 문법이라 tree에는 쓰지 않는다).
-            // 호출자가 `<A> <B>`로 붙여 주고 여기서 공백에서 쪼갠다 — 이 층은 할당하지 않으므로 슬라이스만 나눈다.
-            const pair = arg orelse "";
-            const sep = std.mem.indexOfScalar(u8, pair, ' ') orelse pair.len;
-            buf[n] = pair[0..sep];
-            n += 1;
-            buf[n] = if (sep < pair.len) pair[sep + 1 ..] else "";
-            n += 1;
-        },
         .show_blob => {
             buf[n] = "show";
             n += 1;
@@ -1257,21 +1145,6 @@ fn buildPlain(kind: Kind, git_exe: []const u8, repo: []const u8, arg: ?[]const u
             n += 1;
             buf[n] = arg orelse "";
             n += 1;
-        },
-        .tree_exists => {
-            buf[n] = "show";
-            n += 1;
-            buf[n] = "--format=";
-            n += 1;
-            buf[n] = "--no-patch";
-            n += 1;
-            var it = std.mem.tokenizeScalar(u8, arg orelse "", ' ');
-            var k: usize = 0;
-            while (it.next()) |rev| : (k += 1) {
-                if (k >= tree_exists_max) break;
-                buf[n] = rev;
-                n += 1;
-            }
         },
     }
     return buf[0..n];
@@ -1489,7 +1362,7 @@ test "argv 상한이 모든 kind를 담는다(넘치면 범위를 벗어난다)"
     var buf: [max_argv][]const u8 = undefined;
     // **`commit_files`가 지금 가장 길다**(P4c에서 `--raw --numstat` 둘이 되며 한 칸 늘었다). 그것을 빼면
     // 이 테스트는 상한이 실제로 모자란 순간을 못 본다.
-    inline for (.{ Kind.status, Kind.numstat_staged, Kind.numstat_worktree, Kind.show_blob, Kind.commit_files, Kind.turn_name_status }) |kind| {
+    inline for (.{ Kind.status, Kind.numstat_staged, Kind.numstat_worktree, Kind.show_blob, Kind.commit_files }) |kind| {
         const argv = build(kind, "/usr/bin/git", "/repo", "HEAD:x", &buf);
         try testing.expect(argv.len <= max_argv);
     }
@@ -1507,17 +1380,6 @@ test "commitBlobSpec은 hex 해시만 받는다(임의 문자열을 인자로 �
     var tiny: [8]u8 = undefined;
     try testing.expect(commitBlobSpec("650a0bbef96a1dd5", "very/long.txt", &tiny) == null); // 자르지 않는다
 }
-
-test "턴 스냅샷은 임시 index로만 돌고 작업트리를 건드리지 않는다" {
-    // `add -A`가 진짜 index에 닿으면 사용자의 스테이지 상태를 우리가 바꾸는 것이다 — 환경변수로 격리하는 것이
-    // 이 기능의 안전 근거이고, argv에는 그 사실이 안 보이므로(환경은 L4가 건다) 여기서는 **명령 모양**만 고정한다.
-    var buf: [max_argv][]const u8 = undefined;
-    try testing.expect(has(build(.snapshot_read_tree, "/usr/bin/git", "/repo", null, &buf), "read-tree"));
-    try testing.expect(has(build(.snapshot_read_tree_empty, "/usr/bin/git", "/repo", null, &buf), "--empty"));
-    try testing.expect(has(build(.snapshot_add, "/usr/bin/git", "/repo", null, &buf), "-A"));
-    try testing.expect(has(build(.snapshot_write_tree, "/usr/bin/git", "/repo", null, &buf), "write-tree"));
-}
-
 test "ahead/behind는 기본 브랜치 기준 삼점 rev-list다 (`@{u}`가 아니다)" {
     var buf: [max_argv][]const u8 = undefined;
     const argv = build(.ahead_behind, "/usr/bin/git", "/repo", null, &buf);
@@ -1772,25 +1634,6 @@ test "isHexRev: rev 자리에 넣어도 되는 것만 통과한다" {
     try testing.expect(!isHexRev("abc")); // 너무 짧다
     try testing.expect(!isHexRev("650a0bb-x"));
 }
-
-test "turn_name_status: 두 tree를 각각의 인자로 넘긴다" {
-    // `A..B`는 커밋 범위 문법이라 tree에는 쓰지 않는다 — 둘을 각각 넘겨야 git이 tree 비교로 읽는다.
-    var buf: [max_argv][]const u8 = undefined;
-    const argv = build(.turn_name_status, "/usr/bin/git", "/repo", "aaaa111 bbbb222", &buf);
-    try testing.expectEqualStrings("aaaa111", argv[argv.len - 2]);
-    try testing.expectEqualStrings("bbbb222", argv[argv.len - 1]);
-    var saw_raw = false;
-    var saw_numstat = false;
-    for (argv) |a| {
-        if (std.mem.eql(u8, a, "--raw")) saw_raw = true;
-        if (std.mem.eql(u8, a, "--numstat")) saw_numstat = true;
-        try testing.expect(!std.mem.eql(u8, a, "--cached")); // 작업트리·index가 아니라 tree 둘이다
-        // 커밋 파일 목록과 **같은 이유**로 금지한다(위 테스트 주석).
-        try testing.expect(!std.mem.eql(u8, a, "--name-status"));
-    }
-    try testing.expect(saw_raw and saw_numstat);
-}
-
 // `check-ignore` 는 경로를 **stdin 으로** 받는다. 이 판정자는 예전에 정반대를 못 박고 있었다 —
 // 「경로는 argv 로 간다」를 토큰 순서까지 세면서 고정했고, 주석은 「`--stdin` 을 쓰지 않는다」를
 // 근거까지 붙여 굳혀 놨다. **그 모양은 git 이 아예 실행하지 않는 모양이었다**
@@ -1926,29 +1769,6 @@ test "원격 argv: 로컬이 닫아 둔 구멍이 원격에서도 닫혀 있다"
     try std.testing.expect(std.mem.indexOf(u8, line, "'-C' '/srv/app'") != null);
     try std.testing.expect(std.mem.indexOf(u8, line, "'status'") != null);
 }
-
-test "원격 argv: 턴 스냅샷의 임시 index 는 명령 문자열의 env 로 실린다 (AT3c)" {
-    var buf: [max_argv][]const u8 = undefined;
-    var local_buf: [max_argv][]const u8 = undefined;
-    var cmd: [max_remote_command_bytes]u8 = undefined;
-    const local = build(.snapshot_write_tree, "/opt/homebrew/bin/git", "/srv/app", null, &local_buf);
-    const remote: Remote = .{ .dest = "user@build-box", .control_path = "/tmp/ctl" };
-    const argv = buildRemoteWithIndex(local, remote, "/tmp/maru-turn-0a1b.idx", &buf, &cmd) orelse return error.RemoteArgvRefused;
-    const line = argv[7];
-    // 다른 override 와 같은 자리(`env` 뒤·`git` 앞)에 **한 토큰으로** 인용돼 있다.
-    try std.testing.expect(std.mem.indexOf(u8, line, "'GIT_INDEX_FILE=/tmp/maru-turn-0a1b.idx' 'git'") != null);
-    try std.testing.expect(std.mem.indexOf(u8, line, "'write-tree'") != null);
-    // index 없이 만든 줄에는 그 이름이 없다 — 원격 진짜 index 를 건드리는 명령은 이 길로 못 간다.
-    var cmd2: [max_remote_command_bytes]u8 = undefined;
-    const plain = buildRemote(local, remote, &buf, &cmd2) orelse return error.RemoteArgvRefused;
-    try std.testing.expect(std.mem.indexOf(u8, plain[7], "GIT_INDEX_FILE") == null);
-    // 못 믿을 경로면 만들지 않는다 — 작은따옴표·제어문자·빈 값.
-    var cmd3: [max_remote_command_bytes]u8 = undefined;
-    try std.testing.expect(buildRemoteWithIndex(local, remote, "/tmp/it's.idx", &buf, &cmd3) == null);
-    try std.testing.expect(buildRemoteWithIndex(local, remote, "/tmp/x\ny.idx", &buf, &cmd3) == null);
-    try std.testing.expect(buildRemoteWithIndex(local, remote, "", &buf, &cmd3) == null);
-}
-
 test "원격 argv: 셸 메타문자가 든 경로도 한 인자로 도착한다" {
     var buf: [max_argv][]const u8 = undefined;
     var local_buf: [max_argv][]const u8 = undefined;
@@ -2054,44 +1874,20 @@ test "원격 파일 읽기: 원격에서 자르고, 절대경로만 받는다 (R
     try std.testing.expect(buildRemoteFileRead("/srv/app", .{ .dest = "-oProxyCommand=id", .control_path = "/tmp/ctl" }, &buf, &cmd) == null);
     try std.testing.expect(buildRemoteFileRead("/srv/app", .{ .dest = "user@host", .control_path = "ctl" }, &buf, &cmd) == null);
 }
-
-test "tree_exists: tree 들을 각각의 인자로 싣고 상한을 넘기지 않는다 (AT7)" {
-    var buf: [max_argv][]const u8 = undefined;
-    const argv = build(.tree_exists, "/usr/bin/git", "/repo", "aaaa111 bbbb222 cccc333", &buf);
-    var seen: usize = 0;
-    var show_at: ?usize = null;
-    for (argv, 0..) |a, i| {
-        if (std.mem.eql(u8, a, "show")) show_at = i;
-        if (std.mem.eql(u8, a, "aaaa111") or std.mem.eql(u8, a, "bbbb222") or std.mem.eql(u8, a, "cccc333")) seen += 1;
-    }
-    try std.testing.expectEqual(@as(usize, 3), seen);
-    try std.testing.expect(show_at != null);
-    try std.testing.expectEqualStrings("--format=", argv[show_at.? + 1]);
-    try std.testing.expectEqualStrings("--no-patch", argv[show_at.? + 2]);
-    // 9개를 주면 8개까지만.
-    const nine = "a1 a2 a3 a4 a5 a6 a7 a8 a9";
-    const argv9 = build(.tree_exists, "/usr/bin/git", "/repo", nine, &buf);
-    try std.testing.expectEqualStrings("a8", argv9[argv9.len - 1]);
-}
-
-test "WT7b 신뢰한 원격 저장소의 읽기만 신뢰 전 env 를 뺀다 — 늘 싣는 덮어쓰기는 그대로, 두 감싸개는 늘 싣는다 (계획 workspace-trust)" {
+test "WT7b 신뢰한 원격 저장소의 읽기만 신뢰 전 env 를 뺀다 — 늘 싣는 덮어쓰기는 그대로 (계획 workspace-trust)" {
     var buf: [max_argv][]const u8 = undefined;
     const local = build(.status, "/usr/bin/git", "/repo", null, &buf);
     const remote: Remote = .{ .dest = "host", .control_path = "/tmp/ctl" };
     var rb: [max_argv][]const u8 = undefined;
     var cb: [max_remote_command_bytes]u8 = undefined;
-    const trusted = buildRemoteWithConfig(local, remote, null, null, false, &rb, &cb) orelse return error.RemoteBuildFailed;
+    const trusted = buildRemoteWithConfig(local, remote, null, false, &rb, &cb) orelse return error.RemoteBuildFailed;
     const cmd = trusted[trusted.len - 1];
     for (untrusted_env_overrides) |o| try testing.expect(std.mem.indexOf(u8, cmd, o.name) == null);
     for (env_overrides) |o| try testing.expect(std.mem.indexOf(u8, cmd, o.name) != null);
     var rb2: [max_argv][]const u8 = undefined;
     var cb2: [max_remote_command_bytes]u8 = undefined;
-    const untrusted = buildRemoteWithConfig(local, remote, null, null, true, &rb2, &cb2) orelse return error.RemoteBuildFailed;
+    const untrusted = buildRemoteWithConfig(local, remote, null, true, &rb2, &cb2) orelse return error.RemoteBuildFailed;
     for (untrusted_env_overrides) |o| try testing.expect(std.mem.indexOf(u8, untrusted[untrusted.len - 1], o.name) != null);
-    var rb3: [max_argv][]const u8 = undefined;
-    var cb3: [max_remote_command_bytes]u8 = undefined;
-    const indexed = buildRemoteWithIndex(local, remote, "/tmp/i.idx", &rb3, &cb3) orelse return error.RemoteBuildFailed;
-    for (untrusted_env_overrides) |o| try testing.expect(std.mem.indexOf(u8, indexed[indexed.len - 1], o.name) != null);
 }
 
 test "WT7b 원격 홈은 심링크를 푼 경로로 묻는다 — 고정 스크립트 하나, 인자 없음, 같은 ssh 전송 (계획 workspace-trust)" {
@@ -2126,7 +1922,7 @@ test "WT6b-1a 원격 읽기 감싸개(buildRemote)는 늘 신뢰 전 env(지연 
     try testing.expect(untrustedDropsInherited("GIT_ALLOW_PROTOCOL"));
     try testing.expect(!untrustedDropsInherited("PATH"));
     // 증감 없는 대체 읽기는 blob 을 읽는 옵션(`--numstat`·`--find-renames`)을 안 달고 rename 판정을 끈다(그것도 내용을 읽는다).
-    for ([_]Kind{ .commit_files_raw, .turn_name_status_raw, .status_no_renames }) |kind| {
+    for ([_]Kind{ .commit_files_raw, .status_no_renames }) |kind| {
         var b2: [max_argv][]const u8 = undefined;
         const raw = build(kind, "/usr/bin/git", "/repo", "aaa bbb", &b2);
         var no_renames = false;
@@ -2157,7 +1953,7 @@ test "WT6b-1b 신뢰 전 작업트리 읽기는 하위 명령 바로 뒤에 --ig
         try testing.expectEqualStrings("--ignore-submodules=dirty", opted[at + 1]);
         try testing.expectEqualSlices([]const u8, plain[at + 1 ..], opted[at + 2 ..]);
     }
-    for ([_]Kind{ .log, .commit_files, .commit_files_raw, .show_blob, .filter_probe, .filter_probe_local, .ls_tree_path, .turn_name_status }) |kind| {
+    for ([_]Kind{ .log, .commit_files, .commit_files_raw, .show_blob, .filter_probe, .filter_probe_local, .ls_tree_path }) |kind| {
         try testing.expect(!kindRunsFilters(kind));
         var b1: [max_argv][]const u8 = undefined;
         var b2: [max_argv][]const u8 = undefined;
@@ -2175,11 +1971,11 @@ test "WT6b-1b 원격 명령은 필터 덮어쓰기를 env 토큰으로 싣고 �
     };
     var b2: [max_argv][]const u8 = undefined;
     var cmd: [max_remote_command_bytes]u8 = undefined;
-    const argv = buildRemoteWithConfig(local, remote, null, &config, true, &b2, &cmd) orelse return error.RemoteBuildFailed;
+    const argv = buildRemoteWithConfig(local, remote, &config, true, &b2, &cmd) orelse return error.RemoteBuildFailed;
     // 덮어쓰기가 비어도(드라이버 없음) 필터 읽기는 `COUNT=0` 을 싣는다 — 원격 셸이 물려준 `GIT_CONFIG_*` 를 조회와 똑같이 버린다.
     var b3: [max_argv][]const u8 = undefined;
     var cmd3: [max_remote_command_bytes]u8 = undefined;
-    const empty_argv = buildRemoteWithConfig(local, remote, null, &.{}, true, &b3, &cmd3) orelse return error.RemoteBuildFailed;
+    const empty_argv = buildRemoteWithConfig(local, remote, &.{}, true, &b3, &cmd3) orelse return error.RemoteBuildFailed;
     try testing.expect(std.mem.indexOf(u8, empty_argv[empty_argv.len - 1], "'GIT_CONFIG_COUNT=0'") != null);
     var b4: [max_argv][]const u8 = undefined;
     var cmd4: [max_remote_command_bytes]u8 = undefined;
@@ -2193,11 +1989,11 @@ test "WT6b-1b 원격 명령은 필터 덮어쓰기를 env 토큰으로 싣고 �
     // env 토큰은 git 앞이다.
     try testing.expect(std.mem.indexOf(u8, c, "GIT_CONFIG_VALUE_1").? < std.mem.indexOf(u8, c, "'status'").?);
     const bad = [_]ConfigPair{.{ .key = "filter.x.clean", .value = "a\nb" }};
-    try testing.expect(buildRemoteWithConfig(local, remote, null, &bad, true, &b2, &cmd) == null);
+    try testing.expect(buildRemoteWithConfig(local, remote, &bad, true, &b2, &cmd) == null);
     var many: [max_filter_drivers * 4]ConfigPair = undefined;
     const long_value = array_repeat.repeat("v", 200);
     for (&many) |*p| p.* = .{ .key = "filter.some-long-driver-name.process", .value = long_value };
-    try testing.expect(buildRemoteWithConfig(local, remote, null, &many, true, &b2, &cmd) == null);
+    try testing.expect(buildRemoteWithConfig(local, remote, &many, true, &b2, &cmd) == null);
     try testing.expectEqual(ConfigEnvName.count, configEnvName("GIT_CONFIG_COUNT").?);
     try testing.expectEqual(@as(usize, 3), configEnvName("GIT_CONFIG_KEY_3").?.entry);
     try testing.expectEqual(@as(usize, 12), configEnvName("GIT_CONFIG_VALUE_12").?.entry);

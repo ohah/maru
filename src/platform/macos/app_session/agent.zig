@@ -19,15 +19,11 @@ const remote_agent_ops = @import("remote_agent.zig");
 const AppSession = app_session_mod.AppSession;
 const term_ops = @import("term.zig");
 const git_ops = @import("git.zig");
-const editor_lsp_client = @import("editor/lsp.zig"); // 원격 턴 스냅샷의 허용 루트(계획 workspace-trust WT7c-2)
-const capture_file = @import("../capture_file.zig");
-const turn_capture = maru.session.turn_capture;
 const usableRestoreCwd = app_session_mod.usableRestoreCwd;
 const writeExecutableFile = AppSession.writeExecutableFile;
 const resolveConfiguredShell = app_session_mod.resolveConfiguredShell;
 const writeStatusLineCommand = AppSession.writeStatusLineCommand;
 const readStatusLineState = AppSession.readStatusLineState;
-const turnStateOf = AppSession.turnStateOf;
 const StatuslineLock = AppSession.StatuslineLock;
 const diag_gate = app_session_mod.diag_gate;
 const readFileAlloc = AppSession.readFileAlloc;
@@ -48,459 +44,21 @@ const HookSlot = maru.session.session_model.HookSlot;
 const WorkspaceSession = AppSession.WorkspaceSession;
 const agent_session_archive_backend = app_session_mod.agent_session_archive_backend;
 const agent_session_archive = maru.session.agent_session_archive;
-const git_backend_mod = app_session_mod.git_backend_mod;
 const is_macos = app_session_mod.is_macos;
 const pane_ops = @import("pane.zig");
 const tab_ops = @import("tab.zig");
 
-/// 에이전트 턴이 끝났다 — 그 순간의 작업트리를 tree 하나로 굳힌다(§6.1). 실패하면 그냥 안 찍힌 것이고
-/// 다음 턴에 다시 시도한다(스냅샷 실패가 목록·diff를 막지 않는다).
-/// 테스트 전용 호출 카운터. 이 함수는 git 저장소가 없으면 **조용히 돌아가므로**, 결과(링)로는
-/// «불렸는가» 를 볼 수 없다 — 훅 모드가 턴 끝에 이것을 부르는지는 호출 자체를 세야 알 수 있다.
-/// 제품 빌드에서는 `comptime` 으로 사라진다(배타 카운터와 같은 규약).
-pub var test_turn_snapshot_calls: usize = 0;
-/// 마지막 `captureTurnSnapshot` 이 받은 봉인 id(AT3c 판정자 — 원격 프레임이 봉인까지 닿았는지를 본다).
-pub var test_last_turn_capture: turn_capture.Id = 0;
-
-/// 이 캡처에 실을 **턴 키**. 턴이 끝났을 때만 있다.
+/// 이벤트 하나를 그 슬롯에 먹는다 — **로컬 배치 루프와 원격 소비자가 함께 쓴다**. 대화가 바뀌었으면 `true`.
 ///
-/// ⚠️ **`progress.turnKey()` 를 그대로 넘기면 안 된다.** `Progress.reset()` 은 턴 키를 **일부러 남기는데**
-/// (그 자체는 옳다 — 같은 턴의 다음 이벤트가 «키가 바뀌었다» 로 읽히면 매 이벤트마다 리셋이 돈다), 그래서
-/// `SessionStart` 만 온 배치에서도 **직전 턴의 키**가 남아 있다. 그걸 base 에 실으면 계약이 「턴이 아니다」
-/// 라고 정한 스냅샷에 턴 키가 붙고, `/clear` 뒤라면 **옛 세션의 키가 새 세션 base 에** 붙는다 — AT3 귀속이
-/// 거기에 옛 턴 기록을 매단다.
-/// 한 배치가 모으는 **턴 사실들**. 값을 **지역 버퍼에 복사해서** 든다.
-///
-/// ⚠️ **배치 끝에서 `term` 을 다시 읽으면 안 된다.** 한 tick 의 배치에 `Stop(p-1)` 다음
-/// `UserPromptSubmit(p-2)` 가 함께 올 수 있고(사용자가 곧바로 다음 프롬프트를 넣으면 그렇다), 그때
-/// `progress.turnKey()` 는 이미 **다음 턴의 키**이며 `reply()` 는 그 프롬프트가 지워 **비어 있다**.
-/// 그대로 실으면 턴 1의 스냅샷에 턴 2의 키가 붙는다 — 계약 §3.1 이 「시각으로 맞추면 tick 지연에서
-/// 어긋난다」며 키를 도입한 바로 그 어긋남이다.
-///
-/// **턴이 끝나는 그 순간** 굳히고, 한 배치에 턴 끝이 여럿이면 **마지막 것이 이긴다**(스냅샷도 하나다).
-/// **테스트가 직접 물 수 있게 `pub` 이다.** 「턴이 끝나는 순간 굳힌다」는 규율은 배치 루프 안에만 있는데,
-/// 통합 test 는 `captureTurnSnapshot` 을 직접 부르므로 그 자리를 지나지 않는다 — seam 이 없으면 그 규율을
-/// 지운 뮤턴트가 판정자를 전부 통과한다(AT1 이 같은 이유로 `turnFactsForCapture` 를 열었다).
-pub const BatchTurnFacts = struct {
-    key_buf: [maru.session.turn_snapshot.max_turn_key_len]u8 = undefined,
-    key_len: usize = 0,
-    title_buf: [maru.session.turn_snapshot.max_turn_title_len]u8 = undefined,
-    title_len: usize = 0,
-    /// **그 턴을 돌린 세션.** 키·제목과 같은 이유로 여기서 굳힌다 — 배치 끝에 다시 조회하면 그 사이
-    /// `SessionStart(새 id)` 가 와서 신원이 갈렸을 때 **끝난 턴이 새 세션의 링에 실린다**(AT0 이 막으려던
-    /// 그것). 실측(2026-08-26): `Stop` 직후 이벤트 677건 중 세션이 바뀐 `SessionStart` 가 1건.
-    session_buf: [maru.session.turn_snapshot.max_session_id_len]u8 = undefined,
-    session_len: usize = 0,
-
-    pub fn captureFrom(self: *BatchTurnFacts, slot: *const HookSlot) void {
-        const sid = slot.transcript.identity();
-        self.session_len = if (sid.len <= self.session_buf.len) sid.len else 0;
-        if (self.session_len > 0) @memcpy(self.session_buf[0..sid.len], sid);
-        const key = slot.progress.turnKey();
-        self.key_len = if (key.len <= self.key_buf.len) key.len else 0;
-        if (self.key_len > 0) @memcpy(self.key_buf[0..key.len], key);
-        const title = maru.session.agent_transcript.clampUtf8(slot.transcript.reply(), self.title_buf.len);
-        self.title_len = title.len;
-        if (title.len > 0) @memcpy(self.title_buf[0..title.len], title);
-    }
-
-    pub fn facts(self: *const BatchTurnFacts) TurnFacts {
-        return .{
-            .key = self.key_buf[0..self.key_len],
-            .title = self.title_buf[0..self.title_len],
-            .session = self.session_buf[0..self.session_len],
-        };
-    }
-};
-
-/// **테스트가 직접 물 수 있게 `pub` 이다.** base 가 옛 턴의 키를 물려받지 않는다는 가드는 이 함수 안에만
-/// 있는데, 통합 test 는 `captureTurnSnapshot` 을 직접 불러 이 자리를 **지나지 않는다** — 그러면 가드를
-/// 지운 뮤턴트가 판정자를 전부 통과한다(AT1 에서 같은 실패를 한 번 겪었다).
-pub fn turnFactsForCapture(term: *Term, turn_ended: bool) TurnFacts {
-    if (!turn_ended) return .{};
-    return .{
-        .key = term.hook.progress.turnKey(),
-        // 그 턴의 마지막 응답. `applyHookEvent` 가 `.stop`·`.stop_failure` 에서 이미 눕혀 담아 두었다
-        // (`hookConversationText` — 이스케이프 해제 + 경계 정리 + 개행 눕히기). 여기서 다시 만들지 않는다.
-        //
-        // ⚠️ **이 값이 «이번 턴의 것» 이라는 보장은 여기 없다.** 그것은 `.user_prompt_submit` 분기가 새 턴
-        // 시작에 `setReply("")` 로 지워 주기 때문에 성립한다 — **두 분기에 걸친 암묵 의존**이다. 그 지우기가
-        // `if (ev.text.len > 0)` 안에 있으므로, 프롬프트가 비면 안 지워지고 그때 `Stop` 의 응답도 비면
-        // **직전 턴의 제목이 이번 턴에 붙는다**(세션 base 가 옛 키를 물려받던 것과 같은 모양이다).
-        //
-        // 실측(2026-08-25, 이 기계의 훅 로그)에서는 `Stop`/`StopFailure` 의 `last_assistant_message` 가
-        // 346/346, `UserPromptSubmit` 의 `prompt` 가 386/386 으로 **둘 다 100%** 라 지금은 안 밟힌다.
-        // 그래서 가드를 더하지 않는다 — 대신 그 의존을 여기 적어, `setReply("")` 를 옮기거나 그 가드를
-        // 바꾸는 사람이 이 자리를 함께 보게 한다.
-        //
-        // **오류로 끝난 턴은 그 사유가 제목이 된다**(`.stop_failure` 도 같은 분기다). 그 턴이 마지막으로
-        // 한 말이 사유이므로 맞다.
-        .title = term.hook.transcript.reply(),
-    };
+/// 로컬·원격 pane 하나는 `term.hook`, 원격 pane 여럿은 pane 테이블의 슬롯이다(RA7 조각 2).
+fn stepHookEvent(self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.session.agent_hook_event.Event) bool {
+    const conversation_changed = applyHookEventTo(self, term, slot, ev);
+    // 활동 시각은 관측 모드와 같은 필드를 쓴다 — 사이드바의 «몇 분 전» 이 소스를 타지 않게.
+    term.agent_last_output_ms = self.awakeMs();
+    term.agent_last_output_wall_ns = @intCast(std.Io.Clock.real.now(self.io).nanoseconds);
+    return conversation_changed;
 }
 
-/// 이 캡처에 실을 **그 턴의 사실들**. 세션 base 와 관측 모드는 빈 값이다 — 전자는 계약상 턴이 아니고
-/// 후자는 그 축을 알 길이 없다(`Snapshot.turn`·`Snapshot.title` 주석).
-pub const TurnFacts = struct {
-    /// 턴 식별자(계약 §3.1).
-    key: []const u8 = "",
-    /// 턴 제목(AT2).
-    title: []const u8 = "",
-    /// **그 턴을 돌린 세션**(비면 지금 신원을 쓴다 — base 가 그렇다).
-    ///
-    /// ⚠️ 키·제목과 같은 이유로 **턴이 끝나는 순간** 굳힌 값이다. 배치 끝에 다시 조회하면 그 사이
-    /// 신원이 갈렸을 때(`/clear`) **끝난 턴이 새 세션의 링에 실린다.**
-    session: []const u8 = "",
-};
-
-/// 링에 적을 저장소 키(AT3c): 원격 Term 이면 **기계가 든다**(`turn_snapshot.repoKey`). 이 한 줄이 갈리면 두 기계의
-/// 같은 철자 경로가 한 링에 섞이고, 목록 읽기가 tree 없는 기계로 간다 — 그래서 seam 으로 떼어 판정자가 직접 본다.
-pub fn snapshotRepoKey(buf: []u8, remote_target: ?git_ops.RemoteTarget, repo: []const u8) ?[]const u8 {
-    return maru.session.turn_snapshot.repoKey(buf, if (remote_target) |r| r.dest else "", repo);
-}
-
-/// 원격 턴 스냅샷의 임시 index 경로(AT3c) — 원격 `/tmp` 의 파일. **창·목적지마다 다르다**(로컬 `turnIndexPath` 와
-/// 같은 이유 — 두 창이 같은 파일을 쓰면 한쪽 스냅샷이 다른 쪽 작업트리를 담는다). 이름은 창 포인터와 dest 의
-/// 해시라 제어문자·따옴표가 없고(`buildRemoteWithIndex` 가 거른다) `/tmp` 는 POSIX 다. 턴마다 재사용하며 창이
-/// 닫혀도 지우지 않는다 — 원격에 지우는 손이 없다. 파일 하나(~수백 KB)가 남고 OS 의 `/tmp` 정리가 거둔다(한계).
-fn remoteTurnIndexPath(buf: *[96]u8, self: *const AppSession, dest: []const u8) []const u8 {
-    var h = std.hash.Fnv1a_64.init();
-    h.update(std.mem.asBytes(&@intFromPtr(self)));
-    h.update(dest);
-    return std.fmt.bufPrint(buf, "/tmp/maru-turn-{x:0>16}.idx", .{h.final()}) catch unreachable;
-}
-
-/// 한 배치의 이벤트를 턴 경계 규율대로 먹는다 — **로컬 배치 루프와 원격 소비자가 함께 쓴다**(AT3c).
-///
-/// 규율은 「턴이 끝나는 그 순간」에 셋을 굳히는 것이다(계획 AT4 불변): 키·제목(`BatchTurnFacts`), 사본
-/// (`sealTurnCaptureNow`), 세션 신원. 배치 끝으로 미루면 다음 턴의 것이 섞인다 — AT2·AT3·AT0 이 각각 겪었다.
-/// 예전에는 로컬 루프에 인라인이라 원격 소비자는 `applied` 를 **버렸고**, 그래서 원격 Term 에는 봉인도
-/// 스냅샷도 없었다(재실측 ⑩). 한 자리로 뽑아 두 소비자가 갈릴 수 없게 한다(§2 의 세트 규율과 같은 형태).
-pub const TurnBatch = struct {
-    conversation_changed: bool = false,
-    turn_ended: bool = false,
-    base_opened: bool = false,
-    facts: BatchTurnFacts = .{},
-    capture: turn_capture.Id = 0,
-
-    pub fn step(self_: *TurnBatch, self: *AppSession, term: *Term, ev: maru.session.agent_hook_event.Event) void {
-        self_.stepSlot(self, term, &term.hook, ev);
-    }
-
-    /// `step` 의 본체 — **어느 슬롯인가**를 받는다(RA7 조각 2). 로컬·원격 pane 하나는 `term.hook`, 원격 pane 여럿은
-    /// pane 테이블의 슬롯. 배치는 슬롯마다 하나다 — 두 pane 의 턴 끝이 한 배치에 섞여도 각자의 사실·사본을 굳힌다.
-    pub fn stepSlot(self_: *TurnBatch, self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.session.agent_hook_event.Event) void {
-        const applied = applyHookEventTo(self, term, slot, ev);
-        if (applied.base) self_.base_opened = true;
-        // **턴이 끝나는 그 순간** 사실과 사본을 함께 굳힌다 — 배치 끝에서 하면 다음 턴의 것이 섞인다.
-        if (applied.turn_end) {
-            self_.facts.captureFrom(slot);
-            self_.capture = sealTurnCaptureNowFor(self, term, slot);
-            self_.turn_ended = true;
-        }
-        if (applied.conversation) self_.conversation_changed = true;
-        // 활동 시각은 관측 모드와 같은 필드를 쓴다 — 사이드바의 «몇 분 전» 이 소스를 타지 않게.
-        term.agent_last_output_ms = self.awakeMs();
-        term.agent_last_output_wall_ns = @intCast(std.Io.Clock.real.now(self.io).nanoseconds);
-    }
-
-    /// 배치가 끝나면 **한 번** 스냅샷을 청한다 — 배치 안의 이벤트는 같은 작업트리를 본다(로컬 루프의 주석).
-    pub fn finish(self_: *const TurnBatch, self: *AppSession, term: *Term) void {
-        if (self_.turn_ended or self_.base_opened)
-            captureTurnSnapshot(self, term.surfaceId(), if (self_.turn_ended) self_.facts.facts() else .{}, self_.capture);
-    }
-};
-
-/// 테스트 전용 — **마지막 캡처에 넘어간 턴 사실**. `test_turn_snapshot_calls` 와 같은 규약이고 같은 이유다:
-/// 이 함수는 git 저장소가 없으면 조용히 돌아가므로 **링(결과)으로는 「무엇을 넘겼나」를 볼 수 없다.**
-/// 넘긴 값 자체를 기록해야 「배치 안에서 다음 턴이 시작돼도 끝난 턴의 사실을 든다」를 잴 수 있다.
-pub var test_last_turn_key: [maru.session.turn_snapshot.max_turn_key_len]u8 = undefined;
-pub var test_last_turn_key_len: usize = 0;
-pub var test_last_turn_title: [maru.session.turn_snapshot.max_turn_title_len]u8 = undefined;
-pub var test_last_turn_title_len: usize = 0;
-
-/// `PreToolUse` 가 경로를 실어 오면 **그 순간** 그림자 사본(before)을 뜬다(계약 §4.4).
-///
-/// **tick 안에서 동기로 읽는 근거는 성능이 아니라 정확성이다.** 우리가 이 이벤트를 보는 시점에 도구는
-/// **이미 돌고 있다**(계약 A13 — 훅의 이득은 놓침 제거이지 지연 제거가 아니다). 비동기 홉은 우리 읽기와
-/// 도구 쓰기 사이 창을 넓혀 **before 가 after 로 오염될 확률**을 올린다.
-///
-/// 캡처하지 않는 셋:
-///
-/// - **backlog 따라잡기 중** — 그 이벤트는 창이 없던 시간의 것이라 도구가 **이미 오래전에 끝났다.**
-///   지금 읽으면 **현재 내용을 끝난 턴의 before 로 이름 붙인다** — 없는 것보다 나쁘다. 알림을 억제하는
-///   것과 같은 자리·같은 근거다. 이 규칙이 「한 tick 에 64회 읽기」 최악도 함께 없앤다.
-/// - **자식(subagent) 이벤트** — lead 의 턴에 자식의 경로를 섞지 않는다(계약 §2 의 같은 규율).
-/// - **신원이 없을 때** — 귀속 못 할 바이트를 드는 것은 순수한 누수다(`captureTurnSnapshot` 과 같다).
-///
-/// 루트 밖·바이너리·상한 초과는 **거부가 아니라 접기**다 — 경로는 남고 내용만 없다(`capture_file`).
-fn captureBeforeForEvent(self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.session.agent_hook_event.Event) void {
-    // **셸 구간의 끝은 게이트 앞에서 닫는다**(AT3b-1). `Pre` 는 아래 게이트(backlog·신원) 뒤에서 열리는데,
-    // 회전 순서(rename → tail 건지기)상 **`Pre` 는 살아 있는 파일에서 열리고 `Post` 는 회전본 tail 에서**
-    // 올 수 있다 — 닫기까지 같은 게이트 뒤에 두면 그 구간은 영영 안 닫힌다. 짝이 없는 `Post`(backlog 의
-    // 것)는 순수 층이 무시한다. 자식(subagent)의 `Post` 도 같은 id 공간이라 그대로 짝지어진다.
-    if (ev.kind == .post_tool_use or ev.kind == .post_tool_use_failure) {
-        const identity = slot.transcript.identity();
-        if (identity.len == 0) return;
-        _ = self.turn_captures.closeShell(identity, ev.tool_use_id, wallMs(self), ev.duration_ms, shell_bracket_slack_ms);
-        // **provider 가 검증한 셸 편집 목록**(AT3b-2 — `bashEditDiff.changedFiles`, claude bypass 모드). 구간을 닫은
-        // 뒤에, `Pre` 와 **같은 게이트**를 지나서 적는다: backlog·회전본의 것은 버린다(그 턴은 끝났거나 죽었다 —
-        // 지어내는 쪽보다 잃는 쪽), 루트 밖은 애초에 경로만 남고, **루트 아래 다른 저장소**(워크트리)의 경로는
-        // 세지 않는다(그 편집은 다른 세션 것이다 — 재실측 ②). 자식(subagent)의 것은 부모 턴에(AT3 규율).
-        if (slot.backlog_catchup) return;
-        var it = maru.session.agent_hook_event.changedFiles(ev);
-        const first = it.next() orelse return;
-        // **원격 Term 은 경로만 적는다**(AT3c) — 루트도 중첩 저장소도 이 기계에 없다. provider 가 저쪽 저장소의
-        // 작업트리 diff 로 검증한 목록이므로 워크트리 제외는 **저쪽 tree 목록과의 join** 이 대신한다(목록에 없는
-        // 경로는 애초에 행이 없다).
-        const remote = termIsRemote(term);
-        var repo_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const root: []const u8 = if (remote) "" else (self.git_repo orelse (git_ops.gitRepoRoot(self, &repo_buf) orelse return));
-        var pending: ?[]const u8 = first;
-        while (pending) |raw| : (pending = it.next()) {
-            var decoded_buf: [std.fs.max_path_bytes]u8 = undefined;
-            const path = decodeHookPath(&decoded_buf, raw) orelse continue;
-            if (!maru.path_shape.isAbsolute(path)) continue; // 실측 1,637/1,637 절대경로 — 상대는 어느 루트인지 모른다
-            if (!remote and capture_file.underNestedRepo(root, path)) continue;
-            _ = self.turn_captures.noteShellDiff(self.allocator, identity, path);
-        }
-        return;
-    }
-    if (ev.kind != .pre_tool_use) return;
-    // ⚠️ **자식(서브에이전트) 이벤트도 센다.** 계약이 말하는 「자식 이벤트는 **부모 상태**를 옮기지
-    // 않는다」는 배지·턴 셈의 규율이지 **파일 귀속**의 규율이 아니다 — 서브에이전트가 고친 파일도
-    // 「에이전트가 편집 도구로 고쳤다」이고, 그 일이 속할 턴은 부모의 턴 말고 없다(링에 자식의 턴이 없다).
-    //
-    // 처음에는 그 규율을 과잉 적용해 자식을 통째로 뺐다. 실측(2026-08-26)이 대가를 보여 줬다:
-    // **셸 호출의 15.6%(1,516/9,735)가 자식의 것**이라 고지가 그만큼 적게 셌고, 자식의 편집은
-    // `✎` 대신 `·` 로 떨어졌다.
-    if (slot.backlog_catchup) return;
-    const identity = slot.transcript.identity();
-    if (identity.len == 0) return;
-
-    // **셸은 경로를 안 준다 — 셀 수만 있다**(계약 §2.3: provider 구현이 그 필드를 아예 안 만든다).
-    // 그 수가 목록의 `·` 가 왜 있는지를 말하는 유일한 근거다(계약 §5 고지 줄).
-    //
-    // **위 게이트 넷을 그대로 지난 뒤**에 센다 — 자식·backlog·회전본·신원 없음. 게이트를 공유하지 않으면
-    // 「창이 없던 시간의 셸 명령」이 지금 턴에 세어져 고지가 거짓 수를 말한다.
-    //
-    // 저장소 루트 판정보다 **앞**이다: 세는 데는 루트가 필요 없다.
-    if (isShellTool(ev.tool_name)) {
-        self.turn_captures.noteShellCall(identity);
-        // **구간은 `Bash` 에만 연다** — `Post` 가 그 matcher 로만 걸려 있어 다른 셸 도구(`Monitor`)는
-        // 닫을 신호가 없다(`agent_hook_command.shell_tool_matcher` 주석). 배경 호출은 턴 끝까지 연다
-        // (`shell_bracket` 머리말). `tool_use_id` 가 비면 순수 층이 `overflow` 로 «확정 안 함» 을 세운다.
-        // **닫을 이벤트가 있는 provider 에서만 연다**(`closesShellBrackets` 주석 — 없으면 턴 전체가 구간이 된다).
-        const hook_command = maru.session.agent_hook_command;
-        const closes = if (hook_command.providerFromTag(ev.provider)) |p| hook_command.closesShellBrackets(p) else false;
-        if (closes and std.mem.eql(u8, ev.tool_name, hook_command.shell_tool_matcher)) {
-            self.turn_captures.openShell(identity, ev.tool_use_id, wallMs(self), ev.run_in_background);
-        }
-        return;
-    }
-
-    // **원격 Term 은 읽지 않는다**(AT3c) — 경로마다 ssh 왕복은 못 낸다. 경로와 트리거만 적고 내용은 `.remote`
-    // (읽지 않았다 — 못 읽은 게 아니다). 근거는 봉인 뒤 provider diff·tree 목록에서 온다(`Entry.remoteEditTargeted`).
-    const remote = termIsRemote(term);
-    var repo_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root: []const u8 = if (remote) "" else (self.git_repo orelse (git_ops.gitRepoRoot(self, &repo_buf) orelse return));
-
-    // Claude 는 `tool_input.file_path` 하나, Codex 는 패치 텍스트 안에 여러 개다.
-    // ⚠️ `patchPaths` 는 `tool_command` 를 훑으므로 **`apply_patch` 에만** 부른다 — 셸 이벤트에 부르면
-    // 실행할 명령을 패치로 파싱한다.
-    if (ev.file_path.len > 0) {
-        var decoded_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const path = decodeHookPath(&decoded_buf, ev.file_path) orelse return;
-        noteBeforePath(self, identity, root, path, triggerForTool(ev.tool_name), remote);
-        return;
-    }
-    if (!std.mem.eql(u8, ev.tool_name, "apply_patch")) return;
-    var it = maru.session.agent_hook_event.patchPaths(ev);
-    while (it.next()) |p| {
-        // ⚠️ **패치는 경로를 «쓰인 철자 그대로» 적는다 — 상대·절대가 섞인다**(계약 §2.3.1 이 Codex 소스를
-        // 읽고 못 박았다). 상대경로를 그대로 넘기면 `underRoot` 이 «루트 밖» 으로 판정해 **조용히 캡처를
-        // 잃는다.** 이 기계의 실측(42 이벤트·74 경로)은 전부 절대였지만, 계약이 섞인다고 적었으므로
-        // 관측이 아니라 **계약**을 따른다.
-        var decoded_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const path = decodeHookPath(&decoded_buf, p) orelse continue;
-        var joined: [std.fs.max_path_bytes]u8 = undefined;
-        // 원격에서는 루트를 모르므로 상대경로는 못 잇는다 — 그런 경로는 건너뛴다(계약 §2.3.1 이 «섞인다» 고 적었지만
-        // 이 기계 실측은 전부 절대였다. 잇지 못한 경로를 지어내지 않는다).
-        if (remote and !maru.path_shape.isAbsolute(path)) continue;
-        const abs = if (maru.path_shape.isAbsolute(path))
-            path
-        else
-            (std.fmt.bufPrint(&joined, "{s}/{s}", .{ root, path }) catch continue);
-        noteBeforePath(self, identity, root, abs, .edit, remote);
-    }
-}
-
-/// 훅 payload 의 경로를 **이스케이프를 풀어** 돌려준다(못 담으면 null).
-///
-/// ⚠️ **payload 문자열은 원문이다** — `agent_hook_event` 가 「JSON 이스케이프가 남아 있는 원문이다.
-/// 화면에 올릴 때만 `decodeInto` 로 푼다」를 계약으로 적어 뒀고, AT1 의 `session_id` 채택이 같은 이유로
-/// 같은 함수를 쓴다. 이 기계 실측(661/661)은 이스케이프가 없었지만 **관측이 아니라 계약을 따른다** —
-/// 따옴표나 비ASCII 가 든 경로에서 조용히 깨지는 자리다.
-///
-/// **넘치면 아예 안 담는다(자르지 않는다).** 잘린 경로는 **다른 파일**을 가리킨다 — 없는 것보다 나쁘다.
-/// (`decodeInto` 는 `\uXXXX` 를 자리만 지키는 `?` 로 푼다. 그런 경로는 열리지 않아 «모름» 으로 떨어지는데,
-/// 원문 그대로 열어도 마찬가지라 잃는 것이 없다.)
-/// 이 Term 이 `maru ssh` 너머의 원격인가(AT3c). 관측의 `ssh_remote_dest_present` 가 그 사실이다 — `remoteScmTargetFor`
-/// 는 소켓 `stat` 까지 하므로 이벤트마다 부르지 않는다. 캡처는 **원격이면 읽지 않는다**(경로만 적는다).
-fn termIsRemote(term: *const Term) bool {
-    return term.rt.observation.ssh_remote_dest_present;
-}
-
-fn decodeHookPath(buf: []u8, raw: []const u8) ?[]const u8 {
-    if (raw.len == 0 or raw.len > buf.len) return null;
-    const decoded = maru.session.agent_hook_event.decodeInto(buf, raw);
-    return if (decoded.len == 0) null else decoded;
-}
-
-/// 그 도구가 **셸 명령을 돌리는가** — 즉 파일을 고쳤을 수 있는데 우리는 그 경로를 모르는가.
-///
-/// ⚠️ **`Bash` 만 세면 적게 센다.** 실측(2026-08-26): `Monitor` 가 71건 전부 `tool_input.command` 를
-/// 싣는다 — 셸 명령을 돌리는 도구다. 그것을 빼면 고지가 **실제보다 적은 수**를 말하고, 그 수가 곧
-/// 「목록의 `·` 가 왜 있는지」의 답이므로 답이 약해진다.
-///
-/// ⚠️ **`apply_patch` 는 `command` 를 싣지만 셸이 아니다** — 그 값은 패치 텍스트다. 그래서 「`command`
-/// 가 있으면 셸」이라는 편한 규칙을 쓰지 않고 **이름을 명시한다.**
-///
-/// `exec` 는 계약이 codex 의 셸 이름으로 적어 둔 것인데 **이 기계 실측에서는 안 나왔다**(codex 도 `Bash`
-/// 를 쓴다 — 185건). 지우지 않는 이유는 계약이 그 이름을 말하기 때문이다 — 관측이 계약을 이기지 않는다.
-/// ⚠️ **codex 도 `Bash` 로 보고한다**(2026-08-26 실측: codex 훅 이벤트의 도구 이름은
-/// `Bash` 185 · `apply_patch` 42 · `update_plan` 13 · mcp 몇 — **`exec` 는 양 provider 통틀어 0건**).
-/// 계약 §2 가 적은 `exec-96de8969-…` 는 **`tool_use_id` 의 접두어**이지 도구 이름이 아니다.
-/// 그래서 아래 `exec` 가지는 지금 한 번도 안 밟힌다 — 방어로 남기되, **codex 를 위해 `Bash` 를 지우면
-/// codex 의 셸이 통째로 안 세어진다.**
-fn isShellTool(tool_name: []const u8) bool {
-    if (std.mem.eql(u8, tool_name, "Bash")) return true;
-    if (std.mem.eql(u8, tool_name, "exec")) return true;
-    if (std.mem.eql(u8, tool_name, "Monitor")) return true;
-    return false;
-}
-
-/// 그 도구가 **바꾸려고** 여는 것인가.
-///
-/// ⚠️ **`Read` 를 편집으로 세면 화면이 거짓말을 한다.** 실측: 경로를 실은 `PreToolUse` 517건 중 `Read`
-/// 가 360건(70%)이다. 「캡처됐다」를 「편집됐다」로 읽으면 **읽기만 한 파일이 «AI 편집»으로 뜬다.**
-/// 모르는 도구는 `.read` 로 둔다 — 편집이라 단정하는 쪽이 거짓을 만든다.
-fn triggerForTool(tool_name: []const u8) turn_capture.Trigger {
-    if (std.mem.eql(u8, tool_name, "Edit")) return .edit;
-    if (std.mem.eql(u8, tool_name, "Write")) return .edit;
-    if (std.mem.eql(u8, tool_name, "NotebookEdit")) return .edit;
-    if (std.mem.eql(u8, tool_name, "apply_patch")) return .edit;
-    return .read;
-}
-
-fn noteBeforePath(
-    self: *AppSession,
-    identity: []const u8,
-    root: []const u8,
-    path: []const u8,
-    trigger: turn_capture.Trigger,
-    /// 원격 Term(AT3c) — 읽지 않고 `.unknown = .remote` 로 적는다.
-    remote: bool,
-) void {
-    // **이미 있으면 읽지도 않는다.** 「첫 캡처로 고정」은 저장 층의 규칙이지만, 여기서 먼저 걸러야
-    // 같은 파일을 여러 번 만지는 턴에서 **읽기가 도구 수만큼 는다**(순수 층은 읽은 뒤에야 버린다).
-    if (self.turn_captures.openTurn(identity)) |turn| {
-        if (turn.find(path)) |i| {
-            if (trigger == .edit) turn.entries.items[i].trigger = .edit;
-            return;
-        }
-    }
-    const side: turn_capture.Side = if (remote) .{ .unknown = .remote } else capture_file.readSide(self.allocator, root, path);
-    _ = self.turn_captures.noteBefore(self.allocator, identity, path, trigger, side);
-}
-
-/// 턴이 끝나면 그 집합의 경로를 **다시 읽어** after 를 채우고 봉인한다. 반환값이 링에 실릴 `capture_id`.
-///
-/// **역시 tick 동기다.** 상한이 시간을 이미 묶는다 — 턴당 4 MiB·256 경로라 page cache 에서 최악 ~5 ms 다.
-/// 비교 대상이 결정적이다: 이 코드가 **걷어낼** `git write-tree` 가 같은 자리에서 **490 ms** 다(§2.6).
-/// 5 ms 를 위해 worker 를 들이면 `freeDiffContent` 가 실측으로 경고하는 할당자 갈림을 새로 만드는 순손실이다.
-/// **턴이 끝나는 그 순간** 사본을 굳힌다. 배치 루프가 `applied.turn_end` 에서 부른다.
-///
-/// ⚠️ **배치 끝에서 봉인하면 사본이 섞인다.** 한 tick 이 최대 64 이벤트를 읽으므로 `Stop` 뒤에 다음 턴의
-/// `UserPromptSubmit`·`PreToolUse` 가 **같은 배치**에 올 수 있고, 캡처는 이벤트마다 열린 버킷에 쓴다 —
-/// 그러면 **다음 턴의 파일이 끝난 턴의 사본에** 들어가 그 턴의 `✎` 와 배지가 남의 편집을 센다.
-/// `BatchTurnFacts.captureFrom` 이 턴 키에서 같은 이유로 같은 자리에 있다(AT2 가 겪은 결함).
-pub fn sealTurnCaptureNow(self: *AppSession, term: *Term) turn_capture.Id {
-    return sealTurnCaptureNowFor(self, term, &term.hook);
-}
-
-/// `sealTurnCaptureNow` 의 본체 — 신원은 **그 슬롯**의 것이다(RA7 조각 2: pane 마다 세션이 다르다).
-pub fn sealTurnCaptureNowFor(self: *AppSession, term: *Term, slot: *const HookSlot) turn_capture.Id {
-    const identity = slot.transcript.identity();
-    if (identity.len == 0) return 0;
-    // **봉인 전에 고아를 비운다** — 봉인 자리는 「링이 가리킬 수 있는 최대 + 1」이라 그 한 칸이 고아로
-    // 채워지면 아직 가리켜지는 사본이 밀려난다.
-    git_ops.sweepTurnCaptures(self);
-    return sealTurnCapture(self, identity, termIsRemote(term));
-}
-
-/// 셸 구간의 시작을 앞당기는 여유(`shell_bracket` 머리말 — 놓치는 쪽이 아니라 더 잡는 쪽으로). 훅 로그를
-/// 읽는 주기가 곧 우리가 이벤트를 늦게 보는 최대치다.
-const shell_bracket_slack_ms: u64 = agent_poll_interval_ms;
-
-/// wall-clock ms. 셸 구간은 파일 `ctime` 과 비교하므로 `awakeMs`(monotonic)가 아니라 이것이어야 한다.
-fn wallMs(self: *AppSession) u64 {
-    const ns = std.Io.Clock.real.now(self.io).nanoseconds;
-    if (ns <= 0) return 0;
-    return @intCast(@divFloor(ns, std.time.ns_per_ms));
-}
-
-fn sealTurnCapture(self: *AppSession, identity: []const u8, remote: bool) turn_capture.Id {
-    const turn = self.turn_captures.openTurn(identity) orelse return 0;
-    // **열린 셸 구간을 봉인 전에 닫는다**(AT3b-1). `Post` 도 `PostToolUseFailure` 도 안 오는 길(거부·
-    // 중단·크래시)과 턴 끝까지 일부러 열어 둔 배경 호출이 여기서 닫힌다. 봉인 뒤 `Turn` 은 안 변한다는
-    // 불변(`edited_count` 캐시가 그 위에 선다)을 지키려면 닫기가 `seal` 보다 앞서야 한다.
-    self.turn_captures.sealShell(identity, wallMs(self), shell_bracket_slack_ms);
-    // **경로 수가 아니라 「붙일 것이 있나」로 묻는다.** 예전에는 `entries.len == 0` 이면 여기서 돌아섰는데,
-    // 그러면 **셸만 쓴 턴이 봉인에 닿지 못한다** — 경로가 0개이므로. 그런데 그 턴이야말로 고지가 가장
-    // 필요한 자리다(파일 행이 전부 `·` 인데 왜 그런지를 말해 줄 것이 셸 수뿐이다). `Store.seal` 이
-    // 이미 같은 질문을 하지만, 여기서 먼저 물어야 **뒤의 저장소 루트 조회를 안 한다**.
-    if (!turn.hasEvidence()) return 0;
-    // **원격 턴은 after 를 읽지 않는다**(AT3c) — 항목마다 «읽지 않았다» 를 적고 턴에 표시한다. `✎N` 의 편집 도구
-    // 몫은 목록 join 때(`applyTurnSummary`) 센다.
-    if (remote) {
-        self.turn_captures.markRemote(identity);
-        return self.turn_captures.seal(self.allocator, identity);
-    }
-    var repo_buf: [std.fs.max_path_bytes]u8 = undefined;
-    // 경로가 없으면 사본을 뜰 것도 없다 — 루트를 찾는 syscall 도 건너뛴다.
-    const root = if (turn.entries.items.len == 0) "" else (self.git_repo orelse (git_ops.gitRepoRoot(self, &repo_buf) orelse ""));
-    if (root.len != 0) {
-        // **인덱스로 훑어도 안전한 이유**: `noteAfter` 는 `after` 필드만 채우고 **항목을 추가하지 않는다**
-        // — 리스트가 재할당되지 않으므로 순회 중 길이·주소가 안 흔들린다. (경로 슬라이스는 항목이 소유하고
-        // 그 항목은 안 움직인다.)
-        //
-        // 인덱스를 알면서도 경로로 되짚는 `noteAfter` 를 거치는 이유는 **예산 판정이 그 안에 있기**
-        // 때문이다 — 여기서 직접 대입하면 상한이 두 자리로 갈린다.
-        var i: usize = 0;
-        while (i < turn.entries.items.len) : (i += 1) {
-            if (turn.entries.items[i].after != null) continue;
-            const path = turn.entries.items[i].path;
-            const side = capture_file.readSide(self.allocator, root, path);
-            self.turn_captures.noteAfter(self.allocator, identity, path, side);
-        }
-    }
-    return self.turn_captures.seal(self.allocator, identity);
-}
-
-/// 그 턴의 작업트리를 tree 로 굳혀 링에 실을 준비를 한다(§6.1). 실제 적재는 수확부가 한다.
-///
-/// ⚠️ **`facts` 와 `capture_id` 는 «턴이 끝나는 그 순간» 의 값이어야 한다.** 호출자(배치 루프)가
-/// `applied.turn_end` 에서 `BatchTurnFacts.captureFrom` 과 `sealTurnCaptureNow` 로 굳혀 넘긴다.
-/// 여기서 다시 만들면 안 되는 이유가 셋이고 셋 다 실측으로 걸렸다:
-///
-/// - **턴 키·제목**: 한 배치에 다음 턴이 시작되면 옛 스냅샷에 새 턴의 키가 붙는다(AT2 가 겪었다).
-/// - **사본**: 캡처는 이벤트마다 열린 버킷에 쓰므로, 배치 끝에 봉인하면 **다음 턴의 파일이 끝난 턴의
-///   사본에** 들어간다(실측: `Stop` 직후 `PreToolUse` 6건).
-/// - **세션**: 그 사이 `SessionStart(새 id)` 가 오면 **끝난 턴이 새 세션의 링에** 실린다 — AT0 이
-///   막으려던 그것이다(실측: `Stop` 직후 677건 중 1건).
-///
-/// `capture_id == 0` 은 「사본 없음」이다(관측 모드·훅 없는 세션·붙일 것이 없던 턴).
 /// `std.Io.Dir.openDirAbsolute` 는 **상대경로에 `assert` 로 죽는다** — `catch` 가 못 막는 종류다.
 /// 이 파일이 여는 경로는 전부 `HOME`·`CLAUDE_CONFIG_DIR` 에서 만든 것이라, 그 env 가 상대경로면 **앱이
 /// 통째로 abort** 한다. 실제로 그렇게 죽었다(2026-08-31: 제품 스모크 `macos-session-host-c4-quit-cancel-smoke`
@@ -512,127 +70,6 @@ fn sealTurnCapture(self: *AppSession, identity: []const u8, remote: bool) turn_c
 fn openAgentDirAbsolute(self: *AppSession, path: []const u8, options: std.Io.Dir.OpenOptions) ?std.Io.Dir {
     if (!std.fs.path.isAbsolute(path)) return null;
     return std.Io.Dir.openDirAbsolute(self.io, path, options) catch null;
-}
-
-pub fn captureTurnSnapshot(self: *AppSession, surface_id: u64, facts: TurnFacts, capture_id: turn_capture.Id) void {
-    if (builtin.is_test) {
-        test_turn_snapshot_calls += 1;
-        test_last_turn_capture = capture_id;
-        // **게이트보다 먼저 기록한다** — 저장소가 없어도 「무엇을 넘겼나」는 사실이다.
-        test_last_turn_key_len = @min(facts.key.len, test_last_turn_key.len);
-        @memcpy(test_last_turn_key[0..test_last_turn_key_len], facts.key[0..test_last_turn_key_len]);
-        test_last_turn_title_len = @min(facts.title.len, test_last_turn_title.len);
-        @memcpy(test_last_turn_title[0..test_last_turn_title_len], facts.title[0..test_last_turn_title_len]);
-        // **어느 세션에 실릴 것인가**도 사실이다 — 그 판정이 이 함수 안에 있으므로 결과(링)로는 못 본다.
-        const resolved = if (facts.session.len > 0) facts.session else git_ops.sessionIdentityFor(self, surface_id);
-        test_last_turn_session_len = @min(resolved.len, test_last_turn_session.len);
-        @memcpy(test_last_turn_session[0..test_last_turn_session_len], resolved[0..test_last_turn_session_len]);
-    }
-    // **봉인은 git 보다 앞이다.** 그림자 사본은 이미 우리 손에 있고 git 을 한 번도 안 부른다 —
-    // 계약 §4.4 가 「git 없이도 된다」를 근거로 든 그 성질이다. 아래 게이트·저장소 판정 뒤에 두면
-    // ⑴ git 이 없는 워크스페이스에서 사본이 **통째로 안 만들어지고** ⑵ 백엔드가 거절할 때도 그렇다.
-    //
-    // 봉인해 두면 링에 못 실리는 경우에도 손해가 없다 — 그 id 는 고아가 되고 `Store.sweep` 이 곧
-    // 해제한다(도달성으로 두는 이유 넷 중 하나가 정확히 이 경로다).
-    // **테스트에서는 세기만 하고 실제 작업은 하지 않는다.**
-    //
-    // 아래 `submitSnapshot` 은 detached worker 에 job 을 넘기고 그 해제를 **그 스레드가** 한다. 테스트는
-    // 세션을 만들자마자 `deinit` 하므로 worker 가 아직 안 끝난 순간이 있고, 그러면 job 의 `create`·`dupe`
-    // 가 누수로 잡힌다 — 타이밍을 타서 **로컬은 통과하고 CI 만 빨개진다**(실제로 그렇게 났다).
-    // 게다가 이 경로는 `git` 을 띄우고 캐시에 임시 index 를 쓴다: 테스트가 개발자 머신에 부작용을 내지
-    // 않는다는 규율(`test_allow_provider_writes`·`test_allow_log_cleanup`)과 같은 자리다.
-    //
-    // 세는 것은 계속한다 — 훅 모드가 «턴 끝에 이것을 부르는가» 는 그 카운터가 보는 계약이고, 부르는 것과
-    // 실제로 git 을 돌리는 것은 다른 사실이다. **링을 실제로 채우는 것을 보는 테스트**는 아래 스위치로
-    // 밝히고 돈다(통째로 막았더니 그 테스트가 깨졌다 — 막는 것과 못 돌게 하는 것은 다르다).
-    if (builtin.is_test and !test_allow_turn_snapshot) return;
-    // **신원이 없으면 찍지 않는다**(AT0 — 계약 §6.1 «훅 모드 전용»). 링에 넣을 키가 없는데 찍으면
-    // git 프로세스만 공짜로 띄운다. 관측 모드에서 목록이 비는 것은 그래서이고, 오류가 아니다.
-    // **턴이 끝나는 순간의 신원을 쓴다**(있으면). 여기서 다시 조회하면 그 사이 `SessionStart(새 id)` 가
-    // 온 배치에서 **끝난 턴이 새 세션의 링에 실린다** — AT0 이 막으려던 그것이다. base 는 그 순간이
-    // 따로 없으므로 지금 신원을 쓴다.
-    const identity = if (facts.session.len > 0) facts.session else git_ops.sessionIdentityFor(self, surface_id);
-    if (identity.len == 0) return;
-    // **턴을 찍었다는 것 자체가 그 세션이 활동했다는 뜻이다** — 그러니 여기서도 «직전에 본 세션» 을
-    // 갱신한다. 화면 조회에만 맡기면, 사용자가 그 에이전트 Term 을 활성으로 한 번도 두지 않은 채
-    // (예: 목록을 열자마자 diff 를 연 상태) 턴이 끝나면 폴백이 영영 비어 목록이 서지 않는다.
-    git_ops.rememberAgentSession(self, identity);
-    // ⚠️ **원격 목록을 보는 동안에는 스냅샷을 뜨지 않는다**(RS2 적대적 검증 1회차 — 셋 중 가장 나쁜
-    // 자리다). 여기는 `add -A` 로 **작업트리를 통째로 임시 index 에 굳히는** 경로인데, `git_repo` 에 든
-    // 것이 원격 경로라 로컬에 우연히 같은 경로가 있으면 **그 로컬 트리**가 원격 세션의 턴 스냅샷으로
-    // 박힌다. 원격 턴의 변경분은 RS3·RS4 가 원격 축으로 다시 잇는다.
-    // **원격 Term 의 턴은 원격에서 찍는다**(AT3c). 그 Term 의 `(dest, cwd)` 가 대상이고 임시 index 는 원격 `/tmp` 다.
-    // `git -C <cwd>` 가 상위 저장소를 스스로 찾으므로 루트가 필요 없다(RS2 가 목록에서 같은 이유로 cwd 를 쓴다).
-    // 위 경고는 **로컬 Term** 에 그대로 산다 — 로컬 Term 인데 활성 SCM 대상이 원격이면 여전히 건너뛴다.
-    var remote_dest_buf: [git_ops.max_remote_dest_bytes]u8 = undefined;
-    var remote_ctl_buf: [std.fs.max_path_bytes]u8 = undefined;
-    var remote_cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-    var remote_index_buf: [96]u8 = undefined;
-    const remote_target = if (term_ops.termBySurfaceId(self, surface_id)) |term|
-        git_ops.remoteScmTargetFor(self, term, &remote_dest_buf, &remote_ctl_buf, &remote_cwd_buf)
-    else
-        null;
-    if (remote_target == null and git_ops.scmTargetIsRemote(self)) return;
-    var repo_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const repo: []const u8 = if (remote_target) |r| r.cwd else (self.git_repo orelse (git_ops.gitRepoRoot(self, &repo_buf) orelse return));
-    // 저장소 전환은 **그 세션의 링만** 비운다 — `RingMap.ringFor` 가 수확 시점에 판정한다(§6.1).
-
-    const index_file: []const u8 = if (remote_target) |r| remoteTurnIndexPath(&remote_index_buf, self, r.dest) else (self.turnIndexPath() orelse return);
-    const remote: ?maru.session.git_command.Remote = if (remote_target) |r| .{ .dest = r.dest, .control_path = r.ctl } else null;
-    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const git_exe = git_backend_mod.locate(&exe_buf) orelse return;
-    if (self.git_backend == null) {
-        self.git_backend = git_backend_mod.Backend.initWithTrust(self.io, self.gitTrustCheck()) catch return;
-    }
-    // **신뢰 전 저장소에서는 턴 스냅샷을 찍지 않는다**(계획 workspace-trust WT6b-1a — 2026-10-09 사용자 결정). 임시 index 의
-    // `add -A` 는 저장소·submodule 의 필터를 다 돌리고, `read-tree HEAD` 가 지연 가져오기 차단으로 실패하면 unborn 으로 보고
-    // 저장소 전체를 「턴 변경」으로 담는 거짓 스냅샷이 된다.
-    if (remote == null and self.git_backend.?.untrustedFor(repo, null)) return;
-    // 원격 턴은 신뢰한 원격 저장소에서만(계획 workspace-trust WT7c-2). 이 Term 의 cwd 는 도크 목록의 저장소와 다를 수 있어 그 루트를
-    // 여기서 모른다 — 그 목적지에서 허용한 원격 루트들을 실어 보내고, 워커가 그 왕복에서 읽은 루트·홈으로 판정한다(신뢰 표는 메인
-    // 스레드 전용이다). 허용한 루트가 하나도 없으면 원격 왕복 없이 돌아간다.
-    var allowed_roots: std.ArrayList(u8) = .empty;
-    defer allowed_roots.deinit(self.allocator);
-    if (remote) |r| editor_lsp_client.allowedRemoteRoots(self, r.dest, &allowed_roots);
-    if (remote != null and allowed_roots.items.len == 0) return;
-    // **요청 시점의 신원을 붙들어 둔다**(적대적 검증 1회차). 수확 때 다시 조회하면 그 사이 `/clear` 로
-    // 세션이 갈렸을 때 옛 턴이 새 세션 링에 들어간다.
-    const owned = self.allocator.dupe(u8, identity) catch return;
-    // 링의 저장소 키에는 **기계**가 든다(AT3c — `turn_snapshot.repoKey`). 같은 철자의 경로가 두 기계에 있어도
-    // 링이 남의 tree 를 같은 저장소로 보지 않고, 목록 읽기(`pumpTurnSummaries`)가 tree 가 있는 기계로 간다.
-    var repo_key_buf: [maru.session.turn_snapshot.max_repo_len]u8 = undefined;
-    const repo_key = snapshotRepoKey(&repo_key_buf, remote_target, repo) orelse {
-        self.allocator.free(owned);
-        return;
-    };
-    const owned_repo = self.allocator.dupe(u8, repo_key) catch {
-        self.allocator.free(owned);
-        return;
-    };
-    if (!self.git_backend.?.submitSnapshot(git_exe, repo, index_file, surface_id, remote, allowed_roots.items)) {
-        // **거절을 조용히 삼키지 않는다**(적대적 검증 3회차). 백엔드 스냅샷 자리가 하나라 다른 세션의
-        // 캡처가 도는 중이면 이 턴은 **영영 안 찍힌다** — 재시도하면 스냅샷 시점이 «턴이 끝난 순간» 이
-        // 아니라 «재시도한 순간» 이 되어 내용이 틀린 턴을 만드는데, 그것은 없는 것보다 나쁘다.
-        // 그래서 버리되 **버렸다는 사실을 남긴다**(화면이 그 수를 말한다).
-        self.allocator.free(owned);
-        self.allocator.free(owned_repo);
-        if (self.turn_rings.findMut(identity)) |ring| ring.missed +|= 1;
-        return;
-    }
-    if (self.turn_snapshot_session) |old_sid| self.allocator.free(old_sid);
-    if (self.turn_snapshot_repo) |old_repo| self.allocator.free(old_repo);
-    self.turn_snapshot_session = owned;
-    self.turn_snapshot_repo = owned_repo;
-    self.turn_snapshot_capture = capture_id;
-    // **상한을 넘는 키는 안 담는다(자르지 않는다)** — 순수 층 `Ring.push` 와 같은 규율이고, 잘린 키는
-    // AT3 귀속에서 남의 턴과 거짓으로 일치한다. 여기서도 거르면 링까지 안 간다.
-    self.turn_snapshot_key_len = if (facts.key.len > 0 and facts.key.len <= self.turn_snapshot_key.len) facts.key.len else 0;
-    if (self.turn_snapshot_key_len > 0) @memcpy(self.turn_snapshot_key[0..facts.key.len], facts.key);
-    // **제목은 반대로 자른다**(키는 신원이라 자르면 거짓 일치, 제목은 산문이라 앞부분이 쓸모 있다).
-    // 경계는 순수 층 규칙을 그대로 빌린다 — 여기서 다시 적으면 두 자리가 갈린다.
-    const title = maru.session.agent_transcript.clampUtf8(facts.title, self.turn_snapshot_title.len);
-    self.turn_snapshot_title_len = title.len;
-    if (title.len > 0) @memcpy(self.turn_snapshot_title[0..title.len], title);
 }
 
 /// 시험이 이어 갈 때 진짜 provider 대신 띄울 실행 파일(절대 경로). 두지 않고 이어 가면 사용자 계정의 세션이 열린다.
@@ -942,15 +379,13 @@ pub fn focusAgentRow(self: *AppSession, tab_index: usize, pane_index: usize, ter
     self.metal_dirty = true;
 }
 
-/// tmux pane 행 클릭(RA7 조각 4): 그 pane 슬롯의 세션을 «최근 세션» 으로 기억한다 — 에이전트 탭은 «활성 세션» 링을
-/// 그리는데 Term 하나에 세션이 여럿이면 어느 것인지 사용자가 고를 자리가 이것뿐이다. Term 이동은 `focusAgentRow` 가 한다.
-pub fn rememberPaneSession(self: *AppSession, tab_index: usize, pane_index: usize, term_index: usize, pane_name: []const u8) void {
+/// tmux pane 행 클릭(RA7 조각 4): 그 pane 을 대표 슬롯으로 올린다 — 대화 줄이 클릭한 pane 을 따르게. Term 하나에 세션이
+/// 여럿이면 어느 것인지 사용자가 고를 자리가 이것뿐이다. Term 이동은 `focusAgentRow` 가 한다.
+pub fn selectRemotePane(self: *AppSession, tab_index: usize, pane_index: usize, term_index: usize, pane_name: []const u8) void {
     if (tab_index >= self.tabs.items.len) return;
-    if (pane_name.len == 0) return; // 고지 행 — 기억할 세션이 없다
+    if (pane_name.len == 0) return; // 고지 행 — 고를 세션이 없다
     const term = agentTermOf(self.tabs.items[tab_index], .{ .pane = pane_index, .term = term_index }) orelse return;
-    const entry = self.remote_agent_panes.findMut(term.surfaceId(), pane_name) orelse return;
-    git_ops.rememberAgentSession(self, entry.slot.transcript.identity());
-    // 대표 슬롯도 이 pane 으로 — 대화 줄·활성 세션이 클릭한 pane 을 따르게 «가장 최근» 으로 올린다.
+    if (self.remote_agent_panes.findMut(term.surfaceId(), pane_name) == null) return;
     _ = self.remote_agent_panes.select(term.surfaceId(), pane_name, self.awakeMs());
     self.metal_dirty = true;
 }
@@ -1527,17 +962,6 @@ pub var test_allow_log_cleanup = false;
 /// 그 사고가 실제로 났다(`reconcileAgentHooks`).
 pub var test_allow_provider_writes = false;
 
-/// 테스트가 **턴 스냅샷을 실제로 찍겠다**고 밝히는 스위치. 기본은 꺼짐이다.
-///
-/// 이 경로는 `git` 을 띄우고 캐시에 임시 index 를 쓰며, `submitSnapshot` 이 job 을 **detached worker** 에
-/// 넘기고 그 해제를 그 스레드가 한다. 테스트가 곧바로 `deinit` 하면 worker 가 아직 안 끝난 순간이 있어
-/// job 의 `create`·`dupe` 가 누수로 잡힌다 — 타이밍을 타서 **로컬은 통과하고 CI 만 빨개진다**(실제로
-/// 그렇게 났다). 링을 실제로 채우는지 보는 테스트만 켜고 돈다.
-pub var test_allow_turn_snapshot = false;
-/// 마지막 캡처가 **어느 세션에 실으려 했나**(테스트 전용). 게이트 앞에서 기록한다.
-pub var test_last_turn_session: [maru.session.turn_snapshot.max_session_id_len]u8 = undefined;
-pub var test_last_turn_session_len: usize = 0;
-
 /// 시작할 때 남아 있는 훅 이벤트 로그를 **읽지 않고 지운다**(docs/agent-hooks.md §4.2·§5).
 ///
 /// **게이트와 무관하게 돈다.** 게이트를 꺼도 이미 설치된 훅은 계속 쓰는데, 회전이 «소비»에 붙어 있어
@@ -2099,15 +1523,11 @@ pub fn refreshAgentSessionIdentity(self: *AppSession, term: *Term) void {
     self.workspaceChanged(.agent_session); // RB2: 저장되는 `agent-resume` 의 신원이 바뀌었다
 }
 
-/// 훅 payload 가 밝힌 **세션 신원**을 채택한다(AT1).
+/// 훅 payload 가 밝힌 **세션 신원**을 채택한다.
 ///
 /// 위 `refreshAgentSessionIdentity` 와 **같은 채택 절차**이고 다른 것은 값의 출처뿐이다 — 그쪽은 자식
 /// 프로세스 env 를 «샘플» 하고(짧은 도구는 그 창을 대부분 놓친다), 이쪽은 provider 자신의 진술을 읽는다.
 /// 두 값이 갈리면 **payload 가 이긴다**.
-///
-/// **이 배관은 `git.zig` 의 `sessionIdentityFor` 주석이 이미 약속하던 것**인데 실제로는 없었다. 그래서
-/// 훅 모드의 링이 빈 신원(→ `captureTurnSnapshot` 이 그대로 조기 반환)이나 `/clear` 뒤의 **낡은 신원**에
-/// 붙었다.
 fn adoptHookSessionIdentity(self: *AppSession, slot: *HookSlot, ev: maru.session.agent_hook_event.Event) void {
     const tr = maru.session.agent_transcript;
     if (!maru.session.agent_hook_mode.carriesSessionIdentity(ev)) return;
@@ -2118,9 +1538,8 @@ fn adoptHookSessionIdentity(self: *AppSession, slot: *HookSlot, ev: maru.session
     // **다른 키**가 된다.
     var buf: [tr.max_identity_bytes + 1]u8 = undefined;
     const value = maru.session.agent_hook_event.decodeInto(&buf, ev.session_id);
-    // **상한을 넘으면 채택하지 않는다(자르지 않는다).** `Cache.setIdentity` 는 `@min` 으로 자르는데
-    // `RingMap.ringFor` 는 그 길이를 정상 키로 받는다 — 앞부분을 공유하는 **서로 다른 두 세션의 링이
-    // 말없이 병합된다**. 순수 층의 `RingMap.setRepo`(「못 담으면 아예 기억하지 않는다」)를 문 앞에 세운다.
+    // **상한을 넘으면 채택하지 않는다(자르지 않는다).** `Cache.setIdentity` 는 `@min` 으로 자르는데, 잘린
+    // 신원은 앞부분을 공유하는 **서로 다른 두 세션을 말없이 하나로** 만든다.
     //
     // 실측(2026-08-24, 이 기계의 훅 로그 5,221 이벤트)에서는 `session_id` 가 **전부 36바이트 UUID** 라
     // 이 가지가 밟힌 적이 없다. 그럼에도 남기는 이유는 밟혔을 때의 오염이 **조용하기** 때문이다.
@@ -2135,13 +1554,6 @@ fn adoptHookSessionIdentity(self: *AppSession, slot: *HookSlot, ev: maru.session
     if (cache.identity_provider == provider and std.mem.eql(u8, cache.identity(), value)) return;
     // 신원이 바뀌었다 = 다른 세션이다(`/clear`). 옛 대화가 새 세션 행에 남지 않게 매핑을 통째로 버린다 —
     // 관측 경로와 **같은 판단**이다.
-    //
-    // **진행 중 그림자 사본도 같은 이유로 버린다.** 그 턴은 영영 안 끝난다 — 봉인은 **새** 신원으로
-    // 오므로 옛 신원의 진행 중 자리는 아무도 안 닫는다. 안 버리면 ⑴ 그 바이트를 세션이 끝날 때까지 들고
-    // ⑵ 진행 중 자리가 8개뿐이라 `/clear` 를 여덟 번 하면 **캡처가 조용히 멈춘다**(새 세션이 자리를 못 얻어
-    // `noteBefore` 가 계속 실패한다). `cache.reset()` **전에** 불러야 한다 — 그 뒤에는 옛 신원 슬라이스가
-    // 무효다.
-    self.turn_captures.dropOpen(self.allocator, cache.identity());
     cache.reset();
     cache.setProviderIdentity(provider, value);
     self.metal_dirty = true;
@@ -2499,13 +1911,6 @@ pub fn consumeRemoteAgentLines(self: *AppSession, term: *Term, lines: []const []
     var ch = &(term.agent_remote_channel orelse return);
 
     const nonce = term.agent_remote_nonce[0..term.agent_remote_nonce_len];
-    // **슬롯마다 배치 하나**(RA7 조각 2). [0] 은 Term 인라인 슬롯(pane 없는 이벤트), 나머지는 pane 테이블 슬롯 — 한 배치에
-    // 두 pane 의 턴 끝이 섞여도 각자 굳힌다. 테이블 상한 + 1 이면 어떤 배치도 넘치지 않는다.
-    const max_slots = maru.session.remote_pane_table.max_panes + 1;
-    var batches: [max_slots]TurnBatch = @splat(.{});
-    var batch_slots: [max_slots]?*HookSlot = @splat(null);
-    batch_slots[0] = &term.hook;
-    var batch_count: usize = 1;
     for (lines) |line| {
         switch (ch.feed(line, now_ms)) {
             // 커서는 **host 소유**다(채널이 host 당 하나라 모든 Term 이 같은 줄을 본다) — 기억은
@@ -2564,29 +1969,11 @@ pub fn consumeRemoteAgentLines(self: *AppSession, term: *Term, lines: []const []
                     .codex
                 else
                     .none;
-                // **로컬과 같은 턴 경계 규율**(AT3c — `TurnBatch` 주석). 예전엔 `applied` 를 버려 원격 Term 에는
-                // 봉인도 스냅샷도 없었다.
-                //
                 // **pane 이 있으면 그 pane 의 슬롯에 쓴다**(RA7 조각 2). 없으면(tmux 밖·구버전 원격) Term 인라인 슬롯 —
                 // 지금까지와 같다. 테이블이 거절하면(상한·이름) 인라인으로 접는다 — 이벤트를 버리지 않는다.
                 var slot: *HookSlot = &term.hook;
-                var bi: usize = 0;
                 if (e.pane.len > 0) {
-                    if (self.remote_agent_panes.slotFor(term.surfaceId(), e.pane, now_ms)) |entry| {
-                        slot = &entry.slot;
-                        bi = batch_count;
-                        var k: usize = 1;
-                        while (k < batch_count) : (k += 1) {
-                            if (batch_slots[k] == slot) {
-                                bi = k;
-                                break;
-                            }
-                        }
-                        if (bi == batch_count) {
-                            batch_slots[bi] = slot;
-                            batch_count += 1;
-                        }
-                    }
+                    if (self.remote_agent_panes.slotFor(term.surfaceId(), e.pane, now_ms)) |entry| slot = &entry.slot;
                 }
                 if (ch.replay_transport and !slot.acceptRemoteStreamEvent(e.replay)) continue;
                 if (kind != .none) term.agent_kind_from_hook = true; // 이제부터 훅이 이긴다
@@ -2596,19 +1983,17 @@ pub fn consumeRemoteAgentLines(self: *AppSession, term: *Term, lines: []const []
                     // 행 높이가 바뀐다(에이전트 행은 상태·대화 줄을 더 쓴다) — 재투영까지 해야 한다.
                     sidebar_ops.rebuildSidebar(self) catch {};
                 }
-                // Replay restores state, never samples today's file as an old before.
+                // Replay restores state; it must not stamp an old turn as opened now.
                 const was_backlog = slot.backlog_catchup;
                 slot.backlog_catchup = was_backlog or e.replay;
                 if (e.replay) {
                     _ = applyHookEventTo(self, term, slot, ev);
-                } else batches[bi].stepSlot(self, term, slot, ev);
+                } else _ = stepHookEvent(self, term, slot, ev);
                 if (e.replay) slot.notice.clear();
                 slot.backlog_catchup = was_backlog;
             },
         }
     }
-    var b: usize = 0;
-    while (b < batch_count) : (b += 1) batches[b].finish(self, term);
     // **원격 이벤트도 배지까지 가야 한다**(§1.6-⑴). `applyHookEvent` 는 훅 자리만 쓰므로, 여기서
     // 권위표를 돌리지 않으면 원격 pane 의 배지가 영영 안 움직인다. C2 의 셈은 `screen_seq` 가 그대로라
     // 늘지 않는다 — 중재를 한 번 더 부르는 것과 화면을 한 번 더 보는 것은 다르다.
@@ -2738,18 +2123,15 @@ pub fn pollAgentHookEvents(self: *AppSession, term: *Term, displayed: bool) void
     const before = term.agent_state;
     const tool_before = term.hook.tool;
     const had_reply = term.hook.transcript.owned.reply().len > 0;
-    var turn_batch: TurnBatch = .{};
+    var conversation_changed = false;
     // **파일 이름이 곧 pane 이라는 가정은 codex 공유 데몬 앞에서 깨진다**(`codex_daemon_attribution`). 훅을 띄운 프로세스가 데몬인
     // 이벤트만 세션 id 로 다시 귀속하고, 나머지는 예전처럼 이 Term 에 적용한다.
     for (events[0..batch.count]) |ev| switch (routeHookEvent(self, term, ev)) {
-        .here => turn_batch.step(self, term, ev),
+        .here => if (stepHookEvent(self, term, &term.hook, ev)) {
+            conversation_changed = true;
+        },
         .elsewhere, .dropped => {},
     };
-    const conversation_changed = turn_batch.conversation_changed;
-    const turn_ended = turn_batch.turn_ended;
-    const base_opened = turn_batch.base_opened;
-    const batch_facts = turn_batch.facts;
-    const batch_capture = turn_batch.capture;
     if (batch.dropped != 0 or batch.recovered != 0) {
         // **개수만** 남긴다 — payload 에는 프롬프트 원문과 셸 명령이 들어 있다(계약 §7).
         if (diag_gate.maruDebugEnabled()) std.log.scoped(.agenthook).info(
@@ -2778,16 +2160,6 @@ pub fn pollAgentHookEvents(self: *AppSession, term: *Term, displayed: bool) void
         // 일어난 «지금» 이다.
         if (!batch.more) term.hook.backlog_catchup = false;
     }
-    // **배치당 한 번만 찍는다** — 배치 안의 이벤트는 모두 같은 작업트리를 본다(위 `applyHookEvent`).
-    //
-    // **사유가 둘이어도 한 번이다.** 세션 base(턴 0)와 턴 끝이 한 배치에 함께 와도(첫 프롬프트가 곧바로
-    // 끝난 경우) 작업트리가 같으므로 두 번 찍을 이유가 없다. 배치를 건너 겹치는 경우는 순수 층의
-    // 「같은 tree 가 연달아 오면 넣지 않는다」가 흡수한다(계약 §3 이 정한 안전망).
-    // **키는 `ev.turn_key` 가 아니라 진행 상태에서 읽는다.** 자식이 남은 턴은 마지막 `SubagentStop` 이
-    // 전이를 만드는데 **그 이벤트의 `turn_key` 는 codex 에서 자식의 것**이다(계약 §2 실측). `advance` 는
-    // lead 이벤트에서만 키를 채택하므로 `progress.turnKey()` 가 언제나 lead 의 현재 키다 — 알림 본문이
-    // 「자식이 아니라 lead 의 것이어야 한다」로 이미 판정된 것과 같은 함정, 같은 답이다.
-    if (turn_ended or base_opened) captureTurnSnapshot(self, term.surfaceId(), if (turn_ended) batch_facts.facts() else .{}, batch_capture);
     // **훅 자리를 채웠으면 배지까지 간다**(§1.6-⑴). 이 함수를 직접 부르는 경로(원격 드레인·제품 게이트)가
     // 있어 여기서 안 돌리면 그쪽 배지가 안 움직인다. 소비자가 화면을 읽은 뒤 한 번 더 부르지만 **C2 의
     // 셈은 `screen_seq` 가 지킨다** — 중재를 다시 부르는 것과 화면을 다시 보는 것은 다르다.
@@ -2949,21 +2321,17 @@ fn hookParentIsDaemon(self: *AppSession, ev: maru.session.agent_hook_event.Event
     return verdict;
 }
 
-/// 다른 Term 에 재배정된 이벤트 하나를 그 Term 의 배치로 적용한다 — 로컬 배치 루프와 **같은** `TurnBatch` 를 쓴다
-/// (턴 끝의 사실·사본·스냅샷 규율이 갈리지 않게).
+/// 다른 Term 에 재배정된 이벤트 하나를 그 Term 에 적용한다 — 로컬 배치 루프와 **같은** `stepHookEvent` 를 쓴다.
 fn applyRoutedHookEvent(self: *AppSession, target: *Term, ev: maru.session.agent_hook_event.Event, backlog: bool) void {
     // 그 Term 은 자기 파일이 없어도 훅 모드다(`Term.agent_hook_routed` — 안 세우면 다음 tick 에 관측 모드로 떨어진다).
     target.agent_hook_routed = true;
     target.agent_hook_log_present = true;
     // **원래 파일이 따라잡기(backlog) 중이면 받는 Term 도 그 동안은 따라잡기다**(회전본 건지기와 같은 되돌림 모양). 그
-    // 이벤트는 창이 없던 시간의 것이라 `PreToolUse` 의 before 사본을 뜨면 끝난 턴에 현재 내용이 들어가고, 턴이 열린
-    // 시각(`turn_opened_wall_ns`)에 «지금» 이 찍힌다.
+    // 이벤트는 창이 없던 시간의 것이라 턴이 열린 시각(`turn_opened_wall_ns`)에 «지금» 을 찍으면 안 된다.
     const restore_catchup = target.hook.backlog_catchup;
     target.hook.backlog_catchup = restore_catchup or backlog;
     defer target.hook.backlog_catchup = restore_catchup;
-    var tb: TurnBatch = .{};
-    tb.step(self, target, ev);
-    tb.finish(self, target);
+    _ = stepHookEvent(self, target, &target.hook, ev);
     // 원래 파일이 따라잡기(backlog) 중이면 그 이벤트는 창이 없던 시간의 것이다 — 상태만 세우고 알리지 않는다.
     if (backlog) target.hook.notice.clear();
     arbitrateAgentState(self, target, false);
@@ -2982,20 +2350,6 @@ fn noteDaemonDrop(self: *AppSession, sid: []const u8, reason: maru.session.codex
 /// **두 경로가 이것을 공유해야 한다**(평시 tail 읽기와 회전본 건지기). 처음엔 각자 적었는데, 회전본 쪽이
 /// 대화를 빠뜨려 **마지막 `Stop` 이 회전본에 들어가면 응답을 잃는** 결함이 생겼다(테스트가 잡았다).
 /// 대화가 바뀌었으면 `true` 를 돌려준다 — 응답 줄이 생기거나 사라지면 행 높이가 달라져 재투영이 필요하다.
-/// 이벤트 하나를 적용한 뒤 **호출자가 배치 단위로 처리해야 하는 사실들**.
-const Applied = struct {
-    /// 마지막 대화가 바뀌었다 — 응답 줄이 생기거나 사라지면 행 높이가 달라져 재투영이 필요하다.
-    conversation: bool = false,
-    /// 이 이벤트로 턴이 끝났다.
-    turn_end: bool = false,
-    /// 이 이벤트가 **세션 base(턴 0)** 를 연다(`opensSessionBase`).
-    ///
-    /// `turn_end` 와 **섞지 않는다** — 두 사실의 이름이 다르고, 알림 억제(`suppressesNotice`)가 이미 그
-    /// 둘을 가르고 있다(`SessionStart` 는 배지를 바꾸되 알림은 안 낸다). 둘은 상호배타라 한 이벤트가
-    /// 동시에 세우지 못하지만, **한 배치 안에서는 함께** 참이 될 수 있다(다른 이벤트로).
-    base: bool = false,
-};
-
 /// 훅 payload 의 문자열을 **사람이 보는 형태로** 푼다(계약 §4).
 ///
 /// 파서는 줄 버퍼를 빌려 쓰느라 JSON 이스케이프를 그대로 둔다(`agent_hook_event.Event` 주석 — «화면에
@@ -3030,7 +2384,7 @@ fn hookConversationText(buf: []u8, scratch: []u8, raw: []const u8) []const u8 {
 /// 테스트 진입점. 제품은 배치 루프에서만 부르므로 **한 이벤트씩** 먹여 배선을 보려면 이 자리가 필요하다.
 /// (로그 파일을 거치면 파서·커서·회전까지 함께 도는데, 그 셋은 각자 테스트가 있고 여기서 보려는 것은
 /// **어떤 이벤트가 무엇을 트리거하는가** 뿐이다.)
-pub fn testApplyHookEvent(self: *AppSession, term: *Term, ev: maru.session.agent_hook_event.Event) Applied {
+pub fn testApplyHookEvent(self: *AppSession, term: *Term, ev: maru.session.agent_hook_event.Event) bool {
     comptime std.debug.assert(builtin.is_test);
     // Hand-built legacy fixtures bypass parseLine, which supplies the provider
     // in production. Supply the observed provider without weakening production.
@@ -3405,12 +2759,12 @@ test "Codex 질문 훅은 제품 배지를 입력 대기로 세우고 답변 뒤
     }
 }
 
-fn applyHookEvent(self: *AppSession, term: *Term, ev: maru.session.agent_hook_event.Event) Applied {
+fn applyHookEvent(self: *AppSession, term: *Term, ev: maru.session.agent_hook_event.Event) bool {
     return applyHookEventTo(self, term, &term.hook, ev);
 }
 
 /// Term 을 **대표하는** 훅 슬롯(RA7 조각 3). pane 슬롯이 하나라도 있으면 그중 **가장 최근에 이벤트를 받은 pane**, 없으면
-/// Term 인라인 슬롯. 대화 줄·SCM 의 «활성 세션» 처럼 «이 Term 의 에이전트 하나» 를 묻는 자리가 쓴다.
+/// Term 인라인 슬롯. 대화 줄처럼 «이 Term 의 에이전트 하나» 를 묻는 자리가 쓴다.
 /// tmux 안 원격 Term 은 모든 이벤트가 pane 을 달고 오므로 인라인은 비어 있고, tmux 밖·구버전 원격·로컬은 인라인뿐이다.
 pub fn primaryHookSlot(self: *AppSession, term: *Term) *HookSlot {
     if (self.remote_agent_panes.latestFor(term.surfaceId())) |e| return &e.slot;
@@ -3454,7 +2808,7 @@ fn strongerState(a: maru.session.agent_observer.State, b: maru.session.agent_obs
 /// `applyHookEvent` 의 본체 — **어느 슬롯에 쓰는가**를 인자로 받는다(RA7 조각 1). 로컬 Term 과 원격 pane 하나는
 /// `term.hook`, 원격 pane 여럿은 `AppSession` 의 pane 테이블 슬롯(조각 2). Term 수준 값(`agent_kind`·기계 키·
 /// 화면 관측)은 그대로 `term` 에서 읽는다.
-fn applyHookEventTo(self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.session.agent_hook_event.Event) Applied {
+fn applyHookEventTo(self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.session.agent_hook_event.Event) bool {
     const mode_mod = maru.session.agent_hook_mode;
     // Local process observation names the provider. A delayed hook from the previous
     // provider must not replace its identity, conversation, progress, or image source.
@@ -3464,14 +2818,14 @@ fn applyHookEventTo(self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.se
             .codex => "codex",
             .none => "",
         };
-        if (expected.len > 0 and !std.mem.eql(u8, expected, ev.provider)) return .{};
+        if (expected.len > 0 and !std.mem.eql(u8, expected, ev.provider)) return false;
     }
-    if (mode_mod.ignoresEvent(&slot.progress, ev)) return .{};
+    if (mode_mod.ignoresEvent(&slot.progress, ev)) return false;
     if (ev.session_id.len > 0) {
         var identity_buf: [maru.session.agent_transcript.max_identity_bytes + 1]u8 = undefined;
         const identity = maru.session.agent_hook_event.decodeInto(&identity_buf, ev.session_id);
         if (identity.len > maru.session.agent_transcript.max_identity_bytes or
-            !agent_session_archive.isResumableSessionId(identity)) return .{};
+            !agent_session_archive.isResumableSessionId(identity)) return false;
         // A verified non-daemon hook is fresh per-terminal evidence, even if the
         // bounded shared-daemon restart history has disabled cache-only recovery.
         if (std.mem.eql(u8, ev.provider, "codex") and ev.hook_ppid != 0 and
@@ -3491,7 +2845,7 @@ fn applyHookEventTo(self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.se
     {
         var identity_buf: [maru.session.agent_transcript.max_identity_bytes + 1]u8 = undefined;
         const identity = maru.session.agent_hook_event.decodeInto(&identity_buf, ev.session_id);
-        if (!std.mem.eql(u8, identity, slot.transcript.identity())) return .{};
+        if (!std.mem.eql(u8, identity, slot.transcript.identity())) return false;
     }
     // **맨 앞이어야 한다.** 신원이 갈리면 `cache.reset()` 이 `owned` 를 비우는데, 이 함수 아래쪽이
     // `owned.setPrompt`/`setReply` 를 쓰고 `.done` 분기가 `owned.reply()` 를 읽는다 — 뒤에 두면 방금
@@ -3522,7 +2876,6 @@ fn applyHookEventTo(self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.se
     // 곧 `git -C` 의 인자다 — 목적지를 안 적으면 로컬 에이전트가 남긴 경로가 그 pane 이 `maru ssh` 로
     // 들어간 뒤 **저쪽 기계의 같은 철자**를 연다(`CwdLabel.max_host` 주석).
     if (ev.cwd.len > 0) slot.cwd.set(ev.cwd, git_ops.termMachineKey(term), self.awakeMs());
-    captureBeforeForEvent(self, term, slot, ev);
     // **훅 자리만 읽고 훅 자리만 쓴다**(§1.6-⑴). 이 값은 `advance` 의 입력이자 출력이라 화면이 끼어들면
     // 상태 기계가 오염된다 — 배지에 나가는 값은 권위표를 통과한 `agent_state` 다.
     const prev_state = slot.state;
@@ -3574,22 +2927,6 @@ fn applyHookEventTo(self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.se
         .clear => slot.tool.clear(),
         .set => |body| slot.tool.set(hookConversationText(&label_buf, &label_scratch, body)),
     }
-
-    // **턴이 끝났다는 사실만 돌려준다**(계약 §1 표 — 훅 모드의 턴 경계는 `UserPromptSubmit`/`Stop`).
-    // 관측 모드는 `pollAgentState` 가 같은 일을 하는데 훅 모드는 그 함수를 **아예 부르지 않으므로**
-    // (§1.3 배타) 이것을 안 하면 «에이전트가 방금 바꾼 것» 이 통째로 사라진다 — 게이트를 켠 것만으로
-    // 조용히 잃는 기능이 된다. 판정은 관측 모드와 **같은 술어**(`isTurnEnd`)를 쓴다: 두 모드가 서로
-    // 다른 «턴 끝» 을 갖는 순간 링의 의미가 갈린다.
-    //
-    // **여기서 찍지 않는 이유**: 한 tick 의 배치에 턴 끝이 여럿 들어올 수 있고(회전본을 건질 때가
-    // 특히 그렇다), 그때마다 찍으면 `git write-tree` 가 그 수만큼 **동기로** 돈다. 배치 안의 이벤트는
-    // 모두 **같은 작업트리**를 보므로 여러 번 찍어도 나오는 tree 가 같다 — 비용만 늘고 얻는 것이 없다.
-    // 호출자가 배치 끝에서 한 번 찍는다.
-    const turn_end = maru.session.turn_snapshot.isTurnEnd(turnStateOf(prev_state), turnStateOf(slot.state));
-    // **세션 base(턴 0)** — 타임라인은 스냅샷 **두 개**라야 완료 턴 하나를 낸다. base 가 없으면 그 세션의
-    // 첫 턴이 화면에 아예 안 뜬다(두 번째 턴이 끝나야 보인다). `previous == .running` 인 `SessionStart`
-    // 는 위 `turn_end` 가 이미 잡으므로 여기서 빠진다 — 둘은 상호배타다(`opensSessionBase` 주석의 표).
-    const base = mode_mod.opensSessionBase(prev_state, ev);
 
     // **알림은 전이에 붙는다**(계약 §6). 같은 턴에서 `Stop` 이 여러 번 와도 상태가 이미 `idle` 이라
     // 전이가 없어 두 번 울리지 않는다 — 「턴 단위 1회」를 따로 세지 않아도 성립한다.
@@ -3658,7 +2995,7 @@ fn applyHookEventTo(self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.se
             slot.transcript.owned.setPrompt(hookConversationText(&text_buf, &text_scratch, ev.text));
             // 새 프롬프트가 오면 이전 응답은 지난 턴 것이다 — 남겨 두면 «질문은 새것, 답은 옛것» 이 붙는다.
             slot.transcript.owned.setReply("");
-            return .{ .conversation = true, .turn_end = turn_end, .base = base };
+            return true;
         },
         // **오류 사유도 마지막 응답이다.** provider 가 `StopFailure` 의 `last_assistant_message` 로
         // 사유를 준다(실측). 저장하지 않으면 사이드바 대화 줄이 오류 턴만 비고, 자식이 남아 알림이
@@ -3668,11 +3005,11 @@ fn applyHookEventTo(self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.se
             var tail_buf: [4096]u8 = undefined;
             const tail = maru.session.agent_hook_event.decodeInto(&tail_buf, ev.text[ev.text.len -| tail_buf.len..]);
             slot.transcript.owned.setReplyWithAsk(hookConversationText(&text_buf, &text_scratch, ev.text), tail);
-            return .{ .conversation = true, .turn_end = turn_end, .base = base };
+            return true;
         },
         else => {},
     }
-    return .{ .turn_end = turn_end, .base = base };
+    return false;
 }
 
 /// 종료할 때 **이 세션이 소유한 pane 의** 이벤트 로그를 지운다(계약 §4.2).
@@ -3767,26 +3104,13 @@ fn drainRotatedAgentHookLog(self: *AppSession, term: *Term, rotated_path: []cons
     // 다음 기회로 미루면 그 파일을 지울 수 없다.
     var cursor: event.Cursor = .{};
     var events: [event.max_events_per_tick]event.Event = undefined;
-    // **회전본은 backlog 와 같은 성질이다** — 이미 지나간 이벤트다. 그 `PreToolUse` 의 도구는 **이미
-    // 끝났으므로** 지금 그 파일을 읽으면 «끝난 턴의 before» 자리에 **현재 내용**(= 그 편집의 결과)이
-    // 들어간다. 그러면 그 턴의 diff 가 자기 편집을 통째로 숨긴다 — 없는 것보다 나쁘다.
-    //
-    // 알림 억제와 **같은 플래그**를 쓴다(사유가 같기 때문이다). 드레인이 끝나면 되돌린다 — 이 함수는
-    // tick 안에서 동기로 돌므로 그 사이 다른 경로가 이 플래그를 볼 일이 없다.
+    // **회전본은 backlog 와 같은 성질이다** — 이미 지나간 이벤트라 턴이 열린 시각에 «지금» 을 찍으면 안 된다.
+    // 드레인이 끝나면 되돌린다 — 이 함수는 tick 안에서 동기로 돌므로 그 사이 다른 경로가 이 플래그를 볼 일이 없다.
     const restore_catchup = term.hook.backlog_catchup;
     term.hook.backlog_catchup = true;
     defer term.hook.backlog_catchup = restore_catchup;
     while (true) {
         const batch = cursor.take(text, &events);
-        var rotated_turn_end = false;
-        var rotated_base = false;
-        var rotated_facts: BatchTurnFacts = .{};
-        // ⚠️ **회전본에서는 봉인하지 않는다 — 늘 0이다.** 그 이벤트의 도구는 이미 오래전에 끝나 사본이
-        // 없고(위에서 캡처를 막는다), 그런데도 봉인하면 **지금 진행 중인 턴의 열린 버킷**을 굳혀 버린다 —
-        // 회전본에 `Stop` 이 들어 있으면 진행 중 턴의 사본이 **엉뚱한 턴으로 도둑맞고** 진짜 턴 끝에는
-        // 빈 버킷만 남는다. 스냅샷(tree)은 회전본에도 찍는 것이 맞지만(그 세션의 첫 턴을 잃지 않으려고)
-        // 사본은 그렇지 않다 — 없는 것을 지어내는 쪽이 나쁘다.
-        const rotated_capture: turn_capture.Id = 0;
         for (events[0..batch.count]) |ev| {
             // **회전본도 귀속을 지난다** — 공유 데몬이 이 파일에 적은 남의 세션 이벤트가 여기서 이 Term 에 붙으면 안 된다.
             // 따라잡기 플래그(위)가 서 있어 다른 Term 으로 가는 것도 따라잡기로 적용된다.
@@ -3794,21 +3118,8 @@ fn drainRotatedAgentHookLog(self: *AppSession, term: *Term, rotated_path: []cons
                 .here => {},
                 .elsewhere, .dropped => continue,
             }
-            const applied = applyHookEvent(self, term, ev);
-            if (applied.turn_end) {
-                rotated_turn_end = true;
-                rotated_facts.captureFrom(&term.hook); // 회전본도 같은 규율이다
-                // **열린 셸 구간은 여기서 닫는다**(AT3b-1 적대적 검증 1회차). 사본은 위 이유로 봉인하지
-                // 않지만 구간은 다르다 — 회전본 tail 의 `Stop` 은 살아 있는 파일에서 연 구간의 **진짜 끝**이고,
-                // 안 닫으면 그 구간이 다음 턴의 `Stop` 까지 열려 **다음 턴 전체(사용자 편집 포함)를 덮는다.**
-                // 버킷은 그대로 남아 다음 봉인에 실리지만 구간의 끝은 지금이다.
-                self.turn_captures.sealShell(term.hook.transcript.identity(), wallMs(self), shell_bracket_slack_ms);
-            }
-            if (applied.base) rotated_base = true;
+            _ = applyHookEvent(self, term, ev);
         }
-        // 회전본에도 **같은 규율**을 건다 — 여기만 빠지면 회전된 로그에 든 `SessionStart` 의 base 를 잃고,
-        // 그 세션의 첫 턴이 영영 안 뜬다.
-        if (rotated_turn_end or rotated_base) captureTurnSnapshot(self, term.surfaceId(), if (rotated_turn_end) rotated_facts.facts() else .{}, rotated_capture);
         // **건진 이벤트도 배지까지 간다**(§1.6-⑴). `applyHookEvent` 는 훅 자리만 쓰므로 여기서 권위표를
         // 안 돌리면 회전본으로 끝난 턴의 배지가 «진행 중» 에 남는다.
         arbitrateAgentState(self, term, true);
@@ -4053,19 +3364,6 @@ pub fn pollAgentState(self: *AppSession, term: *Term, displayed: bool) void {
     term.agent_screen_output_active = output_active;
     term.agent_screen_origin = maru.session.agent_state_arbiter.originOfRule(detection.rule_id);
     term.agent_screen_rule = detection.rule_id; // 진단 전용(§1.7) — 어느 화면 규칙이 상태를 냈는지
-    // 턴이 끝난 순간의 작업트리를 굳힌다(§6.1) — "에이전트가 방금 바꾼 것"의 기준이 이 tree다.
-    //
-    // ⚠️ **훅이 있는 Term 에서는 여기서 찍지 않는다**(§1.3). 예전에는 이 함수가 훅 Term 에서 아예 안
-    // 불려 배타가 구조로 보장됐는데, §1.1 이 화면 입력을 켜면서 그 전제가 사라졌다. 두 소스가 같은 턴
-    // 끝에 각자 `git write-tree` 를 동기로 돌리면 「같은 tree 면 스킵」 규칙이 그 사이 변경을 못 흡수한다.
-    if (agentHookMode(self, term) != .hook and
-        maru.session.turn_snapshot.isTurnEnd(turnStateOf(previous), turnStateOf(current)))
-    {
-        // **화면 관측에는 턴 키가 없다** — 그 축은 훅 payload 만 가진 것이라(계약 §3.1) 화면으로는
-        // 알 길이 없다. 빈 키는 「모른다」이고, AT3 는 그런 항목에 provider 기록을 붙이지 않는다.
-        // 훅이 없으니 사본도 없다(계약 §6) — 0을 넘긴다.
-        captureTurnSnapshot(self, term.surfaceId(), .{}, 0);
-    }
     if (current != previous) {
         if (diag_gate.maruDebugEnabled()) std.log.scoped(.agent).info(
             "agent previous={s} state={s} rule={s} idle={} blocker={} running={} activity_age_ms={d}",
@@ -4109,24 +3407,6 @@ fn arbitrateAgentState(self: *AppSession, term: *Term, displayed: bool) void {
     term.agent_state_origin = verdict.origin;
     term.agent_state_rule = verdict.rule;
 
-    // **뒤집힌 전이도 턴 끝이면 작업트리를 굳힌다**(§1.3 · 적대적 검증이 잡았다).
-    //
-    // 스냅샷을 찍던 세 자리가 전부 **훅 전이** 기준이라, C2 가 닫은 턴(codex 오류 턴)은 아무도 안 찍었다 —
-    // 「배지는 풀리는데 그 턴에 바뀐 파일은 통째로 사라진다」. 예전 §9-10 의 손해가 형태만 바꿔 남아
-    // 있었던 것이다.
-    //
-    // **`origin == .screen` 일 때만 찍는다.** 훅이 닫은 전이는 위 세 자리가 이미 찍었고, 여기서 또 찍으면
-    // 같은 턴 끝에 `git write-tree` 가 두 번 **동기로** 돈다(§1.3 이 막으려던 그것).
-    // ⚠️ **훅이 있을 때만이다.** 훅이 없는 Term(§1.1 A)은 `origin` 이 어차피 화면이고 그쪽은
-    // `pollAgentState` 가 이미 찍는다 — `has_hook` 을 빼면 A 경로에서 같은 턴 끝을 **두 번** 찍는다
-    // (이 블록을 처음 쓸 때 실제로 그랬다).
-    if (has_hook and verdict.origin == .screen and
-        maru.session.turn_snapshot.isTurnEnd(turnStateOf(before), turnStateOf(verdict.state)))
-    {
-        // **턴 키를 싣지 않는다.** 이 턴이 어떻게 끝났는지는 훅만 아는데 그 훅이 안 왔기 때문에 C2 가
-        // 필요했다 — 빈 키는 「모른다」이고, AT3 는 그런 항목에 provider 기록을 붙이지 않는다.
-        captureTurnSnapshot(self, term.surfaceId(), .{}, 0);
-    }
     // **화면 소스가 죽은 것을 스스로 말한다**(계약 §1.2 의 화면 쪽 대칭). `MARU_DEBUG` 뒤에 두지
     // 않는다 — 이건 개발자 진단이 아니라 **「우리가 이 provider 를 못 읽고 있다」는 사실**이고,
     // 그것을 모르는 채로 배지만 이상한 구간이 두 번(2026-08-12·2026-09-05) 있었다. 턴당 한 번이라
@@ -4145,6 +3425,8 @@ fn arbitrateAgentState(self: *AppSession, term: *Term, displayed: bool) void {
     }
     if (verdict.state != before) {
         @import("task_list.zig").noteState(self, term, before);
+        // 턴이 끝났다 — 에이전트가 고친 폴더는 감시 밖일 수 있어 「변경」 목록을 여기서 다시 읽는다(안 보는 중이면 무동작).
+        if (before == .running and verdict.state == .idle) git_ops.refreshGitStatus(self);
         if (displayed) self.metal_dirty = true;
         if (diag_gate.maruDebugEnabled()) std.log.scoped(.agent).info(
             "arbitrate {s} -> {s} origin={s} rule={s} hook={s} screen={s} screen_rule={s} idle={} children={d}",

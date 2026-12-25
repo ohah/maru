@@ -29,7 +29,6 @@ const layout_math = app_session_mod.layout_math;
 const scm_dock_ops = @import("scm_dock.zig");
 const trust_store = @import("editor/trust_store.zig"); // 신뢰 세대만 본다(계획 workspace-trust WT6b-1a)
 const editor_lsp_client = @import("editor/lsp.zig"); // 원격 저장소의 신뢰 상태(계획 workspace-trust WT7b — 안내 문구)
-const turn_ring_persist = @import("turn_ring_persist.zig"); // AT7: 봉인 뒤 쓰기·첫 턴 전 되살리기·tree 확인
 const dock_ops = @import("dock.zig");
 const ssh_upload = @import("../ssh_upload.zig"); // 원격 감시자 spawn(RW3)
 const remote_watch_mod = @import("../remote_watch.zig"); // 감시 채널 상태·줄 파싱(RW3)
@@ -198,13 +197,12 @@ pub fn remoteScmTarget(
 
 pub const RemoteTarget = struct { dest: []const u8, ctl: []const u8, cwd: []const u8 };
 
-/// `remoteScmTarget` 의 **Term 지정판**(AT3c). 턴 스냅샷은 활성 pane 이 아니라 **턴이 끝난 Term** 의 저장소를
-/// 찍어야 한다 — 뒤 pane 에서 턴이 끝날 때 활성 pane 의 목적지를 쓰면 남의 저장소가 그 턴의 스냅샷이 된다.
 pub const RemoteScmDecision = struct {
     target: ?RemoteTarget = null,
     reason: enum { ready, unsupported_platform, not_terminal, observation_unavailable, ssh_destination_missing, ssh_destination_invalid, cwd_unavailable, cwd_not_absolute, local_home_unavailable, control_path_unavailable, control_socket_missing },
 };
 
+/// `remoteScmTarget` 의 **Term 지정판** — 활성 pane 이 아니라 그 Term 의 목적지다.
 pub fn remoteScmTargetFor(self: *AppSession, term: *Term, dest_buf: []u8, ctl_buf: []u8, cwd_buf: []u8) ?RemoteTarget {
     return remoteScmDecisionFor(self, term, dest_buf, ctl_buf, cwd_buf).target;
 }
@@ -819,7 +817,7 @@ pub fn remoteTrustTarget(self: *const AppSession, repo: []const u8) ?RemoteTrust
     return .{ .dest = dest, .root = root, .home = home };
 }
 
-/// 지금 목록이 **원격의 것인가**. 로컬 경로로 해석하면 안 되는 자리(파일 열기·감시·쓰기·턴 스냅샷)가
+/// 지금 목록이 **원격의 것인가**. 로컬 경로로 해석하면 안 되는 자리(파일 열기·감시·쓰기)가
 /// 전부 이 하나를 묻는다.
 pub fn scmTargetIsRemote(self: *const AppSession) bool {
     return self.git_repo_dest != null;
@@ -898,7 +896,7 @@ pub fn isGitInternalPath(path: []const u8) bool {
 
 /// **활성 터미널이 다른 저장소로 옮겨 갔으면 목록을 다시 읽는다**(docs/editor-surface-dock.md §3.5).
 ///
-/// 이게 없으면 `refreshGitStatus`를 부르는 트리거가 도크 뷰 전환·`.git` 감시·턴 스냅샷뿐이라, 탭을 옮기거나
+/// 이게 없으면 `refreshGitStatus`를 부르는 트리거가 도크 뷰 전환·`.git` 감시·턴 끝뿐이라, 탭을 옮기거나
 /// `cd`로 다른 저장소에 들어가도 목록이 옛 저장소에 멈춰 있고 감시자도 옛 `.git`을 계속 본다.
 ///
 /// 정책은 파일 탐색기의 `followActiveTerminalCwd`(file_panel.zig)와 **같은 넷**을 쓴다 — 축이 하나여야 두 뷰가
@@ -941,8 +939,8 @@ pub fn followActiveTerminalRepo(self: *AppSession) void {
             // 내게 한다(안내는 `git_result == null`일 때만 그려진다). **읽기를 새로 걸지는 않는다** — 읽을
             // 저장소가 없다.
             //
-            // "지금 보는 저장소"(`git_repo`)는 놓지 않는다. 그 값은 열려 있는 diff(`openDiffForScmRow`)와 턴
-            // 스냅샷(`captureTurnSnapshot`)이 대상으로 쓰는 것이고, 여기서 지워야 하는 것은 화면의 목록이다.
+            // "지금 보는 저장소"(`git_repo`)는 놓지 않는다. 그 값은 열려 있는 diff(`openDiffForScmRow`)가 대상으로
+            // 쓰는 것이고, 여기서 지워야 하는 것은 화면의 목록이다.
             // 1순위가 답을 준 동안에는 2순위가 조회되지 않으므로 남겨 둬도 목록 판정에는 영향이 없다.
             if (scmResultCleared(self)) return; // **멱등**: 매 tick 도는 경로라 반복 무효화는 렌더를 계속 깨운다
             clearScmResult(self);
@@ -1043,7 +1041,6 @@ pub fn drainGitStatus(self: *AppSession) void {
     drainIgnoreResults(self); // 탐색기 무시 표시 — 같은 tick 에서 걷어 rows 를 한 번만 다시 만든다
     pumpIgnoreQueries(self); // 줄에 선 디렉터리에 다음 배치를 보낸다(드레인 **뒤**라야 자리가 비어 있다)
     var backend = &(self.git_backend orelse return);
-    // 턴 스냅샷 결과를 링에 넣는다. 같은 tree가 연달아 오면 링이 스스로 무시한다(빈 비교 방지 — §6.1).
     while (backend.takeBranchesResult()) |taken| {
         var res = taken;
         self.branch_menu_pending = false;
@@ -1067,56 +1064,6 @@ pub fn drainGitStatus(self: *AppSession) void {
             .switch_branch => settings_ops.openBranchMenu(self),
             .pick_base => scm_dock_ops.openBaseMenu(self),
         }
-    }
-    turn_ring_persist.pump(self); // AT7: 되살린 링의 tree 확인(걸기·거두기)
-    while (backend.takeSnapshotResult()) |taken| {
-        var snapshot = taken;
-        // **"언제·누가"는 여기서 붙인다**(P5). 링은 순서만 알지 시간을 모르고, 에이전트 종류는 그 turn을
-        // 돌린 Term이 갖고 있다 — 스냅샷이 도착한 이 자리가 둘을 아는 유일한 지점이다.
-        const captured_s: i64 = @intCast(@divFloor(std.Io.Clock.real.now(self.io).nanoseconds, std.time.ns_per_s));
-        // **링은 세션이 소유한다**(AT0 — 계약 §6.1). 키는 그 Term 의 provider 세션 신원이고, 저장소는
-        // `ringFor` 가 함께 받아 **그 세션이 옮겼는지**를 판정한다(옮겼으면 그 링만 비운다).
-        //
-        // 신원이 사라졌으면(그 사이 Term 이 죽었거나 관측 모드로 떨어졌다) 넣을 자리가 없으므로 버린다 —
-        // 화면에도 그 세션 줄이 없으니 잃는 것이 없다.
-        // **요청할 때 붙들어 둔 신원**을 쓴다 — 여기서 다시 조회하면 `/clear` 로 세션이 갈린 경우 옛
-        // 턴이 새 세션에 붙는다(적대적 검증 1회차).
-        const identity = self.turn_snapshot_session orelse "";
-        if (identity.len > 0) {
-            // **요청할 때 붙들어 둔 저장소**를 쓴다 — 여기서 `git_repo` 를 다시 읽으면 그 사이 다른
-            // 워크트리로 옮겼을 때 멀쩡한 링을 «저장소가 바뀌었다» 로 비운다(적대적 검증 3회차).
-            const repo = self.turn_snapshot_repo orelse "";
-            // **첫 턴이면 디스크부터 본다**(AT7) — 재시작 전 기록이 있으면 그 뒤에 이어 붙는다. 이미 메모리에 있으면 무동작.
-            _ = turn_ring_persist.maybeRestore(self, identity);
-            if (self.turn_rings.ringFor(identity, repo)) |ring| {
-                ring.push(.{
-                    .tree = snapshot.tree,
-                    .surface_id = snapshot.surface_id,
-                    .captured_s = captured_s,
-                    .agent_kind = @backingInt(agentKindForSurface(self, snapshot.surface_id)),
-                    // **요청할 때 붙들어 둔 턴 키**를 쓴다 — 신원·저장소와 같은 이유다. 여기서 Term 의
-                    // 진행 상태를 다시 읽으면 그 사이 다음 턴이 시작된 경우 **옛 스냅샷에 새 턴 키**가
-                    // 붙는다(계약 §3.1 이 시각 대신 키를 쓰라고 한 이유가 그런 어긋남이다).
-                    .turn_key = self.turn_snapshot_key[0..self.turn_snapshot_key_len],
-                    .title = self.turn_snapshot_title[0..self.turn_snapshot_title_len],
-                    // 같은 이유로 **요청할 때 봉인해 둔 캡처**를 쓴다.
-                    .capture_id = self.turn_snapshot_capture,
-                });
-            }
-        }
-        // **링이 바뀌는 유일한 tick 지점이 여기다** — 그래서 사본 정리도 여기 한 자리에 둔다.
-        sweepTurnCaptures(self);
-        if (identity.len > 0) turn_ring_persist.persist(self, identity); // 봉인 = 쓰기(계약 §6.4)
-        self.turn_snapshot_key_len = 0;
-        self.turn_snapshot_title_len = 0;
-        self.turn_snapshot_capture = 0;
-        if (self.turn_snapshot_session) |sid| self.allocator.free(sid);
-        self.turn_snapshot_session = null;
-        if (self.turn_snapshot_repo) |path| self.allocator.free(path);
-        self.turn_snapshot_repo = null;
-        snapshot.deinit(git_backend_mod.worker_allocator);
-        // 새 기준이 생겼으니 목록을 다시 읽는다(그 섹션이 이제 나온다).
-        refreshGitStatus(self);
     }
     // diff 본문 결과를 그 entry로 흘린다. request_id로 짝을 맞춰 **늦게 온 옛 결과가 새 내용을 덮지 않게** 한다.
     while (backend.takeDiffResult()) |taken| {
@@ -1667,104 +1614,6 @@ pub fn scmEmptyNotice(self: *AppSession, probe: []u8) []const u8 {
     };
 }
 
-/// 그 surface를 든 Term의 에이전트 종류(없으면 `.none`). 스냅샷은 surface_id만 싣고 오므로 여기서
-/// 되찾는다 — Term이 그 사이 닫혔으면 `.none`이고, 그건 "모른다"가 아니라 "그 값을 잃었다"이다.
-/// «직전에 본 에이전트 세션» 을 갱신한다. 같은 값이면 아무것도 하지 않는다(할당을 아낀다).
-pub fn rememberAgentSession(self: *AppSession, identity: []const u8) void {
-    if (identity.len == 0) return;
-    const remembered = self.last_agent_session orelse "";
-    if (std.mem.eql(u8, remembered, identity)) return;
-    const owned = self.allocator.dupe(u8, identity) catch return;
-    if (self.last_agent_session) |old_sid| self.allocator.free(old_sid);
-    self.last_agent_session = owned;
-    self.workspaceChanged(.agent_session); // 창 상태다(AT7) — 체크포인트가 `last-agent-session` 을 적는다
-}
-
-/// 목록·비교가 볼 **세션 신원**. 활성 Term 에 에이전트가 있으면 그것이고, 없으면 **직전에 본 세션**이다.
-///
-/// 폴백이 필요한 이유는 diff 다: 턴 목록에서 파일을 클릭하면 활성 Term 이 파일 Term 이 되어 신원이 비는데,
-/// 사용자는 **그 diff 를 보면서 목록을 봐야 한다.** 활성만 보면 그 순간 목록과 비교 기준이 함께 사라진다
-/// (적대적 검증 4회차 — 통합 테스트가 잡았다). [§3.5](../../../docs/editor-surface-dock.md)가 저장소 판정에
-/// «직전에 목록을 읽은 저장소» 를 2순위로 두는 것과 같은 규율이다.
-///
-/// **조회가 한 자리인 것이 중요하다.** 처음에는 화면 쪽에만 폴백을 넣었는데, 비교 기준을 만드는 이쪽
-/// 경로가 여전히 활성만 보아 diff 를 열면 턴 범위가 비었다.
-pub fn activeOrLastSessionIdentity(self: *AppSession) []const u8 {
-    if (self.surface_initialized) {
-        const live = sessionIdentityFor(self, term_ops.activeSurface(self).id);
-        if (live.len > 0) {
-            rememberAgentSession(self, live);
-            return live;
-        }
-    }
-    return self.last_agent_session orelse "";
-}
-
-/// 어느 링에도 **가리켜지지 않는** 그림자 사본을 해제한다(계약 §4.4).
-///
-/// **「지우는 호출」로 두지 않는 이유**: 턴이 사라지는 길이 넷이고 호출 방식은 셋을 흘린다.
-/// ⑴ `Ring.push` 가 8칸을 넘겨 덮는다 ⑵ `RingMap.victim()` 이 세션을 통째로 밀어낸다
-/// ⑶ `ringFor` 가 저장소 전환에 링을 **대입 한 줄로** 갈아 끼운다(호출을 끼울 자리가 없다)
-/// ⑷ `push` 가 dedup 으로 거절한다(봉인·발급 **직후**라 그 순간 고아가 된다).
-///
-/// 넷을 질문 하나로 덮는다 — 「이 사본을 아직 가리키는 스냅샷이 있나」. 규모는 세션 8 × 링 8 = 64라
-/// 매 수확마다 돌려도 공짜다.
-pub fn sweepTurnCaptures(self: *AppSession) void {
-    var live: [maru.session.turn_snapshot.max_sessions * maru.session.turn_snapshot.capacity + 1]u64 = undefined;
-    var n: usize = 0;
-    // ⚠️ **아직 링에 없지만 살아 있는 것이 하나 있다.** 봉인된 사본은 `submitSnapshot` 이 받아들여진 뒤
-    // **harvest 가 돌 때까지** 링에 안 들어간다(git worker 가 tree 를 뜨는 동안). 그 창에 다음 턴이
-    // 끝나면 sweep 이 **아직 쓸 사본을 해제**하고, 그 뒤 harvest 가 그 id 로 push 해도
-    // `sealedTurn` 이 null 이라 그 턴의 `✎` 와 셸 고지가 **조용히 사라진다.**
-    //
-    // 그래서 요청 중인 id 를 살아 있는 것으로 친다 — `turn_snapshot_session`·`_repo`·`_key` 를 요청
-    // 시점에 붙들어 두는 것과 **같은 규율**이다(수확 때 다시 만들지 않는다).
-    if (self.turn_snapshot_capture != 0) {
-        live[n] = self.turn_snapshot_capture;
-        n += 1;
-    }
-    for (&self.turn_rings.entries) |*entry| {
-        if (entry.used == 0) continue;
-        var back: usize = 0;
-        while (back < entry.ring.len) : (back += 1) {
-            const snap = entry.ring.nth(back) orelse break;
-            if (snap.capture_id == 0) continue;
-            if (n == live.len) break;
-            live[n] = snap.capture_id;
-            n += 1;
-        }
-    }
-    self.turn_captures.sweep(self.allocator, live[0..n]);
-}
-
-/// 그 surface 의 **provider 세션 신원**(없으면 빈 슬라이스). 링의 키다(§6.1 AT0).
-///
-/// 훅 모드에서는 `applyHookEvent` → `adoptHookSessionIdentity` 가 payload 의 `session_id` 로 채워 두므로
-/// 턴이 끝나는 순간 이미 있다(AT1).
-/// 관측 모드에서는 자식 프로세스 env 폴링에 기대는데 그 창을 대부분 놓치므로(1초 폴링 ↔ 짧은 도구)
-/// 비어 있는 것이 정상이다 — 그때는 링을 만들지 않는다.
-pub fn sessionIdentityFor(self: *AppSession, surface_id: u64) []const u8 {
-    for (self.tabs.items) |tab| {
-        for (tab.panes.items) |pane| {
-            for (pane.terms.items) |term| {
-                if (term.surface.id == surface_id) return agent_ops.primaryHookSlot(self, term).transcript.identity(); // pane 슬롯이 있으면 최근 pane(RA7)
-            }
-        }
-    }
-    return "";
-}
-
-fn agentKindForSurface(self: *AppSession, surface_id: u64) app_session_mod.AgentKind {
-    for (self.tabs.items) |tab| {
-        for (tab.panes.items) |pane| {
-            for (pane.terms.items) |term| {
-                if (term.surface.id == surface_id) return term.agent_kind;
-            }
-        }
-    }
-    return .none;
-}
-
 /// `repoRootFor`의 walk-up을 저주기로 캐시한다. **매 프레임 도는 경로이기 때문**이다: `repoRootFor`는 루트까지
 /// 올라가며 경로 구성요소마다 `access(2)`를 한 번씩 쓴다(깊은 cwd면 호출당 여덟 번쯤). tick이 이걸 프레임마다
 /// 돌리면 blocking syscall이 초당 수천 번이 되어 프레임 페이싱과 배터리를 갉는다.
@@ -1985,48 +1834,6 @@ pub fn openRevDiffTerm(
     entry.diff_commit_oid = self.allocator.dupe(u8, commit_oid) catch &.{};
     self.requestDiffContent(entry);
     editor_diff_ops.markRequested(self, opened.term);
-}
-
-/// 에이전트 타임라인에서 고른 **턴 하나의 파일** 비교를 연다(P5). 유일성 키에 두 tree가 들어간다 —
-/// 턴마다 다른 탭이어야 두 턴을 나란히 놓고 볼 수 있다.
-pub fn openTurnDiffTerm(
-    self: *AppSession,
-    repo: []const u8,
-    abs_path: []const u8,
-    rel_path: []const u8,
-    orig_rel_path: ?[]const u8,
-    base_tree: []const u8,
-    head_tree: []const u8,
-) void {
-    if (diffTermForTurn(self, abs_path, base_tree, head_tree)) |existing| return review_pane.show(self, existing);
-    const opened = review_pane.open(self, abs_path) catch return;
-    const entry = opened.term.file_entry orelse return;
-    entry.diff_base = .turn_range;
-    self.freeDiffPaths(entry);
-    entry.diff_rel_path = self.allocator.dupe(u8, rel_path) catch &.{};
-    entry.diff_orig_rel_path = if (orig_rel_path) |o| (self.allocator.dupe(u8, o) catch &.{}) else &.{};
-    entry.diff_repo = self.allocator.dupe(u8, repo) catch &.{};
-    stampDiffRemote(self, entry, repo);
-    entry.diff_commit_oid = self.allocator.dupe(u8, base_tree) catch &.{};
-    entry.diff_right_oid = self.allocator.dupe(u8, head_tree) catch &.{};
-    self.requestDiffContent(entry);
-    editor_diff_ops.markRequested(self, opened.term);
-}
-
-/// 같은 파일이라도 **턴이 다르면 다른 탭**이다(커밋과 같은 규율).
-pub fn diffTermForTurn(self: *AppSession, abs_path: []const u8, base_tree: []const u8, head_tree: []const u8) ?*Term {
-    for (self.tabs.items) |tab| {
-        for (tab.panes.items) |pane| {
-            for (pane.terms.items) |term| {
-                const entry = term.file_entry orelse continue;
-                if (entry.kind != .diff or entry.diff_base != .turn_range) continue;
-                if (!std.mem.eql(u8, entry.diff_commit_oid, base_tree)) continue;
-                if (!std.mem.eql(u8, entry.diff_right_oid, head_tree)) continue;
-                if (std.mem.eql(u8, entry.path, abs_path)) return term;
-            }
-        }
-    }
-    return null;
 }
 
 /// 소스 컨트롤 행을 눌렀을 때 그 비교를 여는 지점. **유일성 키는 `(경로, kind, base)`**라 같은 파일의

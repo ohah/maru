@@ -109,6 +109,5 @@ with tempfile.TemporaryDirectory(prefix='hook-native-default-') as temporary:
             [str(Path(getattr(a, provider)).resolve()), '--version'], capture_output=True,
             text=True, check=True, timeout=5).stdout.strip()
         rows.append({'provider': provider, 'version': version, 'default_v2': True,
-                     'live_v1_preserved': True, 'reader_generation_confirmed': True, 'gui_cli_command_equal': True,
-                     'completed_turn_capture': provider in ('claude', 'codex')})
+                     'live_v1_preserved': True, 'reader_generation_confirmed': True, 'gui_cli_command_equal': True})
 print(json.dumps(rows, ensure_ascii=False))

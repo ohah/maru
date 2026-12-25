@@ -183,7 +183,7 @@ L3 `src/chrome/`·L4 중립 런타임 `src/app/` 이 그것이고, 어느 계층
 | `app_session.zig` 가 `../../app/…` 를 못 읽는다 | 그 파일은 **모듈 루트가 `platform/macos` 안**인 아티팩트에서도 컴파일된다 — 위는 모듈 밖이다(`import of file outside module path`). |
 | 배럴(`src/maru.zig`)로 우회하면 **`check-targets` 의 Windows 타깃이 깨진다**(처음엔 「wasm 이 깨진다」로 적었다 — 표 아래 정정) | `src/maru.zig` 는 wasm(freestanding, **libc 없음**)·모바일의 **모듈 루트이기도 하다**. `git_backend.zig` 의 `std.c` 호출 **63 개**가 그때 따라 들어간다 — `check-targets` 가 그 자리에서 실패한다. |
 | 배럴에 걸면 그 파일의 `@import("maru")` 가 자기 자신이 된다 | `no module named 'maru' available within module 'maru'`. `maru_mod.addImport("maru", maru_mod)` 같은 **자기 의존 배선**이 새로 필요하다(`build.zig` 와 `tools/check-macos-typecheck.sh` 양쪽). |
-| `git_backend.zig` 가 **셋째 파일을 끌고 온다** | `safe_open.zig`(64 줄)를 쓰는데 그것을 `platform/macos/capture_file.zig` 도 쓴다. 남겨 두고 상대 경로로 가리키면 같은 파일이 `maru` 와 `root` 두 모듈에 걸린다. |
+| `git_backend.zig` 가 **셋째 파일을 끌고 온다** | `safe_open.zig`(64 줄)를 쓰는데 그것을 `platform/macos/session_host/` 의 release 어댑터들도 쓴다. 남겨 두고 상대 경로로 가리키면 같은 파일이 `maru` 와 `root` 두 모듈에 걸린다. |
 
 > **정정(실측 2026-10-11): 깨지는 것은 wasm 이 아니라 `check-targets` 의 `x86_64-windows` 다.**
 > 배럴에 `pub fn probe() void { _ = std.c.fork(); }` 하나를 걸고 두 게이트를 돌렸다.

@@ -7,7 +7,6 @@ Claude Code·Codex가 발화하는 **provider 훅**을 설치하고, payload를 
 
 | 소비자 | 무엇을 쓰나 | 소유 문서 |
 | --- | --- | --- |
-| 턴 변경분 | 턴 경계(스냅샷 타이밍), AI 소행 | [agent-turn-changes.md](agent-turn-changes.md) |
 | 상태·알림 | working/입력 대기/완료, 완료·주의 알림 | [agent-session.md](agent-session.md) |
 | 사이드바 대화 줄 | 마지막 프롬프트·응답 | [sidebar-agent-list.md](sidebar-agent-list.md) §7 |
 
@@ -28,7 +27,7 @@ Term마다 상태 판정은 **하나**다. 그 판정에 훅과 화면·OSC가 �
 | 승인을 요구하나 | `PermissionRequest`·`Notification` | 화면의 승인 chrome |
 | **승인이 풀렸나** | **모른다** — provider가 그 이벤트를 주지 않는다 | chrome이 사라지는 것으로 안다 |
 | **자식이 몇 남았나** | `SubagentStart`/`Stop`·`background_tasks`로 **센다** | **모른다** |
-| 어떤 도구·경로인가 | `PreToolUse`의 `tool_name`·`file_path`·`tool_command` | 모른다 |
+| 어떤 도구인가 | `PreToolUse`의 `tool_name`·`tool_input.description` | 모른다 |
 | 세션 신원 | `session_id`·`transcript_path` | 모른다 |
 | **codex 턴이 오류로 끝났나** | **모른다** — codex에 `StopFailure`가 없다(§9-10) | idle chrome으로 안다 |
 | 훅이 유실됐을 때 | 아무것도 | 그대로 본다 |
@@ -267,13 +266,13 @@ UI 를 또 바꿔 화면이 running 을 못 읽어도, 도는 동안에는 화�
 합치지 않는 이유는 §6이 «알림 = 상태 전이»로 중복을 막아 두었기 때문이다. 두 소스가 같은 전이에서
 각자 알리면 그 구조가 깨지고 「턴당 1회」를 다시 세게 된다.
 
-⚠️ **C1·C2가 만든 전이에는 알림을 걸지 않는다.** 배지와 스냅샷은 바뀌지만 알림은 안 나간다 — 이
+⚠️ **C1·C2가 만든 전이에는 알림을 걸지 않는다.** 배지는 바뀌지만 알림은 안 나간다 — 이
 비대칭이 의도다.
 
 | C1·C2 전이가 | 하는가 |
 | --- | --- |
 | 배지를 바꾼다 | ✅ |
-| 턴 스냅샷을 찍는다(§1.3) | ✅ |
+| 「변경」 목록을 다시 읽는다(§1.3) | ✅ |
 | 알림을 낸다 | ❌ |
 
 **화면은 «끝났다»는 알아도 «어떻게 끝났는지»는 모르기 때문이다.** C2가 닫는 것은 codex 오류 턴인데
@@ -316,38 +315,12 @@ OSC 7(cwd), OSC 133(semantic prompt), OSC 52(클립보드), OSC 11(배경색), k
 무관한 시퀀스는 전부 그대로다. 예전에도 «OSC를 끈다»가 아니라 «알림·상태 입력을 끈다»였고, 지금은
 **그 상태 입력마저 켜므로** 남는 차단은 §1.1.1의 알림 하나뿐이다.
 
-### 1.3 턴 스냅샷은 «확정된 전이 하나»에 달린다
+### 1.3 턴이 끝나면 「변경」 목록을 다시 읽는다
 
-`isTurnEnd`는 **`agent_state` 전이**를 본다. 예전에는 훅 모드가 `pollAgentState`를 **아예 부르지
-않아서** 그 안의 `isTurnEnd`도 돌지 않았고, 배타는 별도 게이트가 아니라 소비자 분기가 만들었다.
-
-**그 전제가 사라졌다.** §1.1이 화면 입력을 켜므로 훅이 도는 Term에서도 관측 경로가 돈다. 예전 규율을
-그대로 두면 한 턴 끝에 두 소스가 각자 `git write-tree`를 **동기로** 돌리고, "같은 tree면 스킵" 규칙은
-그 사이에 파일이 바뀌면 흡수하지 못한다.
-
-**그래서 트리거를 소스가 아니라 결과에 건다.** 스냅샷은 **§1.1 권위표를 통과한 최종 상태**가
-`running → idle`로 넘어갈 때 **한 번** 찍는다. 그 전이를 훅의 `Stop`이 만들었든 C2(화면 idle 3회
-확인)가 만들었든 상관없다 — 판정이 하나이므로 전이도 하나다.
-
-이 배선이 앞의 배타보다 나은 점이 하나 더 있다: **codex 오류 턴의 변경이 더 이상 사라지지 않는다.**
-예전에는 `Stop`이 안 오면 훅도 안 찍고 관측 경로는 꺼져 있어 그 턴의 작업트리가 통째로 굳지 않았다.
-이제 C2가 그 턴을 닫으면서 스냅샷도 함께 찍힌다.
-
-**스냅샷은 찍고 알림은 안 낸다.** C1·C2가 만든 전이도 작업트리는 굳혀야 하지만(그러지 않으면 예전처럼
-그 턴의 변경이 통째로 사라진다) 알림은 §1.1.1이 금지한다 — 화면은 «어떻게 끝났는지»를 모른다.
-
-**자식 보호는 D1이 이미 한다.** 「자식이 남아 lead를 붙잡은 동안에는 찍지 않는다」(§2)는 별도 조건이
-아니라 D1의 따름 결과다 — `child_count > 0`이면 권위표가 애초에 `idle`을 만들지 않으므로 전이가
-발생하지 않는다. 조건을 두 곳에 적지 않는다(적으면 한쪽만 고쳐지는 날이 온다).
-
-**그리고 배치당 한 번만 찍는다.** 한 tick이 읽는 배치에 턴 끝이 여럿 들어올 수 있고(회전본을 건질 때가
-특히 그렇다), 그때마다 찍으면 `git write-tree`가 그 수만큼 동기로 돈다. 배치 안의 이벤트는 모두 **같은
-작업트리**를 보므로 여러 번 찍어도 나오는 tree가 같다 — 비용만 늘고 얻는 것이 없다. **회전본을 건지는
-경로도 같은 규율을 탄다**(그쪽만 빠뜨리면 «마지막 `Stop`이 회전본에 들어간 턴»의 작업트리가 안 굳는다 —
-대화를 빠뜨렸던 것과 같은 부류의 누락이다).
-
-⚠️ **판정자 없이는 이 절이 지켜지지 않는다.** 예전 배타는 구조가 보장했지만(부르지 않으므로 돌 수
-없다) 지금은 규율일 뿐이다. §1.5가 «한 전이에 스냅샷 한 번»을 못 박는다.
+에이전트가 고친 폴더는 파일 감시 밖일 수 있어, 소스 컨트롤 도크를 보고 있으면 턴이 끝날 때 목록을 한 번 다시
+읽는다. 트리거는 소스가 아니라 **§1.1 권위표를 통과한 최종 상태**가 `running → idle`로 넘어가는 전이다 — 훅의
+`Stop`이 만들었든 C2(화면 idle 3회 확인)가 만들었든 판정이 하나이므로 전이도 하나다. 자식이 남아 lead를 붙잡은
+동안에는 D1이 `idle`을 만들지 않으므로 전이도 없다.
 
 ### 1.2 훅 소스가 살아 있는가 — §1.1의 A와 B를 가르는 판정
 
@@ -380,10 +353,6 @@ B의 차이는 «화면만 본다»와 «화면에 훅이 더해진다»이므�
   화면에서만 드러나 재현도 어렵다. **소스를 합친 지금은 이것이 선택이 아니라 전제다** — 권위표가 두 소스의
   상태를 같은 자리에서 견주기 때문이다. 의미 대응은 `running` = 턴이 돌고 있다, `blocked` = 승인 대기,
   `idle` = 턴이 끝났다.
-- **턴 스냅샷 링은 창 단위다**(`AppSession.turn_ring`, `timeline()`은 `surface_id`로 거르지 않는다).
-  A인 Term과 B인 Term이 한 창에 있으면 서로 다른 근거로 만든 스냅샷이 **같은 타임라인에 섞인다.** 타임라인
-  항목은 `surface_id`를 이미 들고 있으므로 **표시 단계에서 출처를 밝히거나 Term으로 거른다**(§1.4의
-  `origin`이 그 값을 준다).
 
 
 **화면 소스에도 같은 질문이 있다 — 그런데 대칭이 비어 있었다**(2026-09-06 보완). 훅이 끊기면 위처럼
@@ -471,7 +440,7 @@ A 경로(훅이 없어 화면이 세운 것)까지 「뒤집혔다」가 되는�
 | 알림 비발화 | C1·C2 전이에 `noticeOn`이 걸리지 않는다 | 🔜 배선 뒤 |
 | C1 미관측 | 화면을 한 번도 안 읽었으면 `blocked`를 풀지 않는다(§1.6-⑴-b) | ✅ `AR-C1 화면을…` |
 | C2 관측 단위 | 같은 화면 관측을 두 번 세지 않는다(§1.6-⑴-a) | ✅ `AR-C2 같은 화면…` |
-| §1.3 | 훅이 있는 Term에서 화면 경로가 스냅샷을 찍지 않는다 | ✅ 배선(`pollAgentState`의 가드) |
+| §1.3 | 턴이 끝나면(자식까지) 「변경」 목록을 다시 읽는다 | ✅ `훅 Term 은 두 소스를…` ⑤ · `에이전트 화면이 running → idle이…` |
 | §1.1.1 | B인 Term에서 OSC 9/777 알림이 안 나가고 `pending`이 비워진다 | ✅ 제품 게이트 `훅 Term 은 두 소스를…` |
 | C1 제품 사슬 | 화면에서 승인 chrome이 밀리는 것만으로 배지가 풀린다(훅은 계속 `blocked`) | ✅ `AW1` |
 | C2 제품 사슬 | 출력이 끊겨도(=`generation` 고정) 화면을 계속 읽어 연속 3회에 닫는다 | ✅ `AW2` |
@@ -660,8 +629,8 @@ C2 가 선 곳은 명령 전과 완료 후뿐이고 둘 다 실제로 idle 이�
 codex 는 열하나다. 그 둘을 섞어 읽지 않는다 — «세트를 늘린다» 는 발화 비용과 codex 재승인을 부르는 결정이라
 (§3, §2.1) 무엇이 **있는지**와 무엇을 **거는지**는 다른 질문이다.
 
-**세트는 provider 마다 다르다** — claude **11 개**(2026-09-20 AT3b-1 로 `PostToolUse`·`PostToolUseFailure`(`Bash`) 가
-들어왔다), **codex 9 개**(`Notification`·`StopFailure` 가 없다 — `PostToolUse(Bash)` 는 AT3b-2, `Interrupt`는 2026-10-02 취소 실측으로 들어왔다). 코드에서도
+**세트는 provider 마다 다르다** — claude **9 개**, **codex 9 개**(`Notification`·`StopFailure` 가 없고, `Interrupt`와
+질문 응답의 `PostToolUse` 가 있다). 코드에서도
 전역 세트를 두지 않고 `agent_hook_command.eventsFor(provider)` 로 갈라 둔다: 하나로 두면 codex 에 없는
 이벤트가 조용히 섞이고, 그 사실이 드러나는 자리는 사용자의 설정 파일뿐이다.
 
@@ -678,7 +647,7 @@ codex 의 이벤트는 **열하나**다:
     SessionEnd · UserPromptSubmit · SubagentStart · SubagentStop · Stop
 
 `Notification` 도 `StopFailure` 도 없다 — 실측과 같다. **우리가 안 거는 것은 넷**이다
-(`post_tool_use`·`session_end`·`pre_compact`·`post_compact`) — `PostToolUse` 는 비용 때문이고(§3.1),
+(`post_tool_use`·`session_end`·`pre_compact`·`post_compact`) — `PostToolUse` 는 질문 도구에만 건다(§3.1),
 나머지 셋은 지금 쓰는 자리가 없다. 설치본(0.149.0)에도 넷 다 있다.
 
 payload 도 같은 소스가 못 박는다(`codex-rs/hooks/src/schema.rs`, `deny_unknown_fields`). `Stop` 은
@@ -692,14 +661,13 @@ payload 도 같은 소스가 못 박는다(`codex-rs/hooks/src/schema.rs`, `deny
 
 | 이벤트 | matcher | codex | 쓰는 곳 |
 | --- | --- | --- | --- |
-| `SessionStart` | — | ✅ | 턴 0 스냅샷(`opensSessionBase`), 세션 신원(`session_id`). `transcript_path`는 **파싱만** 한다 — 훅 모드는 transcript 파일을 아예 안 읽는 것이 설계다 |
+| `SessionStart` | — | ✅ | 세션 신원(`session_id`). `transcript_path`는 **파싱만** 한다 — 훅 모드는 transcript 파일을 아예 안 읽는 것이 설계다 |
 | `UserPromptSubmit` | — | ✅ | 턴 시작, `working` 진입, 턴 식별자 |
-| `Stop` | — | ✅ | 턴 종료 스냅샷, 마지막 응답(`last_assistant_message` → 사이드바 대화 줄), 완료 상태·완료 알림, **`background_tasks`**(상태를 붙잡는 근거가 **아니다** — 자식 로스터의 유령을 거두는 데만 쓴다). **링 항목의 턴 제목은 (AT2)** — `Snapshot`에 아직 제목 슬롯이 없다 |
+| `Stop` | — | ✅ | 턴 종료, 마지막 응답(`last_assistant_message` → 사이드바 대화 줄), 완료 상태·완료 알림, **`background_tasks`**(상태를 붙잡는 근거가 **아니다** — 자식 로스터의 유령을 거두는 데만 쓴다). |
 | `Interrupt` | — | ✅ (Codex 전용) | 취소로 턴과 질문 대기 종료. 완료 알림 없음. 살아 있는 자식은 종료까지 별도 추적 |
 | `PermissionRequest` | `*` | ✅ | **입력 대기** 상태 + 주의 알림. **대화형에서 발화 확인**(2026-08-29 재실측). 헤드리스에서는 권한 거부가 실제로 일어나도 이 이벤트도 `PermissionDenied`도 오지 않는다(§9-6) |
-| `PreToolUse` | `*` | ✅ | 진행 중 세부(`tool_description`). Codex의 `request_user_input`이면 **입력 대기**, 다른 도구는 진행 중(아래 실측). AI 소행 경로(`file_path` — AT3 캡처). **셸 구간의 시작**(`tool_use_id`·`run_in_background` — AT3b-1, [턴 변경분 §4.4](agent-turn-changes.md)). **두 provider의 payload 모양이 다르다 — §2.1** |
-| `PostToolUse` | claude **`Bash`**, codex **`^(Bash\|request_user_input)$`** | ✅ (AT3b-2 로 세트에) | **셸 구간의 끝**(`tool_use_id`·`duration_ms`)과 **셸 편집 목록**(`tool_response.bashEditDiff.changedFiles` — claude 2.1.271+ bypassPermissions, 명령 전후의 작업트리 diff · AT3b-2). Codex 질문의 답변이 돌아오면 **입력 대기 → 진행 중**으로 푼다. 편집 도구의 종료 payload는 받지 않아 §3.1의 `originalFile`을 비껴간다. claude는 실패한 도구에 이것을 **보내지 않는다** — 아래 변종이 온다. codex는 실패에도 이것을 보내지만 셸의 `tool_response`는 stdout 문자열이라 diff는 없다(2026-09-20 실측) |
-| `PostToolUseFailure` | **`Bash`** | ❌ **없다** | **실패로 끝난 도구**(비0 종료 — 셸 호출의 1.7%). 구간을 닫는 데는 성공과 같은 뜻이다. `duration_ms`·`is_interrupt`·`error` 를 싣는다(2026-09-19 실측). 이것이 없으면 실패한 셸의 구간이 턴 끝까지 열린다 |
+| `PreToolUse` | `*` | ✅ | 진행 중 세부(`tool_description`·`tool_name`), 승인 뒤 **입력 대기 → 진행 중**(원격에서는 이 신호뿐이다 — 화면을 안 읽는다). Codex의 `request_user_input`이면 **입력 대기**, 다른 도구는 진행 중(아래 실측). **두 provider의 payload 모양이 다르다 — §2.1** |
+| `PostToolUse` | codex **`^request_user_input$`** | ✅ (Codex 에만 건다) | Codex 질문의 답변이 돌아오면 **입력 대기 → 진행 중**으로 푼다. 다른 도구에는 걸지 않는다 — 도구마다 프로세스가 하나씩 더 뜨는데 쓰는 곳이 없다(§3.1) |
 | `SubagentStart` | — | ✅ | **서브에이전트 수 세기.** 자식이 도는 동안 lead `Stop` 은 턴 끝이 아니다 |
 | `SubagentStop` | — | ✅ | 자식이 끝났다. **마지막** 자식이 끝나고 lead 도 끝났으면 그때가 턴 끝이다 |
 | `Notification` | — | ❌ **없다** | **입력 대기 판정**(`notification_type` — §6 표). `PermissionRequest`가 발화하지 않는 환경에서 그 배지의 유일한 소스다 |
@@ -908,8 +876,7 @@ maru 의 두 알림은 다른 이벤트에 걸려 있다: **완료 알림은 `St
   `SessionStart` 는 **대체로** 안 싣는다 — 턴이 아니기 때문이다. 다만 **늘 그런 것은 아니다**:
   2026-08-24 실측(5,221 이벤트)에서 claude `SessionStart` **29개 중 3개**가 `prompt_id` 를 실었고, codex 는
   3개 전부 안 실었다. 턴 중간 resume·압축으로 보인다. 그러므로 **「`SessionStart` 에는 키가 없다」를 판정에
-  쓰지 않는다** — 세션 base 여부는 그 이벤트의 키가 아니라 **직전 상태**로 가른다
-  (`agent_hook_mode.opensSessionBase` — `previous != .running`).
+  쓰지 않는다.**
 
   이 값이 **두 번째 턴 경계 신호**다. `UserPromptSubmit` 하나에만 리셋을 걸면 **그 줄이 유실될 때**
   (§4.3 동시 append·상한 초과) 지난 턴의 자식 셈이 새 턴으로 넘어와 lead 의 `Stop` 이 붙잡힌다 — 안 풀리는
@@ -928,12 +895,12 @@ maru 의 두 알림은 다른 이벤트에 걸려 있다: **완료 알림은 `St
 `tab to add notes | enter to submit answer | esc to interrupt`가 보이는 동안
 `PreToolUse(request_user_input)`만 왔고, 답변을 제출하면 `PostToolUse(request_user_input)` → `Stop`이 왔다.
 `PermissionRequest`는 없었다. 이전 구현은 모든 `PreToolUse`를 `running`으로 처리해 §1.1 D2가
-질문 화면의 `blocked`를 버렸고, 설치한 `PostToolUse(Bash)`는 답변 훅도 받지 못했다.
+질문 화면의 `blocked`를 버렸고, 답변 훅은 걸지도 않았다.
 
 이제 **provider가 `codex`이고 도구 이름이 정확히 `request_user_input`인 lead 이벤트만**
 앞 훅으로 `blocked`를 세우고 **같은 턴·호출 ID의 응답**으로 푼다. 다른 도구와 중복 응답은 대기를 풀지 않는다. 자식 이벤트·다른 provider·비슷한 MCP
-이름에는 적용하지 않으며, 이미 `idle`인 턴은 늦은 응답으로 다시 열지 않는다. **미응답 질문에는 C1을 적용하지 않는다**: 질문이 아직 그려지지 않은 화면도 응답이 아니기 때문이다. 승인 대기의 C1과 D2는 유지한다. 셸 종료 훅은 기존처럼 받으며, Codex 종료 matcher만 두 도구로 좁혀
-확장한다. **로컬·원격 모두 같은 세트**다. 설치기는 이전 `Bash` matcher를 갱신하고 Codex 신뢰 값도
+이름에는 적용하지 않으며, 이미 `idle`인 턴은 늦은 응답으로 다시 열지 않는다. **미응답 질문에는 C1을 적용하지 않는다**: 질문이 아직 그려지지 않은 화면도 응답이 아니기 때문이다. 승인 대기의 C1과 D2는 유지한다. Codex 종료
+훅은 이 도구에만 건다. **로컬·원격 모두 같은 세트**다. 설치기는 옛 matcher를 갱신하고 Codex 신뢰 값도
 기존 경로로 갱신한다. 사용자 훅은 보존한다.
 
 취소 실측에서는 질문 화면의 Esc가 `Interrupt`만 보내고 Post/Stop은 보내지 않았다. `Interrupt`는
@@ -958,21 +925,10 @@ matcher의 정규식과 일반 함수 도구의 Pre/Post 훅은 [공식 Hooks �
 | | Claude | Codex |
 | --- | --- | --- |
 | `tool_input` 키 | `file_path`·`old_string`·`new_string`·`command`·`description`·… | **`command` 하나뿐** |
-| 편집 경로 | `tool_input.file_path` | **없다** — `command` 안의 패치 텍스트(`*** Update File: <경로>`)를 훑어야 한다 |
 | 사람이 읽는 설명 | `tool_input.description` | **없다** — 명령 원문뿐 |
 | `tool_response` | 객체 | **문자열** |
 
-⚠️ **rename 표식은 아직 다루지 않는다.** 실측한 패치에는 `Update File`·`Add File`·`Delete File` 만
-나왔고 이름 변경(`Move to` 계열)은 재현하지 못했다. 그런 패치가 오면 새 경로를 놓친다 — 실측 없이 표식을
-추측해 넣지 않고, 재현되는 대로 더한다.
-
-**패치 본문에 든 같은 글자를 경로로 읽지 않는다.** 표식은 **줄 시작**에서만 인정한다 — 이 표식을 설명하는
-문서를 편집하면 그 줄이 `+*** Update File: …` 로 패치 본문에 실리고(이 저장소의 계약 문서가 정확히 그렇다),
-줄 위치를 안 보면 그 가짜 경로가 «AI 가 고친 파일» 로 둔갑한다.
-
-그래서 소행 경로는 `PatchPaths` 이터레이터로 훑는다 — 한 패치에 파일이 여럿일 수 있어 첫 경로만 집으면
-나머지가 조용히 빠진다. Codex 의 진행 중 라벨은 `description` 이 없으므로 **도구 이름과 명령의 첫 토큰**까지만
-쓴다(명령 원문 전체는 길고 민감하다).
+Codex 의 진행 중 라벨은 `description` 이 없으므로 **도구 이름**까지만 쓴다(명령 원문은 길고 민감하다).
 
 **세트는 한 번에 확정한다.** Codex는 `~/.codex/config.toml`의
 `[hooks.state."<hooks.json 절대경로>:<이벤트 snake_case>:<그룹 인덱스>:<핸들러 인덱스>"] trusted_hash`로
@@ -1021,7 +977,7 @@ trust 키는 `<hooks.json 절대경로>:<이벤트 snake_case>:<그룹 인덱스
 | `permission_request` | **넣는다** |
 | `user_prompt_submit` | **뺀다** |
 | `stop` | **뺀다** |
-| `post_tool_use` (2026-09-20 실측 · AT3b-2 로 세트에) | **넣는다** |
+| `post_tool_use` (2026-09-20 실측) | **넣는다** |
 
 메커니즘은 이렇다: `hooks.json` 에 `matcher` 를 적어도 codex 는 그 둘에서 **로드할 때 그것을 버린다**
 (`hooks/list` 가 `matcher: null` 로 돌려준다). 해시는 그 정규화된 결과를 담을 뿐이다 — 우리가 적은 값이
@@ -1169,65 +1125,24 @@ append만 하므로 `sh` 하나로 끝난다(HTTP로 보내면 클라이언트 �
 fork·exec)는 다를 수 있다. 다만 그 차이는 spawn 비용 자체의 차이이지 우리 스크립트의 몫이 아니므로,
 「줄이려면 발화 횟수」라는 결론은 그대로다.
 
-### 3.1 그래서 `PostToolUse`를 **편집 도구에는** 걸지 않는다
+### 3.1 그래서 `PostToolUse`는 Codex 의 질문 도구에만 건다
 
-두 가지가 이 결론으로 모였다.
+**⑴ 도구 종료를 쓰는 곳이 없다.** 진행 중 세부는 다음 `PreToolUse`가 갈아 끼우고, 턴의 끝은 `Stop`이 알려준다.
+예외가 하나 있다 — Codex 의 질문(`request_user_input`)은 답변이 돌아온 것을 그 도구의 종료로만 안다(§2).
 
-**⑴ 도구 종료는 `PostToolUse` 없이도 안다.** 도구는 순차 실행이므로 다음 `PreToolUse`가 오면 이전 도구가
-끝난 것이고, 마지막 도구의 종료는 `Stop`이 알려준다. 실측 순서가 이를 뒷받침한다 —
-`Pre(Read) → Post(Read) → Pre(Edit) → Pre(Bash) → Post(Bash) → Stop`에서 `Edit`는 `Post`가 없었지만(권한
-거부) 다음 `Pre`로 종료를 알 수 있었다.
+**⑵ 걸면 비싸다.** 도구마다 프로세스가 하나 더 뜨고, payload 도 크다: 셸의 종료는 명령 출력을, 편집 도구의 종료는
+`originalFile`(수정 전 파일 **전체**)을 싣는다. 실측 최대는 셸 18,187 B 인데 `PreToolUse`(Edit)는 865 B 다. 큰 파일을
+편집하면 라인 상한에 잘리고, 그 내용이 로그에 평문으로 남는다.
 
-**⑵ AI 소행에 필요한 것은 경로뿐인데, `PostToolUse`는 그것 때문에 거대해진다.** §4.1이 이미 «경로 집합만
-뽑는다, 내용은 tree 비교에서 온다»로 정해 두었다. 그런데 `PostToolUse`의 `tool_response`에는
-`originalFile`(수정 전 파일 **전체**)이 실린다. 실측 크기:
-
-| 이벤트 | 최대 |
-| --- | --- |
-| `PostToolUse`(Bash) | 18,187 B |
-| `PostToolUse`(Read) | 14,182 B |
-| `PostToolUse`(Write) | 4,914 B |
-| **`PreToolUse`(Edit)** | **865 B** |
-
-이 표본은 작은 파일뿐인데도 그렇고, 이 저장소에서 4 MB 소스를 편집하면 payload가 그만큼 커진다. 라인 상한이
-그것을 자르면 JSON이 깨져 파서가 버리므로 **큰 파일 편집에서 소행 확정이 통째로 실패한다.**
-
-필요한 경로는 `PreToolUse(Edit).tool_input.file_path`에 있고 그쪽은 1 KB 미만이다. 그래서 `PostToolUse`를
-**세트에서 뺀다.** 얻는 것: 발화 절반, 상한 절단 문제 소멸, `originalFile`이 로그에 남지 않아 평문 노출 축소.
-
-> ⚠️ **예외 — `Bash`에는 건다**(2026-08-23 결정, [턴 변경분](agent-turn-changes.md) A21 · **2026-09-20 AT3b-1 로
-> claude 세트에 들어왔다** — `PostToolUse`·`PostToolUseFailure` 둘 다 matcher `Bash`, 파서에 `Kind.post_tool_use`·
-> `post_tool_use_failure`·`tool_use_id`·`duration_ms`·`run_in_background`). codex 는 AT3b-2 에서 같은 모양으로
-> 넣는다(사용자 결정 — `post_tool_use` 의 신뢰 해시 규칙은 §2.1 표에 실측돼 있다). `exec` 는 걸지 않는다 —
-> 양 provider 의 셸 도구 이름이 `Bash` 이고 `exec` 는 0건이다(2026-08-26 실측).
->
-> **실패 변종이 있어야 닫힌다.** claude 는 실패한 도구(비0 종료)에 `PostToolUse` 대신 `PostToolUseFailure` 를
-> 보낸다(2026-09-19 격리 세션 실측 — `sh -c 'exit 3'`). 셸 호출의 1.7% 가 실패이고 그것이 이 저장소의 일상이라
-> (테스트·빌드), 한쪽만 걸면 그 구간이 턴 끝까지 열린 채 사용자 편집을 끌어들인다. `grep` 의 exit 1 은 provider
-> 가 «No matches» 로 성공 처리해 `PostToolUse` 로 온다.
->
-> **크기는 `Bash` 에서는 문제가 아니다.** 트랜스크립트 89,685건 기준 `Post(Bash)` payload 추정 중앙값 1.6 KB·
-> p99 14.5 KB·최대 51 KB 로 **0.1%(65건)** 만 32 KiB 를 넘긴다. 넘긴 줄은 훅이 이름과 **`tool_use_id`** 만
-> 남기고 접으므로(§4.1) 그래도 구간은 닫힌다.
->
-> 위 근거는
-> `tool_response.originalFile`의 크기이고 **그 필드는 편집 도구에만 있다.** Bash payload는
-> `{stdout, stderr, interrupted, isImage, noOutputExpected}`로 실측 최대 18,187 B라 상한 안이다.
->
-> 셸 브래킷([턴 변경분 §4.4](agent-turn-changes.md))이 이 이벤트를 **구간 종료 신호**로 쓴다. ⑴의
-> «다음 `Pre`가 종료를 알려준다»는 도구가 순차일 때만 참인데 **병렬 도구 호출에서 깨지기 때문**이다
-> (§2가 `tool_use_id`로 시작은 가르지만 끝은 주지 않는다). 이 용도에 필요한 것은 `tool_use_id`와
-> «끝났다»는 사실뿐이라 stdout이 커서 `oversized`로 잘려도 신호로는 온전하다.
-
-잃는 것은 «시도»와 «성공»의 구분인데, 그 차이는 이미 처리돼 있다 — 실패한 편집은 tree 비교에 나타나지
-않으므로 `↩ 순변경 없음` 배지가 붙는다([agent-turn-changes.md](agent-turn-changes.md) §4.2).
+그래서 matcher 를 `^request_user_input$` 로 고정한다. 옛 설치에 남은 `Bash` 종료 훅(claude 의 `PostToolUse`·
+`PostToolUseFailure`, codex 의 넓은 matcher)은 설치기가 걷어 낸다(§5).
 
 ### 3.2 남은 비용과 대응
 
 | 단점 | 내용 | 대응 |
 | --- | --- | --- |
-| **턴 지연** | provider는 훅 종료를 기다린다. 도구마다 약 12 ms | 발화 횟수를 줄이는 것 외에 방법이 없다(§3.1). 그래도 크면 `Pre`를 편집·셸 도구로 좁히는 후퇴가 남는다 |
-| **로그 크기** | `PreToolUse` 최대 실측 4 KB. 거대한 `originalFile`을 싣는 편집 도구의 `PostToolUse`는 걸지 않는다(§3.1). `PostToolUse(Bash)`(AT3b-1)는 `stdout`을 실어 중앙값 1.6 KB·p99 14.5 KB — 셸 호출마다 한 줄이 더 붙어 로그가 대략 두 배가 되고 **회전이 그만큼 잦다**(회전본 드레인 경로가 자주 밟힌다 — 그 경로의 구간 닫기는 적대적 검증 1회차가 잡아 고쳤다) | 라인 상한 + 크기 상한 회전 + 정리 |
+| **턴 지연** | provider는 훅 종료를 기다린다. 도구마다 약 12 ms | 발화 횟수를 줄이는 것 외에 방법이 없다(§3.1). 그래도 크면 `Pre`를 일부 도구로 좁히는 후퇴가 남는다 |
+| **로그 크기** | `PreToolUse` 최대 실측 4 KB. 도구 출력을 싣는 `PostToolUse`는 걸지 않는다(§3.1) | 라인 상한 + 크기 상한 회전 + 정리 |
 | append 원자성 | 서브에이전트 병렬 도구 호출이 같은 파일에 동시 append | §4.3 — 섞임을 막지 못한다. 유실 없음만 보장하고 파서가 건진다 |
 | 파싱 부담 | 폭주 구간엔 tick당 수백 줄 | 오프셋 전진(증분) + tick당 처리 상한 |
 
@@ -1387,25 +1302,21 @@ maru의 기존 codex 훅이 이미 이 형태다.
   막으려는 바로 그 실패다. 본문은 사라지므로 알림 문구는 비지만 **상태는 옳게 간다**. 둘 중 무엇을 지킬지는
   이미 정해져 있다: 안 풀리는 배지가 더 나쁘다.
 
-  **길이는 바이트로 센다**(2026-09-20 AT3b-2 적대적 검증). macOS `/bin/sh`(bash 3.2)는 UTF-8 로케일에서 `${#var}` 를
+  **길이는 바이트로 센다**(2026-09-20 적대적 검증). macOS `/bin/sh`(bash 3.2)는 UTF-8 로케일에서 `${#var}` 를
   글자 수로 세어 한글 payload 가 상한을 지나 통째로 적히고 파서가 그 줄을 **이름·id 까지** 버렸다(실제 payload 25건 중
   15건). 커맨드 첫머리의 `LC_ALL=C; export LC_ALL;` 이 훅 셸에만 C 로케일을 준다 — 내장 대입이라 프로세스 0. 게이트 4e.
 
-  **hunks 는 잘라내고 `changedFiles` 는 살린다**(2026-09-20 AT3b-2). `PostToolUse(Bash)` 의 `bashEditDiff` 는 `files`
-  (hunks)·`moreFiles`·`changedFiles` 순이고(실측 528/528) hunks 가 payload 를 상한 너머로 밀어낸다(4.6%). 필요한
-  것은 `changedFiles`(최대 ~7 KB)뿐이라 `"bashEditDiff":{"files":` 앞까지와 `"moreFiles":` 부터를 이어 붙인다 —
-  파라미터 확장뿐이다. **키 순서는 가정이라 가드가 있다**: 결과에 `"changedFiles":` 가 없거나 여전히 상한을 넘기면
-  버리고 아래의 이름+id 경로로 간다. 줄 상한을 올리지 않는 이유: hunks 는 파일 하나를 통째로 다시 쓰면 얼마든지
-  커져 어떤 상한도 안전하지 않고, 회전 상한이 함께 커진다(§7). 셸 게이트 4d.
+  커맨드는 `bashEditDiff` 의 hunks 를 잘라내고 `changedFiles` 를 살리는 갈래도 갖고 있다(셸 게이트 4d). 지금 거는
+  이벤트에는 그 필드가 오지 않아 아무 일도 하지 않지만, 커맨드 바이트를 바꾸면 Codex 재승인이 뜨므로 그대로 둔다.
 
-  **`tool_use_id` 도 살린다**(2026-09-20 AT3b-1). `PostToolUse(Bash)` 는 명령 출력을 실어 0.1% 가 상한을 넘기는데
-  이름만 남기면 그 구간을 **닫을 수 없다**(짝지을 id 가 없다). 파라미터 확장으로 뽑아(프로세스 0)
+  **`tool_use_id` 도 살린다.** 큰 질문이 접힐 때 이름만 남으면 답변과 **짝지을 id 가 없다**. 파라미터 확장으로 뽑아(프로세스 0)
   `{"hook_event_name":"<이름>","tool_use_id":"<id>"}` 로 적는다. 값은 **화이트리스트를 지나야 실린다**
   (`agent_hook_command.tool_use_id_class` — 영숫자·`_`·`-`, 최대 `max_tool_use_id_len`): 우리가 만드는 JSON 안에
   그대로 들어가므로 따옴표가 섞인 값을 실으면 파서가 그 줄을 통째로 버려 이름까지 잃는다. 검증을 못 지나면
   id 를 버리고 이름만 남긴다. 셸 게이트 4c 가 실제 `/bin/sh` 로 이것을 본다.
 
-  커맨드는 **두 provider 이름의 합집합**으로 훑는다 — Codex 전용 `Interrupt`도 포함해 한 벌이 둘을 덮고
+  커맨드는 **두 provider 이름의 합집합**(`foldable_names`)으로 훑는다. 거는 세트가 줄어도 이 목록은 그대로다 —
+  커맨드 바이트에 박히므로 따라 줄이면 재승인이 뜬다. Codex 전용 `Interrupt`도 포함해 한 벌이 둘을 덮고
   provider마다 커맨드가 갈리지 않는다.
 - **리다이렉션까지 그룹으로 감싸 stderr를 버린다**(`{ printf … >> file; } 2>/dev/null`). `printf … 2>/dev/null`
   은 printf 자신의 stderr만 막고 **리다이렉션 대상이 없을 때 셸이 내는 에러**는 못 막는다 — 실측에서 로그
@@ -1810,8 +1721,7 @@ payload 를 `message`·`title`·`notification_type` 으로 적고, `notification
 뒷날 어느 provider 가 그 이벤트에 `message` 를 더하면 대화 줄이 조용히 오염된다).
 
 ⚠️ **승인된 뒤 명령이 도는 동안에도 배지는 「입력 대기」다.** 그 요구를 푸는 이벤트가 없기 때문이다
-(`PostToolUse` 는 **도구가 끝날 때** 오므로 이 자리를 못 푼다 — 명령이 도는 동안이 문제다. AT3b-1 이 `Bash` 에
-그것을 걸었지만 상태 전이에는 일부러 안 쓴다, `agent_hook_mode.next`). 다음 `PreToolUse` 나 `Stop` 이 와야 풀린다.
+(`PostToolUse` 는 **도구가 끝날 때** 오므로 이 자리를 못 푼다 — 명령이 도는 동안이 문제다). 다음 `PreToolUse` 나 `Stop` 이 와야 풀린다.
 자동 승인은 밀리초 안에 지나가므로 알림은 디바운스가 삼키지만, **사람이 승인한 긴 명령**은 그 시간 동안
 배지가 실제와 다르다.
 
@@ -1878,7 +1788,7 @@ payload 를 `message`·`title`·`notification_type` 으로 적고, `notification
 1. 훅이 도는 Term(§1.1 B)에서는 **임의 프로그램의 OSC 알림도 사라진다**(§1.1.1). 발신자를 구분할 수 없기
    때문이다. **소스를 합친 뒤에도 이 손해는 남는다** — 합친 것은 상태 판정이고 알림은 여전히 한 소스다.
 2. 훅은 **셸 안에서 일어난 파일 변경을 모른다.** Bash/exec는 provider가 프로세스를 띄우고 stdout만 받으므로
-   CLI에 그 정보가 없다 — 훅을 더 걸어도 생기지 않는다([agent-turn-changes.md](agent-turn-changes.md) §2.3).
+   CLI에 그 정보가 없다 — 훅을 더 걸어도 생기지 않는다.
 3. 도구 훅은 비용이 크다(§3 — 도구 호출마다 약 10 ms, 서브에이전트 턴이면 턴당 ~90 ms). 측정은
    끝났고(AH6, 2026-08-21 재측정) 세트도 확정했다(claude 9·codex 7). 남은 레버는 발화 횟수뿐이며,
    그것이 커지면 `PreToolUse` 를 편집·셸 도구로 좁히는 후퇴가 남아 있다(§3.2).
@@ -1886,10 +1796,6 @@ payload 를 `message`·`title`·`notification_type` 으로 적고, `notification
    에 그 명령이 그대로 왔지만, 어느 파일이 바뀌었는지는 그 문자열 안에만 있다(패치 표식이 없으므로 경로
    이터레이터가 아무것도 내지 않는다). Claude 와 같은 사각지대다.
 5. 훅은 claude·codex에만 있다. 다른 에이전트는 훅 소스가 없어 항상 §1.1 의 A다(화면·OSC 만 본다).
-5a. **MCP·커스텀 도구가 고친 파일은 소행 확정에서 빠진다.** `tool_input` 스키마가 도구마다 달라 경로를
-   일반적으로 뽑을 수 없다(도구별 키 맵을 유지하는 길도 있으나 v1 범위 밖). tree 비교가 잡으므로
-   유실은 아니고 **(AT4)** 의 3분류에서 `· 턴 중 변경`으로 강등될 것이다 — 그 배지는 아직 없다(지금
-   에이전트 탭은 턴별 **파일 수**만 말한다).
 5b. **모델 이름은 훅만으로 얻을 수 없다.** Codex payload에는 `model`이 있으나 Claude에는 `SessionStart`·`Stop`
    어디에도 없다(실측). 사이드바에 모델을 보여야 하면 transcript나 관측 경로에서 따로 얻어야 한다.
 6. **`PermissionRequest`·`Notification`은 헤드리스에서 오지 않는다 — 대화형에서는 둘 다 온다**
@@ -1967,8 +1873,7 @@ payload 를 `message`·`title`·`notification_type` 으로 적고, `notification
    `codex -a on-request -s read-only` 로 띄워 파일 쓰기를 시키면 권한 상승을 요구하고, 그때
    `PreToolUse(apply_patch)` 에 이어 `PermissionRequest(apply_patch)` 가 온다.
 
-   그 payload 가 계약의 다른 서술도 확인했다: `tool_input` 은 **`command` 하나뿐**이고 경로는 패치 텍스트
-   안에 있다(§3.1 — `patchPaths` 가 그래서 있다), `turn_id` 를 턴 키로 싣고, `model` 은 codex 에만 있다.
+   그 payload 가 계약의 다른 서술도 확인했다: `tool_input` 은 **`command` 하나뿐**이고, `turn_id` 를 턴 키로 싣고, `model` 은 codex 에만 있다.
    ⚠️ 그래서 codex 의 주의 알림 본문은 `tool_input.description` 이 없어 **도구 이름**(`apply_patch`)이 된다.
 
    완료(`Stop`) 알림은 양쪽 다 정상이다.
@@ -2026,8 +1931,7 @@ payload 를 `message`·`title`·`notification_type` 으로 적고, `notification
    없다»였던 이유는 마지막
    한 줄, «화면을 읽어 메우는 길은 계약 §1 이 금지한다 — 한 Term 의 소스는 하나다» 였다. 그 금지가
    풀렸으므로 §1.1 의 **C2** 가 이 턴을 닫는다: 훅이 `running` 인데 자식이 없고 화면에 idle chrome 이
-   연속 3회 보이면 `idle` 로 내린다. 그리고 §1.3 에 따라 그 전이가 턴 스냅샷도 함께 찍으므로, 예전에는
-   통째로 사라지던 **오류 턴의 작업트리 변경까지 남는다.**
+   연속 3회 보이면 `idle` 로 내린다.
 
    **그래서 «즉시 회피책은 `sidebar.agent-hooks` 를 끄는 것» 이라는 조항은 사라졌다** — 끌 이유가 없다.
    codex 가 그 경로에 훅을 내어 주면 C2 없이도 닫히지만, 그때까지 배지가 거짓말하지는 않는다.
@@ -2047,9 +1951,8 @@ payload 를 `message`·`title`·`notification_type` 으로 적고, `notification
 | --- | --- | --- | --- |
 | B1 | 비용 추정이 맞나 | 초판은 "2~5 ms"라 적었는데 실측 **12.27 ms**(spawn 기저만 8.04 ms). 도구당 2회면 세션 누적이 15~35초가 아니라 **약 88초** | §3을 측정값으로 교체 |
 | B2 | 백그라운드 분리가 완화책인가 | **아니다.** 서브셸 fork가 2 ms를 더한다(12.27 → 14.28). 비용의 65%가 `sh` spawn이라 스크립트 최적화 여지가 없다 | §3에서 그 대응책 삭제, 유일한 레버는 발화 횟수로 정정 |
-| B3 | `PostToolUse(*)`가 정말 필요한가 | 도구는 순차 실행이라 **다음 `PreToolUse`가 종료를 알려준다**(실측 순서로 확인). `Post`가 꼭 필요한 곳은 AI 소행뿐 | §2 matcher를 편집 도구로 좁힘 — 정보량 동일, 비용 절반 |
+| B3 | `PostToolUse(*)`가 정말 필요한가 | 도구는 순차 실행이라 **다음 `PreToolUse`가 종료를 알려준다**(실측 순서로 확인). `Post`가 꼭 필요한 곳은 거의 없다 | 세트에서 뺐다(§3.1) — 정보량 동일, 비용 절반 |
 | B4 | `PermissionRequest`를 실측했나 | **안 했다.** 걸고 권한 거부를 유발했는데 발화하지 않았다. 그 위에 입력 대기 상태와 주의 알림을 얹어 둔 상태였다 | §2·§9에 미검증 명시, AH4·AH5의 완료 조건에 대화형 수동 검증 추가 |
-| B5 | 링과 모드의 단위가 같나 | 다르다. **모드는 Term 단위, 링은 창 단위**라 두 모드 Term이 한 창에 있으면 타임라인이 섞인다 | §1.2에 표시 단계 구분 규칙 추가 |
 | B6 | statusLine 훅 제거가 다른 문서와 맞나 | [sidebar-agent-list.md §7.2.2](sidebar-agent-list.md)가 그 훅을 소유하는데 손대지 않아 **두 문서가 모순**이었다 | 그 절에 대체 예고를 적음 |
 
 | 회차 | 공격 관점 | 발견 | 반영 |
@@ -2066,8 +1969,6 @@ payload 를 `message`·`title`·`notification_type` 으로 적고, `notification
 | --- | --- | --- | --- |
 | E1 | `Stop` = 완료인가 | **아니다.** 사용자가 중단한 턴도 `Stop`으로 온다 — 중단에 완료 배지가 붙고 알림까지 나간다. `background_tasks`는 처리했으면서 중단은 놓쳤다. `is_interrupt`는 우리 실측에서 보지 못했다(중단을 유발한 적이 없다) | §2에 «`Stop`은 «완료»가 아니라 «턴 끝»» 규칙, 확인 전까지 보수적 처리 |
 | E2 | 서브에이전트 | `PreToolUse(Agent).tool_input`은 `{description, prompt, subagent_type}`뿐이라 **자식이 무엇을 고칠지 모른다**(실측). lead `Stop` 시 자식이 돌면 턴 끝이 아니다 | `background_tasks`와 같은 취급 — 완료로 단정하지 않는다 |
-| E3 | "두 경로가 같은 링으로 수렴한다" | `isTurnEnd`는 `agent_state` 전이를 보므로 **훅이 상태를 바꾸면 관측 경로가 또 찍는다** — 계약이 금지한 «한 Term에 두 소스» | §1.3 신설: 훅 모드에서 관측 트리거를 **차단**. "수렴"이 아니라 **배타** |
-| E4 | MCP·커스텀 도구 | `tool_input` 스키마가 제각각이라 경로를 일반적으로 못 뽑는다 | §9-5a 한계로 명시(tree가 잡으므로 유실 아님, 배지만 강등) |
 | E5 | 관측을 끄는 범위 | `agent_kind` 판정은 프로세스 관측이 하고, **그것을 알아야 훅 모드인지 판정**한다 — 끄면 순환 | §1.1에 «끄는 것은 state 입력이지 kind 판정이 아니다» |
 | E6 | D2 대응의 부작용 | "상한을 낮게 두어 잔존을 줄인다"고 했는데 **상한을 낮추면 회전이 잦아져 유실 창이 자주 열린다** | 트레이드오프 명시 + 값은 AH6 측정으로 |
 ## 11. 원격(SSH) 세션 — 훅 모드가 성립하지 않는다, 그래서 OSC 가 산다
@@ -2251,12 +2152,8 @@ help는 기존 인자 순서로 판정한다: 중복 전에 help가 오면 안�
 - **선다(이어서)**: **codex 도 자동으로 깐다**(§11.5 정정). 훅과 함께 **신뢰 항목까지** 그 기계의
   `maru` 가 쓴다 — 로컬 설치기와 같은 순수 판정이다. 원격 세션에는 승인 TUI 를 볼 사람이 없으므로
   그것을 사용자에게 미루면 훅이 영영 안 도는 것과 같다.
-- **선다(2026-09-21, AT3c) — 신뢰한 원격 저장소에서만**: 신뢰 전에는 턴 스냅샷을 찍지 않는다([workspace-trust](plans/workspace-trust.md) WT6b-1a·WT7c-2, [턴 변경분 §8-15](agent-turn-changes.md)) — 원격 턴은 그 왕복에서 읽은 루트가 그 목적지에서 허용한 원격 루트이고 그 기계의 홈이 아닐 때만 찍는다. **턴 스냅샷·`✎` 귀속도 원격에서 선다.** 원격 세트는 로컬과 **같다**
-  (`remote_excluded` 가 비었다 — `PreToolUse(*)`·`PostToolUse(Bash)`·`PostToolUseFailure(Bash)` 포함). 도착한
-  프레임은 로컬 배치 루프와 같은 `TurnBatch` 로 봉인·스냅샷을 청하고, 스냅샷은 **그 Term 의 기계에서**
-  (`GIT_INDEX_FILE` 을 명령 문자열의 env 로, 임시 index 는 원격 `/tmp`) 찍는다. 다만 그림자 사본은 원격에서
-  뜨지 않는다 — 한계는 [턴 변경분 §8-14](agent-turn-changes.md)에 있다. RA1 이 `PreToolUse` 를 뺀 세 이유
-  (비용·보안·codex 재승인)는 [계획 AT3c](plans/agent-turn-changes.md)가 하나씩 다시 봤다.
+- **원격 세트는 로컬과 같다**(`remote_excluded` 가 비었다). `PreToolUse(*)` 도 필요하다 — 원격 화면은 읽지 않으므로
+  승인 뒤 배지를 «진행 중» 으로 되돌리는 신호가 그것뿐이고, 진행 중 세부와 Codex 질문도 그 이벤트로 온다.
 - ⚠️ **원격에 `maru` 가 «있어도 못 찾을» 수 있다**(2026-08-30 실측). `ssh host cmd` 의 PATH 는 로그인
   셸보다 좁아 흔히 `/usr/bin:/bin:/usr/sbin:/sbin` 뿐이고, 그러면 `~/.local/bin/maru` 나 Homebrew 의
   `maru` 가 **안 잡힌다** — 그때 축은 「원격에 maru 가 없다」로 접힌다. 그래서 설치·스트리머 명령이
@@ -2307,7 +2204,7 @@ OS 배너의 실제 표시 여부는 별도의 앱 실기 검증이다.
 
 ### 2026-10-03 큰 일반 이벤트의 신원 보존
 
-32 KiB 줄 상한은 유지한다. 큰 이벤트는 Bash diff의 `changedFiles` 보존 경로를 먼저 시도하고, 여전히 상한을 넘으면 원문에서 최상위 이벤트 이름·세션 ID·턴 ID·자식 ID·도구 이름·호출 ID·알림 종류·`stop_hook_active`를 보존한다. `tool_input`은 `null`로 접고 답변·출력 본문은 버린다. 큰 Codex 질문도 같은 신원 투영을 사용한다. 필드 순서와 중첩 본문의 동명 키에 의존하지 않는다.
+32 KiB 줄 상한은 유지한다. 큰 이벤트는 원문에서 최상위 이벤트 이름·세션 ID·턴 ID·자식 ID·도구 이름·호출 ID·알림 종류·`stop_hook_active`를 보존한다. `tool_input`은 `null`로 접고 답변·출력 본문은 버린다. 큰 Codex 질문도 같은 신원 투영을 사용한다. 필드 순서와 중첩 본문의 동명 키에 의존하지 않는다.
 
 구현 소스 `src/session/agent_hook_command/payload_fold.sh`는 빌드 시 인라인 커맨드에 삽입한다. 별도 스크립트 파일을 설치하거나 실행하지 않고, 셸 내장만 사용한다. 문자열을 따옴표·역슬래시 경계에서 나누며 glob을 끄므로 본문의 패턴 문자가 파일명으로 확장되지 않는다. 긴 문자열의 반복적인 prefix 제거를 피한다.
 

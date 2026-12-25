@@ -63,7 +63,7 @@ pub const Known = struct {
     ours_current: usize = 0,
     /// **세트에 있는** 이벤트 중 우리 항목이 덮은 수(중복 제외). 세트보다 적으면 일부만 설치된 것이다.
     events_covered: usize = 0,
-    /// **세트에 없는** 이벤트에 붙어 있는 우리 항목 수. 세트에서 이벤트를 뺐을 때(예: `PostToolUse`) 그
+    /// **세트에 없는** 이벤트에 붙어 있는 우리 항목 수. 세트에서 이벤트를 뺐을 때 그
     /// 자리에 남은 우리 항목이 여기 잡힌다 — 개수만 비교하면 «6개를 덮었다» 로 보여 **잘못된 이벤트에 남은
     /// 항목이 영영 안 지워진다**. 0 이 아니면 걷어 내고 다시 넣는다.
     events_outside: usize = 0,
@@ -419,7 +419,7 @@ const testing = std.testing;
 
 test "원격 스코프로 판정하면 원격 세트 개수를 본다 — 세트가 갈리면 로컬 개수로 재는 쪽이 영영 refresh 다" {
     // RA1 시절 원격 세트는 로컬보다 작았고, scope 를 안 넘기면 로컬 개수와 비교해 «덜 덮였다» 로 읽혀
-    // 설치가 끝나도 계속 refresh 를 돌렸다. **AT3c(2026-09-21) 뒤 두 세트는 같다**(`remote_excluded` 비움) —
+    // 설치가 끝나도 계속 refresh 를 돌렸다. **지금 두 세트는 같다**(`remote_excluded` 비움) —
     // 그래서 지금은 두 잣대가 같은 답을 내지만, 판정이 **scope 의 세트**를 보는 사실은 그대로 지킨다: 세트가
     // 다시 갈리는 날 이 자리가 그 회귀를 잡는다.
     const remote_n = command.eventsFor(.claude, .remote).len;
@@ -507,7 +507,7 @@ test "바꾸는 계획만 락·백업을 요구한다" {
 
 test "세트에서 뺀 이벤트에 남은 우리 항목을 걷어 낸다" {
     // 개수만 비교하면 «세트 6개를 다 덮었다» 로 보여 그 항목이 영영 안 지워진다. 실제로 세트에서
-    // `PostToolUse` 를 뺀 적이 있으므로(계약 §3.1) 가상의 상황이 아니다.
+    // 도구 종료 훅을 뺐으므로(계약 §2) 가상의 상황이 아니다.
     const leftover: State = .{
         .known = .{
             .ours = 7,
@@ -784,9 +784,7 @@ test "세트 밖 이벤트에 남은 우리 항목을 걷어 낸다" {
     const want = try wantCommand(a);
     const cmd = std.json.fmt(std.json.Value{ .string = want }, .{});
 
-    // 소재는 **여전히 세트 밖인** 이벤트여야 한다. 예전엔 `PostToolUse` 였는데 AT3b-1 이 그것을 세트에
-    // 넣었다 — 소재를 안 옮기고 단언만 뒤집으면 「세트 밖 항목을 걷어낸다」는 규칙 자체가 테스트 밖으로
-    // 나간다. `PreCompact` 는 claude 열거에 있고 우리 세트에는 없다.
+    // `PreCompact` 는 claude 열거에 있고 우리 세트에는 없다.
     const text = try std.fmt.allocPrint(a,
         \\{{ "hooks": {{ "PreCompact": [ {{ "matcher": "*", "hooks": [ {{ "type": "command", "command": {f}, "timeout": 2 }} ] }} ] }} }}
     , .{cmd});
@@ -800,39 +798,49 @@ test "세트 밖 이벤트에 남은 우리 항목을 걷어 낸다" {
     try testing.expectEqual(@as(usize, 0), (try scanText(a, after_text, want)).?.events_outside);
 }
 
-test "잘못된 matcher 로 설치된 PostToolUse 는 세트의 matcher(Bash)로 고쳐 쓴다 (AT3b-1)" {
-    // `PostToolUse` 가 `*` 로 걸려 있으면 편집 도구의 `originalFile` 이 실려 상한에 잘린다(계약 §3.1 —
-    // 그래서 뺐던 이벤트다). 세트는 `Bash` 로 좁혀 넣으므로, 옛 항목은 **matcher 가 다르다는 이유로**
-    // `ours_current` 에 안 잡혀야 하고 설치가 그것을 다시 써야 한다. matcher 를 안 보는 구현은 «이미
-    // 우리 것이 있다» 로 보고 그대로 둔다 — 그 회귀를 여기서 막는다.
+test "도구 종료 훅까지 걸던 옛 설치는 새 세트로 줄고 사용자 훅은 그대로다" {
+    // 도구 종료 훅은 셸 명령마다 프로세스를 하나 더 띄운다 — 옛 앱이 심은 것이 남으면 세트를 줄인 뜻이 없다.
     var arena = testArena();
     defer arena.deinit();
     const a = arena.allocator();
     const want = try wantCommand(a);
-    const cmd = std.json.fmt(std.json.Value{ .string = want }, .{});
+    const user_text = "{\"matcher\":\"Bash\",\"hooks\":[{\"type\":\"command\",\"command\":\"user-hook.sh\"}]}";
+    for ([_]command.Provider{ .claude, .codex }) |provider| for ([_]command.Scope{ .local, .remote }) |scope| {
+        var hooks: std.json.ObjectMap = .empty;
+        try apply(provider, scope, a, &hooks, want, .install);
+        const set = command.eventsFor(provider, scope);
+        // 옛 세트를 되살린다: claude 는 `Bash` 에 건 둘, codex 는 matcher 에 `Bash` 가 든 하나. 같은 이벤트에 사용자 훅도 있다.
+        const old_matcher: []const u8 = if (provider == .codex) "^(Bash|request_user_input)$" else "Bash";
+        const old_events: []const []const u8 = if (provider == .codex) &.{"PostToolUse"} else &.{ "PostToolUse", "PostToolUseFailure" };
+        for (old_events) |name| {
+            const groups = try std.fmt.allocPrint(a, "[ {{ \"matcher\": \"{s}\", \"hooks\": [ {{ \"type\": \"command\", \"command\": {f}, \"timeout\": 2 }} ] }}, {s} ]", .{
+                old_matcher, std.json.fmt(std.json.Value{ .string = want }, .{}), user_text,
+            });
+            try hooks.put(a, name, (try std.json.parseFromSlice(std.json.Value, a, groups, .{})).value);
+        }
+        const before = scan(provider, scope, .{ .object = hooks }, want).?;
+        try testing.expectEqual(Plan.refresh, planForSet(provider, scope, .{ .known = before }, .ensure));
 
-    const text = try std.fmt.allocPrint(a,
-        \\{{ "hooks": {{ "PostToolUse": [ {{ "matcher": "*", "hooks": [ {{ "type": "command", "command": {f}, "timeout": 2 }} ] }} ] }} }}
-    , .{cmd});
-    const before = (try scanText(a, text, want)).?;
-    try testing.expectEqual(@as(usize, 1), before.ours);
-    try testing.expectEqual(@as(usize, 0), before.ours_current); // matcher 가 달라 «지금 것» 이 아니다
-    try testing.expectEqual(@as(usize, 0), before.events_outside); // 세트 안의 이벤트다
-    try testing.expectEqual(Plan.refresh, planForSet(.claude, .local, .{ .known = before }, .ensure));
-
-    const after_text = try runClaude(a, text, want, .install);
-    const after = (try scanText(a, after_text, want)).?;
-    try testing.expectEqual(command.claude_events.len, after.events_covered);
-    try testing.expectEqual(command.claude_events.len, after.ours_current);
-    // 파일에서 직접 본다 — `PostToolUse` 그룹의 matcher 가 `Bash` 이고 `*` 는 없다.
-    const parsed = try std.json.parseFromSlice(std.json.Value, a, after_text, .{});
-    const hooks = parsed.value.object.get("hooks").?.object;
-    for ([_][]const u8{ "PostToolUse", "PostToolUseFailure" }) |name| {
-        const groups = hooks.get(name).?.array;
-        try testing.expectEqual(@as(usize, 1), groups.items.len);
-        try testing.expectEqualStrings(command.shell_tool_matcher, groups.items[0].object.get("matcher").?.string);
-    }
-    try testing.expectEqualStrings("*", hooks.get("PreToolUse").?.array.items[0].object.get("matcher").?.string);
+        try apply(provider, scope, a, &hooks, want, .install);
+        const after = scan(provider, scope, .{ .object = hooks }, want).?;
+        try testing.expectEqual(set.len, after.ours);
+        try testing.expectEqual(set.len, after.ours_current);
+        try testing.expectEqual(@as(usize, 0), after.events_outside);
+        try testing.expectEqual(Plan.leave, planForSet(provider, scope, .{ .known = after }, .ensure));
+        const user = (try std.json.parseFromSlice(std.json.Value, a, user_text, .{})).value;
+        const user_json = try std.json.Stringify.valueAlloc(a, user, .{});
+        for (old_events) |name| {
+            var preserved: usize = 0;
+            for (hooks.get(name).?.array.items) |group| {
+                const text = try std.json.Stringify.valueAlloc(a, group, .{});
+                if (std.mem.eql(u8, text, user_json)) {
+                    preserved += 1;
+                } else try testing.expectEqualStrings(command.codex_post_tool_matcher, group.object.get("matcher").?.string);
+            }
+            try testing.expectEqual(@as(usize, 1), preserved);
+            try testing.expectEqual(@as(usize, if (provider == .codex) 2 else 1), hooks.get(name).?.array.items.len);
+        }
+    };
 }
 
 test "같은 이벤트에 우리 항목이 둘이면 하나로 줄인다" {
@@ -1098,7 +1106,7 @@ test "apply 도 scope 를 본다 — 판정만 원격이고 적용이 로컬이�
 
     var hooks: std.json.ObjectMap = .empty;
     try apply(.claude, .remote, arena, &hooks, want, .install);
-    // **AT3c(2026-09-21) 뒤 원격도 `PreToolUse` 를 심는다** — 원격 Term 의 턴 캡처가 그 이벤트로 경로를 얻는다.
+    // **원격도 `PreToolUse` 를 심는다** — 승인 뒤 배지를 푸는 신호가 원격에서는 그것뿐이다.
     // 심는 목록은 어디서도 손으로 적지 않고 **그 scope 의 세트**에서 온다 — 아래 개수 일치가 그 사실이다.
     try testing.expect(hooks.get("PreToolUse") != null);
     try testing.expectEqual(command.eventsFor(.claude, .remote).len, hooks.count());

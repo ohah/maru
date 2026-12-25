@@ -1,6 +1,6 @@
 # 워크스페이스 신뢰와 도구 환경 구현 계획
 
-상태: WT1·WT2a·WT2b·WT3a·WT3b·WT4a·WT4b·WT5a·WT5b-1·WT6a·WT6b-1a 완료(WT3b 의 Dock 실측 2026-10-11 — 계획의 모든 단계가 끝났다), WT6b-1b-i·ii·WT6b-2a·WT6b-2b-i·ii·WT7a·WT7b·WT7c-1·WT7c-2 완료(WT7 끝), WT5b-2·WT5b-3 완료(WT5 끝)(WT2·WT3·WT4 는 둘로, WT5 는 WT5a 와 WT5b-1~3, WT6 은 WT6a 와 WT6b-1a·1b-i·1b-ii·2a·2b-i·2b-ii 로 나눴다 — 아래). WT3 의 「결정 대기」 때문에 WT4 를 먼저 했다(2026-10-08 사용자 결정). 2026-10-07 사용자 승인(「순서대로 진행해주시죠」). 계약은 [tooling §8.1](../editor-surface-tooling.md)·§8.2a 가 소유하고, 이 문서는 지금 코드와 그 계약 사이의 차이와 그것을 메우는 단계를 소유한다.
+상태: WT1·WT2a·WT2b·WT3a·WT3b·WT4a·WT4b·WT5a·WT5b-1·WT6a·WT6b-1a 완료(WT3b 의 Dock 실측 2026-10-11 — 계획의 모든 단계가 끝났다), WT6b-1b-i·ii·WT6b-2a·WT6b-2b-i·ii·WT7a·WT7b·WT7c-1 완료(WT7 끝), WT5b-2·WT5b-3 완료(WT5 끝)(WT2·WT3·WT4 는 둘로, WT5 는 WT5a 와 WT5b-1~3, WT6 은 WT6a 와 WT6b-1a·1b-i·1b-ii·2a·2b-i·2b-ii 로 나눴다 — 아래). WT3 의 「결정 대기」 때문에 WT4 를 먼저 했다(2026-10-08 사용자 결정). 2026-10-07 사용자 승인(「순서대로 진행해주시죠」). 계약은 [tooling §8.1](../editor-surface-tooling.md)·§8.2a 가 소유하고, 이 문서는 지금 코드와 그 계약 사이의 차이와 그것을 메우는 단계를 소유한다.
 
 ## 왜 — 지금 코드와 계약의 차이
 
@@ -208,7 +208,7 @@ WT5 는 둘로 나눈다(2026-10-09) — 무엇이 실행되는지 보이는 일
 
 ### WT6 — git 이 신뢰 전에 저장소가 정한 명령을 실행하지 않게 (2026-10-09 사용자 결정)
 
-**왜**: 도크의 git 조회(SCM `status`·`diff --numstat`·`log`·`show`·`check-ignore`, 에이전트 턴 스냅샷의 임시 index `add -A`)는 위험 설정 일부를 막지만, 파일 필터(`filter.*`)는 정확성 때문에 허용한다(`session/git_command.zig` `config_overrides` — 끄면 LFS 저장소에서 가짜 수정·포인터 대신 원본이 index 로, [remote-watch](remote-watch.md) §11.5). `.git` 이 든 압축 파일을 풀어 그 폴더에서 터미널을 열면(파일을 열지 않아도 — SCM 은 터미널 cwd 의 저장소다) 신뢰 전에 돈다. VS Code·JetBrains 는 신뢰 전에 git 을 끈다. 적대적 검증(scratchpad 임시 저장소, git 2.50.1 실측)이 필터 말고도 신뢰와 무관하게 열린 길을 찾았다: partial clone 의 **지연 가져오기**(`remote.<n>.uploadpack`·`core.sshCommand`·`core.gitProxy`·`git-remote-*` — 도크의 `diff --numstat --cached` 만으로 돈다; `protocol.allow=never` 는 저장소의 `protocol.file.allow=always` 가 이긴다), **서명 검증**(`log.showSignature` + `gpg.program` — 히스토리 탭의 `log`·`show`), **submodule 의 필터**(`.git/modules/<n>/config` — 최상위 드라이버 목록에 안 잡히는데 최상위 `status`·`diff`·`add -A` 가 돌린다), **이름에 `=` 가 든 드라이버**(`-c` 로 끌 수 없다 — `GIT_CONFIG_COUNT` env 로는 끈다), 쓰기의 `core.fsmonitor`·fetch 의 `uploadpack`·`credential.helper`·commit 의 훅·서명 프로그램.
+**왜**: 도크의 git 조회(SCM `status`·`diff --numstat`·`log`·`show`·`check-ignore`)는 위험 설정 일부를 막지만, 파일 필터(`filter.*`)는 정확성 때문에 허용한다(`session/git_command.zig` `config_overrides` — 끄면 LFS 저장소에서 가짜 수정·포인터 대신 원본이 index 로, [remote-watch](remote-watch.md) §11.5). `.git` 이 든 압축 파일을 풀어 그 폴더에서 터미널을 열면(파일을 열지 않아도 — SCM 은 터미널 cwd 의 저장소다) 신뢰 전에 돈다. VS Code·JetBrains 는 신뢰 전에 git 을 끈다. 적대적 검증(scratchpad 임시 저장소, git 2.50.1 실측)이 필터 말고도 신뢰와 무관하게 열린 길을 찾았다: partial clone 의 **지연 가져오기**(`remote.<n>.uploadpack`·`core.sshCommand`·`core.gitProxy`·`git-remote-*` — 도크의 `diff --numstat --cached` 만으로 돈다; `protocol.allow=never` 는 저장소의 `protocol.file.allow=always` 가 이긴다), **서명 검증**(`log.showSignature` + `gpg.program` — 히스토리 탭의 `log`·`show`), **submodule 의 필터**(`.git/modules/<n>/config` — 최상위 드라이버 목록에 안 잡히는데 최상위 `status`·`diff`·`add -A` 가 돌린다), **이름에 `=` 가 든 드라이버**(`-c` 로 끌 수 없다 — `GIT_CONFIG_COUNT` env 로는 끈다), 쓰기의 `core.fsmonitor`·fetch 의 `uploadpack`·`credential.helper`·commit 의 훅·서명 프로그램.
 
 **결정(2026-10-09 사용자, 다 권장안)**:
 - **신뢰 전(결정 없음·거부) 저장소에서는 저장소가 정의한 필터 드라이버만 끈다** — 전역(`~/.gitconfig`)의 LFS 는 그대로 돈다(LFS 저장소는 신뢰 전에도 정확). 저장소(local·worktree — include 로 끌어온 것 포함) 범위의 드라이버를 모든 범위를 한 번에 읽어(`git config -z --show-scope --get-regexp`) 찾고, 덮어쓰기는 `-c` 가 아니라 `GIT_CONFIG_COUNT` env 로 한다. 저장소가 전역 드라이버 이름(`filter.lfs.*`)을 덮어썼으면 전역 값을 다시 넣는다. submodule 은 신뢰 전에 보지 않는다(`--ignore-submodules=dirty`, 스냅샷은 gitlink 를 뺀다). 저장소에 드라이버를 둔 git-crypt·nbstripout 저장소는 신뢰 전 목록이 틀릴 수 있다 — 도크가 그렇다고 말한다.
@@ -234,10 +234,9 @@ WT5 는 둘로 나눈다(2026-10-09) — 무엇이 실행되는지 보이는 일
 - **지연 가져오기(신뢰 전·원격만 막는다)**: 신뢰 전 읽기에 두 층 — `GIT_NO_LAZY_FETCH=1`(git 2.45+)과 `GIT_ALLOW_PROTOCOL=`(빈 허용 목록 — 어떤 전송도 안 된다; 낮은 git 에도 듣고 `protocol.*` config 를 통째로 이긴다). 두 층은 각자 혼자서도 막는다(실측 — 판정자가 층마다 잰다). 처음엔 프로토콜별 `protocol.<p>.allow=never` 를 `GIT_CONFIG_COUNT` 로 실었는데, 목록에 없는 `ftp`·사용자 정의 helper(`<x>::`)를 저장소가 `always` 로 열면 뚫렸다(적대적 검증 1회차 실측). 신뢰 전이면 상속한 같은 이름을 버린다 — envp 에 같은 이름이 둘이면 git 의 getenv 는 앞 것을 읽고, 상속한 `GIT_ALLOW_PROTOCOL=file` 은 문을 연다(실측; 판정자가 그 환경으로 잰다). 원격 읽기(`buildRemote` 의 `env K=V`)와 원격 감시자 앞머리(`ssh_upload.watchArgs`)에도 늘 싣는다(원격은 늘 신뢰 전). 감시자 앞머리엔 `-c status.renames=false` 도 싣는다 — 다이제스트의 필수 `status` 가 내용이 바뀐 staged rename 에서 통째로 실패해 감시자가 「저장소가 아니다」로 포기했다(적대적 검증 2회차 실측; 다이제스트는 «바뀌었나»만 보므로 답이 같다).
 - **partial clone 의 신뢰 전 실패는 줄여 보이고, 틀린 답은 내지 않는다**: 실패한 뒤에만 git 자신의 두 표시로 partial clone 인지 가른다 — `remote.<n>.promisor`(`--type=bool`, 키마다 마지막 값 — git 2.50 의 `clone --filter` 는 이것만 남긴다; 실측)와 옛 `extensions.partialclone`; 그 조회는 아무것도 실행하지 않는다. 그다음:
   - 목록: 필수 `status` 가 실패하면(내용이 바뀐 staged rename 은 판정에 안 받은 blob 을 읽는다) rename 판정 없이(`--no-renames`) 다시 읽는다 — rename 은 삭제·추가 두 행이 된다. 머리 줄의 상태도 같다. 그마저 실패하면(treeless — tree 도 안 받았다) 사유는 일반 「읽기 실패」가 아니라 partial clone 이다. 증감(`numstat`)이 실패해도 목록을 죽이지 않고 증감 자리만 비운다. 줄여 읽었다는 사실은 결과의 `failure = .partial_clone`(`ok` 와 함께)로 싣는다.
-  - 커밋·턴 펼침: 증감·rename 없이(`--raw --no-renames` — rename 판정도 내용을 읽는다; 1회차 실측) 다시 읽는다. 그마저 못 읽으면(treeless — tree 도 안 받았다) 실패 사유로 「partial clone — 아직 받지 않은 내용입니다(저장소를 신뢰하면 받아 옵니다)」를 보인다.
+  - 커밋 펼침: 증감·rename 없이(`--raw --no-renames` — rename 판정도 내용을 읽는다; 1회차 실측) 다시 읽는다. 그마저 못 읽으면(treeless — tree 도 안 받았다) 실패 사유로 「partial clone — 아직 받지 않은 내용입니다(저장소를 신뢰하면 받아 옵니다)」를 보인다.
   - diff 본문: 한 면을 못 읽으면 그 면이 「정말 없는 면」(추가·삭제된 파일, 루트 커밋의 부모)인지 「이름은 있는데 안 받은 객체」인지 이름만으로 가른다(`--literal-pathspecs` 의 `ls-tree <tree-ish> -- <경로>`·`ls-files --stage` — blob 을 안 읽는다; tree 를 못 읽으면 그 rev 가 있는지 `rev-parse --verify` 로 가른다 — 루트 커밋의 `<c>^`·unborn `HEAD` 는 정말 없는 면이다). 안 받았거나 가를 수 없으면 diff 는 실패한다 — 예전엔 실패를 늘 「없는 면」으로 읽어 수정된 파일이 통째로 추가된 것처럼 보였다(1회차 실측).
   - 안내 문구는 로컬이면 「저장소를 신뢰하면 받아 옵니다」, 원격이면 「원격 저장소는 받아 오지 않고 읽습니다」다(원격은 신뢰할 수 없다 — 2회차). 증감 자리가 빈 이유를 목록에서 말하는 줄은 도크 머리 줄(WT6b-2)이 맡는다. 신뢰한 저장소는 git 그대로 가져온다.
-- **턴 스냅샷은 신뢰 전에 건너뛴다**(2026-10-09 사용자 결정) — 임시 index 의 `add -A` 는 필터·submodule 필터를 다 돌리고, `read-tree HEAD` 가 지연 가져오기 차단으로 실패하면 unborn 으로 보고 저장소 전체를 「턴 변경」으로 담는 거짓 스냅샷이 된다. **원격은 늘 신뢰 전이므로 원격 Term 의 턴 스냅샷(AT3c)은 원격 신뢰(WT7)가 생길 때까지 서지 않는다** — 원격 턴의 파일 목록·`✎` 가 빈다([턴 변경분 §8-15](../agent-turn-changes.md)).
 - **2회차 적대적 검증(WT6a) 정비**: 감시자 경계 판정자가 주석이 아니라 코드를 센다(`spawnRemoteWatch` 가 `watchArgs(` 를 부르고 `watchArgs` 가 덮어쓰기 목록을 쓴다), 서명 판정자의 준비 커밋이 사용자 전역 서명·훅을 안 타고 대조군 출력에 `gpg:` 가 있음을 단언한다.
 - **종료:** 실제 git 판정자(`git_backend` — `blob:none` 클론(첫 커밋 a·r·k, 둘째 커밋 a 수정·r→r2 내용 바뀐 rename·n 추가)에 무해한 uploadpack 표식과 `protocol.file.allow=always`, `reset --soft`: 대조군이 표식을 만들어야 잰다; 층마다 혼자 실은 깨끗한 환경에서 표식 0; 신뢰 전 — 사용자 환경이 `GIT_NO_LAZY_FETCH=0`·`GIT_ALLOW_PROTOCOL=file` 이어도 표식 0, 목록·머리 줄이 살아 있고 `failure=.partial_clone`·rename 행 없음, 커밋 펼침이 `--raw --no-renames` 로 서서 화면 파서가 증감 없이 읽음, diff 는 안 받은 면에서 실패하고 정말 없는 면(추가된 파일의 부모·루트 커밋의 부모·unborn HEAD)은 한쪽만 선다; treeless 클론의 목록 실패 사유가 partial clone; 층 단독 판정은 층마다 따로 받은 저장소로(git 2.45 미만에선 `GIT_NO_LAZY_FETCH` 층을 재지 않는다); 신뢰한 저장소 — 가져와서 rename·증감이 선다; 대조군·신뢰 전·신뢰는 따로 받은 저장소), promisor 마지막 값 판정자, 소스 판정자(워커 아홉이 정책을 세움·제품 생성 자리에 판정 없는 `init` 0·스냅샷 건너뜀이 제출 앞), 신뢰 판정·세대 펌프(`editor/mod` — 첫 판정 전엔 안 읽음·첫 판정이 기준·저장소 밖·결정 없음·거부·허용·거절된 root·한 번만 다시 읽음·도는 펼침 요청 끊음), 원격 env·대체 kind(`git_command`)·감시자 앞머리와 `status.renames=false`(`ssh_upload`)·경계(`tests/remote_watch_channel_boundary`)·원격 안내 문구(`editor/mod`). 변이 35개 전부 잡힘.
 
@@ -317,13 +316,13 @@ WT5 는 둘로 나눈다(2026-10-09) — 무엇이 실행되는지 보이는 일
 
 ### WT7 — 원격(SSH) 저장소의 신뢰 (2026-10-10 사용자 결정 — 장기 방향은 VS Code 와 같게)
 
-**왜**: WT6 은 원격 저장소를 늘 신뢰 전으로 읽는다 — 원격 partial clone 의 증감·rename 이 안 보이고, 원격 Term 의 턴 스냅샷(AT3c)이 서지 않는다([턴 변경분 §8-15](../agent-turn-changes.md)). 지금 원격에서 Maru 가 돌리는 것은 도크의 git 읽기·감시자뿐이라 잃는 것이 작지만, 장기적으로 원격에서도 도구(언어 서버 등)를 돌리면 VS Code 처럼 원격 폴더를 신뢰하는 문이 반드시 필요하다. VS Code 는 원격 폴더도 신뢰를 묻는다(`workspaceTrust.ts` — 원격 폴더를 로컬과 같은 신뢰 대상으로, 원격 확장이 `isTrusted` 를 세우는 관리 환경 — Codespaces·Docker 컨테이너 — 만 자동 신뢰). 원격 계정에도 자격 증명이 있고, agent forwarding 이면 원격의 실행이 로컬 키에 닿는다 — 「실행이 원격에서 일어난다」는 막지 않을 이유가 못 된다.
+**왜**: WT6 은 원격 저장소를 늘 신뢰 전으로 읽는다 — 원격 partial clone 의 증감·rename 이 안 보인다. 지금 원격에서 Maru 가 돌리는 것은 도크의 git 읽기·감시자뿐이라 잃는 것이 작지만, 장기적으로 원격에서도 도구(언어 서버 등)를 돌리면 VS Code 처럼 원격 폴더를 신뢰하는 문이 반드시 필요하다. VS Code 는 원격 폴더도 신뢰를 묻는다(`workspaceTrust.ts` — 원격 폴더를 로컬과 같은 신뢰 대상으로, 원격 확장이 `isTrusted` 를 세우는 관리 환경 — Codespaces·Docker 컨테이너 — 만 자동 신뢰). 원격 계정에도 자격 증명이 있고, agent forwarding 이면 원격의 실행이 로컬 키에 닿는다 — 「실행이 원격에서 일어난다」는 막지 않을 이유가 못 된다.
 
 **결정(2026-10-10 사용자, 다 권장안 — 키는 2026-10-11 에 바꿨다)**:
 - **키는 (목적지, 원격 실제 경로) — VS Code 와 같다**(2026-10-11 사용자 결정). 목적지는 `maru ssh` 에 준 이름(OSC 5379 로 알려 온 그 문자열)을 호스트만 소문자로 맞춘 것이다(`trust.normalizeDest` — ssh 도 호스트 이름의 대소문자를 가리지 않는다; `user@` 는 그대로). 같은 기계라도 다른 이름(`dev`·`me@1.2.3.4`)으로 붙으면 다른 키다(VS Code 도 같다). 그 이름으로 붙는 기계가 진짜인지는 연결 때 ssh 의 `known_hosts` 검사가 지킨다. 원격 실제 경로는 목록 읽기의 왕복(`rev-parse --show-toplevel`)에 실어 온다.
   - **처음 정한 키(호스트 키 지문 + 원격 사용자 + 경로 — 2026-10-10)를 버린 이유**: 「실제 연결이 쓴 호스트 키」는 ControlMaster 에 물을 길이 없다(`ssh -O` 는 check·exit·forward 뿐) — 마스터를 디버그 로그(`-E <파일> -o LogLevel=DEBUG1`)로 띄워야 하는데, `-E` 는 오류 메시지까지 파일로 보내 사용자가 보는 대화형 ssh 에는 못 붙이고(「호스트 신원이 바뀌었습니다」 경고가 화면에서 사라진다) 이미 설치된 호스트는 마스터를 먼저 띄우는 연결 흐름 변경이 필요했다. `ssh -G` 의 호스트·포트·사용자를 키로 쓰는 중간안도 따져 봤지만, 더 막는 것은 「사용자가 자기 ssh 설정에서 별칭을 다른 기계로 바꾼 경우」 하나라(그 설정을 남이 바꿀 수 있다면 이미 다 뚫렸다) VS Code 방식을 택했다.
 - **WT6b-2 다음에 한다** — 원격도 WT6b-2 의 도크 줄·신뢰 시트를 그대로 쓴다(시트에 `목적지:경로` 를 보인다). 결정은 같은 신뢰 표에 원격 종류의 키로 담는다 — 설정의 신뢰 목록·철회·컨트롤 플레인을 그대로 쓴다.
-- **셋으로 나눈다**(2026-10-11 사용자 결정): WT7a 키·표·관리(동작 변화 없음), WT7b 묻기와 읽기, WT7c 쓰기와 턴 스냅샷 — WT7c 는 다시 둘로(2026-10-11 사용자 결정): WT7c-1 쓰기, WT7c-2 턴 스냅샷.
+- **셋으로 나눈다**(2026-10-11 사용자 결정): WT7a 키·표·관리(동작 변화 없음), WT7b 묻기와 읽기, WT7c 쓰기.
 
 #### WT7a — 원격 키·신뢰 표·관리 (완료)
 
@@ -343,7 +342,6 @@ WT5 는 둘로 나눈다(2026-10-09) — 무엇이 실행되는지 보이는 일
 - **목록 읽기는 루트를 다시 대 본다**: 신뢰는 지난 목록의 루트로 판정하므로, 제출이 그 루트를 싣고(`Job.trusted_root`) 워커는 이번 왕복의 루트가 같을 때만 나머지를 신뢰 규칙으로 읽는다 — 같은 cwd 경로 뒤의 저장소가 바뀌면(`current → releases/…`·cwd 아래 새 저장소) 그 목록부터 신뢰 전이다. 루트를 묻는 읽기 자체는 신뢰 전 규칙이다.
 - 안내 문구: 신뢰를 물을 수 있는 원격의 partial clone·필터 안내는 로컬과 같다(「신뢰하면 받아 온다/읽는다」); 「모름」·원격 홈이면 원격 문구.
 - **감시자는 신뢰 전 그대로 둔다**(계획에서 바꾼 것 — 처음엔 감시자 앞머리도 판정을 따르기로 했다): 감시자는 「바뀌었나」만 보고 바뀌면 앱의 목록 읽기(신뢰 규칙)를 부른다 — 신뢰 전 규칙으로 봐도 대부분 같은 답이다. VS Code 도 감시에는 신뢰를 걸지 않는다 — git 확장의 감시는 파일 시스템 감시자(`extensions/git/src/watch.ts` 의 `createFileSystemWatcher`)뿐이고 git 을 돌리지 않으며, 신뢰는 그 뒤의 읽기와 확장 자체(신뢰 전엔 git 확장이 꺼진다 — `untrustedWorkspaces.supported: false`)에 건다. 우리 감시자도 inotify 갈래는 같은 모양이고, git 다이제스트를 도는 것은 폴링 갈래(macOS·BSD 원격·inotify 한도 초과)뿐이다. 신뢰 규칙을 주려면 감시자 바이너리(필터 조회·`--ignore-submodules=dirty` 를 늘 한다 — WT6b-1b-ii)에 모드를 더하고 판을 올려 원격마다 새로 깔아야 한다. 대가: 폴링 갈래에서 신뢰한 원격의 submodule 안의 내용 변경·저장소 필터에만 드러나는 변경은 자동 새로 고침을 안 부른다(손으로 새로 고침).
-- **원격 턴 스냅샷은 이 단계에선 신뢰해도 찍지 않았다** — WT7c-2 가 신뢰한 원격 저장소에서 다시 세웠다.
 - **한계**: 목록이 아닌 원격 읽기(diff·히스토리·커밋 펼침)는 지난 목록의 루트로 판정한다 — 그 사이 같은 cwd 경로 뒤의 저장소가 바뀌면 다음 목록 읽기까지 옛 판정이다(감시자의 변화 알림이 목록 읽기를 부른다). 같은 저장소의 다른 워크트리 행은 그 루트를 묻지 않아 신뢰 전으로 읽는다. 목록 읽기마다 원격 왕복이 하나 는다(홈 — 루트를 읽었을 때만).
 - **종료:** 판정자(`git_command` — 신뢰한 원격 읽기만 신뢰 전 env 를 빼고 두 감싸개는 늘 싣는다, 원격 홈 명령의 모양; `git_backend` WT7b — 가짜 ssh(PATH)로 실제 git 목록 읽기: 신뢰면 루트 읽기만 신뢰 전·`status` 는 신뢰 규칙, 판정 루트와 이번 루트가 다르면 전부 신뢰 전, 판정 없음·판정 함수 없음은 신뢰 전, 홈은 심링크를 푼 경로; `editor/mod` WT7b — 제품 경로: 「모름」 줄·사유 알림, 루트·홈이 오면 누를 수 있는 줄, 그려진 줄을 눌러 `openclaw:/srv/app` 시트·원격 범위 줄·허용이 원격 키로 서고 같은 경로의 로컬 키는 그대로·줄이 사라짐, 그 cwd·그 목적지만 신뢰, cwd 를 옮기면 모름, 홈·`/` 루트는 진술·거절 알림·표에 허용이 있어도 신뢰 전, 호스트가 바뀌면 루트·홈을 놓음; 안내 문구 갈래).
 
@@ -358,17 +356,6 @@ WT5 는 둘로 나눈다(2026-10-09) — 무엇이 실행되는지 보이는 일
 - **이어 하기는 같은 기계일 때만**(`TrustHeldWrite.dest` — 누른 순간의 목적지): 시트 뒤에 대상이 다른 기계가 됐으면(목적지가 바뀜·로컬이 됨·소켓이 사라짐) 버린다. 신뢰 판정도 같은 갈래(`writeTrustState(…, dest != null)`)를 다시 본다.
 - 원격 시트의 범위 줄은 「그 기계의 git 읽기·쓰기(필터·submodule·partial clone·훅·서명), fetch·push·pull 은 터미널」이다.
 - **종료:** 판정자(`editor/mod` WT7c-1 — 이 기계의 실제 git 저장소를 가짜 `ssh`(PATH)로 「원격」으로 본다: 루트·홈을 모르면 묻지도 실행하지도 않음, 신뢰 전이면 쓰기로 열린 시트(목적지를 든 채 미룸)·취소는 버림, 시트 뒤 목적지가 바뀌면(새 목적지에서도 신뢰된 상태라도) 잇지 않음, 허용하면 그 원격에서 `-C <루트>` 로 실행해 실제로 올라감, 신뢰한 원격의 커밋은 시트 없이 `commit -F -` 로 실제 커밋이 섬·이 기계의 메시지 파일 경로가 안 실림).
-
-#### WT7c-2 — 원격 턴 스냅샷 (완료)
-
-- **신뢰한 원격 저장소에서만 찍는다.** 에이전트 Term 의 cwd 는 도크 목록의 저장소와 다를 수 있어 그 루트를 세션이 모르고, 신뢰 표는 메인 스레드 전용이라 워커가 못 읽는다. 그래서:
-  - 제출할 때 그 목적지(맞춰서)에서 **허용한 원격 루트들**을 싣는다(`lsp_client.allowedRemoteRoots` — 줄로 이음; 거부·다른 목적지·로컬 키는 안 든다). 하나도 없으면 원격 왕복 없이 돌아간다(`agent.zig`).
-  - 워커는 그 왕복에서 루트(`rev-parse --show-toplevel`)와 홈(`cd && pwd -P`)을 먼저 읽고(신뢰 전 규칙), 루트가 목록에 있고 묻지 않는 root(홈 자체·그 조상 — `trust.remoteRootRefused`; 세션의 도크 줄·시트·쓰기 관문도 같은 함수)가 아닐 때만 찍는다(`git_backend.remoteSnapshotTrusted`). 아니면 임시 index 를 건드리지 않고 멈춘다 — 실패한 스냅샷처럼 링에 안 든다.
-  - 찍을 때는 신뢰 규칙이다(`runOnWithIndex` 가 이 스레드의 읽기 정책을 따른다 — 신뢰 전 env 를 싣지 않는다; 지연 가져오기를 막으면 `read-tree HEAD` 가 실패해 저장소 전체를 「턴 변경」으로 담는다).
-- 로컬 턴은 그대로(신뢰 전이면 제출 전에 돌아간다).
-- 원격 쪽 환경 해석·원격 도구 실행은 여기 넣지 않는다(그 기능의 계획이 이 키를 쓴다).
-- **한계**: 허용 목록은 제출 때의 표다(그 왕복 사이에 철회되면 그 턴 하나는 옛 판정이다 — 다음 턴부터 따른다). 신뢰 전 원격 턴은 파일 목록·`✎` 가 빈다. 그 목적지에 허용한 루트가 하나라도 있으면 원격 턴마다 왕복이 둘(루트·홈) 는다 — 그 저장소가 신뢰 전이어도(판정을 워커가 하므로).
-- **종료(WT7 전체):** 판정자(`trust` — 홈 거절 한 함수; `git_backend` WT7c-2 — 가짜 `ssh` 로 실제 git: 허용 목록에 그 루트가 없으면 루트·홈만 읽고 임시 index 를 안 건드림, 루트가 그 기계의 홈이면 목록에 있어도 안 찍음, 목록에 있으면(cwd 는 하위 폴더) 찍고 스냅샷 명령엔 신뢰 전 env 가 없음; `editor/mod` WT7c-2 — 허용 목록의 모양; 실 sshd 하네스 `zig build test-remote-scm` 의 AT3c 원격 턴 스냅샷 — 신뢰 전(빈 목록)이면 tree 없음, 그 루트를 허용하면 찍음).
 
 ## 범위 밖 (별도 결정 거리)
 

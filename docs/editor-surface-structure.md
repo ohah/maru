@@ -180,7 +180,6 @@ editor **L2 코어**(정책·상태)는 신규 파일로 나눠 `app_session.zig
 확장 — file-panel 소유 코드에 method/kind 추가 (신규 병렬 파일 아님)
   file-panel 신뢰 shell 브리지  += editor.*/diff.*/git.* method + EditorGrant 검증
   ~~file-panel 웹앱(web/, React) += diff 뷰(CM6 MergeView)~~ → **네이티브 등폭 뷰**(§1.1 개정)
-  file-panel 웹앱(web/, React)  += 턴 타임라인(마크다운 축)
   파일 Term entry kind(file-panel §2) += diff kind
   도크 뷰 스위처(file-explorer.md) += 소스 컨트롤 뷰
 ```

@@ -95,7 +95,7 @@ A는 기존의 단일 채널 전략을 유지하지만 기존 v2 hello를 혼합
 4. loopback sshd의 별도 키·control socket·config로 실제 SSH를 검증한다. 새로 생성한 master,
    구형 master, AcceptEnv 차단, 구 CLI, 재접속, 동시 v1/v2와 기존 tmux를 포함한다.
 5. 설치된 Claude/Codex로 합성 읽기 전용 턴을 실행해 원격 훅 → 실제 SSH → 제품 reader →
-   배지 상태와 봉인된 턴 캡처를 확인한다. provider 버전과 정확한 빌드 snapshot을 기록한다.
+   배지 상태를 확인한다. provider 버전과 정확한 빌드 snapshot을 기록한다.
 6. 방어 조건을 제거하는 변형과 독립 argv/file oracle로 계획 공격이 검출되는지 검사한다.
    필수 CI/제품 빌드가 통과하기 전에는 완료로 표시하지 않는다.
 
@@ -156,7 +156,7 @@ flush한 뒤에만 cursor/rotation을 진행한다. 두 profile은 각 tick에 �
 
 설치된 Claude Code 2.1.296와 Codex CLI 0.162.1도 loopback SSH의 합성 읽기 전용 턴을
 완료했다. 실제 mixed 프레임을 제품 AppSession에 재생해 nonce 귀속, idle 배지,
-턴 종료와 remote capture 봉인을 확인했다. 이 검증은 화면 PNG나 OS 배너 검증은 아니다.
+턴 종료를 확인했다. 이 검증은 화면 PNG나 OS 배너 검증은 아니다.
 
 ## SSH 스트림 재접속 검증 계획
 
@@ -164,14 +164,14 @@ flush한 뒤에만 cursor/rotation을 진행한다. 두 profile은 각 tick에 �
 하네스가 소유한 ControlMaster를 종료해 연결을 끊고, 단절 중 설치된 훅으로 두 포맷의
 새 턴을 기록한다. 새 SSH 연결에 저장한 resume를 전달하여 이전 턴 재생이 없고 새 턴 이벤트가
 각각 한 번 전달되는지 독립 session_id 목록으로 판정한다. 재접속 원문 wire를 제품
-AppSession에 재생하여 최종 idle 배지와 remote capture 봉인을 확인한다.
+AppSession에 재생하여 최종 idle 배지를 확인한다.
 이는 GUI 재시도 스케줄러나 터미널 셸 wrapper 자체의 자동 재접속을 입증하지 않는다.
 ACK 없는 전송 도중 종료에서 exactly-once를 보장한다고 주장하지 않는다.
 
 실행 결과: live mixed 스트림이 붙은 소유 ControlMaster 종료를 실제 비정상 SSH 종료로
 확인했다. 단절 중 설치된 Claude 훅에 합성 시작·도구 전후·종료 이벤트를 넣어 v1/v2에
 각각 기록했고, 새 연결에서 8개 이벤트를 각각 한 번 수신했다. 이전 턴은 재생되지 않았다.
-재접속 wire의 제품 AppSession 재생은 idle 배지·원격 캡처 봉인 검사를 통과했다.
+재접속 wire의 제품 AppSession 재생은 idle 배지 검사를 통과했다.
 합성 transcript 경로는 귀속 식별자이며 실제 provider transcript 파일을 읽은 증거가 아니다.
 resume를 제거한 결함 대조군에서는 이전 턴이 재생되어 판정자가 실패했다.
 
@@ -187,7 +187,7 @@ EOF 전후 cursor와 재기동 시점·새 hello·배지·캡처를 확인한다
 연결 종료 255를 받고 두 번째 SSH 연결을 열었다. 시작 후 config를 바꿔도 두 연결 모두
 v2를 유지하며 준비 명령은 한 번이었다. 제품 AppSession은 실제 SSH EOF에서 1초
 백오프를 예약하고 drain 경로가 replacement를 띄웠다. 기존 v1/v2 커서를 보존하고 새
-GUI nonce의 혼합 이벤트를 받아 idle 배지·원격 캡처 봉인과 재시도 예산 초기화를 확인했다.
+GUI nonce의 혼합 이벤트를 받아 idle 배지와 재시도 예산 초기화를 확인했다.
 하네스의 GUI nonce를 고정값으로 놓았을 때 실제 GUI가 발급한 신원과 달라지는 것을
 확인해, 마커로 발급된 값을 전달하도록 보완했다. 제품 신원 정책은 바꾸지 않았다.
 재시도 예약을 막는 결함은 예약 시각 검사에서, 준비 명령을 매 연결 반복하는 결함은
@@ -295,9 +295,8 @@ watermark는 대응하는 resume 항목 없이 적용할 수 없다. 32개 curso
 replay-state 바이트 예산은 기존 mixed 예산 + 21×32로 별도 고정한다. 별도 SSH 채널이나
 영속 커서 파일은 만들지 않는다. 메모리 커서는 앱 종료와 함께 사라진다.
 
-replay 이벤트는 기존 상태 기계로 배지·대화·신원을 복원하되 완료/승인 알림, 현재 파일의
-before 읽기와 과거 턴 재봉인/스냅샷 생성은 억제한다. 이미 영속한 턴 기록의 복원은 기존
-복원 경로가 소유한다. 경계 뒤 live 이벤트는 정상 알림과 새 턴 캡처를 만든다.
+replay 이벤트는 기존 상태 기계로 배지·대화·신원을 복원하되 완료/승인 알림은
+억제한다. 경계 뒤 live 이벤트는 정상 알림을 만든다.
 
 검증 게이트 `test-remote-agent-restart-replay`는 실제 loopback SSH wire를 **새 제품
 AppSession 프로세스**에서 소비한다. 과거 기록 억제, live 알림·캡처, 여러 청크의 과거
@@ -355,8 +354,8 @@ Notification Center 권한 조회와 전달 기록은 화면에 보이는 OS 배
 
 GUI reader 준비 후 설치된 Claude/Codex의 읽기 전용 `pwd` 턴을 시작한다. provider 설정은
 private HOME에서 생성하며 사용자 설정이나 인증 원문은 변경·출력·커밋하지 않는다.
-provider 버전과 실제 session ID를 GUI의 live 훅 적용, running/idle 배지, 원격 봉인 capture의
-session·shell 호출 증거에 대조한다. 합성 startup/offline 이벤트를 실제 provider 증거로 세지 않는다.
+provider 버전과 실제 session ID를 GUI의 live 훅 적용, running/idle 배지의 증거에
+대조한다. 합성 startup/offline 이벤트를 실제 provider 증거로 세지 않는다.
 실제 provider 종료 코드만으로 완료 처리하지 않고 두 provider 각각의 GUI 관측을 요구한다.
 기존 v1/v2 동시 기록과 정상 종료·재부착 gate도 유지한다. 원본 훅 누락, reader 시작 이전 실행,
 provider별 신원 오귀속, capture 없음, 인증 실패 및 cleanup 실패를 음성 경계로 검토한다.
@@ -381,7 +380,7 @@ provider만 기록한다. 부분 실행을 두 provider 완료 증거로 쓰지 
 
 2026-10-17 재검증에서 Claude Code 2.1.299는 주간 사용량 한도로 실패했으며 정상 턴은
 미검증으로 남겼다. Codex CLI 0.163.0은 실제 `pwd` 턴의 native v2 원본 훅, 같은 session의
-live running/Stop 배지와 remote shell capture 봉인을 대조했다. 정상 Quit 뒤 동일 host/runtime을
+live running/Stop 배지를 대조했다. 정상 Quit 뒤 동일 host/runtime을
 다른 앱 PID에서 재부착하고, 실제 Codex session의 다섯 이벤트가 replay로 각각 한 번 적용되는
 것을 확인했다. 복원 뒤 새 합성 v1/v2 이벤트도 live로 수신했다. provider별 복원 검사는
 합계만 세지 않고 session·event·state별 개수와 replay 출처를 비교하며, 원본/복원 trace의

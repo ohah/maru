@@ -228,13 +228,9 @@ const inventory = [_]Entry{
     // 글자를 그대로 굳혀 「위젯 글자가 그 열에 선다」를 증언한다.
     // 37 = 36 + **진단 장면의 픽스처 줄 하나**(2026-09-17, §5.4 `editor_diagnostics_lines`) — 화면 문구가 아니라 그려지는
     // **문서 내용**이다(검색 장면의 한국어 줄과 같은 부류: 한글은 두 칸이라 열 계산 축을 캡처가 담는다).
-    // 38~45: `scm-turn-badges` 시나리오(AT3b-2, 2026-09-20)의 턴 줄 픽스처 — 위치 이름(`마지막 턴`·`2턴 전`)·요약
-    // (`4개 파일 · ✎2`·`1개 파일`)·시각(`2분 전`·`9분 전`)·응답 두 줄. `scm-blocker` 와 같은 부류다: **제품이 내는
-    // 문자열을 그대로 적어야** 캡처가 제품을 예고한다(`i18n.t` 로 부르면 키 값이 바뀔 때 골든이 조용히 따라가
-    // 배지 자리·색 계약이 아니라 문구를 재게 된다). 응답 두 줄은 한글 폭이 요약·시각을 밀어내지 않는지를 담는다.
-    // 46 = 45 + `suggest-list` 시나리오(§8.2g-e, 2026-10-10)의 버퍼 단어 label `pr_라벨` — 화면 문구가 아니라 **문서에서 모은 낱말**(사용자 글)이다.
+    // 38 = 37 + `suggest-list` 시나리오(§8.2g-e, 2026-10-10)의 버퍼 단어 label `pr_라벨` — 화면 문구가 아니라 **문서에서 모은 낱말**(사용자 글)이다.
     // 한글 label 이 2칸씩 서고 일치 글자(`pr`)만 강조되는지를 골든이 담는다.
-    .{ .path = "src/platform/macos/chrome/lab.zig", .count = 46 },
+    .{ .path = "src/platform/macos/chrome/lab.zig", .count = 38 },
     // 2 → 3: `editor_typescript` 캡처 픽스처의 한국어 주석 한 줄. **표시 문자열이 아니라 그려질
     // 내용**이다 — 캡처가 한글 폭까지 잡도록 일부러 넣었다(같은 파일의 다른 둘도 같은 부류다).
     .{ .path = "src/platform/macos/chrome_lab_smoke.zig", .count = 3 },
@@ -345,7 +341,7 @@ fn countSource(allocator: std.mem.Allocator, source: [:0]const u8) !usize {
 
 /// 헤더가 말하는 총계. **코드가 검증한다** — 손으로 적은 숫자는 원장이 움직일 때 조용히 어긋난다
 /// (실제로 152 로 적혀 있다가 182 와 30 차이가 났다).
-const header_total = 478; // +2: zsh 통합 스크립트의 주석 두 줄. // +5: 「이전 대화」 창 시험의 가짜 제목. // −3: 원격 활동 wire 의 개발자 문구를 지웠다(2026-12-25). // +2: 결과 띠 시험의 표시 글(작업 목록 부품 sample). // +1: `show_task_changes` 「작업 변경 보기 합치기」(command_catalog search_ko). // +33: 작업 목록의 말끝·맞장구 낱말과 시험 글(화면 문구가 아니다). // +3: 작업 목록 명령 셋(command_catalog search_ko). // +1: `toggle_devtools` 「개발자 도구 검사」(command_catalog search_ko). // +1: `print_page` 「인쇄 프린트」(command_catalog search_ko). // +1: `view_page_source` 「페이지 소스 보기」(command_catalog search_ko). // +2: Unicode location navigation document fixtures (not UI). +2: 표시 색·랩·UTF-8 판정용 C 원문(UI 아님). // +2: process-only Unicode argv fixtures. +2: search candidate fixture target hashes (not UI) · +1: Save As 팔레트 검색 별칭(표시 안 됨) · +1: 포매터 정보 보기 검색 별칭(표시 안 됨 — tooling §8.2t) · +2: editor.formatter.<언어> 설정 진단 · +1: W10a 다운로드 목록 팔레트 검색 별칭 · +1: 소스 컨트롤 저장소 신뢰 검색 별칭(표시 안 됨 — 계획 WT6b-2a) · +1: 자동완성 목록 Lab 픽스처 낱말(§8.2g-e) · +1: 프로젝트 검색 팔레트 별칭 · +12: 검색 도크 컴포넌트 fixture · +1: 언어 서버 환경 변수 이름 보기 검색 별칭(표시 안 됨 — 계획 WT5b-1) · +1: 언어 서버 정보 보기 검색 별칭(표시 안 됨 — 계획 WT5a) · +1: 언어 서버 셸 환경 다시 읽기 검색 별칭(표시 안 됨 — 계획 WT3b) · +3: 언어 서버 신뢰 관리 검색 별칭(표시 안 됨 — 계획 WT4a) · +1: 아웃라인 열기 검색 별칭(표시 안 됨) · +4: 공유 편집기 분할 검색 별칭(표시 안 됨) · +2: workspace 복원 codec의 한글 경로 fixture · +1: 원격 훅 설치 시한 초과 재시도 사유(로그) · +115: 표시되지 않는 팔레트 한국어 검색 별칭 · +8: scm-turn-badges Lab 픽스처(AT3b-2) · +1: 진단 장면 Lab 픽스처(§5.4) · +2: 편집기 판정자의 큰 문서 픽스처 · +2: 인라인 위젯 행 Lab 픽스처(S1.5) · +1: e4d4 메타데이터 대기 진단 · +2: .frametime 단계 요약(§10.6) · +7: 코어 락 경합 진단(§13·§13.7·§12.9·플리커 신호) · +2: grid shaping 진단(§10.7) · +2: run 캐시 셰이핑 픽스처(§10.8)
+const header_total = 470; // +2: zsh 통합 스크립트의 주석 두 줄. // +5: 「이전 대화」 창 시험의 가짜 제목. // −3: 원격 활동 wire 의 개발자 문구를 지웠다(2026-12-25). // +2: 결과 띠 시험의 표시 글(작업 목록 부품 sample). // +1: `show_task_changes` 「작업 변경 보기 합치기」(command_catalog search_ko). // +33: 작업 목록의 말끝·맞장구 낱말과 시험 글(화면 문구가 아니다). // +3: 작업 목록 명령 셋(command_catalog search_ko). // +1: `toggle_devtools` 「개발자 도구 검사」(command_catalog search_ko). // +1: `print_page` 「인쇄 프린트」(command_catalog search_ko). // +1: `view_page_source` 「페이지 소스 보기」(command_catalog search_ko). // +2: Unicode location navigation document fixtures (not UI). +2: 표시 색·랩·UTF-8 판정용 C 원문(UI 아님). // +2: process-only Unicode argv fixtures. +2: search candidate fixture target hashes (not UI) · +1: Save As 팔레트 검색 별칭(표시 안 됨) · +1: 포매터 정보 보기 검색 별칭(표시 안 됨 — tooling §8.2t) · +2: editor.formatter.<언어> 설정 진단 · +1: W10a 다운로드 목록 팔레트 검색 별칭 · +1: 소스 컨트롤 저장소 신뢰 검색 별칭(표시 안 됨 — 계획 WT6b-2a) · +1: 자동완성 목록 Lab 픽스처 낱말(§8.2g-e) · +1: 프로젝트 검색 팔레트 별칭 · +12: 검색 도크 컴포넌트 fixture · +1: 언어 서버 환경 변수 이름 보기 검색 별칭(표시 안 됨 — 계획 WT5b-1) · +1: 언어 서버 정보 보기 검색 별칭(표시 안 됨 — 계획 WT5a) · +1: 언어 서버 셸 환경 다시 읽기 검색 별칭(표시 안 됨 — 계획 WT3b) · +3: 언어 서버 신뢰 관리 검색 별칭(표시 안 됨 — 계획 WT4a) · +1: 아웃라인 열기 검색 별칭(표시 안 됨) · +4: 공유 편집기 분할 검색 별칭(표시 안 됨) · +2: workspace 복원 codec의 한글 경로 fixture · +1: 원격 훅 설치 시한 초과 재시도 사유(로그) · +115: 표시되지 않는 팔레트 한국어 검색 별칭 · +1: 진단 장면 Lab 픽스처(§5.4) · +2: 편집기 판정자의 큰 문서 픽스처 · +2: 인라인 위젯 행 Lab 픽스처(S1.5) · +1: e4d4 메타데이터 대기 진단 · +2: .frametime 단계 요약(§10.6) · +7: 코어 락 경합 진단(§13·§13.7·§12.9·플리커 신호) · +2: grid shaping 진단(§10.7) · +2: run 캐시 셰이핑 픽스처(§10.8)
 const header_config_total = 56; // +2: editor.formatter.<언어> 설정 진단(tooling §8.2t)
 
 comptime {

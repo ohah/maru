@@ -438,10 +438,7 @@ Workspace restore는 트랜스크립트·argv를 수집하지 않는다. 에이�
 증명된 복원 하나만 예외다**(2026-09-23 사용자 결정, 아래 「재부팅 뒤 부활(RB)」). 그 예외를 위해 저장하는 것은
 Term 하나당 **provider와 세션 id 한 쌍**(`agent-resume`)뿐이고, 권한 모드·모델은 저장하지 않고 이어갈 때 대화
 파일에서 다시 읽는다. 재부팅이 아닌 복원에서는 그 쌍을 읽기만 하고 아무것도 실행하지 않는다 — 살아 있는 host
-runtime에 다시 붙거나 묘비를 만드는 지금 규칙 그대로다. 창 줄의 `last-agent-session`(AT7 — [에이전트 턴
-변경분](agent-turn-changes.md))도 세션 id지만 **턴 링을 화면에 되살리는 표시용 신원**이고 아무것도 실행하지 않는다.
-실행의 근거가 되는 것은 Term 줄의 `agent-resume` 하나다 — 둘을 섞으면 「창에서 마지막으로 본 세션」을 엉뚱한
-Term에서 이어가게 된다.
+runtime에 다시 붙거나 묘비를 만드는 지금 규칙 그대로다. 실행의 근거가 되는 것은 Term 줄의 `agent-resume` 하나다.
 
 **구버전 provider scalar는 계속 읽지 않는다.** P1이 제거한 `agent-kind`·`agent-session`·`agent-arg`·`agent-argc`는
 일반 미지 scalar로 건너뛴다 — 이름이 비슷해도 그 값은 몇 달 전 파일에 남은 **다른 계약**의 것이라, 읽으면 그때의

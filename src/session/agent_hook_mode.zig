@@ -79,12 +79,9 @@ pub fn next(current: State, ev: event.Event) State {
         // Codex 0.159.0 emits a normal tool hook for its question UI, not PermissionRequest.
         // Keeping the hook slot running makes D2 discard the visible question as old scrollback.
         .pre_tool_use => if (isCodexQuestion(ev)) .blocked else .running,
-        // 도구가 끝났다 — 턴은 아직 도는 중이다(모델이 결과를 받아 이어 간다). 상태를 **안 흔든다**: 이것을
-        // `.running` 으로 두면 `blocked` 에서 승인 뒤 온 `Post` 가 배지를 풀지만 그 역할은 이미 `PreToolUse`
-        // 가 한다(승인이 나면 도구가 돌기 전에 Pre 가 온다). 질문의 응답은 예외다: 답변이 돌아오면
-        // 모델이 이어 일한다. 이미 끝난 턴의 늦은 응답으로 idle을 다시 열지는 않는다.
+        // 도구가 끝났다 — 우리는 Codex 의 질문 도구에만 건다. 답변이 돌아오면 모델이 이어 일한다. 이미 끝난 턴의
+        // 늦은 응답으로 idle을 다시 열지는 않는다. 다른 도구의 것(옛 설치가 보낸 것)은 상태를 **안 흔든다**.
         .post_tool_use => if (current == .blocked and isCodexQuestion(ev)) .running else current,
-        .post_tool_use_failure => current,
         .permission_request => .blocked,
         // **오류로 끝난 턴**(계약 §2). provider 가 `Stop` **대신** 보내므로, 이것을 안 받으면 그 pane 은
         // 영영 «진행 중» 에 멈춘다. 끝은 끝이라 같은 전이를 쓴다 — 문구만 알림에서 갈린다.
@@ -646,29 +643,7 @@ pub fn suppressesNotice(ev: event.Event) bool {
     return ev.kind == .session_start or ev.kind == .interrupt;
 }
 
-/// 이 이벤트가 **세션 base 스냅샷(턴 0)** 을 열어야 하나(AT1 — 계약 §3 표의 `SessionStart` 행).
-///
-/// 타임라인은 「턴 K = 스냅샷[K+1] ↔ 스냅샷[K]」라 **스냅샷이 하나면 완료된 턴이 0개**다. base 가 없으면
-/// 그 세션의 **첫 턴이 화면에 아예 안 뜬다** — 두 번째 턴이 끝나야 첫 턴이 보인다.
-///
-/// **`isTurnEnd` 와 상호배타다.** `previous == .running` 이면 `SessionStart` 는 `running → idle` 전이를
-/// 만들어 **이미 턴 끝으로 찍힌다**(resume·컨텍스트 압축이 그렇다). 그 자리를 base 로도 세면 한 이벤트가
-/// 두 사유를 만들어 셈이 갈린다. 그래서 여기서 `running` 을 뺀다 — 그 한 줄이 「지금도 찍히는 것」과
-/// 「새로 찍는 것」을 정확히 가르고, 그 배타성을 test 가 값으로 못 박는다.
-///
-/// | previous | isTurnEnd | opensSessionBase |
-/// | --- | --- | --- |
-/// | `running` | 참 | 거짓 (턴 끝이다) |
-/// | `idle`·`blocked`·`unknown` | 거짓 | 참 (cold start·`/clear` 직후·승인 대기 중 resume) |
-///
-/// **자식은 세션을 열지 않는다**(`agent_id`).
-pub fn opensSessionBase(previous: State, ev: event.Event) bool {
-    if (ev.agent_id.len != 0) return false;
-    if (ev.kind != .session_start) return false;
-    return previous != .running;
-}
-
-/// 이 이벤트가 **그 Term 의 세션 신원**을 싣고 오나(AT1 — 링의 키다, 계약 §6.1).
+/// 이 이벤트가 **그 Term 의 세션 신원**을 싣고 오나.
 ///
 /// 훅 모드에는 신원을 갱신할 다른 자리가 **없다**. 관측 모드가 쓰는 자식 env 폴링
 /// (`refreshAgentSessionIdentity`)은 `.observe` 분기 전용이고, 그 폴링을 걷어낸 것이 훅 모드가 주는
@@ -894,8 +869,6 @@ fn evOf(kind: event.Kind) event.Event {
         .turn_key = "",
         .tool_name = "",
         .tool_description = "",
-        .file_path = "",
-        .tool_command = "",
         .text = "",
         .source = "",
         .stop_hook_active = false,
@@ -1005,8 +978,8 @@ test "파서가 아는 모든 이벤트에 전이가 있다 — 한쪽만 늘면
         const moved = next(.unknown, evOf(kind));
         const holds = switch (kind) {
             .notification, .oversized, .unknown => true,
-            // 도구 종료는 구간 층의 신호이지 상태 전이가 아니다(AT3b-1).
-            .post_tool_use, .post_tool_use_failure => true,
+            // 질문 응답이 아닌 도구 종료는 상태 전이가 아니다.
+            .post_tool_use => true,
             // 서브에이전트 수명은 `next` 가 아니라 `advance` 가 옮긴다(세는 일이라 진행 상태가 필요하다).
             // 그래서 여기서는 «상태를 안 흔든다» 가 맞고, 그 사실을 아래에서 따로 못박는다.
             .subagent_start, .subagent_stop => true,
@@ -2009,10 +1982,9 @@ test "자식 이벤트와 빈 값은 신원을 싣지 않는다" {
     try std.testing.expect(!carriesSessionIdentity(.{ .kind = .unknown }));
 }
 
-test "SessionStart 뒤에도 턴 키가 남는다 — 그래서 base 에 그대로 실으면 안 된다" {
+test "SessionStart 뒤에도 턴 키가 남는다" {
     // `reset()` 이 키를 남기는 것은 **옳다**(같은 턴의 다음 이벤트가 «키가 바뀌었다» 로 읽히면 매번
-    // 리셋이 돈다). 그 성질을 여기서 못 박아, 소비자가 그것을 모른 채 «지금 키» 로 쓰는 것을 막는다 —
-    // 실제로 그 실수가 base 스냅샷에 직전 턴의 키를 실었다(2026-08-25).
+    // 리셋이 돈다).
     var p: Progress = .{};
     var prompt: event.Event = .{ .kind = .user_prompt_submit };
     prompt.turn_key = "p-1";
@@ -2024,24 +1996,6 @@ test "SessionStart 뒤에도 턴 키가 남는다 — 그래서 base 에 그대�
     try std.testing.expectEqual(@as(usize, 0), p.childCount());
     try std.testing.expectEqualStrings("p-1", p.turnKey());
 }
-
-test "세션 base 는 «돌고 있지 않을 때» 의 SessionStart 다" {
-    const start: event.Event = .{ .kind = .session_start };
-    // cold start · `/clear` 직후 · 승인 대기 중 resume — 셋 다 base 다.
-    try std.testing.expect(opensSessionBase(.unknown, start));
-    try std.testing.expect(opensSessionBase(.idle, start));
-    try std.testing.expect(opensSessionBase(.blocked, start));
-    // **돌고 있으면 base 가 아니다** — 그 전이는 이미 «턴 끝» 으로 찍힌다(resume·컨텍스트 압축).
-    try std.testing.expect(!opensSessionBase(.running, start));
-
-    // 다른 이벤트는 세션을 열지 않는다.
-    for ([_]event.Kind{ .stop, .user_prompt_submit, .pre_tool_use, .notification }) |k| {
-        try std.testing.expect(!opensSessionBase(.unknown, .{ .kind = k }));
-    }
-    // 자식은 세션을 열지 않는다.
-    try std.testing.expect(!opensSessionBase(.unknown, .{ .kind = .session_start, .agent_id = "a5" }));
-}
-
 test "원격 채널이 열리면 훅 모드다 — agent_kind 는 ssh 너머에서 영영 none 이다" {
     // 계약 §11.1: 원격 process tree 가 로컬에서 안 보여 `agent_present` 가 못 선다. 채널이 그 자리를
     // 대신한다 — 그 채널은 훅이 쓴 파일을 흘리는 길이라, 열렸다는 것이 곧 훅이 돈다는 증거다.

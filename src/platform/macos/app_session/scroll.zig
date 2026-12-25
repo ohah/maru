@@ -192,7 +192,7 @@ pub fn applyPendingEditorHScroll(self: *AppSession) void {
 /// 만든다(상한이 호출부마다 갈리면 목록이 빈 곳으로 스크롤된다).
 /// 목록 스크롤 상한. **값의 단일 출처는 그 탭의 투영**이다(`scm_dock.scrollExtent`) — 여기서도 도크
 /// 안에서도 다시 세지 않는다. 예전에는 셀 높이를 여기서 다시 곱했고(P1b에서 component 기하로 옮겼다),
-/// 그다음 판에서도 도크가 **변경 사항 모델을 다시 세어** 히스토리·에이전트 탭이 자기 목록과 무관한
+/// 그다음 판에서도 도크가 **변경 사항 모델을 다시 세어** 히스토리 탭이 자기 목록과 무관한
 /// 상한으로 굴러가지 않았다. 세는 자리가 목록을 만드는 자리와 같아야 그 갈림이 원리적으로 없어진다.
 pub fn scmScrollExtent(self: *AppSession) FileTreeScrollExtent {
     const extent = scm_dock_ops.scrollExtent(self);

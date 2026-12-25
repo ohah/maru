@@ -39,6 +39,9 @@ trap 'rm -rf "$CAP_HOME"' EXIT INT TERM
 	# `printf` 가 `rintf` 가 되어 OSC 가 영영 안 가고, 캡처는 **로컬 화면**을 찍고도 성공으로 끝난다
 	# (적대적 검증 2026-09-14 에서 실제로 그 그림이 나왔다). 격리 HOME 만으로는 안 막힌다.
 	printf 'shell.command = /bin/sh\n'
+	# ⚠️ **에이전트 훅을 끈다.** 하니스의 sshd 너머 HOME 은 **진짜 사용자의 것**이라, 켜 두면 앱이 거기 깔린 maru 로 사용자의
+	# `~/.claude`·`~/.codex` 에 설치를 시킨다. 그 maru 가 오래됐으면 알림이 도크를 덮기도 한다(2026-12-26 에 그렇게 찍혔다).
+	printf 'sidebar.agent-hooks = false\n'
 } > "$CAP_HOME/.config/maru/config"
 
 CTL_WANT=$(zig run "$ROOT/tools/remote-scm/ctl_path.zig" -- "$CAP_HOME" "$MARU_REMOTE_SCM_DEST" 2>&1 | tail -1)

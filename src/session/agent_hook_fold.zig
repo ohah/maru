@@ -72,9 +72,9 @@ fn project(payload: []const u8, buf: *[max_output]u8) ?[]const u8 {
         }
     }
     if (scan.next() != 0 or scan.i != payload.len) return null; // 뒤에 다른 것이 붙었다
-    const known = for (command.claude_events) |e| {
-        if (std.mem.eql(u8, e.name, name orelse return null)) break true;
-    } else std.mem.eql(u8, name.?, "Interrupt");
+    const known = for (command.foldable_names) |n| {
+        if (std.mem.eql(u8, n, name orelse return null)) break true;
+    } else false;
     if (!known) return null;
     const head = std.fmt.bufPrint(buf[0..1024], "{{\"hook_event_name\":\"{s}\"", .{name.?}) catch return null;
     std.mem.copyForwards(u8, buf[head.len..], meta.items);

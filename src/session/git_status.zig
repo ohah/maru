@@ -524,7 +524,7 @@ fn isCountField(field: []const u8) bool {
     return true;
 }
 
-/// 펼친 커밋·턴의 파일 한 줄 — **상태 문자와 증감이 함께** 온다(P4b).
+/// 펼친 커밋의 파일 한 줄 — **상태 문자와 증감이 함께** 온다(P4b).
 ///
 /// **베이스**: `git show --format= --raw --numstat <oid>`(실측 git 2.50.1). `--name-status`와
 /// `--numstat`은 같은 출력 그룹이라 **뒤에 온 쪽만** 나오지만(실측), `--raw`는 다른 그룹이라 numstat과

@@ -1393,7 +1393,7 @@ pub fn build(b: *std.Build) void {
         macos_chrome_lab_smoke.root_module.linkFramework("QuartzCore", .{});
 
         const macos_chrome_lab_smoke_step = b.step("macos-chrome-lab-smoke", "Capture deterministic Chrome Lab scenarios through the product Metal renderer");
-        inline for ([_][]const u8{ "empty", "loading", "retained-list", "font-specimen", "partial-scroll", "partial-group-scroll", "scrollbar", "sticky-at-rest", "sticky-pinned", "sticky-pushed", "detail-loading", "detail-ready", "detail-stale", "detail-unavailable", "sidebar-status-strip", "editor-gutter", "editor-widget-row", "editor-conflict", "editor-scrolled", "editor-font-large", "editor-hazard", "editor-wide-glyph", "editor-wrap", "editor-hscroll", "editor-folded", "editor-wrap-scrolled", "editor-wrap-stale-scroll", "editor-real-file", "editor-typescript", "editor-minimap", "editor-selection", "editor-whitespace-inlay", "editor-find", "editor-diagnostics", "editor-caret-bar", "editor-caret-block", "editor-caret-underline", "editor-diff-selection", "editor-diff", "editor-diff-scrolled", "editor-merge-panes", "editor-merge-narrow", "editor-merge-scrolled", "editor-merge-hscrolled", "editor-merge-caret", "context-menu-checked", "context-menu-unchecked", "context-menu-send", "context-menu-send-helper", "context-menu-bottom-right", "confirm-long-message", "confirm-lsp-trust", "confirm-lsp-trust-narrow", "confirm-save-conflict", "confirm-paste-narrow", "notice-long-message", "dropdown-open", "dropdown-bottom-clamp", "suggest-list", "scm-rows", "scm-history", "scm-turn-badges", "scm-row-hover", "scm-conflict-hover", "scm-conflict-resolved-hover", "scm-repo-hover", "scm-scrolled", "scm-commit-edit", "scm-blocker", "scm-trust", "scm-small-font", "dock-over-status-bar", "file-tree-rows", "file-tree-row-hover", "file-tree-scrolled", "file-tree-over-chrome", "sort-toggle-hover", "sort-toggle-pressed" }) |scenario| {
+        inline for ([_][]const u8{ "empty", "loading", "retained-list", "font-specimen", "partial-scroll", "partial-group-scroll", "scrollbar", "sticky-at-rest", "sticky-pinned", "sticky-pushed", "detail-loading", "detail-ready", "detail-stale", "detail-unavailable", "sidebar-status-strip", "editor-gutter", "editor-widget-row", "editor-conflict", "editor-scrolled", "editor-font-large", "editor-hazard", "editor-wide-glyph", "editor-wrap", "editor-hscroll", "editor-folded", "editor-wrap-scrolled", "editor-wrap-stale-scroll", "editor-real-file", "editor-typescript", "editor-minimap", "editor-selection", "editor-whitespace-inlay", "editor-find", "editor-diagnostics", "editor-caret-bar", "editor-caret-block", "editor-caret-underline", "editor-diff-selection", "editor-diff", "editor-diff-scrolled", "editor-merge-panes", "editor-merge-narrow", "editor-merge-scrolled", "editor-merge-hscrolled", "editor-merge-caret", "context-menu-checked", "context-menu-unchecked", "context-menu-send", "context-menu-send-helper", "context-menu-bottom-right", "confirm-long-message", "confirm-lsp-trust", "confirm-lsp-trust-narrow", "confirm-save-conflict", "confirm-paste-narrow", "notice-long-message", "dropdown-open", "dropdown-bottom-clamp", "suggest-list", "scm-rows", "scm-history", "scm-row-hover", "scm-conflict-hover", "scm-conflict-resolved-hover", "scm-repo-hover", "scm-scrolled", "scm-commit-edit", "scm-blocker", "scm-trust", "scm-small-font", "dock-over-status-bar", "file-tree-rows", "file-tree-row-hover", "file-tree-scrolled", "file-tree-over-chrome", "sort-toggle-hover", "sort-toggle-pressed" }) |scenario| {
             const run_chrome_lab = b.addRunArtifact(macos_chrome_lab_smoke);
             run_chrome_lab.setCwd(b.path("."));
             run_chrome_lab.setEnvironmentVariable("MARU_CHROME_LAB_SCENARIO", scenario);
@@ -3008,7 +3008,7 @@ pub fn build(b: *std.Build) void {
     run_remote_pane_order.addArg("--maru-expect-tests=32");
     run_remote_pane_order.addArg("--maru-expect-passed=32");
     b.step("test-remote-pane-selection-contract", "Run remote pane selection ordering contract").dependOn(&run_remote_pane_order.step);
-    const remote_pane_selection_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{"훅 원격 프레임: pane 슬롯이 둘이면 사이드바에 pane 행이 서고, 클릭은 그 pane 의 세션을 최근 세션으로 (RA7)"} });
+    const remote_pane_selection_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{"훅 원격 프레임: pane 슬롯이 둘이면 사이드바에 pane 행이 서고, 클릭은 그 pane 을 대표로 올린다 (RA7)"} });
     const run_remote_pane_selection = b.addRunArtifact(remote_pane_selection_tests);
     run_remote_pane_selection.setCwd(b.path("."));
     run_remote_pane_selection.addArg("--maru-expect-tests=6");
@@ -5657,12 +5657,12 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{.{ .name = "shutdown_wire_contract", .module = shutdown_wire_contract_mod }},
         }),
-        .filters = &.{ "충돌 행은 스테이지가 아니라", "충돌과 평범한 변경이 섞인 섹션", "행: 스테이지·언스테이지·충돌", "마커가 없어진 충돌 행에는", "conflict-markers argv", "모두 스테이지의 계획", "헤더 충돌 이동 버튼", "턴 파일 배지" },
+        .filters = &.{ "충돌 행은 스테이지가 아니라", "충돌과 평범한 변경이 섞인 섹션", "행: 스테이지·언스테이지·충돌", "마커가 없어진 충돌 행에는", "conflict-markers argv", "모두 스테이지의 계획", "헤더 충돌 이동 버튼" },
     });
     attachPngCodec(b, scm_row_model_tests.root_module);
     scm_row_model_tests.root_module.addAnonymousImport("maru_terminfo", .{ .root_source_file = b.path("terminfo/maru.terminfo") });
     const run_scm_row_model_tests = b.addRunArtifact(scm_row_model_tests);
-    b.step("test-scm-row-model", "Run the SCM row-action model judges and the turn file badge view judges only (S1 + AT3 filter)").dependOn(&run_scm_row_model_tests.step);
+    b.step("test-scm-row-model", "Run the SCM row-action model judges only (S1 filter)").dependOn(&run_scm_row_model_tests.step);
 
     // 원격 변경 결과 wire(RF6a) 순수 판정자만. 같은 이유로 maru 그래프에 필터를 건다.
     const remote_mutation_wire_tests = addProjectTest(b, .{
@@ -5783,11 +5783,10 @@ pub fn build(b: *std.Build) void {
         b.step("test-remote-explorer", "Run the remote explorer vertical judges only").dependOn(&run_remote_explorer_tests.step);
         app_suite_judges.dependOn(&suite_remote_explorer.step);
 
-        // 에이전트 훅·턴 캡처 배선 판정자(AH·AT3·AT4·AT3b) — app_session 전체를 12 분 돌리지 않고 이 축만
-        // 잰다(«훅» 이 이름에 든 것 전부 + 턴 스냅샷, 68개 · ~15초). 순수 층(`turn_capture`·`shell_bracket`)은
-        // `zig test` 로 단독 확인이 되지만 **배선**(어느 이벤트가 어느 게이트에서 무엇을 트리거하나)은
+        // 에이전트 훅 배선 판정자 — app_session 전체를 12 분 돌리지 않고 이 축만 잰다(«훅» 이 이름에 든 것 전부).
+        // 순수 층(`agent_hook_mode`)은 `zig test` 로 단독 확인이 되지만 **배선**(어느 이벤트가 무엇을 트리거하나)은
         // `AppSession` 을 세워야 보인다.
-        const turn_capture_wiring_tests = addProjectTest(b, .{
+        const agent_hook_wiring_tests = addProjectTest(b, .{
             .root_module = b.createModule(.{
                 .root_source_file = b.path("src/platform/macos/app_session.zig"),
                 .target = target,
@@ -5797,22 +5796,22 @@ pub fn build(b: *std.Build) void {
                     .{ .name = "syntax", .module = syntax_mod },
                 },
             }),
-            .filters = &.{ "훅", "턴 스냅샷", "턴 파일 배지" },
+            .filters = &.{"훅"},
         });
-        turn_capture_wiring_tests.root_module.link_libc = true;
+        agent_hook_wiring_tests.root_module.link_libc = true;
         for ([_][]const u8{ "AppKit", "Metal", "MetalKit", "QuartzCore", "CoreText", "CoreGraphics", "IOSurface" }) |fw| {
-            turn_capture_wiring_tests.root_module.linkFramework(fw, .{});
+            agent_hook_wiring_tests.root_module.linkFramework(fw, .{});
         }
-        turn_capture_wiring_tests.root_module.addCSourceFile(.{
+        agent_hook_wiring_tests.root_module.addCSourceFile(.{
             .file = b.path("src/platform/macos/coretext_smoke.m"),
             .flags = &.{"-fobjc-arc"},
         });
-        const run_turn_capture_wiring = b.addRunArtifact(turn_capture_wiring_tests);
+        const run_agent_hook_wiring = b.addRunArtifact(agent_hook_wiring_tests);
         // **개수 가드** — 필터가 아무것도 안 고르는 회귀는 실제로 CI 를 통과한 적이 있다(위 `test-remote-agent-events`).
-        run_turn_capture_wiring.addArg("--maru-expect-tests=67"); // +1: Codex 질문/알림 제품 경로(2026-10-02) · −1: 활동 뷰를 지웠다(2026-12-25)
-        run_turn_capture_wiring.setCwd(b.path("."));
-        b.step("test-agent-turn-capture", "Run the agent turn capture wiring judges only (AT3/AT4/AT3b)").dependOn(&run_turn_capture_wiring.step);
-        macos_only_test_step.dependOn(&run_turn_capture_wiring.step);
+        run_agent_hook_wiring.addArg("--maru-expect-tests=34");
+        run_agent_hook_wiring.setCwd(b.path("."));
+        b.step("test-agent-hook-wiring", "Run the agent hook wiring judges only").dependOn(&run_agent_hook_wiring.step);
+        macos_only_test_step.dependOn(&run_agent_hook_wiring.step);
     }
 
     // **헬퍼 `list` ↔ 코덱 파서 왕복 게이트**(RF2a — docs/plans/remote-file-tree.md §10). 헬퍼는
@@ -8247,18 +8246,6 @@ pub fn build(b: *std.Build) void {
     run_std_environ_view_wiring_tests.addArg("--maru-expect-tests=2");
     run_std_environ_view_wiring_tests.setCwd(b.path("."));
     boundary_step.dependOn(&run_std_environ_view_wiring_tests.step);
-    // 턴 스냅샷 임시 index 를 **거두는** 자리가 제품에 걸려 있는가(창 닫기·스냅샷 워커·이름 접두).
-    const turn_index_cache_wiring_tests = addProjectTest(b, .{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("tests/turn_index_cache_wiring.zig"),
-            .target = target,
-            .optimize = optimize,
-        }),
-    });
-    const run_turn_index_cache_wiring_tests = b.addRunArtifact(turn_index_cache_wiring_tests);
-    run_turn_index_cache_wiring_tests.addArg("--maru-expect-tests=3");
-    run_turn_index_cache_wiring_tests.setCwd(b.path("."));
-    boundary_step.dependOn(&run_turn_index_cache_wiring_tests.step);
     // kitty 매체 전송(`t=f/t/s`)의 배선 — 리더가 멈춤을 받고 매체 job 을 읽는가, 파서가 매체 job 뒤에서 멈추는가.
     const kitty_media_wiring_tests = addProjectTest(b, .{
         .root_module = b.createModule(.{

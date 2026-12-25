@@ -33,7 +33,7 @@ def providers_completed(remote, child):
     return (remote / 'provider-done').exists()
 
 def verify_provider_gui(text, provider):
-    """Require the same real session in live hooks, the product badge and the sealed store."""
+    """Require the same real session in live hooks and the product badge."""
     sessions = re.findall(r'PROVIDER_APPLIED provider=' + provider + r' event=stop session=(\S+) replay=false', text)
     # Startup fixtures can race the initial watermark; their identities are not provider proof.
     sessions = [sid for sid in sessions if sid not in {'native-case', 'legacy-case'}]
@@ -42,8 +42,6 @@ def verify_provider_gui(text, provider):
         raise RuntimeError(provider + ' running badge was not observed')
     if not any(re.search(r'PROVIDER_BADGE provider=' + provider + r' state=running session=' + re.escape(sid), text) for sid in sessions):
         raise RuntimeError(provider + ' product badge was not observed running')
-    if not any(re.search(r'PROVIDER_CAPTURE session=' + re.escape(sid) + r' capture=[1-9]\d* remote=true shell_calls=[1-9]', text) for sid in sessions):
-        raise RuntimeError(provider + ' remote shell turn was not sealed')
     return set(sessions)
 
 def verify_provider_restore(seed, restored, providers):
@@ -246,13 +244,13 @@ def probe(app, cli, root, remote, sshconfig, alias, env, emit_hooks, artifacts, 
                         'event': event['hook_event_name'], 'command': command})
             for name in provider_names:
                 events = {e['event'] for e in source_events if e['provider'] == name and e['format'] == 2}
-                if not {'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop'}.issubset(events):
+                if not {'UserPromptSubmit', 'PreToolUse', 'Stop'}.issubset(events):
                     raise RuntimeError(name + ' actual provider file oracle lacks expected hooks: ' + repr(events))
                 commands = [e['command'] for e in source_events if e['provider'] == name and e['event'] == 'PreToolUse']
                 if commands != ['pwd']: raise RuntimeError(name + ' did not execute exactly one read-only pwd tool')
             (artifacts / 'provider-hook-oracle.json').write_text(json.dumps(source_events, indent=2) + '\n')
-            replay_expected = provider_text.count('REMOTE_RESTART_APPLIED replay=') + 8
-            (artifacts / 'provider-gui.json').write_text(json.dumps({'actual_providers': provider_names, 'live_reader': True, 'remote_sealed_capture': True}) + '\n')
+            replay_expected = provider_text.count('REMOTE_RESTART_APPLIED replay=') + 6
+            (artifacts / 'provider-gui.json').write_text(json.dumps({'actual_providers': provider_names, 'live_reader': True}) + '\n')
         quit_phase(seed, seed_output)
         if not all(process_identity(pid) == identity for pid, identity in owned_hosts.items()):
             raise RuntimeError('persistent host did not survive app quit')
@@ -275,10 +273,10 @@ def probe(app, cli, root, remote, sshconfig, alias, env, emit_hooks, artifacts, 
         emit_hooks(remote, marker, owner['nonce'], message=marker)
         wait_for(lambda: 'REMOTE_RESTART_DELIVER kind=done' in
             (restore_output / 'app.stderr.txt').read_text(errors='replace'), 'new live completion was not delivered')
-        wait_for(lambda: (restore_output / 'app.stderr.txt').read_text(errors='replace').count('REMOTE_RESTART_APPLIED replay=false') == 8, 'new live events were lost')
+        wait_for(lambda: (restore_output / 'app.stderr.txt').read_text(errors='replace').count('REMOTE_RESTART_APPLIED replay=false') == 6, 'new live events were lost')
         quit_phase(restored, restore_output)
         completed_result = dict(seed_pid=seed.pid, restore_pid=restored.pid,
-            restored_runtime=True, runtime_nonce=first[3], replay_events=replay_expected, live_events=8,
+            restored_runtime=True, runtime_nonce=first[3], replay_events=replay_expected, live_events=6,
             past_notice=False, live_notice=True, actual_windows=True, os_banner_verified=False)
     finally:
         def save_diagnostics():

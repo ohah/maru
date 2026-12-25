@@ -1236,7 +1236,7 @@ test "tool_env: 늦게 끝난 옛 워커가 슬롯의 새 세대 결과를 지�
     try testing.expectEqual(Status.ready, status());
 }
 
-// 이름에 「훅」을 넣지 않는다 — `test-agent-turn-capture` 의 이름 필터(68 고정)에 걸린다.
+// 이름에 「훅」을 넣지 않는다 — `test-agent-hook-wiring` 의 이름 필터(34 고정)에 걸린다.
 test "tool_env: 저장소 셸 환경 — 그 루트로 cd 한 셸에서 읽어 cd 함수(chpwd 흉내)가 세운 변수를 담고, 끄면·따옴표로 못 감싸는 경로·cd 실패는 홈 환경, 다시 읽기·제외 목록·셸 스위치를 따른다 (계획 workspace-trust WT5b-2)" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     var tmp = testing.tmpDir(.{});

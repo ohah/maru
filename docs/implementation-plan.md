@@ -140,7 +140,6 @@ macOS 로컬 shell 1개 surface
 - [원격 파일 트리 단계 계획(RF1~RF7 — 원격 pane 의 폴더를 트리에 그린다)](plans/remote-file-tree.md) — **RF1~RF7 착지(2026-09-07, RF7 784a4defe)**. 결정 다섯은 전부 닫혔다(①=헬퍼 `list`·②=cwd 따라가기·③=채널 공유·④=되돌릴 수 없음 고지·⑤=읽기 전용). RF3b·RF5b 만 조건 대기(§10.16)
 - [파일 탐색기 트리 컴포넌트 이관 단계 계획](plans/file-tree-component.md)
 - [에이전트 훅 통합 단계 계획](plans/agent-hooks.md)
-- [에이전트 턴 변경분 단계 계획](plans/agent-turn-changes.md)
 - [에이전트 세션 도크 카드 구현 계획](plans/agent-session-list.md)
 - [에이전트 영역과 Pane 총괄 구현 계획](plans/agent-control-hub.md) · [영속화·모델·창별 운영과 실제 AI 검증](plans/agent-hub-completion.md) · [병렬 실행·복수 허브·셸 지원](plans/agent-hub-parallel.md)
 - 에이전트 활동 뷰·이미지 갤러리·터미널 마커 이미지 프리뷰·원격 활동(RAV1~RAV8) — **2026-12-25 지움**(사용자 결정: 이미지를 다시 보는 기능은 이제 안 쓰고, 활동 화면이 답하던 것은 작업 목록·변경 화면·AI 자신의 기록이 답한다). 계약·계획 문서도 함께 지웠다

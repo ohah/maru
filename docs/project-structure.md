@@ -594,7 +594,6 @@ tools/
   perf/                 로컬 성능 예산 측정 harness
   cef-sdk-fetch.sh      웹 OSR sidecar 의 CEF SDK 를 받아 sha256 확인 뒤 캐시에 푼다(opt-in)
   web_sidecar_judge/    실제 `maru-web-host` 를 maru 처럼 띄워 W1b·W1c·W2·W4 완료 판정을 잰다(`mise run web-sidecar-judge` — 로컬 HTTP 서버·창 수·크래시 보고 포함). W9 판정은 기능마다 파일 하나(`network_*_check.zig` … W9e① `emulation_check.zig` — `--emulation`, W9e② `perf_check.zig` — `--trace` 와 `--emulation` 의 CPU·네트워크 조건, 거르기를 부르는 보조 실행 파일 `trace_filter_main.zig` → `maru-web-trace-filter`, P0-2 `find_check.zig` — `--find` 페이지 찾기, `screenshot_check.zig` — `--screenshot` 스크린샷의 내용)
-  agent-turn-tool-mix.py  에이전트 턴의 도구 구성(캡처 트리거 없는 턴·셸 편집만 있는 턴·배경 호출)을 provider 트랜스크립트에서 잰다 — 훅 로그는 큐라 지워지므로 이것이 AT3b 수치의 재측정 도구다(plans/agent-turn-changes.md)
   ci/                   CI 파이프라인 헬퍼. `changed-areas.sh`가 "이 diff는 어떤 CI 축을 실행해야 하는가"의 단일 출처이고 `changed-areas.test.sh`(=`mise run ci:changed-areas-check`)가 그 분류를 실제 git diff로 고정한다
 ```
 

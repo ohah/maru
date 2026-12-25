@@ -57,7 +57,7 @@ pub const events = [_]EventTrust{
     .{ .json_name = "PermissionRequest", .snake = "permission_request", .matcher_in_hash = true, .confidence = .measured },
     .{ .json_name = "PreToolUse", .snake = "pre_tool_use", .matcher_in_hash = true, .confidence = .measured },
     // 2026-09-20 실측(codex 0.154.0, matcher `Bash`): `hooks/list` 의 `currentHash` 가 matcher 를 넣은 공식과 일치했고
-    // codex 가 matcher 를 지우지도 않았다(`pre_tool_use` 와 같은 부류). AT3b-2 로 세트에 들어왔다.
+    // codex 가 matcher 를 지우지도 않았다(`pre_tool_use` 와 같은 부류).
     .{ .json_name = "PostToolUse", .snake = "post_tool_use", .matcher_in_hash = true, .confidence = .measured },
     .{ .json_name = "SubagentStart", .snake = "subagent_start", .matcher_in_hash = true, .confidence = .measured },
     .{ .json_name = "SubagentStop", .snake = "subagent_stop", .matcher_in_hash = true, .confidence = .measured },
@@ -468,7 +468,7 @@ const golden = [_]GoldenCase{
     .{ .json_name = "PermissionRequest", .hash = "sha256:75cb26dffd4ee64f19c90136bc2f5299e5a9df1133c4ad35fd447e717024268f" },
     .{ .json_name = "SubagentStart", .hash = "sha256:97c305fa72ceb659e6097ac1f91571ffa57d6b6c2bfaceb64c27c8c6641dffeb" },
     .{ .json_name = "SubagentStop", .hash = "sha256:fd60f580c15c67ed17cef4dca2b2a8092c6452e63f62a842ea0b0bf2bdc16d19" },
-    // 2026-09-20 — 격리 `CODEX_HOME` 에 matcher `Bash` 로 적고 `hooks/list` 로 받은 값(AT3b-2).
+    // 2026-09-20 — 격리 `CODEX_HOME` 에 matcher `Bash` 로 적고 `hooks/list` 로 받은 값.
     .{ .json_name = "PostToolUse", .hash = "sha256:a93b8cae0b10bca454d5abf976f673c7ff96bc01ead5bab58287c958aff9142a", .matcher = "Bash" },
     // 아래 둘은 fixture 에 matcher 가 **있는데도** 없이 계산한 값이다.
     .{ .json_name = "UserPromptSubmit", .hash = "sha256:6ccb18ff90f1de0bbc4e0ddc0818549d36697d64710ab0c5040a165fd86ba45a" },

@@ -53,7 +53,6 @@ pub const file_tree = maru.session.file_tree;
 pub const file_tree_navigation = maru.session.file_tree_navigation;
 pub const dock_view_bar = chrome.components.dock_view_bar;
 pub const git_backend_mod = @import("git_backend.zig");
-const turn_index_cache = @import("turn_index_cache.zig"); // 턴 스냅샷 임시 index 의 수명(창 닫힘에 삭제·오래된 형제 스윕)
 pub const git_write_command = maru.session.git_write_command; // 쓰기 argv·안전 술어(읽기와 환경·플래그가 갈린다)
 pub const scm_view = maru.session.scm_view;
 pub const file_panel_bridge = maru.session.file_panel_bridge;
@@ -96,7 +95,6 @@ test {
     // 테스트 빌드에서 facade/module ownership과 lowering API drift를 컴파일 시점에 잡는다.
     _ = @import("chrome/lab.zig");
     _ = @import("chrome/chrome_draw_lowering.zig");
-    _ = @import("app_session/turn_store.zig"); // AT7: 턴 링 디스크 저장소의 판정자(배선 전에는 여기서만 분석된다)
     _ = @import("web_downloads.zig"); // W10a: 다운로드 이름·경로 규칙의 판정자(새 이름 없는 블록은 필터 묶음의 시험 수를 늘린다)
 }
 pub const metal_frame = renderer.metal_frame; // §8: metal_frame이 renderer로 이주 — maru.renderer barrel 경유(중립 frame DTO)
@@ -976,56 +974,6 @@ test "정렬 방향 토글은 두 상태를 왕복한다" {
 // (`build.zig`), hit-test는 `if (!action.enabled) return false`로 그냥 무시한다(`interaction.zig`). 즉 칩은
 // 평소와 똑같이 보이는데 **눌러도 아무 일이 없다.** 그래서 published props의 `workspace_scope_enabled`까지
 // 끝까지 확인한다 — 중간 상태(cwd를 안다)만 보면 "보이는데 안 눌리는" 그 상태를 놓친다.
-// 임시 index 의 **수명** — 단위 판정자(`turn_index_cache.zig`)는 「지우는 함수가 지운다」를, 배선 판정자
-// (`tests/turn_index_cache_wiring.zig`)는 「`deinit` 이 그것을 부른다」를 본다. 여기는 그 둘을 **진짜 세션**
-// 으로 잇는다: 이름을 짓는 자리(`turnIndexPath`)가 만든 경로에 파일을 놓고 창을 닫으면 없어야 한다.
-// git 은 안 부른다(워커가 만든 것처럼 파일만 놓는다) — 보는 것은 닫힘 경로 하나다.
-test "창을 닫으면 그 창의 임시 index 파일이 사라진다 — 실제 AppSession" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    const a = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var env_guard = try workspace_ops.ProviderEnvGuard.capture(a);
-    defer env_guard.restore();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
-    // HOME 은 **비어 있다** — `turnIndexPath` 가 `.cache/maru` 를 부모까지 만들어야 아래 `writeFile` 이 된다
-    // (한 단계 `mkdir` 이던 때 집계 실행에서 `FileNotFound` 였다; 제품에선 terminfo 캐시가 가려 주고 있었다).
-    try tmp.dir.createDirPath(io, "home");
-    try tmp.dir.createDirPath(io, "xdg-cache");
-    const home = try std.fmt.allocPrintSentinel(a, "{s}/home", .{root}, 0);
-    defer a.free(home);
-    const xdg_cache = try std.fmt.allocPrintSentinel(a, "{s}/xdg-cache", .{root}, 0);
-    defer a.free(xdg_cache);
-    try std.testing.expectEqual(@as(c_int, 0), setenv("HOME", home.ptr, 1));
-    // terminfo 캐시는 `XDG_CACHE_HOME` 이 있으면 그리로 간다 — 없으면 `init` 이 `~/.cache/maru/terminfo` 를
-    // 먼저 만들어 `turnIndexPath` 의 부모 생성이 공허해진다(한 단계 `mkdir` 돌연변이가 단독 실행에서 살아남았다).
-    try std.testing.expectEqual(@as(c_int, 0), setenv("XDG_CACHE_HOME", xdg_cache.ptr, 1));
-
-    const session = try initSmokeSessionSized(a);
-    defer a.destroy(session);
-    // 판정이 `deinit` 앞에서 죽으면 세션이 살아남아 같은 프로세스의 뒤 판정자들이 연쇄로 빨개진다
-    // (`live_app_sessions` 게이트) — 그래서 실패 경로에서도 닫는다.
-    var closed = false;
-    errdefer if (!closed) session.deinit();
-    // ⚠️ 경로는 **세션 소유**라 `deinit` 이 푼다 — 복사해 두지 않고 그 슬라이스로 뒤를 보면 해제된 메모리를
-    // 읽어 «없음» 이 나오고, 지우기를 떼도 초록이다(돌연변이 검증에서 실제로 살아남았다).
-    const path = try a.dupe(u8, session.turnIndexPath() orelse return error.TestUnexpectedResult);
-    defer a.free(path);
-    // 경로는 우리 HOME 아래다 — 아니면 아래 «사라짐» 이 남의 파일을 지운 것일 수 있다.
-    try std.testing.expect(std.mem.startsWith(u8, path, home));
-    // `.cache` 는 `turnIndexPath` 만이 만들었어야 한다(양성 대조 — 위 XDG 우회가 실제로 먹었는지).
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "home/.cache/maru/terminfo", .{}));
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "DIRC" });
-    try std.Io.Dir.cwd().access(io, path, .{});
-    session.deinit();
-    closed = true;
-    try std.testing.expectError(error.FileNotFound, std.Io.Dir.cwd().access(io, path, .{}));
-    // 형제는 남는다 — 지우기가 파일 하나이지 디렉터리가 아니라는 부정 대조.
-    try std.Io.Dir.cwd().access(io, std.fs.path.dirname(path).?, .{});
-}
-
 test "archive relative age uses the worker mtime without filesystem access" {
     // 기대값이 한국어 문장이다 — 재는 것은 **어느 시간 단위를 고르는가**이고 그것은 문장으로 봐야
     // 드러난다(키 비교는 보간 결과를 다시 만들어 동어반복이 된다). 언어를 고정한다.
@@ -6959,50 +6907,6 @@ pub const AppSession = struct {
     git_inflight: u64 = 0,
     /// 도크가 접혀 있는 동안에는 목록을 읽지 않는다 — 펴지면 한 번 새로 읽는다(`git.drainGitStatus`).
     git_reread_on_show: bool = false,
-    /// 지금 도는 턴 스냅샷이 **어느 세션의 것인가**(요청 시점의 신원, owned — AT0).
-    ///
-    /// 수확 때 신원을 다시 조회하면 안 된다: 그 사이 `/clear` 로 세션이 갈리면 `setIdentity` 가 새 값으로
-    /// 바뀌고, **옛 세션의 마지막 턴이 새 세션 링에 들어간다.** 요약 경로가 같은 이유로 세션 id 를
-    /// 기억하는 것과 같은 방어다(적대적 검증 1회차).
-    ///
-    /// 백엔드의 스냅샷 결과 자리가 하나라 도는 요청도 하나뿐이므로 슬롯 하나면 된다.
-    turn_snapshot_session: ?[]u8 = null,
-    /// 지금 도는 스냅샷이 **어느 저장소에서 떴나**(요청 시점, owned — 적대적 검증 3회차).
-    ///
-    /// 수확 때 `self.git_repo` 를 다시 읽으면 안 된다: 그 사이 사용자가 다른 워크트리 터미널로 옮기면
-    /// 그 값이 바뀌어 있고, 그러면 `ringFor` 가 «저장소가 바뀌었다» 로 판정해 **멀쩡한 링을 비우고**
-    /// 옛 저장소의 tree 를 새 저장소 링에 넣는다. `SnapshotResult` 는 tree 와 surface_id 만 실어 온다.
-    turn_snapshot_repo: ?[]u8 = null,
-    /// 도는 스냅샷 요청의 **턴 식별자**(계약 §3.1). 위 둘과 같은 이유로 **요청 시점에** 붙들어 둔다 —
-    /// 수확 때 Term 의 진행 상태를 다시 읽으면 그 사이 다음 턴이 시작된 경우 옛 스냅샷에 새 키가 붙는다.
-    ///
-    /// **`?[]u8` 이 아니라 고정 버퍼인 이유**: 이웃 둘이 힙인 것은 길이가 무계이기 때문이고(저장소 경로는
-    /// `max_path_bytes`), 턴 키는 `max_turn_key_len` 으로 못 박혀 있다. 고정 버퍼는 `captureTurnSnapshot`
-    /// 에 **세 번째 dupe 실패 분기**를 만들지 않고 `deinit` 에 해제할 것도 안 늘린다.
-    turn_snapshot_key: [maru.session.turn_snapshot.max_turn_key_len]u8 = undefined,
-    turn_snapshot_key_len: usize = 0,
-    /// 도는 스냅샷 요청의 **턴 제목**(AT2). 키와 같은 이유로 요청 시점에 붙든다 — 수확 때 대화 캐시를
-    /// 다시 읽으면 그 사이 다음 턴이 응답을 덮어 **옛 스냅샷에 새 턴의 제목**이 붙는다.
-    turn_snapshot_title: [maru.session.turn_snapshot.max_turn_title_len]u8 = undefined,
-    turn_snapshot_title_len: usize = 0,
-    /// **직전에 본 에이전트 세션**(owned). 목록·클릭이 «활성 세션» 을 물을 때 활성 Term 에 에이전트가
-    /// 없으면 이 값으로 답한다.
-    ///
-    /// 없으면 **턴 목록에서 파일을 클릭해 diff 를 여는 순간 그 목록이 사라진다** — 활성 Term 이 파일
-    /// Term 이 되어 신원이 빈다(적대적 검증 4회차, 통합 테스트가 잡았다). 사용자는 그 diff 를 보면서
-    /// 목록을 봐야 하므로 «돌아가면 복구된다» 로 넘길 수 없다.
-    ///
-    /// [§3.5](../../../docs/editor-surface-dock.md)가 저장소 판정에 «직전에 목록을 읽은 저장소» 를 2순위로
-    /// 두는 것과 같은 규율이다.
-    last_agent_session: ?[]u8 = null,
-    /// **세션별** 턴 스냅샷 링(§6.1, AT0). 키는 provider 세션 id 하나다 — 살아 있는 동안은 `surface_id`,
-    /// 영속할 땐 세션 id 로 키가 둘이던 이원성을 없앤 자리다.
-    ///
-    /// 초판은 «저장소당 링 하나» 였는데, `repoRootFor` 가 워크트리의 `.git` **파일**도 저장소 루트로
-    /// 인정하므로 세션마다 워크트리를 파는 실사용에서 **오갈 때마다 링이 통째로 버려졌다.**
-    ///
-    /// 할당하지 않는다(고정 배열) — 세션 수 상한은 `turn_snapshot.max_sessions` 다.
-    turn_rings: maru.session.turn_snapshot.RingMap = .{},
     /// 원격 tmux pane 별 훅 슬롯([계획 RA7](../../../docs/plans/remote-agent-state.md) 조각 2). wire 의 `pane` 이 있는 이벤트는
     /// `Term.hook` 대신 여기 그 pane 의 슬롯에 쓰인다 — 한 tmux 세션의 pane 여럿이 한 Term 으로 접히지 않게. Term 수준
     /// 배지·대화 줄은 `agent_ops.hookSlotsAggregate`/`primaryHookSlot` 가 이 슬롯들과 `Term.hook` 을 합쳐 낸다(조각 3).
@@ -7014,22 +6918,8 @@ pub const AppSession = struct {
     codex_daemon_parents: maru.session.codex_daemon_attribution.ParentVerdicts = .{},
     /// «붙이지 않았다» 를 남긴 (세션, 사유)들 — 같은 세션의 도구 이벤트마다, 두 세션이 번갈아 버려질 때도 한 줄씩 쌓이지 않게.
     codex_daemon_drop_log: maru.session.codex_daemon_attribution.DropLog = .{},
-    /// 그 링의 각 턴이 만진 파일의 **그림자 사본**(계약 §4.4). 링과는 `Snapshot.capture_id` 로 잇는다.
-    ///
-    /// **힙을 든다** — 이웃 `turn_rings` 가 고정 배열인 것은 스냅샷이 고정 크기이기 때문이고, 파일 내용은
-    /// 길이가 무계다. 해제는 `Store.sweep` 이 **도달성**으로 한다(`ring.push` 직후 한 자리에서).
-    turn_captures: maru.session.turn_capture.Store = .{},
-    /// AT7: 되살린 링의 tree 존재 확인이 걸린 세션들(한 번에 하나 낸다). 창 수명.
-    turn_tree_checks: [maru.session.turn_snapshot.max_sessions]@import("app_session/turn_ring_persist.zig").PendingCheck = @splat(.{}),
-    /// AT7: 7일 sweep 은 창당 한 번.
-    turn_rings_swept: bool = false,
     /// 픽스처 `MARU_FORCE_SYS_APPEARANCE_LATER` 가 발사됐나(한 번만).
     debug_sys_appearance_later_fired: bool = false,
-    /// 턴 스냅샷용 임시 index 경로. **저장소 밖**이어야 한다(안에 두면 자기가 스냅샷에 잡힌다).
-    turn_index_path: ?[]u8 = null,
-    /// 요청 시점에 봉인해 둔 캡처 id. `turn_snapshot_key` 와 **같은 자리·같은 이유**다(수확 때 다시
-    /// 만들면 그 사이 다음 턴이 시작돼 옛 스냅샷에 새 턴의 사본이 붙는다).
-    turn_snapshot_capture: u64 = 0,
     /// **지금 목록이 읽힌 저장소 루트.** 클릭 시 다시 구하면 안 된다 — 첫 diff가 열리는 순간 활성 Term이 웹
     /// Term이 되어 cwd 폴백이 빈 값을 보고 null이 된다(그래서 두 번째 행부터 안 열렸다). 목록과 그 목록에서 연
     /// 비교는 **같은 저장소**를 봐야 한다는 계약이기도 하다.
@@ -7078,7 +6968,7 @@ pub const AppSession = struct {
     /// 경로만 보면 로컬 `/srv/app` → 원격 `/srv/app` 전환에서 **로컬 커밋이 원격 히스토리로 남는다.**
     ///
     /// **읽기를 걸 때 박는다**(도착할 때가 아니라). 도착 시점에 «지금 활성» 을 다시 물으면 그 사이
-    /// pane 이 바뀌었을 때 남의 기계 이름이 붙는다 — `scm_turn_summary_session` 과 같은 판단이다.
+    /// pane 이 바뀌었을 때 남의 기계 이름이 붙는다.
     scm_log_dest: ?[]u8 = null,
     /// 지금 실은 커밋 수 상한. `더 보기`가 이 값을 올린다.
     scm_log_limit: u32 = scm_log_limit_initial,
@@ -7113,17 +7003,6 @@ pub const AppSession = struct {
     scm_commit_files_oid: ?[]u8 = null,
     scm_commit_files_inflight: u64 = 0,
     scm_commit_files_seq: u64 = 0,
-    /// 턴 요약(그 턴이 바꾼 파일 수) 요청 번호. 0이면 도는 것이 없다.
-    ///
-    /// **파일 목록 슬롯을 펼침 요청과 공유한다**(`git_backend` 의 결과 자리가 하나다). 그래서 둘을
-    /// 동시에 걸지 않고, 도착한 결과는 요청 번호로 갈라 보낸다 — 섞이면 늦게 온 쪽이 남의 자리를 덮는다.
-    scm_turn_summary_inflight: u64 = 0,
-    /// 그 요약이 **어느 turn 의 것인가**(head tree, owned). 결과가 오는 사이 링이 밀릴 수 있어
-    /// 자리가 아니라 tree 로 되찾는다(`Ring.markFiles`).
-    scm_turn_summary_head: ?[]u8 = null,
-    /// 그 요약이 **어느 세션의 링으로 갈 것인가**(세션 id, owned — AT0). 결과가 오는 사이 활성 세션이
-    /// 바뀌었을 수 있어, 도착 시점의 «지금 활성» 이 아니라 이 값으로 되찾는다.
-    scm_turn_summary_session: ?[]u8 = null,
     scm_commit_files_failed: bool = false,
     /// 위와 같은 축(RS7d) — 펼친 커밋의 파일 목록을 왜 못 읽었나.
     scm_commit_files_failure: git_backend_mod.ReadFailure = .generic,
@@ -7131,11 +7010,6 @@ pub const AppSession = struct {
     /// 펼친 커밋에서 **지금 열어 둔 파일**의 자리(P4b). 목록이 무엇을 보고 있는지 말해야 파일 여럿을
     /// 오갈 때 길을 잃지 않는다.
     scm_selected_commit_file: ?u32 = null,
-    /// 에이전트 탭에서 **펼친 턴**(P5). **자리가 아니라 두 tree 키**(`<A> <B>`)다 — 새 턴이 들어오면
-    /// 자리가 밀려 같은 번호가 다른 턴을 가리킨다(적대적 검증). 한 번에 하나만 펼친다.
-    scm_expanded_turn: ?[]u8 = null,
-    /// 지금 고른 턴(강조). 같은 이유로 키다.
-    scm_selected_turn: ?[]u8 = null,
     scm_selected_row: ?usize = null,
     /// 강조된 행이 **어느 저장소의 것인가**(②d). 인덱스만 들면 저장소마다 따로 서는 모델에서 같은
     /// 번호의 남의 행이 함께 강조된다.
@@ -8242,38 +8116,6 @@ pub const AppSession = struct {
         }
         try registerRecoveredSessionWindow(self);
         self.writeSummaryFromState();
-    }
-
-    /// 턴 스냅샷용 임시 index 경로(없으면 만든다). **저장소 밖**인 캐시 디렉터리에 둔다 — 저장소 안에 두면
-    /// `add -A`가 그 파일을 잡아 스냅샷이 자기를 포함한다(§6.1).
-    pub fn turnIndexPath(self: *AppSession) ?[]const u8 {
-        if (self.turn_index_path) |path| return path;
-        const home: []const u8 = if (std.c.getenv("HOME")) |h| std.mem.span(h) else "";
-        if (home.len == 0) return null;
-        // 창마다 다른 파일을 쓴다 — 같은 파일을 두 창이 동시에 쓰면 한쪽 스냅샷이 다른 쪽 작업트리를 담는다.
-        // 세션 포인터를 이름에 쓴다(창 수명 동안 유일하다). **수명은 `turn_index_cache` 가 든다**: 주소는
-        // 실행마다 달라 다음 실행이 재사용하지 않으므로 창이 닫힐 때 `deinit` 이 지우고, 크래시로 남은 것은
-        // 스냅샷 워커의 스윕이 거둔다(2026-09-15 실측 6,123 개가 지우는 자리 없이 쌓여 있었다).
-        const path = std.fmt.allocPrint(self.allocator, "{s}/.cache/maru/" ++ turn_index_cache.prefix ++ "{d}", .{ home, @intFromPtr(self) }) catch return null;
-        // 디렉터리는 미리 만들어 둔다(없으면 git이 index를 못 쓴다). **부모까지** 만든다 — 한 단계 `mkdir` 은
-        // `~/.cache` 가 없는 새 계정에서 조용히 실패해 스냅샷이 영영 안 찍힌다(2026-09-15 픽스처에서 드러남).
-        var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-        if (std.fmt.bufPrint(&dir_buf, "{s}/.cache/maru", .{home})) |dir| {
-            std.Io.Dir.cwd().createDirPath(self.io, dir) catch {};
-        } else |_| {}
-        self.turn_index_path = path;
-        return path;
-    }
-
-    /// `AgentState`(관측)를 턴 정책이 쓰는 값으로 옮긴다. 두 열거를 직접 잇지 않는 이유는 정책 모듈이 순수해야
-    /// 하기 때문이다(그쪽은 관측 타입을 모른다).
-    pub fn turnStateOf(state: maru.session.agent_observer.State) maru.session.turn_snapshot.AgentState {
-        return switch (state) {
-            .unknown => .unknown,
-            .running => .running,
-            .blocked => .blocked,
-            .idle => .idle,
-        };
     }
 
     /// `dir`부터 부모로 올라가며 `.git`이 있는 첫 디렉터리. `.git`이 디렉터리든 파일(worktree)이든 존재만 본다 —
@@ -12178,9 +12020,7 @@ pub const AppSession = struct {
         if (entry.diff_remote_dest.len > 0) self.allocator.free(entry.diff_remote_dest); // RS3
         if (entry.diff_remote_root.len > 0) self.allocator.free(entry.diff_remote_root);
         if (entry.diff_commit_oid.len > 0) self.allocator.free(entry.diff_commit_oid); // P4b
-        if (entry.diff_right_oid.len > 0) self.allocator.free(entry.diff_right_oid); // P5
         entry.diff_commit_oid = &.{};
-        entry.diff_right_oid = &.{};
         entry.diff_rel_path = &.{};
         entry.diff_orig_rel_path = &.{};
         entry.diff_repo = &.{};
@@ -12252,20 +12092,16 @@ pub const AppSession = struct {
             entry.diff_repo,
             entry.diff_rel_path,
             entry.diff_orig_rel_path,
-            // 왼쪽 트리/커밋. 둘 다 `<oid>:<경로>`로 읽으므로 같은 자리를 쓴다 — 그 값은 목록을 읽을 때
+            // 왼쪽 커밋(`<oid>:<경로>`로 읽는다) — 그 값은 목록을 읽을 때
             // 함께 받아 둔 것이라 여기서 git을 또 부르지 않는다.
             switch (entry.diff_base) {
                 // 커밋 기준은 **그 비교가 든 커밋**이다(P4b) — 여기서 다시 구하면 그 사이 다른 커밋을
                 // 펼쳤을 때 남의 커밋을 읽는다.
                 .commit => entry.diff_commit_oid,
-                // 턴 범위는 **왼쪽 tree**를 여기로 보내고, 오른쪽 tree는 아래 인자가 따로 든다(P5).
-                .turn_range => entry.diff_commit_oid,
                 .task => entry.diff_commit_oid, // 작업이 갈라진 커밋
                 // 나머지 기준은 왼쪽이 rev가 아니라 index·HEAD·작업트리라 이 자리를 안 쓴다.
                 else => "",
             },
-            // 오른쪽 rev는 **턴 범위만** 갖는다(다른 기준은 작업트리이거나 커밋 자신이다).
-            if (entry.diff_base == .turn_range) entry.diff_right_oid else "",
             entry.diff_base,
             entry.diff_request_id,
             // **entry 가 든 쌍을 그대로 쓴다**(RS3a). 여기서 세션 상태를 다시 읽으면, diff 를 열어 둔 채
@@ -14332,7 +14168,7 @@ pub const AppSession = struct {
     }
 
     pub fn scmCommitOwnsInput(self: *const AppSession) bool {
-        // **탭까지 본다**(P4 적대적 검증). 히스토리·에이전트 탭에는 상자가 그려지지 않는데 플래그만
+        // **탭까지 본다**(P4 적대적 검증). 히스토리 탭에는 상자가 그려지지 않는데 플래그만
         // 보면 키가 계속 그 상자로 가고, 사용자는 자기가 친 글자가 어디로 갔는지 알 수 없다(도크를
         // 닫거나 뷰를 바꿀 때와 같은 종류의 함정 — 그래서 여기 한 곳이 그 판정을 다 갖는다).
         return self.scm_commit_focus_repo != null and dock_ops.dockVisible(self) and
@@ -15376,8 +15212,8 @@ pub const AppSession = struct {
                         } else if (chrome.components.sidebar.agentAt(self.sidebar_rows.items, slot)) |ag| {
                             // 에이전트 행: 우측 ✕ zone이면 **그 Term만 닫고**, 아니면 그 에이전트가 도는 자리로 이동한다
                             // (워크스페이스 → Pane → Term, §5). ✕는 호버 없이 고정 표시라 zone 판정만으로 가른다.
-                            // tmux pane 행(RA7 조각 4)은 ✕ 가 없고 — Term 까지 가되 **그 pane 의 세션**을 «최근 세션» 으로
-                            // 기억해 에이전트 탭이 그 링을 보인다(결정 2 — tmux 조작은 없다).
+                            // tmux pane 행(RA7 조각 4)은 ✕ 가 없고 — Term 까지 가되 **그 pane** 을 대표로 올린다
+                            // (결정 2 — tmux 조작은 없다).
                             // ✕ 판정은 **행 종류**로 끈다 — 이름으로 가르면 이름 없는 고지 행(«+N pane 밀림»)의 ✕ 자리 클릭이
                             // Term 을 닫는다(조각 5 공격 ④).
                             const is_pane_row = chrome.components.sidebar.isPaneRow(self.sidebar_rows.items, slot);
@@ -15386,7 +15222,7 @@ pub const AppSession = struct {
                                 agent_ops.closeAgentRow(self, ag.tab, ag.pane, ag.term);
                             } else {
                                 agent_ops.focusAgentRow(self, ag.tab, ag.pane, ag.term);
-                                if (pane_name) |pn| agent_ops.rememberPaneSession(self, ag.tab, ag.pane, ag.term, pn);
+                                if (pane_name) |pn| agent_ops.selectRemotePane(self, ag.tab, ag.pane, ag.term, pn);
                             }
                         } else if (self.sidebar_rows.items[slot] == .recovered_session) {
                             const candidate = self.sidebar_rows.items[slot].recovered_session;
@@ -20723,8 +20559,7 @@ pub const AppSession = struct {
         scm_dock_ops.drainScmLog(self); // 도착한 커밋 목록을 싣는다(P4)
         scm_dock_ops.pumpScmLog(self); // 히스토리 탭을 보고 있고 아직 못 읽었으면 읽기를 건다(P4)
         scm_dock_ops.drainCommitFiles(self); // 펼친 커밋의 파일 목록을 싣는다(P4b)
-        scm_dock_ops.pumpCommitFiles(self); // 펼쳤는데 아직 못 읽었으면 읽기를 건다(P4b·P5 공용 슬롯)
-        scm_dock_ops.pumpTurnSummaries(self); // 턴 줄의 `N개 파일`을 하나씩 채운다(같은 슬롯을 쓴다)
+        scm_dock_ops.pumpCommitFiles(self); // 펼쳤는데 아직 못 읽었으면 읽기를 건다(P4b)
         status_bar_ops.pollResourceUsage(self); // 상태바 리소스 표본 — 자체 주기(1s), 상태바가 안 보이면 아예 안 잰다
         debug_fixtures.applyForcedResourceMenu(self); // 캡처 전용: 리소스 팝오버 — 위 표본을 곧바로 보게 뒤에 둔다
         debug_fixtures.applyForcedAgentMenu(self); // 캡처 전용: 에이전트 개수 팝오버(running|blocked)
@@ -23135,15 +22970,6 @@ pub const AppSession = struct {
                 if (label.len == 0) return allocator.dupe(u8, base);
                 // **커밋 기준은 어느 커밋인지까지 적는다**(P4b 적대적 검증). 커밋마다 다른 탭이 열리는데
                 // 라벨이 전부 `이름 · 커밋`이면 탭 줄에서 서로를 구별할 수 없다.
-                // 턴 비교도 같은 이유로 **어느 턴인지** 적는다(오른쪽 tree의 짧은 해시 — 그 턴이 끝난
-                // 순간이다). 라벨이 전부 `이름 · 턴`이면 탭 줄에서 구별할 수 없다.
-                if (entry.diff_base == .turn_range and entry.diff_right_oid.len >= maru.session.git_log.short_oid_len) {
-                    return std.fmt.allocPrint(allocator, "{s} · {s} {s}", .{
-                        base,
-                        label,
-                        entry.diff_right_oid[0..maru.session.git_log.short_oid_len],
-                    });
-                }
                 if (entry.diff_base == .commit and entry.diff_commit_oid.len >= maru.session.git_log.short_oid_len) {
                     return std.fmt.allocPrint(allocator, "{s} · {s} {s}", .{
                         base,
@@ -24363,14 +24189,6 @@ pub const AppSession = struct {
         if (self.git_repo_dest) |dest| self.allocator.free(dest);
         self.git_repo_dest = null;
         git_ops.rememberRemoteRepoRoot(self, null, "");
-        if (self.turn_index_path) |path| {
-            // 파일도 지운다 — 이름이 이 창의 주소라 다음 실행에서 아무도 안 쓴다. 지우기가 풀기보다 앞이다.
-            turn_index_cache.removeIndexFile(self.io, path);
-            self.allocator.free(path);
-        }
-        self.turn_index_path = null;
-        // 그림자 사본은 힙이다 — 링(고정 배열)과 달리 여기서 반드시 푼다.
-        self.turn_captures.deinit(self.allocator);
         // MARU_TRACE: trace는 세션 동안 파일로 증분 append됐다. deinit 초입에 남은 버퍼를 flush + sync(durability) +
         // close한다 — 크래시가 아니어도 마지막 이벤트까지 디스크에 남긴다. per-link recorder라 runtime 싱글톤을 끊을 게
         // 없다 — 이 창의 링크가 든 recorder 포인터는 아래 1) closeAndDetach가 링크째 detach하며 사라진다(리뷰 [0]).
@@ -24566,14 +24384,7 @@ pub const AppSession = struct {
         if (self.scm_log_dest) |dest| self.allocator.free(dest); // 그 원문을 읽은 기계(RS7b)
         if (self.scm_expanded_commit) |oid| self.allocator.free(oid); // 펼친 커밋(P4b)
         if (self.scm_selected_commit) |oid| self.allocator.free(oid); // 고른 커밋(P4)
-        if (self.scm_expanded_turn) |key| self.allocator.free(key); // 펼친 턴(P5)
-        if (self.scm_selected_turn) |key| self.allocator.free(key);
         if (self.scm_commit_files_oid) |oid| self.allocator.free(oid);
-        if (self.scm_turn_summary_head) |oid| self.allocator.free(oid); // 도는 턴 요약의 대상 tree
-        if (self.scm_turn_summary_session) |sid| self.allocator.free(sid); // 그 요약이 향한 세션
-        if (self.turn_snapshot_session) |sid| self.allocator.free(sid); // 도는 스냅샷이 향한 세션
-        if (self.turn_snapshot_repo) |path| self.allocator.free(path); // 그 스냅샷이 뜬 저장소
-        if (self.last_agent_session) |sid| self.allocator.free(sid); // 직전에 본 에이전트 세션
         if (self.scm_commit_files_text.len > 0) self.allocator.free(self.scm_commit_files_text);
         if (self.scm_log_text.len > 0) self.allocator.free(self.scm_log_text);
         if (self.scm_write_repo) |path| self.allocator.free(path); // 마지막 쓰기가 향한 저장소(②d)
@@ -27724,7 +27535,7 @@ test "원격 이벤트가 행을 «에이전트 행» 으로 바꾼다 — 상�
 
 // [RA7 조각 2·3] **한 tmux 세션의 pane 둘은 슬롯 둘이다.** wire 의 `pane` 이 다른 두 이벤트 흐름을 한 Term 에 넣으면
 // 예전엔 마지막 이벤트가 상태를 정했다(실기 ④ — «행 하나, 탭은 한 세션»). 이제 pane 마다 슬롯이 갈리고 Term 배지는
-// 하나라도 running 이면 running(결정 1), 알림은 pane 마다, 턴 끝은 각자 봉인·스냅샷을 청한다.
+// 하나라도 running 이면 running(결정 1), 알림은 pane 마다, 턴 끝도 각자다.
 test "훅 원격 프레임: tmux pane 둘은 슬롯 둘 — 배지는 하나라도 running 이면 running, 턴 끝·알림은 각자 (RA7)" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const io = std.Io.Threaded.global_single_threaded.io();
@@ -27752,15 +27563,12 @@ test "훅 원격 프레임: tmux pane 둘은 슬롯 둘 — 배지는 하나라�
     term.agent_remote_nonce_len = nonce.len;
     term.agent_kind = .none;
     term.rt.observation.ssh_remote_dest_present = true;
-    agent_ops.test_turn_snapshot_calls = 0;
 
-    // pane %0 은 세션 A, pane %1 은 세션 B. 세션 시작 둘이 한 배치 — base 스냅샷이 **세션마다** 청해진다(슬롯마다 배치).
+    // pane %0 은 세션 A, pane %1 은 세션 B. 세션 시작 둘이 한 배치다.
     agent_ops.consumeRemoteAgentLines(&session, term, &.{
         "{\"nonce\":\"4331_7\",\"pane\":\"%0\",\"line\":\"claude\\t{\\\"hook_event_name\\\":\\\"SessionStart\\\",\\\"session_id\\\":\\\"S-A\\\"}\"}",
         "{\"nonce\":\"4331_7\",\"pane\":\"%1\",\"line\":\"claude\\t{\\\"hook_event_name\\\":\\\"SessionStart\\\",\\\"session_id\\\":\\\"S-B\\\"}\"}",
     }, 50);
-    try std.testing.expectEqual(@as(usize, 2), agent_ops.test_turn_snapshot_calls); // base 둘 — 옛 배치 하나면 1 이었다
-    agent_ops.test_turn_snapshot_calls = 0;
     // 한 배치에 섞어 넣는다 — A 는 턴을 끝내고 B 는 아직 돈다.
     agent_ops.consumeRemoteAgentLines(&session, term, &.{
         "{\"nonce\":\"4331_7\",\"pane\":\"%0\",\"line\":\"claude\\t{\\\"hook_event_name\\\":\\\"UserPromptSubmit\\\",\\\"session_id\\\":\\\"S-A\\\",\\\"cwd\\\":\\\"/srv/app\\\",\\\"prompt\\\":\\\"A 의 일\\\"}\"}",
@@ -27781,15 +27589,9 @@ test "훅 원격 프레임: tmux pane 둘은 슬롯 둘 — 배지는 하나라�
     // ⑵ Term 배지: 하나라도 running 이면 running(결정 1) — 옛 동작은 마지막 이벤트(A 의 Stop → idle)가 정했다.
     try std.testing.expectEqual(maru.session.agent_observer.State.running, agent_ops.hookSlotsAggregate(&session, term).state);
     try std.testing.expectEqual(maru.session.agent_observer.State.running, term.agent_state);
-    // ⑶ A 의 턴 끝이 봉인·스냅샷을 청했고(세션 A 로), B 는 아직이다.
-    try std.testing.expectEqual(@as(usize, 1), agent_ops.test_turn_snapshot_calls);
-    try std.testing.expectEqualStrings("S-A", agent_ops.test_last_turn_session[0..agent_ops.test_last_turn_session_len]);
-    const sealed = session.turn_captures.sealedTurn(agent_ops.test_last_turn_capture) orelse return error.NoSealedTurn;
-    try std.testing.expectEqualStrings("/srv/app/a.zig", sealed.entries.items[0].path);
-    try std.testing.expect(session.turn_captures.openTurn("S-B") == null); // B 는 캡처할 경로가 아직 없다
-    // ⑷ 대표 슬롯은 가장 최근 pane(%0 — 마지막 이벤트) — 대화 줄이 그것을 읽는다.
+    // ⑶ 대표 슬롯은 가장 최근 pane(%0 — 마지막 이벤트) — 대화 줄이 그것을 읽는다.
     try std.testing.expectEqualStrings("A 끝", agent_ops.primaryHookSlot(&session, term).transcript.reply());
-    // ⑷' 훅 cwd 도 대표 슬롯에서 — 인라인만 보면 비어 있어 폴더줄·원격 스냅샷이 사라진다(실기 2 pane e2e 가 잡았다).
+    // ⑷ 훅 cwd 도 대표 슬롯에서 — 인라인만 보면 비어 있어 폴더줄이 사라진다(실기 2 pane e2e 가 잡았다).
     try std.testing.expectEqualStrings("/srv/app", git_ops.remoteCwd(&session, term));
     // ⑸ 알림: A 의 완료가 나온다. B 는 아직 running 이라 없다.
     pa.slot.notice.since_ms = session.awakeMs() -| maru.session.agent_hook_mode.completion_quiet_ms;
@@ -27797,14 +27599,12 @@ test "훅 원격 프레임: tmux pane 둘은 슬롯 둘 — 배지는 하나라�
     try std.testing.expectEqual(maru.session.agent_hook_mode.Notice.done, n1.kind);
     try std.testing.expect(agent_ops.takeAgentHookNotice(&session, term) == null);
 
-    // B 가 끝난다 — 이제 idle, 두 번째 스냅샷(세션 B), 두 번째 알림.
+    // B 가 끝난다 — 이제 idle, 두 번째 알림.
     agent_ops.consumeRemoteAgentLines(&session, term, &.{
         "{\"nonce\":\"4331_7\",\"pane\":\"%1\",\"line\":\"claude\\t{\\\"hook_event_name\\\":\\\"PreToolUse\\\",\\\"session_id\\\":\\\"S-B\\\",\\\"tool_name\\\":\\\"Write\\\",\\\"tool_input\\\":{\\\"file_path\\\":\\\"/srv/app/b.zig\\\"}}\"}",
         "{\"nonce\":\"4331_7\",\"pane\":\"%1\",\"line\":\"claude\\t{\\\"hook_event_name\\\":\\\"Stop\\\",\\\"session_id\\\":\\\"S-B\\\",\\\"last_assistant_message\\\":\\\"B 끝\\\"}\"}",
     }, 200);
     try std.testing.expectEqual(maru.session.agent_observer.State.idle, agent_ops.hookSlotsAggregate(&session, term).state);
-    try std.testing.expectEqual(@as(usize, 2), agent_ops.test_turn_snapshot_calls);
-    try std.testing.expectEqualStrings("S-B", agent_ops.test_last_turn_session[0..agent_ops.test_last_turn_session_len]);
     try std.testing.expectEqualStrings("B 끝", agent_ops.primaryHookSlot(&session, term).transcript.reply());
     pb.slot.notice.since_ms = session.awakeMs() -| maru.session.agent_hook_mode.completion_quiet_ms;
     const n2 = agent_ops.takeAgentHookNotice(&session, term) orelse return error.MissingNoticeB;
@@ -27851,9 +27651,9 @@ test "훅 원격 프레임: tmux pane 둘은 슬롯 둘 — 배지는 하나라�
 }
 
 // [RA7 조각 4] **pane 슬롯이 둘이면 사이드바에 pane 행이 선다.** 에이전트 행 아래에 pane 이름 순으로 한 줄씩, 응답이 있으면
-// 2줄. 클릭은 Term 까지만 가되 그 pane 의 세션을 «최근 세션» 으로 기억한다(에이전트 탭이 그 링을 보인다). pane 이 하나면
+// 2줄. 클릭은 Term 까지만 가되 그 pane 을 대표 슬롯으로 올린다. pane 이 하나면
 // 행을 안 편다(에이전트 행이 곧 그 pane).
-test "훅 원격 프레임: pane 슬롯이 둘이면 사이드바에 pane 행이 서고, 클릭은 그 pane 의 세션을 최근 세션으로 (RA7)" {
+test "훅 원격 프레임: pane 슬롯이 둘이면 사이드바에 pane 행이 서고, 클릭은 그 pane 을 대표로 올린다 (RA7)" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     // Exercise normal event times and a clock ahead of the click clock.
     // The second case makes a stale representative deterministic.
@@ -27950,15 +27750,14 @@ test "훅 원격 프레임: pane 슬롯이 둘이면 사이드바에 pane 행이
         try std.testing.expectEqual(@as(u8, 1), session.sidebar_rows.items[first.? + 1].agent_pane.lines);
         try std.testing.expectEqualStrings("S-A", agent_ops.primaryHookSlot(&session, term).transcript.identity()); // 마지막 이벤트가 %12
 
-        // 클릭: 대표 슬롯이 그 pane 으로 바뀌고(대화 줄), «최근 세션» 이 그 pane 의 세션이 된다 — 에이전트 탭이 그 링을 본다.
-        agent_ops.rememberPaneSession(&session, p0.tab, p0.pane, p0.term, "%3");
+        // 클릭: 대표 슬롯이 그 pane 으로 바뀐다(대화 줄).
+        agent_ops.selectRemotePane(&session, p0.tab, p0.pane, p0.term, "%3");
         try std.testing.expectEqualStrings("S-B", agent_ops.primaryHookSlot(&session, term).transcript.identity());
-        try std.testing.expectEqualStrings("S-B", session.last_agent_session orelse "");
-        agent_ops.rememberPaneSession(&session, p1.tab, p1.pane, p1.term, "%12");
-        try std.testing.expectEqualStrings("S-A", session.last_agent_session orelse "");
+        agent_ops.selectRemotePane(&session, p1.tab, p1.pane, p1.term, "%12");
+        try std.testing.expectEqualStrings("S-A", agent_ops.primaryHookSlot(&session, term).transcript.identity());
 
         // **실제 마우스 경로**로도 같다 — 그리고 pane 행은 ✕ 가 없으니 ✕ 자리(오른쪽 끝)를 눌러도 Term 이 닫히지 않고
-        // 그 pane 의 세션이 최근 세션이 된다(`pane_name == null and 닫기영역` 조건 — 지우면 pane 행 클릭이 Term 을 닫는다).
+        // 그 pane 이 대표가 된다(`pane_name == null and 닫기영역` 조건 — 지우면 pane 행 클릭이 Term 을 닫는다).
         const terms_before = pane_ops.activePane(&session).terms.items.len;
         const close_x: f64 = sidebar_ops.sidebarColumns(&session).?.closeXRange(session.cell_width_px).start;
         const rowY = struct {
@@ -27971,7 +27770,6 @@ test "훅 원격 프레임: pane 슬롯이 둘이면 사이드바에 pane 행이
         session.mouse(1, close_x, rowY(&session, first.?), 0, 0); // %3 행(첫 pane 행)의 ✕ 자리
         session.mouse(3, close_x, rowY(&session, first.?), 0, 0);
         try std.testing.expectEqual(terms_before, pane_ops.activePane(&session).terms.items.len); // 안 닫혔다
-        try std.testing.expectEqualStrings("S-B", session.last_agent_session orelse ""); // %3 = S-B
         try std.testing.expectEqualStrings("S-B", agent_ops.primaryHookSlot(&session, term).transcript.identity());
 
         // pane 행의 그리기 텍스트: 이름 + 상태 문구(그 슬롯의 상태 — B 는 idle, A 는 running), 2줄째는 응답.
@@ -28227,140 +28025,6 @@ test "훅 원격 프레임: 슬롯 상한에 밀린 pane 은 «+N pane 밀림» 
     try std.testing.expectEqual(max_panes, pane_rows);
     try std.testing.expectEqual(@as(u16, 1), (noticeRow(session.sidebar_rows.items) orelse return error.NoNoticeRow).agent_pane.more);
 }
-
-// [AT7 조각 3] **턴 스냅샷 영속 배선** — 봉인·push 뒤 `persist` 가 디스크에 쓰고, 새 창(재시작)의 첫 조회가 같은 링·같은 사본을
-// 되살리며, tree 확인이 «없다» 로 오면 세션을 통째로 접고 에이전트 탭이 «오래되어 사라졌다» 를 말한다. 창을 열 때 «최근 세션» 은
-// 첫 이벤트 전에 미리 되살아난다.
-test "턴 스냅샷 영속 배선(AT7): 쓰고, 재시작한 창이 되살리고, tree 가 없으면 통째로 접으며 «사라졌다» 로 말한다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const a = std.testing.allocator;
-    const io = std.testing.io;
-    const turn_ring_persist = @import("app_session/turn_ring_persist.zig");
-    const turn_store = @import("app_session/turn_store.zig");
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var base_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const base = base_buf[0..try tmp.dir.realPath(io, &base_buf)];
-    turn_ring_persist.test_allow = true;
-    turn_ring_persist.test_base = base;
-    defer {
-        turn_ring_persist.test_allow = false;
-        turn_ring_persist.test_base = null;
-    }
-    const sid = "0f6c1a2e-aaaa-4bbb-8ccc-ddddeeeeffff";
-
-    // 창 1: 봉인된 사본 + 링 두 칸 → persist.
-    {
-        const s1 = try initSmokeSessionSized(a);
-        defer a.destroy(s1);
-        defer s1.deinit();
-        // 먼저 버릴 턴 하나를 들여 **id 가 1 이 아니게** 한다 — 되살린 창의 새 id 가 우연히 옛 id 와 같으면 «새 id 로 바꾼다» 가
-        // 검증되지 않는다(적대적 1회차 뮤턴트 P3 가 그 우연으로 살아남았다).
-        const filler: maru.session.turn_capture.Turn = .{ .shell_calls = 1 };
-        _ = s1.turn_captures.adoptSealed(a, filler);
-        var turn: maru.session.turn_capture.Turn = .{ .shell_calls = 1 };
-        try turn.entries.append(a, .{ .path = try a.dupe(u8, "src/x.zig"), .trigger = .edit, .before = .{ .text = try a.dupe(u8, "A\n") }, .after = .{ .text = try a.dupe(u8, "B\n") }, .before_trusted = true });
-        const cid = s1.turn_captures.adoptSealed(a, turn);
-        try std.testing.expectEqual(@as(u64, 2), cid);
-        // 저장소 키는 **다른 기계**(`mac1:`)로 둔다 — 그 기계의 소켓이 없어 tree 확인이 실제 git 으로 나가지 않는다(판정자가 답을 심는다).
-        const ring = s1.turn_rings.ringFor(sid, "mac1:/repo/one").?;
-        ring.push(.{ .tree = "1111111111111111111111111111111111111111", .captured_s = 10 });
-        ring.push(.{ .tree = "2222222222222222222222222222222222222222", .captured_s = 20, .title = "두 번째 턴", .turn_key = "t-2", .capture_id = cid });
-        turn_ring_persist.persist(s1, sid);
-        // 파일 수·`✎` 는 **뒤늦게 온다**(요약 결과) — 그 자리(`applyTurnSummary`)도 디스크에 써야 재시작 뒤 «N개 파일» 이 남는다
-        // (적대적 3회차 R3c: 그 호출을 지우면 파일에 files-known=0 이 남는다).
-        s1.scm_turn_summary_head = try a.dupe(u8, "2222222222222222222222222222222222222222");
-        s1.scm_turn_summary_session = try a.dupe(u8, sid);
-        scm_dock_ops.applyTurnSummary(s1, true, ":100644 100644 aaaa bbbb M\tsrc/x.zig\n1\t1\tsrc/x.zig\n");
-        var mp: [std.fs.max_path_bytes]u8 = undefined;
-        const mpath = try std.fmt.bufPrint(&mp, "{s}/{s}/{s}/{s}", .{ base, turn_store.dir_rel, sid, turn_store.manifest_name });
-        try std.testing.expect((std.Io.Dir.cwd().statFile(io, mpath, .{}) catch null) != null);
-    }
-
-    // 창 2(재시작): «최근 세션» 이 창 상태로 돌아오면 첫 이벤트 전에 링이 선다.
-    const s2 = try initSmokeSessionSized(a);
-    defer a.destroy(s2);
-    defer s2.deinit();
-    s2.git_backend = try git_backend_mod.Backend.init(s2.io);
-    git_ops.rememberAgentSession(s2, sid);
-    try std.testing.expect(s2.turn_rings.find(sid) == null);
-    turn_ring_persist.onWindowRestored(s2);
-    const r2 = s2.turn_rings.find(sid) orelse return error.NotRestored;
-    try std.testing.expectEqual(@as(usize, 2), r2.len);
-    try std.testing.expectEqualStrings("2222222222222222222222222222222222222222", r2.latest().?.oid());
-    try std.testing.expectEqualStrings("두 번째 턴", r2.latest().?.titleText());
-    try std.testing.expect(r2.latest().?.files_known);
-    try std.testing.expectEqualStrings("mac1:/repo/one", s2.turn_rings.repoFor(sid));
-    try std.testing.expectEqual(@as(u64, 1), r2.latest().?.capture_id); // 새 창의 첫 id — 옛 2 가 아니다
-    const rt = s2.turn_captures.sealedTurn(r2.latest().?.capture_id) orelse return error.NoCapture;
-    try std.testing.expectEqualStrings("B\n", rt.entries.items[0].after.?.text);
-    try std.testing.expectEqual(@as(u32, 1), rt.edited_count);
-    // tree 확인이 걸렸다(아직 안 냈다 — 저장소가 없어 갈 데가 없다).
-    try std.testing.expectEqualStrings(sid, s2.turn_tree_checks[0].sessionId());
-    // 두 번 되살리지 않는다(메모리가 더 새롭다).
-    try std.testing.expect(!turn_ring_persist.maybeRestore(s2, sid));
-    // 되살린 링 머리와 같은 tree 가 첫 스냅샷으로 오면 **dedup** 된다(적대적 5회차 — 되살린 뒤 같은 tree 를 또 밀면 «빈 비교 행» 이
-    // 돌아온다). `Ring.push` 의 «같은 tree 연속은 안 넣는다» 가 되살린 항목에도 그대로 선다.
-    s2.turn_rings.findMut(sid).?.push(.{ .tree = "2222222222222222222222222222222222222222", .captured_s = 25 });
-    try std.testing.expectEqual(@as(usize, 2), s2.turn_rings.find(sid).?.len);
-    // 맵이 꽉 찬 채로 되살리면 가장 오래 안 쓴 세션이 밀리고 그 자취가 남는다(`ringFor` 와 같은 규칙).
-    {
-        var k: usize = 0;
-        var kb: [8]u8 = undefined;
-        while (k < maru.session.turn_snapshot.max_sessions) : (k += 1) {
-            _ = s2.turn_rings.ringFor(try std.fmt.bufPrint(&kb, "F{d}", .{k}), "mac1:/r").?;
-        }
-        try std.testing.expect(s2.turn_rings.find(sid) == null); // 되살린 것이 가장 오래돼 밀렸다
-        try std.testing.expect(s2.turn_rings.wasEvicted(sid));
-        // 디스크에 남아 있으니 다시 말하면 되살아난다 — 그리고 «밀림» 자취는 지워지고 F0 이 밀린다.
-        try std.testing.expect(turn_ring_persist.maybeRestore(s2, sid));
-        try std.testing.expect(!s2.turn_rings.wasEvicted(sid));
-        try std.testing.expect(s2.turn_rings.wasEvicted("F0"));
-        try std.testing.expectEqual(@as(usize, 2), s2.turn_rings.find(sid).?.len);
-    }
-
-    // **옛 링에 대한 답은 적용하지 않는다**(적대적 3회차 R3b): 확인을 낸 뒤 링이 바뀌었으면(여기서는 새 턴이 쌓임) «없다» 가 와도
-    // 접지 않고 지금 링으로 다시 묻는다 — 옛 저장소의 tree 를 새 저장소에 물어 멀쩡한 새 링을 접던 결함.
-    {
-        const c = &s2.turn_tree_checks[0];
-        c.submitted = true;
-        @memcpy(c.latest[0..40], "2222222222222222222222222222222222222222");
-        c.latest_len = 40;
-        s2.turn_rings.findMut(sid).?.push(.{ .tree = "3333333333333333333333333333333333333333", .captured_s = 30 });
-        var stale: git_backend_mod.TreeCheckResult = .{ .session_len = sid.len, .ok = false };
-        @memcpy(stale.session[0..sid.len], sid);
-        try std.testing.expect(s2.git_backend.?.testInjectTreeCheckResult(stale));
-        turn_ring_persist.pump(s2);
-        try std.testing.expect(s2.turn_rings.find(sid) != null); // 안 접혔다
-        try std.testing.expect(!s2.turn_rings.wasExpired(sid));
-        try std.testing.expectEqualStrings(sid, s2.turn_tree_checks[0].sessionId()); // 다시 묻는다
-        try std.testing.expect(!s2.turn_tree_checks[0].submitted);
-        // 다시 낸 것처럼 머리를 맞춰 둔다(저장소가 없어 실제로는 못 낸다).
-        c.submitted = true;
-        @memcpy(c.latest[0..40], "3333333333333333333333333333333333333333");
-        c.latest_len = 40;
-    }
-
-    // tree 가 없다는 답 → 세션 통째로: 링·자취·디스크. 에이전트 탭의 빈 이유는 «사라졌다».
-    var res: git_backend_mod.TreeCheckResult = .{ .session_len = sid.len, .ok = false };
-    @memcpy(res.session[0..sid.len], sid);
-    try std.testing.expect(s2.git_backend.?.testInjectTreeCheckResult(res));
-    turn_ring_persist.pump(s2);
-    try std.testing.expect(s2.turn_rings.find(sid) == null);
-    try std.testing.expect(s2.turn_rings.wasExpired(sid));
-    try std.testing.expect(!s2.turn_rings.wasEvicted(sid));
-    try std.testing.expectEqual(@as(usize, 0), s2.turn_tree_checks[0].len);
-    var mp2: [std.fs.max_path_bytes]u8 = undefined;
-    const mpath2 = try std.fmt.bufPrint(&mp2, "{s}/{s}/{s}/{s}", .{ base, turn_store.dir_rel, sid, turn_store.manifest_name });
-    try std.testing.expect((std.Io.Dir.cwd().statFile(io, mpath2, .{}) catch null) == null);
-    // 디스크가 사라졌으니 다시 되살아나지도 않는다.
-    try std.testing.expect(!turn_ring_persist.maybeRestore(s2, sid));
-
-    // «사라졌다» 는 그 세션이 다시 말하면(새 링) 지워진다.
-    _ = s2.turn_rings.ringFor(sid, "mac1:/repo/one").?;
-    try std.testing.expect(!s2.turn_rings.wasExpired(sid));
-}
-
 // [RA7 조각 5 — 적대적 3회차] **원격 Term 둘이 한 카드에 있어도 pane 행·고지는 각자 것이다.** 낡음 판정의 «에이전트 행 뒤에 붙은
 // pane 행 수» 셈은 다음 `.agent` 행에서 멈춰야 한다 — 안 그러면 두 번째 Term 의 pane 행이 첫 Term 의 것으로 세어져 매 tick 재투영하거나,
 // 반대로 어긋난 행 수를 «맞다» 고 읽는다. 고지도 surface 별 자취라 한쪽에만 선다.
@@ -28458,171 +28122,6 @@ test "훅 원격 프레임: 원격 Term 둘의 pane 행과 밀림 고지는 서�
     try std.testing.expectEqual(@as(usize, 2), countAfter(session.sidebar_rows.items, ti2, &names2)); // t2 는 그대로, 고지 없음
     try std.testing.expect(names2[1].len > 0);
 }
-
-// [AT3c] **원격 프레임이 봉인·스냅샷까지 닿는다.** 예전 `consumeRemoteAgentLines` 는 `applied` 를 버려 원격 Term 에
-// 봉인도 스냅샷도 없었다. 이 판정자는 위 캡처 규칙 판정자(`testApplyHookEvent`)보다 **한 층 위** — 실제 wire 프레임
-// (`{"nonce":…,"line":"claude\t{…}"}`)이 원격 소비자 → `TurnBatch` → `sealTurnCaptureNow` → `captureTurnSnapshot` 을
-// 지나는지를 호출 수와 봉인 id 로 본다.
-test "훅 원격 프레임: 턴 끝이 봉인과 스냅샷 요청까지 닿는다 — 원격 캡처는 읽지 않은 채 봉인된다 (AT3c)" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    const a = std.testing.allocator;
-    test_config_text = agent_hooks_on_config;
-    defer test_config_text = "";
-
-    var session: AppSession = .{ .allocator = a, .io = std.testing.io };
-    try session.init(io, a, .{
-        .abi_version = abi_version,
-        .cols = 20,
-        .rows = 5,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.window_focused = false;
-
-    const term = pane_ops.activePane(&session).activeTerm();
-    var ch = maru.session.remote_agent_stream.Channel.init(0);
-    _ = ch.feed("{\"hello\":\"maru-agent-events\",\"v\":1}", 0);
-    term.agent_remote_channel = ch;
-    const nonce = "4331_7";
-    @memcpy(term.agent_remote_nonce[0..nonce.len], nonce);
-    term.agent_remote_nonce_len = nonce.len;
-    term.agent_kind = .none;
-    term.rt.observation.ssh_remote_dest_present = true;
-
-    agent_ops.test_turn_snapshot_calls = 0;
-    agent_ops.test_last_turn_capture = 0;
-    // 한 배치: 세션 시작 → 편집 도구가 저쪽 경로를 겨냥 → 턴 끝. 로컬에 없는 경로다(읽으면 «못 읽음» 이 된다).
-    agent_ops.consumeRemoteAgentLines(&session, term, &.{
-        "{\"nonce\":\"4331_7\",\"line\":\"claude\\t{\\\"hook_event_name\\\":\\\"SessionStart\\\",\\\"session_id\\\":\\\"S-rw\\\",\\\"cwd\\\":\\\"/srv/app\\\"}\"}",
-        "{\"nonce\":\"4331_7\",\"line\":\"claude\\t{\\\"hook_event_name\\\":\\\"UserPromptSubmit\\\",\\\"session_id\\\":\\\"S-rw\\\",\\\"prompt\\\":\\\"고쳐줘\\\"}\"}",
-        "{\"nonce\":\"4331_7\",\"line\":\"claude\\t{\\\"hook_event_name\\\":\\\"PreToolUse\\\",\\\"session_id\\\":\\\"S-rw\\\",\\\"tool_name\\\":\\\"Edit\\\",\\\"tool_input\\\":{\\\"file_path\\\":\\\"/srv/app/src/a.zig\\\"}}\"}",
-        "{\"nonce\":\"4331_7\",\"line\":\"claude\\t{\\\"hook_event_name\\\":\\\"Stop\\\",\\\"session_id\\\":\\\"S-rw\\\",\\\"last_assistant_message\\\":\\\"다 했습니다\\\"}\"}",
-    }, 100);
-
-    // ⑴ 스냅샷을 **한 번** 청했고, 그 세션으로 청했다.
-    try std.testing.expectEqual(@as(usize, 1), agent_ops.test_turn_snapshot_calls);
-    try std.testing.expectEqualStrings("S-rw", agent_ops.test_last_turn_session[0..agent_ops.test_last_turn_session_len]);
-    // ⑵ 봉인이 스냅샷보다 먼저 났고 그 id 가 요청에 실렸다 — 링이 사본을 가리킬 수 있다.
-    const id = agent_ops.test_last_turn_capture;
-    try std.testing.expect(id != 0);
-    try std.testing.expect(session.turn_captures.openTurn("S-rw") == null);
-    const sealed = session.turn_captures.sealedTurn(id) orelse return error.NoSealedTurn;
-    // ⑶ 원격 규칙으로 봉인됐다 — 경로는 적혔고 내용은 읽지 않았다.
-    try std.testing.expect(sealed.remote);
-    try std.testing.expectEqual(@as(usize, 1), sealed.entries.items.len);
-    const e = sealed.entries.items[0];
-    try std.testing.expectEqualStrings("/srv/app/src/a.zig", e.path);
-    try std.testing.expect(e.before == .unknown and e.before.unknown == .remote);
-    try std.testing.expect(e.editTargeted());
-
-    // ⑷ 다음 턴은 새 봉인이다 — 배치가 갈려도 진행 중 사본이 이어진다(Pre 만 온 배치 → Stop 만 온 배치).
-    agent_ops.consumeRemoteAgentLines(&session, term, &.{
-        "{\"nonce\":\"4331_7\",\"line\":\"claude\\t{\\\"hook_event_name\\\":\\\"UserPromptSubmit\\\",\\\"session_id\\\":\\\"S-rw\\\",\\\"prompt\\\":\\\"또\\\"}\"}",
-        "{\"nonce\":\"4331_7\",\"line\":\"claude\\t{\\\"hook_event_name\\\":\\\"PreToolUse\\\",\\\"session_id\\\":\\\"S-rw\\\",\\\"tool_name\\\":\\\"Write\\\",\\\"tool_input\\\":{\\\"file_path\\\":\\\"/srv/app/src/b.zig\\\"}}\"}",
-    }, 200);
-    try std.testing.expectEqual(@as(usize, 1), agent_ops.test_turn_snapshot_calls); // 아직 턴 끝이 아니다
-    try std.testing.expect(session.turn_captures.openTurn("S-rw") != null);
-    agent_ops.consumeRemoteAgentLines(&session, term, &.{
-        "{\"nonce\":\"4331_7\",\"line\":\"claude\\t{\\\"hook_event_name\\\":\\\"Stop\\\",\\\"session_id\\\":\\\"S-rw\\\"}\"}",
-    }, 300);
-    try std.testing.expectEqual(@as(usize, 2), agent_ops.test_turn_snapshot_calls);
-    try std.testing.expect(agent_ops.test_last_turn_capture != id);
-    const second = session.turn_captures.sealedTurn(agent_ops.test_last_turn_capture) orelse return error.NoSecondTurn;
-    try std.testing.expect(second.remote);
-    try std.testing.expectEqualStrings("/srv/app/src/b.zig", second.entries.items[0].path);
-}
-
-// [AT3c] **실제 원격 로그 재생**(opt-in — `MARU_REMOTE_REPLAY_LOG=<원격 훅 로그 ndjson>`). 이 Mac 에 남은 실제 원격 훅
-// 로그(`~/.cache/maru/remote-agent-events/t*.ndjson`, 원격 쪽 모양 `<provider>\t<payload>`)를 스트리머와 같은 이스케이프
-// (`cli.agent_events.formatEvent`)로 프레임에 싸서 원격 소비자에 통째로 흘린다. 보는 것: 턴 끝마다 스냅샷을 청하고,
-// 봉인된 턴은 전부 원격 규칙(읽지 않음)이며, 경로는 전부 절대경로다. env 가 없으면 건너뛴다(CI 에는 그 로그가 없다).
-test "훅 원격 프레임: 실제 원격 로그를 통째로 재생해도 봉인·스냅샷 규율이 선다 (AT3c 실데이터)" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const log_path_z = std.c.getenv("MARU_REMOTE_REPLAY_LOG") orelse return error.SkipZigTest;
-    const log_path = std.mem.span(log_path_z);
-    if (log_path.len == 0) return error.SkipZigTest;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    const a = std.testing.allocator;
-    test_config_text = agent_hooks_on_config;
-    defer test_config_text = "";
-
-    const raw = try std.Io.Dir.cwd().readFileAlloc(io, log_path, a, .limited(64 * 1024 * 1024));
-    defer a.free(raw);
-
-    var session: AppSession = .{ .allocator = a, .io = std.testing.io };
-    try session.init(io, a, .{
-        .abi_version = abi_version,
-        .cols = 20,
-        .rows = 5,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.window_focused = false;
-    const term = pane_ops.activePane(&session).activeTerm();
-    var ch = maru.session.remote_agent_stream.Channel.init(0);
-    _ = ch.feed("{\"hello\":\"maru-agent-events\",\"v\":1}", 0);
-    term.agent_remote_channel = ch;
-    const nonce = "4331_7";
-    @memcpy(term.agent_remote_nonce[0..nonce.len], nonce);
-    term.agent_remote_nonce_len = nonce.len;
-    term.rt.observation.ssh_remote_dest_present = true;
-    agent_ops.test_turn_snapshot_calls = 0;
-
-    var frames: std.ArrayListUnmanaged([]const u8) = .empty;
-    defer {
-        for (frames.items) |f| a.free(f);
-        frames.deinit(a);
-    }
-    var lines: usize = 0;
-    var stops: usize = 0;
-    var it = std.mem.splitScalar(u8, raw, '\n');
-    while (it.next()) |line| {
-        if (line.len == 0) continue;
-        lines += 1;
-        if (std.mem.indexOf(u8, line, "\"hook_event_name\":\"Stop\"") != null) stops += 1;
-        var buf: std.ArrayListUnmanaged(u8) = .empty;
-        try maru.cli.agent_events.formatEvent(&buf, a, nonce, line, "%16");
-        try frames.append(a, try buf.toOwnedSlice(a));
-    }
-    // 스트리머처럼 **여러 배치**로 흘린다 — 한 배치에 턴 끝이 여럿 들어오기도, 턴이 배치 경계에 걸리기도 한다.
-    var now_ms: u64 = 100;
-    var i: usize = 0;
-    var seen_sealed: usize = 0;
-    var seen_entries: usize = 0;
-    var last_capture: maru.session.turn_capture.Id = 0;
-    while (i < frames.items.len) : (i += 7) {
-        const end = @min(i + 7, frames.items.len);
-        agent_ops.consumeRemoteAgentLines(&session, term, frames.items[i..end], now_ms);
-        now_ms += 500;
-        if (agent_ops.test_last_turn_capture != last_capture and agent_ops.test_last_turn_capture != 0) {
-            last_capture = agent_ops.test_last_turn_capture;
-            if (session.turn_captures.sealedTurn(last_capture)) |turn| {
-                seen_sealed += 1;
-                try std.testing.expect(turn.remote);
-                for (turn.entries.items) |e| {
-                    seen_entries += 1;
-                    try std.testing.expect(maru.path_shape.isAbsolute(e.path));
-                    // 읽은 흔적이 없다 — before 도 after 도 «읽지 않았다» 다(사본 예산이 0 이다).
-                    try std.testing.expect(e.before == .unknown);
-                    const after = e.after orelse return error.AfterMissing;
-                    try std.testing.expect(after == .unknown and after.unknown == .remote);
-                }
-            }
-        }
-    }
-    std.debug.print("\n[AT3c replay] {s}: lines {d} · Stop {d} · snapshot calls {d} · sealed seen {d} · entries {d} · shell calls(last) {d}\n", .{
-        log_path,                                                                     lines, stops, agent_ops.test_turn_snapshot_calls, seen_sealed, seen_entries,
-        if (session.turn_captures.sealedTurn(last_capture)) |t| t.shell_calls else 0,
-    });
-    try std.testing.expect(lines > 0);
-    // 턴 끝마다 스냅샷을 청한다 — 배치 안에 턴 끝이 여럿이면 한 번이라 `<=`, 0 이면 배선이 죽은 것이라 `>0`.
-    try std.testing.expect(agent_ops.test_turn_snapshot_calls > 0);
-    try std.testing.expect(agent_ops.test_turn_snapshot_calls <= stops + 1);
-}
-
 test "훅 게이트를 끄면 원격 축도 접힌다 — 안 접으면 한 Term 을 두 소스가 쓴다" {
     // **계약 §1 의 «소스는 Term 마다 정확히 하나» 가 여기서 깨질 뻔했다.** 게이트가 꺼지면 `modeFor` 는
     // `.observe` 를 주고 그 가지는 `pollAgentState` 가 `agent_state` 를 쓴다. 그런데 채널을 계속 돌리면
@@ -28952,81 +28451,47 @@ test "훅 Term 은 두 소스를 함께 읽고 권위표가 중재한다 — 알
     try std.testing.expect(std.mem.indexOf(u8, with_reason.title, maru.i18n.t(.agent_hook_notice_failed)) != null);
     try std.testing.expect(std.mem.indexOf(u8, with_reason.body, "Please run /login") != null);
 
-    // ── ⑤ **훅 모드도 턴이 끝나면 작업트리를 굳힌다**(계약 §1 표) ─────────────────────────
-    // 관측 모드는 `pollAgentState` 가 그 일을 하는데 훅 모드는 그 함수를 아예 안 부른다(§1.3 배타).
-    // 여기서 안 하면 **게이트를 켠 것만으로** «에이전트가 방금 바꾼 것» 이 통째로 사라진다.
-    // 저장소가 없으면 그 함수가 조용히 돌아가므로 결과가 아니라 **호출 자체**를 센다.
-    term.hook.progress = .{};
-    term.agent_state = .unknown;
-    term.agent_hook_cursor = .{};
-    term.agent_hook_cursor_inode = 0;
-    agent_ops.test_turn_snapshot_calls = 0;
-    try tmp.dir.writeFile(io, .{ .sub_path = log_rel, .data = "claude\t{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"조사해줘\"}\n" });
-    agent_ops.pollAgentHookEvents(&session, term, false);
-    try std.testing.expectEqual(@as(usize, 0), agent_ops.test_turn_snapshot_calls); // 턴 시작은 끝이 아니다
-    try tmp.dir.writeFile(io, .{ .sub_path = log_rel, .data = "claude\t{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"조사해줘\"}\n" ++ "claude\t{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"다 했습니다\"}\n" });
-    agent_ops.pollAgentHookEvents(&session, term, false);
-    try std.testing.expectEqual(@as(usize, 1), agent_ops.test_turn_snapshot_calls);
-
-    // 자식이 남아 lead 를 붙잡은 동안에는 **아직 턴 끝이 아니다** — 그때 찍으면 자식이 고칠 파일이
-    // 스냅샷 뒤에 바뀌어 «AI 가 바꾼 것» 에서 빠진다.
-    term.hook.progress = .{};
-    term.agent_state = .unknown;
-    term.agent_hook_cursor = .{};
-    term.agent_hook_cursor_inode = 0;
-    agent_ops.test_turn_snapshot_calls = 0;
-    try tmp.dir.writeFile(io, .{ .sub_path = log_rel, .data = "claude\t{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"조사해줘\"}\n" ++ "claude\t{\"hook_event_name\":\"SubagentStart\",\"agent_id\":\"a5\"}\n" ++ "claude\t{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"다 했습니다\"}\n" });
-    agent_ops.pollAgentHookEvents(&session, term, false);
-    try std.testing.expectEqual(@as(usize, 0), agent_ops.test_turn_snapshot_calls);
-    try tmp.dir.writeFile(io, .{ .sub_path = log_rel, .data = "claude\t{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"조사해줘\"}\n" ++ "claude\t{\"hook_event_name\":\"SubagentStart\",\"agent_id\":\"a5\"}\n" ++ "claude\t{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"다 했습니다\"}\n" ++ "claude\t{\"hook_event_name\":\"SubagentStop\",\"agent_id\":\"a5\"}\n" });
-    agent_ops.pollAgentHookEvents(&session, term, false);
-    try std.testing.expectEqual(@as(usize, 1), agent_ops.test_turn_snapshot_calls);
-
-    // 한 배치에 턴 끝이 **여럿** 들어와도 한 번만 찍는다. 배치 안의 이벤트는 모두 같은 작업트리를
-    // 보므로 여러 번 찍어도 나오는 tree 가 같다 — 비용만 는다(회전본을 건질 때가 특히 그렇다).
-    term.hook.progress = .{};
-    term.agent_state = .unknown;
-    term.agent_hook_cursor = .{};
-    term.agent_hook_cursor_inode = 0;
-    agent_ops.test_turn_snapshot_calls = 0;
-    try tmp.dir.writeFile(io, .{ .sub_path = log_rel, .data = "claude\t{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"조사해줘\"}\n" ++ "claude\t{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"다 했습니다\"}\n" ++ "claude\t{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"조사해줘\"}\n" ++ "claude\t{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"다 했습니다\"}\n" });
-    agent_ops.pollAgentHookEvents(&session, term, false);
-    try std.testing.expectEqual(@as(usize, 1), agent_ops.test_turn_snapshot_calls);
-
-    // ── ⑤b **세션이 시작되면 base(턴 0)를 찍는다**(AT1) ───────────────────────────────────
-    // 타임라인은 「턴 K = 스냅샷[K+1] ↔ 스냅샷[K]」라 스냅샷이 하나면 완료된 턴이 **0개**다. base 가
-    // 없으면 그 세션의 **첫 턴이 화면에 아예 안 뜬다** — 두 번째 턴이 끝나야 보인다.
-    term.hook.progress = .{};
-    term.agent_state = .unknown;
-    term.agent_hook_cursor = .{};
-    term.agent_hook_cursor_inode = 0;
-    agent_ops.test_turn_snapshot_calls = 0;
-    try tmp.dir.writeFile(io, .{ .sub_path = log_rel, .data = "claude\t{\"hook_event_name\":\"SessionStart\",\"session_id\":\"44444444-4444-4444-8444-444444444444\"}\n" });
-    agent_ops.pollAgentHookEvents(&session, term, false);
-    try std.testing.expectEqual(@as(usize, 1), agent_ops.test_turn_snapshot_calls);
-
-    // **돌고 있을 때의 `SessionStart` 는 base 가 아니다 — 그리고 두 번 찍지 않는다.**
-    // resume·컨텍스트 압축이 턴 중간에 `SessionStart` 를 만드는데, 그 전이(`running → idle`)는 이미
-    // «턴 끝» 으로 찍힌다. 그 자리를 base 로도 세면 **한 이벤트가 두 사유**를 만들어 셈이 갈린다.
-    // `opensSessionBase` 의 `previous != .running` 한 줄이 그것을 막고, 이 단언이 그 줄을 지킨다.
-    term.hook.progress = .{};
-    term.agent_state = .unknown;
-    term.agent_hook_cursor = .{};
-    term.agent_hook_cursor_inode = 0;
-    agent_ops.test_turn_snapshot_calls = 0;
-    try tmp.dir.writeFile(io, .{ .sub_path = log_rel, .data = "claude\t{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"조사해줘\"}\n" ++ "claude\t{\"hook_event_name\":\"SessionStart\",\"session_id\":\"44444444-4444-4444-8444-444444444444\"}\n" });
-    agent_ops.pollAgentHookEvents(&session, term, false);
-    try std.testing.expectEqual(@as(usize, 1), agent_ops.test_turn_snapshot_calls);
-
-    // 배치에 base 와 턴 끝이 **함께** 와도 한 번이다(첫 프롬프트가 곧바로 끝난 세션).
-    term.hook.progress = .{};
-    term.agent_state = .unknown;
-    term.agent_hook_cursor = .{};
-    term.agent_hook_cursor_inode = 0;
-    agent_ops.test_turn_snapshot_calls = 0;
-    try tmp.dir.writeFile(io, .{ .sub_path = log_rel, .data = "claude\t{\"hook_event_name\":\"SessionStart\",\"session_id\":\"44444444-4444-4444-8444-444444444444\"}\n" ++ "claude\t{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"조사해줘\"}\n" ++ "claude\t{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"다 했습니다\"}\n" });
-    agent_ops.pollAgentHookEvents(&session, term, false);
-    try std.testing.expectEqual(@as(usize, 1), agent_ops.test_turn_snapshot_calls);
+    // ── ⑤ **턴이 끝나면 「변경」 목록을 다시 읽는다** ─────────────────────────────────────
+    // 에이전트가 고친 폴더는 감시 밖일 수 있다. 읽기가 이미 도는 중으로 두어 git 을 띄우지 않고, 다시 읽을
+    // 차례가 됐다는 표식(머리 줄의 `stale`)만 본다.
+    {
+        const dock_before = .{ session.dock_initialized, session.dock.presented, session.dock.collapsed, session.dock.view };
+        session.dock_initialized = true;
+        session.dock.presented = true;
+        session.dock.collapsed = false;
+        session.dock.view = .source_control;
+        session.git_inflight = 1;
+        scm_dock_ops.seedRepoStatusForTest(&session, "/r", "main", "");
+        defer {
+            session.dock_initialized, session.dock.presented, session.dock.collapsed, session.dock.view = dock_before;
+            session.git_inflight = 0;
+            scm_dock_ops.forgetRepoStatus(&session);
+        }
+        const status = &session.scm_repo_status.items[0];
+        const prompt = "claude\t{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"조사해줘\"}\n";
+        const child = "claude\t{\"hook_event_name\":\"SubagentStart\",\"agent_id\":\"a5\"}\n";
+        const stop = "claude\t{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"다 했습니다\"}\n";
+        const child_stop = "claude\t{\"hook_event_name\":\"SubagentStop\",\"agent_id\":\"a5\"}\n";
+        term.hook.progress = .{};
+        term.agent_state = .unknown;
+        term.agent_hook_cursor = .{};
+        term.agent_hook_cursor_inode = 0;
+        var log: []const u8 = prompt;
+        for ([_]struct { more: []const u8, stale: bool }{
+            .{ .more = "", .stale = false }, // 턴 시작은 끝이 아니다
+            .{ .more = child ++ stop, .stale = false }, // 자식이 남아 lead 를 붙잡았다
+            .{ .more = child_stop, .stale = true }, // 마지막 자식이 끝났다
+        }) |step| {
+            const grown = try std.mem.concat(a, u8, &.{ log, step.more });
+            if (log.ptr != prompt.ptr) a.free(log);
+            log = grown;
+            try tmp.dir.writeFile(io, .{ .sub_path = log_rel, .data = log });
+            agent_ops.pollAgentHookEvents(&session, term, false);
+            errdefer a.free(log);
+            try std.testing.expectEqual(step.stale, status.stale);
+        }
+        a.free(log);
+    }
 
     // ── ⑥ **자식이 만든 턴 끝의 알림 본문은 lead 의 것이다** ───────────────────────────────
     // lead 가 먼저 끝나고 자식이 남으면 턴 끝 전이는 마지막 `SubagentStop` 에서 일어난다. 그 이벤트의
@@ -29100,9 +28565,9 @@ test "훅 Term 은 두 소스를 함께 읽고 권위표가 중재한다 — 알
     try std.testing.expect(std.mem.indexOf(u8, ok.title, maru.i18n.t(.agent_hook_notice_done)) != null);
     try std.testing.expect(std.mem.indexOf(u8, ok.body, "다 했습니다") != null);
 
-    // ── ⑦ **신원은 payload 가 정한다**(AT1) ────────────────────────────────────────────────
+    // ── ⑦ **신원은 payload 가 정한다** ────────────────────────────────────────────────
     // 훅 모드에는 신원을 갱신할 다른 자리가 **없다** — `refreshAgentSessionIdentity` 는 `.observe`
-    // 분기 전용이다(§1.3 배타). 이것이 없으면 링이 빈 신원이나 `/clear` 뒤의 낡은 신원에 붙는다.
+    // 분기 전용이다(§1.3 배타). 이것이 없으면 저장되는 `agent-resume` 이 빈 신원이나 `/clear` 뒤의 낡은 신원이 된다.
     term.hook.progress = .{};
     term.agent_state = .unknown;
     term.agent_hook_cursor = .{};
@@ -29132,38 +28597,6 @@ test "훅 Term 은 두 소스를 함께 읽고 권위표가 중재한다 — 알
     try std.testing.expectEqualStrings("11111111-1111-4111-8111-111111111111", term.hook.transcript.identity());
     try std.testing.expect(app_runtime.workspace_checkpoint.change_revision > 0);
     try std.testing.expectEqual(maru.app.workspace_checkpoint_product.ChangeKind.agent_session, app_runtime.workspace_checkpoint.last_change_kind);
-    // **캡처가 실제로 읽는 자리까지 이어 본다.** `identity()` 는 중간 필드일 뿐이고, `captureTurnSnapshot`
-    // 이 링의 키로 쓰는 것은 `sessionIdentityFor` 다 — 그 둘이 이어져 있어야 「훅 모드에서 링이 선다」가
-    // 성립한다. (링이 실제로 서는 것까지는 실제 git 저장소가 필요해 별도 통합 test 가 본다.)
-    try std.testing.expectEqualStrings(
-        "11111111-1111-4111-8111-111111111111",
-        git_ops.sessionIdentityFor(&session, term.surfaceId()),
-    );
-
-    try std.testing.expectEqualStrings("11111111-1111-4111-8111-111111111111", term.hook.transcript.identity());
-
-    // ── ⑧ **한 배치에 다음 턴이 시작돼도 스냅샷은 «끝난 턴» 의 사실을 든다**(AT2 적대적 검증) ────────
-    // `Stop(p-1)` 다음 `UserPromptSubmit(p-2)` 가 한 tick 에 함께 올 수 있다(사용자가 곧바로 다음
-    // 프롬프트를 넣으면 그렇다). 배치 **끝**에서 진행 상태를 읽으면 그때 `turnKey()` 는 이미 `p-2` 이고
-    // `reply()` 는 그 프롬프트가 지워 **비어 있다** — 턴 1의 스냅샷에 턴 2의 키가 붙는다.
-    // 계약 §3.1 이 「시각으로 맞추면 tick 지연에서 어긋난다」며 키를 도입한 바로 그 어긋남이다.
-    term.hook.progress = .{};
-    term.agent_state = .unknown;
-    term.agent_hook_cursor = .{};
-    term.agent_hook_cursor_inode = 0;
-    try tmp.dir.writeFile(io, .{
-        .sub_path = log_rel,
-        .data = "claude\t{\"hook_event_name\":\"UserPromptSubmit\",\"prompt_id\":\"p-1\",\"prompt\":\"첫 질문\"}\n" ++ "claude\t{\"hook_event_name\":\"Stop\",\"prompt_id\":\"p-1\",\"last_assistant_message\":\"첫 답\"}\n" ++ "claude\t{\"hook_event_name\":\"UserPromptSubmit\",\"prompt_id\":\"p-2\",\"prompt\":\"둘째 질문\"}\n",
-    });
-    agent_ops.pollAgentHookEvents(&session, term, false);
-    // 배치가 끝난 지금 진행 상태는 **이미 다음 턴**이다 — 그것을 그대로 실으면 안 된다.
-    try std.testing.expectEqualStrings("p-2", term.hook.progress.turnKey());
-    try std.testing.expectEqual(@as(usize, 0), term.hook.transcript.reply().len);
-    // **그런데 스냅샷에 넘어간 것은 끝난 턴(`p-1`)의 사실이어야 한다.** 이것을 안 재면 「전제만 보고
-    // 결과는 안 보는」 test 가 된다 — 배치 끝에서 읽는 구현이 위 두 단언은 그대로 통과시킨다.
-    try std.testing.expectEqualStrings("p-1", agent_ops.test_last_turn_key[0..agent_ops.test_last_turn_key_len]);
-    try std.testing.expectEqualStrings("첫 답", agent_ops.test_last_turn_title[0..agent_ops.test_last_turn_title_len]);
-
     // **자식은 부모의 신원을 옮기지 않는다**(계약 §2) — codex 자식이 자기 축을 싣고 온다는 실측이 근거다.
     term.hook.progress = .{};
     term.agent_state = .unknown;
@@ -29176,9 +28609,8 @@ test "훅 Term 은 두 소스를 함께 읽고 권위표가 중재한다 — 알
     agent_ops.pollAgentHookEvents(&session, term, false);
     try std.testing.expectEqualStrings("11111111-1111-4111-8111-111111111111", term.hook.transcript.identity());
 
-    // **상한을 넘는 id 는 채택하지 않는다 — 자르지 않는다.** `Cache.setIdentity` 는 `@min` 으로 자르는데
-    // `RingMap.ringFor` 는 그 길이를 정상 키로 받으므로, 앞부분을 공유하는 서로 다른 두 세션의 링이
-    // **말없이 병합된다**. 실측(2026-08-24)에서는 전부 36바이트 UUID 라 이 가지가 밟힌 적이 없다 —
+    // **상한을 넘는 id 는 채택하지 않는다 — 자르지 않는다.** `Cache.setIdentity` 는 `@min` 으로 자르므로
+    // 앞부분을 공유하는 서로 다른 두 세션이 **말없이 하나가 된다**. 실측(2026-08-24)에서는 전부 36바이트 UUID 라 이 가지가 밟힌 적이 없다 —
     // 그럼에도 재는 이유는 밟혔을 때의 오염이 조용하기 때문이다.
     term.agent_hook_cursor = .{};
     term.agent_hook_cursor_inode = 0;
@@ -29217,101 +28649,6 @@ test "훅 Term 은 두 소스를 함께 읽고 권위표가 중재한다 — 알
     try std.testing.expectEqualStrings("33333333-3333-4333-8333-333333333333", term.hook.transcript.identity());
     try std.testing.expectEqualStrings("새 세션의 답", term.hook.transcript.reply());
 }
-
-// [AT3 §4.4] **캡처 배선을 훅 로그로만 몬다**: `PreToolUse` 가 before 를 뜨고, 그 사이 파일이 바뀌고,
-// `Stop` 이 after 를 읽어 봉인한다. 순수 층(`turn_capture`)과 읽기(`capture_file`)는 각자 테스트가
-// 있으므로 여기서 보는 것은 **배선**이다 — 어떤 이벤트가 무엇을 트리거하는가.
-test "훅 캡처: PreToolUse 가 before 를 뜨고 Stop 이 봉인한다 (AT3)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = try tmp.dir.realPath(io, &root_buf);
-    const root = root_buf[0..root_len];
-
-    try tmp.dir.writeFile(io, .{ .sub_path = "edited.zig", .data = "before\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "read_only.zig", .data = "same\n" });
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.git_repo = try allocator.dupe(u8, root);
-
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-
-    var edited_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const edited_abs = try std.fmt.bufPrint(&edited_buf, "{s}/edited.zig", .{root});
-    var read_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const read_abs = try std.fmt.bufPrint(&read_buf, "{s}/read_only.zig", .{root});
-
-    // 신원을 payload 로 세운다(AT1) — 없으면 캡처가 아무것도 안 한다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-cap" });
-
-    // ① `Edit` 은 before 를 뜬다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-cap",
-        .tool_name = "Edit",
-        .file_path = edited_abs,
-    });
-    // ② `Read` 도 경로를 실어 오지만 **편집으로 세지 않는다**(실측: 경로 이벤트의 70%가 Read).
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-cap",
-        .tool_name = "Read",
-        .file_path = read_abs,
-    });
-    // ③ `Bash` 는 경로를 안 주므로 아무것도 안 는다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-cap",
-        .tool_name = "Bash",
-        .tool_command = "sed -i s/a/b/ x.txt",
-    });
-
-    {
-        const open = session.turn_captures.openTurn("S-cap") orelse return error.NoOpenTurn;
-        try std.testing.expectEqual(@as(usize, 2), open.entries.items.len); // Bash 는 안 는다
-        try std.testing.expectEqualStrings("before\n", open.entries.items[0].before.text);
-        try std.testing.expectEqual(maru.session.turn_capture.Trigger.edit, open.entries.items[0].trigger);
-        try std.testing.expectEqual(maru.session.turn_capture.Trigger.read, open.entries.items[1].trigger);
-    }
-
-    // 도구가 실제로 고친다(우리 before 는 이미 손에 있다).
-    try tmp.dir.writeFile(io, .{ .sub_path = "edited.zig", .data = "after!\n" });
-    // `Read` 한 파일도 셸이 고쳤다고 치자 — **그래도 `✎` 가 아니다**(편집 도구 소행이 아니므로).
-    try tmp.dir.writeFile(io, .{ .sub_path = "read_only.zig", .data = "changed by shell\n" });
-
-    // ④ 턴이 끝나면 after 를 읽어 봉인한다. **봉인은 배치 루프가 `applied.turn_end` 에서 한다** —
-    // 배치 끝으로 밀면 다음 턴의 사본이 섞인다(아래 「배치 안에서 다음 턴」 테스트가 그것을 잰다).
-    const sealed_id = agent_ops.sealTurnCaptureNow(session, term);
-    try std.testing.expect(sealed_id != 0);
-    agent_ops.captureTurnSnapshot(session, term.surfaceId(), .{ .key = "p-1", .title = "끝" }, sealed_id);
-
-    try std.testing.expect(session.turn_captures.openTurn("S-cap") == null); // 진행 중 자리는 비었다
-    const sealed = session.turn_captures.sealedTurn(sealed_id) orelse return error.NoSealedTurn;
-    try std.testing.expectEqual(@as(usize, 2), sealed.entries.items.len);
-    try std.testing.expectEqualStrings("after!\n", sealed.entries.items[0].after.?.text);
-    // **핵심 판정**: 편집 도구가 바꾼 것만 센다. 둘 다 내용이 달라졌는데 답은 1이다.
-    try std.testing.expectEqual(@as(u32, 1), sealed.edited_count);
-    // **캐시가 훑어 센 값과 같아야 한다** — 봉인이 안 채우면 여기서 0 ≠ 1 로 갈린다.
-    try std.testing.expectEqual(sealed.countEdited(), sealed.edited_count);
-}
-
-// [AT3 §4.4] **backlog 따라잡기 중에는 캡처하지 않는다.** 그 이벤트는 창이 없던 시간의 것이라 도구가
-// 이미 오래전에 끝났고, 지금 읽으면 **현재 내용을 끝난 턴의 before 로 이름 붙인다** — 없는 것보다 나쁘다.
-// [AT3] **한 배치에 두 턴이 들어오면 사본이 섞이면 안 된다.** 봉인은 배치 끝에 한 번 도는데 캡처는
-// 이벤트마다 열린 버킷에 쓴다 — `Stop` 뒤에 온 다음 턴의 `PreToolUse` 가 **끝난 턴의 사본**에 들어가면
-// 그 턴의 `✎` 와 배지가 남의 편집을 센다. AT2 가 턴 키에서 고친 것과 **같은 모양의 결함**이다.
 test "훅 턴 시각: 중단 뒤 새 프롬프트는 옛 턴의 시각을 물려받지 않는다" {
     // **첫 구현이 여기서 틀렸다.** `turn_open` 의 불리언 경계만 보면, 중단 뒤 새 프롬프트가 올 때
     // `reset` 이 턴을 닫았다가 같은 이벤트가 다시 열어 `true → true` 가 되고 경계가 서지 않는다.
@@ -29361,1161 +28698,6 @@ test "훅 턴 시각: 중단 뒤 새 프롬프트는 옛 턴의 시각을 물려
     try std.testing.expect(!term.hook.progress.turn_open);
     try std.testing.expectEqual(@as(i96, 0), term.hook.turn_opened_wall_ns);
 }
-
-test "훅 캡처: 배치 안에서 다음 턴이 시작돼도 사본이 안 섞인다 (AT3)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = try tmp.dir.realPath(io, &root_buf);
-    const root = root_buf[0..root_len];
-    try tmp.dir.writeFile(io, .{ .sub_path = "first.zig", .data = "1\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "second.zig", .data = "2\n" });
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.git_repo = try allocator.dupe(u8, root);
-
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-
-    var first_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const first = try std.fmt.bufPrint(&first_buf, "{s}/first.zig", .{root});
-    var second_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const second = try std.fmt.bufPrint(&second_buf, "{s}/second.zig", .{root});
-
-    // 한 배치에 **두 턴**: 턴1 의 편집 → 턴1 끝 → 턴2 시작 → 턴2 의 편집.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-mix" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .user_prompt_submit, .session_id = "S-mix", .turn_key = "p-1" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-mix",
-        .tool_name = "Edit",
-        .file_path = first,
-    });
-    const applied_stop = agent_ops.testApplyHookEvent(session, term, .{ .kind = .stop, .session_id = "S-mix", .turn_key = "p-1" });
-    // ⚠️ **여기서 봉인한다** — 제품의 배치 루프가 `applied.turn_end` 에서 하는 그것이다. 아래 두
-    // 이벤트는 다음 턴의 것이라, 봉인이 배치 끝으로 밀리면 그것들이 이 사본에 섞인다.
-    try std.testing.expect(applied_stop.turn_end);
-    const sealed_id = agent_ops.sealTurnCaptureNow(session, term);
-    try std.testing.expect(sealed_id != 0);
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .user_prompt_submit, .session_id = "S-mix", .turn_key = "p-2" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-mix",
-        .tool_name = "Edit",
-        .file_path = second,
-    });
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-mix",
-        .tool_name = "Bash",
-        .tool_command = "ls",
-    });
-
-    // 배치 끝에 도는 스냅샷 요청(제품과 같은 순서 — 이미 봉인된 id 를 받는다).
-    agent_ops.captureTurnSnapshot(session, term.surfaceId(), .{ .key = "p-1", .title = "끝" }, sealed_id);
-
-    const sealed = session.turn_captures.sealedTurn(sealed_id) orelse return error.NoSealedTurn;
-    // **턴1 의 사본에는 턴1 의 파일만** 있어야 한다.
-    try std.testing.expectEqual(@as(usize, 1), sealed.entries.items.len);
-    try std.testing.expect(std.mem.endsWith(u8, sealed.entries.items[0].path, "first.zig"));
-    // 셸 수도 마찬가지다 — 다음 턴의 `Bash` 를 세면 고지가 거짓 수를 말한다.
-    try std.testing.expectEqual(@as(u32, 0), sealed.shell_calls);
-}
-
-// [AT0/AT1] **끝난 턴은 그 턴을 돌린 세션의 링에 실린다.** 배치 끝에 신원을 다시 조회하면 그 사이
-// `SessionStart(새 id)` 가 온 경우(`/clear`) **끝난 턴이 새 세션의 링에 붙는다** — 링 소유를 세션으로
-// 옮긴 AT0 이 막으려던 그것이다. 실측(2026-08-26): `Stop` 직후 677건 중 세션이 바뀐 `SessionStart` 1건.
-test "턴 스냅샷: 배치 안에서 신원이 갈려도 끝난 턴은 옛 세션에 남는다 (AT0)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-old" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .user_prompt_submit, .session_id = "S-old", .turn_key = "p-1" });
-    const stopped = agent_ops.testApplyHookEvent(session, term, .{ .kind = .stop, .session_id = "S-old", .turn_key = "p-1" });
-    try std.testing.expect(stopped.turn_end);
-
-    // 제품의 배치 루프가 **여기서** 사실을 굳힌다.
-    var facts: agent_ops.BatchTurnFacts = .{};
-    facts.captureFrom(&term.hook);
-    try std.testing.expectEqualStrings("S-old", facts.facts().session);
-
-    // 그 뒤 같은 배치에서 `/clear` — 신원이 갈린다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-new" });
-    try std.testing.expectEqualStrings("S-new", term.hook.transcript.identity());
-
-    // 배치 끝의 캡처는 **굳혀 둔 신원**을 써야 한다 — 지금 신원을 쓰면 옛 턴이 새 세션에 붙는다.
-    agent_ops.test_turn_snapshot_calls = 0;
-    agent_ops.captureTurnSnapshot(session, term.surfaceId(), facts.facts(), 0);
-    try std.testing.expectEqual(@as(usize, 1), agent_ops.test_turn_snapshot_calls);
-    // **굳혀 둔 신원으로 실으려 했는가** — 지금 신원(`S-new`)을 쓰면 옛 턴이 새 링으로 간 것이다.
-    try std.testing.expectEqualStrings(
-        "S-old",
-        agent_ops.test_last_turn_session[0..agent_ops.test_last_turn_session_len],
-    );
-}
-
-// [AT3] **요청 중인 사본은 sweep 이 안 건드린다.** 봉인된 사본은 `submitSnapshot` 뒤 **harvest 가 돌
-// 때까지** 링에 없다(git worker 가 tree 를 뜨는 동안). 그 창에 다음 턴이 끝나면 sweep 이 돌고, 그것이
-// 링만 보면 **아직 쓸 사본을 해제한다** — 그 뒤 harvest 가 push 해도 그 턴의 `✎` 와 고지가 조용히 사라진다.
-test "훅 캡처: 링에 실리기 전 요청 중인 사본을 sweep 이 지우지 않는다 (AT3)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-
-    const gpa = session.allocator;
-    // 턴 N 을 봉인하고 «제출됐다» 고 둔다 — 링에는 아직 없다(harvest 전).
-    try std.testing.expect(session.turn_captures.noteBefore(gpa, "S-inflight", "/r/a.zig", .edit, .empty));
-    const in_flight = session.turn_captures.seal(gpa, "S-inflight");
-    try std.testing.expect(in_flight != 0);
-    session.turn_snapshot_capture = in_flight;
-
-    // 그 창에서 다음 턴이 끝나 sweep 이 돈다.
-    git_ops.sweepTurnCaptures(session);
-
-    // **아직 살아 있어야 한다** — 링만 보는 구현은 여기서 죽는다.
-    try std.testing.expect(session.turn_captures.sealedTurn(in_flight) != null);
-
-    // 그리고 요청이 끝나 그 값이 비면(harvest 가 push 하고 지운다) **그때는 정리된다** —
-    // 앞 절반만 보면 「아무것도 안 지우는」 구현이 통과한다.
-    session.turn_snapshot_capture = 0;
-    git_ops.sweepTurnCaptures(session);
-    try std.testing.expect(session.turn_captures.sealedTurn(in_flight) == null);
-}
-
-// [AT4 §5] **셸 호출은 캡처와 같은 게이트를 지난다.** 게이트를 공유하지 않으면 「창이 없던 시간의 셸
-// 명령」이 지금 턴에 세어져 고지가 **거짓 수**를 말한다.
-// [AT4] **셸만 쓴 턴도 봉인에 닿아야 한다.** `Store.seal` 은 「붙일 것이 있으면 봉인한다」로 넓혔지만
-// 배선이 그 앞에서 `entries.len == 0` 으로 돌아서면 **경로가 0개인 셸 전용 턴이 seal 에 닿지 못한다** —
-// 그러면 `capture_id == 0` 이 되어 **고지가 가장 필요한 자리에서만 사라진다.** 순수 층 테스트는
-// `Store.seal` 을 직접 부르므로 이 갈라짐을 못 잡는다. 그래서 배선으로 한 번 더 묻는다.
-test "훅 캡처: 셸만 쓴 턴도 배선에서 봉인된다 (AT4)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-only" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-only",
-        .tool_name = "Bash",
-        .tool_command = "ls",
-    });
-    // 경로는 **하나도 없다** — 셸 도구는 경로를 안 준다.
-    try std.testing.expectEqual(@as(usize, 0), session.turn_captures.openTurn("S-only").?.entries.items.len);
-
-    const id = agent_ops.sealTurnCaptureNow(session, term);
-    try std.testing.expect(id != 0);
-    try std.testing.expectEqual(@as(u32, 1), (session.turn_captures.sealedTurn(id) orelse return error.NoSealedTurn).shell_calls);
-
-    // **결과 Ⓑ** — 봉인에 닿아야 `seal` 의 `defer` 가 열린 슬롯을 비운다. 안 닿으면 슬롯이 남아
-    // **셸 수가 다음 턴으로 샌다**(턴1 이 3회면 턴2 가 「5개」라고 말한다). 같은 세션에 한 번 더 물어본다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-only",
-        .tool_name = "Bash",
-        .tool_command = "pwd",
-    });
-    try std.testing.expectEqual(@as(u32, 1), session.turn_captures.openTurn("S-only").?.shell_calls);
-
-    // **반대쪽** — 셸도 경로도 없는 턴은 여전히 `0` 이다. 이것이 없으면 「무조건 봉인한다」가 통과한다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-none" });
-    try std.testing.expectEqual(@as(u64, 0), agent_ops.sealTurnCaptureNow(session, term));
-}
-
-// [AT3b-1] **셸 구간 배선**: `PreToolUse(Bash)` 가 열고 같은 `tool_use_id` 의 `PostToolUse`/`PostToolUseFailure`
-// 가 닫으며, 턴 끝이 열린 것을 전부 닫아 봉인된 턴에 싣는다. 규율(시각 보정·상한·중복)은 순수 층
-// `shell_bracket` 이 갖고, 여기서 보는 것은 **어떤 이벤트가 어느 게이트에서 무엇을 트리거하는가**다.
-test "훅 캡처: 셸 구간이 Pre 로 열리고 Post 로 닫히며 턴 끝이 전부 닫는다 (AT3b-1)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-br" });
-
-    // ① 성공한 명령: Pre 가 열고 Post 가 닫는다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-br", .tool_name = "Bash", .tool_command = "ls", .tool_use_id = "toolu_a" });
-    try std.testing.expect(session.turn_captures.openTurn("S-br").?.shell.busy());
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .post_tool_use, .session_id = "S-br", .tool_name = "Bash", .tool_use_id = "toolu_a", .duration_ms = 40 });
-    try std.testing.expect(!session.turn_captures.openTurn("S-br").?.shell.busy());
-    try std.testing.expectEqual(@as(usize, 1), session.turn_captures.openTurn("S-br").?.shell.sealed().len);
-
-    // ② 실패한 명령: claude 는 `PostToolUse` 대신 `PostToolUseFailure` 를 보낸다 — 그것도 닫는다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-br", .tool_name = "Bash", .tool_command = "exit 3", .tool_use_id = "toolu_b" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .post_tool_use_failure, .session_id = "S-br", .tool_name = "Bash", .tool_use_id = "toolu_b", .duration_ms = 10 });
-    try std.testing.expect(!session.turn_captures.openTurn("S-br").?.shell.busy());
-    try std.testing.expectEqual(@as(usize, 2), session.turn_captures.openTurn("S-br").?.shell.sealed().len);
-
-    // ③ 배경 호출: 띄운 순간 오는 Post 로는 안 닫힌다 — 턴 끝까지 연다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-br", .tool_name = "Bash", .tool_command = "sleep 9", .tool_use_id = "toolu_bg", .run_in_background = true });
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .post_tool_use, .session_id = "S-br", .tool_name = "Bash", .tool_use_id = "toolu_bg", .duration_ms = 30 });
-    try std.testing.expect(session.turn_captures.openTurn("S-br").?.shell.busy());
-
-    // ③b 다른 provider의 늦은 이벤트는 이 Claude 턴에 섞이지 않는다.
-    // Codex의 정상 열기/닫기는 아래 별도 Term에서 대조한다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "codex", .session_id = "S-br", .tool_name = "Bash", .tool_command = "ls", .tool_use_id = "exec-codex-1" });
-    try std.testing.expectEqual(@as(usize, 2), session.turn_captures.openTurn("S-br").?.shell.sealed().len);
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .post_tool_use, .provider = "codex", .session_id = "S-br", .tool_name = "Bash", .tool_use_id = "exec-codex-1" });
-    try std.testing.expectEqual(@as(usize, 2), session.turn_captures.openTurn("S-br").?.shell.sealed().len);
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "mimo-code", .session_id = "S-br", .tool_name = "Bash", .tool_command = "ls", .tool_use_id = "x-1" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .post_tool_use, .provider = "mimo-code", .session_id = "S-br", .tool_name = "Bash", .tool_use_id = "x-1" });
-    try std.testing.expectEqual(@as(usize, 2), session.turn_captures.openTurn("S-br").?.shell.sealed().len);
-
-    // ④ `Monitor` 는 셸 수에는 들지만 구간은 안 연다 — 닫을 신호(`Post`)가 그 matcher 에 없다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .session_id = "S-br", .tool_name = "Monitor", .tool_command = "tail -f x", .tool_use_id = "toolu_m" });
-    try std.testing.expectEqual(@as(u32, 4), session.turn_captures.openTurn("S-br").?.shell_calls); // a·b·bg·m — codex·mimo는 다른 provider
-
-    // Positive control: the same Codex events open/close its own provider's slot.
-    const pane = tab_ops.activeTab(session).panes.items[0];
-    const codex = try term_ops.createTerm(session, .{ .command = "/bin/cat" }, .{ .cols = 40, .rows = 10 }, 16, "cat", "/bin/cat");
-    {
-        errdefer term_ops.destroyTerm(session, codex);
-        try pane.terms.append(allocator, codex);
-    }
-    codex.agent_kind = .codex;
-    _ = agent_ops.testApplyHookEvent(session, codex, .{ .kind = .session_start, .provider = "codex", .session_id = "S-codex-br" });
-    _ = agent_ops.testApplyHookEvent(session, codex, .{ .kind = .pre_tool_use, .provider = "codex", .session_id = "S-codex-br", .tool_name = "Bash", .tool_command = "ls", .tool_use_id = "exec-own-1" });
-    try std.testing.expect(session.turn_captures.openTurn("S-codex-br").?.shell.busy());
-    _ = agent_ops.testApplyHookEvent(session, codex, .{ .kind = .post_tool_use, .provider = "codex", .session_id = "S-codex-br", .tool_name = "Bash", .tool_use_id = "exec-own-1" });
-    try std.testing.expectEqual(@as(usize, 1), session.turn_captures.openTurn("S-codex-br").?.shell.sealed().len);
-
-    // ⑤ 게이트: **열기는 backlog 뒤, 닫기는 backlog 앞.** 회전본 tail 의 Post 가 살아 있는 파일에서 연
-    // 구간을 닫아야 한다 — 같은 게이트에 두면 그 구간은 영영 안 닫힌다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-br", .tool_name = "Bash", .tool_command = "make", .tool_use_id = "toolu_d" });
-    term.hook.backlog_catchup = true;
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-br", .tool_name = "Bash", .tool_command = "old", .tool_use_id = "toolu_old" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .post_tool_use, .session_id = "S-br", .tool_name = "Bash", .tool_use_id = "toolu_d", .duration_ms = 5 });
-    term.hook.backlog_catchup = false;
-    {
-        const open = session.turn_captures.openTurn("S-br").?;
-        try std.testing.expectEqual(@as(usize, 3), open.shell.sealed().len); // a·b·d — old 는 열리지 않았다
-        try std.testing.expectEqual(@as(u32, 5), open.shell_calls); // a·b·bg·m·d — backlog 의 Pre 는 세지도 않는다(AT4)
-        // 짝 없는 Post(backlog 에서 건너뛴 Pre 의 것)는 무시하고 센다.
-        _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .post_tool_use, .session_id = "S-br", .tool_name = "Bash", .tool_use_id = "toolu_old" });
-        try std.testing.expectEqual(@as(u32, 1), open.shell.unmatched); // old — 다른 provider의 mimo Post는 전체 거부
-        try std.testing.expect(!open.shell.overflow);
-    }
-
-    // ⑥ 턴 끝: 열린 것(배경)을 닫고 봉인된 턴에 싣는다. 시각은 wall-clock 이다(ctime 과 비교하므로).
-    const id = agent_ops.sealTurnCaptureNow(session, term);
-    try std.testing.expect(id != 0);
-    const sealed = session.turn_captures.sealedTurn(id) orelse return error.NoSealedTurn;
-    try std.testing.expect(!sealed.shell.busy());
-    try std.testing.expectEqual(@as(usize, 4), sealed.shell.sealed().len); // a·b·d + 배경
-    for (sealed.shell.sealed()) |iv| {
-        try std.testing.expect(iv.end_ms >= iv.start_ms);
-        try std.testing.expect(iv.end_ms > 1_577_836_800_000); // 2020-01-01 — monotonic 시계면 여기서 죽는다
-    }
-    // 다음 턴은 빈 구간으로 시작한다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-br", .tool_name = "Bash", .tool_command = "pwd", .tool_use_id = "toolu_next" });
-    try std.testing.expectEqual(@as(usize, 0), session.turn_captures.openTurn("S-br").?.shell.sealed().len);
-    try std.testing.expect(session.turn_captures.openTurn("S-br").?.shell.busy());
-}
-
-test "훅 캡처: 셸 호출을 세고, backlog 에서는 안 센다 (AT4)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = try tmp.dir.realPath(io, &root_buf);
-    const root = root_buf[0..root_len];
-    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = "x\n" });
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.git_repo = try allocator.dupe(u8, root);
-
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-sh" });
-
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-sh",
-        .tool_name = "Bash",
-        .tool_command = "ls",
-    });
-    try std.testing.expectEqual(@as(u32, 1), session.turn_captures.openTurn("S-sh").?.shell_calls);
-
-    // **편집 도구로는 안 는다** — 그쪽은 경로를 주므로 사본이 근거다.
-    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const abs = try std.fmt.bufPrint(&abs_buf, "{s}/a.zig", .{root});
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-sh",
-        .tool_name = "Edit",
-        .file_path = abs,
-    });
-    try std.testing.expectEqual(@as(u32, 1), session.turn_captures.openTurn("S-sh").?.shell_calls);
-
-    // **backlog 중에는 안 센다.**
-    term.hook.backlog_catchup = true;
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-sh",
-        .tool_name = "Bash",
-        .tool_command = "ls",
-    });
-    try std.testing.expectEqual(@as(u32, 1), session.turn_captures.openTurn("S-sh").?.shell_calls);
-
-    // **플래그를 내리면 다시 센다** — 뒤 절반이 없으면 「영영 안 세는」 구현이 통과한다.
-    term.hook.backlog_catchup = false;
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-sh",
-        .tool_name = "Bash",
-        .tool_command = "ls",
-    });
-    try std.testing.expectEqual(@as(u32, 2), session.turn_captures.openTurn("S-sh").?.shell_calls);
-
-    // **자식(서브에이전트)의 셸도 센다.** 계약의 「자식은 부모 **상태**를 안 옮긴다」는 배지·턴 셈의
-    // 규율이지 파일 귀속의 규율이 아니다 — 그 셸 명령이 속할 턴은 부모의 턴 말고 없다.
-    // 실측: 셸 호출의 15.6%가 자식의 것이라, 빼면 고지가 그만큼 적게 센다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-sh",
-        .agent_id = "child-1",
-        .tool_name = "Bash",
-        .tool_command = "ls",
-    });
-    try std.testing.expectEqual(@as(u32, 3), session.turn_captures.openTurn("S-sh").?.shell_calls);
-
-    // **`Monitor` 도 셸 명령을 돌린다**(실측: 71/71 이 `tool_input.command` 를 싣는다). 빼면 고지가
-    // 실제보다 적은 수를 말한다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-sh",
-        .tool_name = "Monitor",
-        .tool_command = "tail -f x.log",
-    });
-    try std.testing.expectEqual(@as(u32, 4), session.turn_captures.openTurn("S-sh").?.shell_calls);
-
-    // ⚠️ **그러나 「`command` 가 있으면 셸」로 넓히면 안 된다.** `apply_patch` 의 `command` 는 패치
-    // 텍스트다 — 그것을 셸로 세면 편집 도구 호출이 「확정할 수 없는 셸 명령」으로 둔갑한다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-sh",
-        .tool_name = "apply_patch",
-        .tool_command = "*** Update File: none.zig\n",
-    });
-    try std.testing.expectEqual(@as(u32, 4), session.turn_captures.openTurn("S-sh").?.shell_calls);
-
-    // MCP 도구·`Agent` 도 셸이 아니다(원격 질의·서브에이전트라 로컬 파일을 안 만진다).
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-sh",
-        .tool_name = "mcp__grafana__query_loki_logs",
-    });
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-sh",
-        .tool_name = "Agent",
-    });
-    try std.testing.expectEqual(@as(u32, 4), session.turn_captures.openTurn("S-sh").?.shell_calls);
-}
-
-// [AT3] **회전본은 진행 중 턴의 사본을 훔쳐 가면 안 된다.** 회전본에 `Stop` 이 들어 있으면 그 자리에서
-// 봉인이 돌 수 있는데, 그 이벤트의 도구는 이미 오래전에 끝나 사본이 없다 — 그런데도 봉인하면 **지금
-// 진행 중인 턴의 열린 버킷**이 엉뚱한 턴으로 굳고 진짜 턴 끝에는 빈 버킷만 남는다.
-test "훅 캡처: 회전본의 Stop 이 진행 중 턴의 사본을 가져가지 않는다 (AT3)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = try tmp.dir.realPath(io, &root_buf);
-    const root = root_buf[0..root_len];
-    try tmp.dir.writeFile(io, .{ .sub_path = "live.zig", .data = "진행 중\n" });
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.git_repo = try allocator.dupe(u8, root);
-
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-rot2" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .user_prompt_submit, .session_id = "S-rot2", .turn_key = "p-live" });
-
-    // 진행 중 턴이 사본을 하나 들고 있다.
-    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const abs = try std.fmt.bufPrint(&abs_buf, "{s}/live.zig", .{root});
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-rot2",
-        .tool_name = "Edit",
-        .file_path = abs,
-    });
-    try std.testing.expectEqual(@as(usize, 1), session.turn_captures.openTurn("S-rot2").?.entries.items.len);
-
-    // 회전본에 **옛 턴의 `Stop`** 이 들어 있다.
-    try tmp.dir.writeFile(io, .{
-        .sub_path = "rot.ndjson",
-        .data = "claude\t{\"hook_event_name\":\"Stop\",\"session_id\":\"S-rot2\",\"prompt_id\":\"p-old\"}\n",
-    });
-    var rot_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const rotated = try std.fmt.bufPrint(&rot_buf, "{s}/rot.ndjson", .{root});
-    agent_ops.drainRotatedAgentHookLogForTest(session, term, rotated);
-
-    // **진행 중 사본이 그대로 있어야 한다** — 봉인하는 구현은 여기서 죽는다(버킷이 비어 있게 된다).
-    const open = session.turn_captures.openTurn("S-rot2") orelse return error.CaptureStolen;
-    try std.testing.expectEqual(@as(usize, 1), open.entries.items.len);
-    try std.testing.expectEqualStrings("진행 중\n", open.entries.items[0].before.text);
-}
-
-// [AT3b-2] **provider 의 셸 diff 가 캡처에 실린다.** `PostToolUse(Bash)` 의 `changedFiles` 가 `Pre` 와 같은 게이트를
-// 지나 엔트리가 되고, 봉인이 after 를 읽어 `✎` 로 선다. 루트 아래 다른 저장소(워크트리)의 경로는 세지 않는다.
-test "훅 캡처: PostToolUse 의 bashEditDiff 가 셸 편집을 캡처에 싣고 워크트리 경로는 거른다 (AT3b-2)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = try tmp.dir.realPath(io, &root_buf);
-    const root = root_buf[0..root_len];
-    try tmp.dir.createDirPath(io, ".git");
-    try tmp.dir.writeFile(io, .{ .sub_path = "by_shell.zig", .data = "sed wrote this\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "read_then_shell.zig", .data = "v1\n" });
-    try tmp.dir.createDirPath(io, ".claude/worktrees/agent-a/src");
-    try tmp.dir.writeFile(io, .{ .sub_path = ".claude/worktrees/agent-a/.git", .data = "gitdir: elsewhere\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = ".claude/worktrees/agent-a/src/other.zig", .data = "other session\n" });
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.git_repo = try allocator.dupe(u8, root);
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-diff" });
-
-    var a_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const by_shell = try std.fmt.bufPrint(&a_buf, "{s}/by_shell.zig", .{root});
-    var b_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const read_then = try std.fmt.bufPrint(&b_buf, "{s}/read_then_shell.zig", .{root});
-    var c_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const in_worktree = try std.fmt.bufPrint(&c_buf, "{s}/.claude/worktrees/agent-a/src/other.zig", .{root});
-
-    // `Read` 가 before 를 떠 둔 파일 하나.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-diff", .tool_name = "Read", .file_path = read_then, .tool_use_id = "toolu_r" });
-    // 셸 명령: Pre 가 구간을 열고, Post 가 닫으면서 changedFiles 셋을 싣는다 — 하나는 워크트리 안, 하나는 루트 밖.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-diff", .tool_name = "Bash", .tool_command = "sed -i …", .tool_use_id = "toolu_s" });
-    var raw_buf: [4 * std.fs.max_path_bytes]u8 = undefined;
-    const raw = try std.fmt.bufPrint(&raw_buf, "[\"{s}\",\"{s}\",\"{s}\",\"/etc/hosts\"]", .{ by_shell, read_then, in_worktree });
-    // 도구가 실제로 고친 뒤의 내용(after 는 봉인 때 읽는다).
-    try tmp.dir.writeFile(io, .{ .sub_path = "read_then_shell.zig", .data = "v2\n" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .post_tool_use, .provider = "claude", .session_id = "S-diff", .tool_name = "Bash", .tool_use_id = "toolu_s", .duration_ms = 40, .changed_files_raw = raw });
-    {
-        const open = session.turn_captures.openTurn("S-diff") orelse return error.NoOpenTurn;
-        // read_then(이미 있음, 플래그) + by_shell(새) + /etc/hosts(루트 밖 — 경로만) = 3. 워크트리 안은 **없다**.
-        try std.testing.expectEqual(@as(usize, 3), open.entries.items.len);
-        // 「경로에 `worktrees` 가 없다」로 재면 이 저장소의 공유 워크트리(`.claude/worktrees/work`)에서 돌 때 **정상 경로도
-        // 걸려** 늘 빨갰다 — tmp 픽스처가 cwd 아래에 서기 때문이다. 재야 할 것은 **픽스처 안의 다른 저장소** 아래 경로다.
-        var wt_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const worktree_dir = try std.fmt.bufPrint(&wt_buf, "{s}/.claude/worktrees/agent-a/", .{root});
-        for (open.entries.items) |e| try std.testing.expect(!std.mem.startsWith(u8, e.path, worktree_dir));
-        try std.testing.expect(open.find(in_worktree) == null);
-        try std.testing.expect(open.find(by_shell) != null);
-        try std.testing.expect(open.entries.items[open.find(read_then).?].shell_diff);
-        try std.testing.expectEqualStrings("v1\n", open.entries.items[open.find(read_then).?].before.text); // 첫 캡처 그대로
-        try std.testing.expect(!open.shell.busy());
-    }
-    // backlog 중의 Post 는 버린다 — 게이트가 Pre 와 같다.
-    term.hook.backlog_catchup = true;
-    var late_buf: [std.fs.max_path_bytes + 8]u8 = undefined;
-    const late = try std.fmt.bufPrint(&late_buf, "[\"{s}/late.zig\"]", .{root});
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .post_tool_use, .provider = "claude", .session_id = "S-diff", .tool_name = "Bash", .tool_use_id = "toolu_late", .changed_files_raw = late });
-    term.hook.backlog_catchup = false;
-    try std.testing.expectEqual(@as(usize, 3), session.turn_captures.openTurn("S-diff").?.entries.items.len);
-
-    // 봉인: after 가 읽히고 셸 diff 근거로 ✎ 가 선다 — by_shell(before 모름) + read_then(v1→v2) = 2. /etc/hosts 는 루트 밖이라 아니다.
-    const id = agent_ops.sealTurnCaptureNow(session, term);
-    try std.testing.expect(id != 0);
-    const sealed = session.turn_captures.sealedTurn(id) orelse return error.NoSealedTurn;
-    try std.testing.expectEqual(@as(u32, 2), sealed.edited_count);
-    try std.testing.expect(sealed.entries.items[sealed.find(by_shell).?].shellOnly());
-    try std.testing.expect(sealed.entries.items[sealed.find(read_then).?].shellOnly());
-}
-
-// [AT3d] **로컬 `Pre(Edit)` 의 before 는 편집 뒤 내용이다.** 훅 로그는 500 ms 폴링으로 읽고 편집 도구는 p50 35 ms 안에
-// 끝나므로(계획 AT3d ②·⑦), 제품이 `Pre(Edit)` 를 읽는 순간 파일은 이미 새 내용이다 — 이 판정자는 그 순서를 결정적으로
-// 만든다(파일을 먼저 고치고 훅 이벤트를 넣는다). 옛 규칙(before≠after)은 이 파일을 `·` 로 떨어뜨렸다(잠복 결함 —
-// 사용자가 로컬 훅을 안 써서 화면에 안 나왔다). 새 규칙은 겨냥 ∧ 목록으로 `✎` 다.
-test "훅 캡처: Read 없이 Edit 한 파일은 폴링이 편집 뒤에 읽어도 겨냥 ∧ 목록으로 ✎ 다 — 되돌림은 Read 가 있을 때만 (AT3d)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = try tmp.dir.realPath(io, &root_buf);
-    const root = root_buf[0..root_len];
-    try tmp.dir.createDirPath(io, ".git");
-    try tmp.dir.writeFile(io, .{ .sub_path = "late.zig", .data = "v2 (already edited when the poll reads)\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "read_first.zig", .data = "v1\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "reverted.zig", .data = "same\n" });
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.git_repo = try allocator.dupe(u8, root);
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-late" });
-
-    var a_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const late = try std.fmt.bufPrint(&a_buf, "{s}/late.zig", .{root});
-    var b_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const read_first = try std.fmt.bufPrint(&b_buf, "{s}/read_first.zig", .{root});
-    var c_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const reverted = try std.fmt.bufPrint(&c_buf, "{s}/reverted.zig", .{root});
-
-    // ⑴ Read 없이 Edit — 제품이 이 이벤트를 읽을 때 파일은 이미 v2 다(위 픽스처).
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-late", .tool_name = "Edit", .file_path = late, .tool_use_id = "toolu_1" });
-    // ⑵ Read 가 앞선 Edit — before 는 진짜 v1, 그 뒤 편집이 v2 를 만든다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-late", .tool_name = "Read", .file_path = read_first, .tool_use_id = "toolu_2" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "read_first.zig", .data = "v2\n" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-late", .tool_name = "Edit", .file_path = read_first, .tool_use_id = "toolu_3" });
-    // ⑶ Read 가 앞선 Edit 인데 턴 끝에 처음과 같다(되돌림).
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-late", .tool_name = "Read", .file_path = reverted, .tool_use_id = "toolu_4" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-late", .tool_name = "Edit", .file_path = reverted, .tool_use_id = "toolu_5" });
-
-    const id = agent_ops.sealTurnCaptureNow(session, term);
-    try std.testing.expect(id != 0);
-    const sealed = session.turn_captures.sealedTurn(id) orelse return error.NoSealedTurn;
-    const e_late = sealed.entries.items[sealed.find(late).?];
-    const e_rf = sealed.entries.items[sealed.find(read_first).?];
-    const e_rev = sealed.entries.items[sealed.find(reverted).?];
-    // 옛 규칙의 결함 그대로: ⑴ 은 before==after 라 «안 바뀜».
-    try std.testing.expect(!e_late.editedByAgent());
-    try std.testing.expect(!e_late.before_trusted);
-    // 새 규칙: ⑴⑵ 겨냥, ⑶ 되돌림.
-    try std.testing.expect(e_late.editTargeted() and !e_late.revertedByAgent());
-    try std.testing.expect(e_rf.editTargeted() and e_rf.before_trusted and !e_rf.revertedByAgent());
-    try std.testing.expect(e_rev.editTargeted() and e_rev.revertedByAgent());
-
-    // 화면: 목록에 있는 ⑴⑵ 는 `✎`, ⑶ 은 `·`(되돌림 — 목록에 있다면 다른 변경이다).
-    var snap: maru.session.turn_snapshot.Snapshot = .{ .capture_id = id };
-    const Origin = chrome.components.scm_dock.types.TurnFileOrigin;
-    try std.testing.expectEqual(Origin.ai_edit, scm_dock_ops.turnFileOriginForTest(session, &snap, "late.zig"));
-    try std.testing.expectEqual(Origin.ai_edit, scm_dock_ops.turnFileOriginForTest(session, &snap, "read_first.zig"));
-    try std.testing.expectEqual(Origin.turn_change, scm_dock_ops.turnFileOriginForTest(session, &snap, "reverted.zig"));
-}
-
-// [AT3c] **원격 턴 스냅샷은 링의 저장소 키에 기계를 싣는다.** `captureTurnSnapshot` 은 테스트에서 git 을 안 돌리므로
-// (`test_allow_turn_snapshot`) 그 자리의 키 조립을 seam 으로 본다 — 기계가 빠지면 두 기계의 같은 철자 경로가 한 링에
-// 섞이고 목록 읽기가 tree 없는 기계로 간다.
-test "턴 스냅샷: 원격 Term 의 링 키에는 목적지가 든다 (AT3c)" {
-    var buf: [maru.session.turn_snapshot.max_repo_len]u8 = undefined;
-    const remote: git_ops.RemoteTarget = .{ .dest = "me@box", .ctl = "/tmp/ctl", .cwd = "/srv/app" };
-    const key = agent_ops.snapshotRepoKey(&buf, remote, remote.cwd) orelse return error.KeyMissing;
-    try std.testing.expectEqualStrings("me@box:/srv/app", key);
-    try std.testing.expectEqualStrings("me@box", maru.session.turn_snapshot.machineOf(key));
-    try std.testing.expectEqualStrings("/srv/app", agent_ops.snapshotRepoKey(&buf, null, "/srv/app").?);
-}
-
-// [AT3c] **원격 Term 의 캡처는 읽지 않는다.** 훅 경로는 저쪽 기계의 것이라 이 기계에서 읽으면 **다른 파일**을
-// 읽는다 — 그래서 이 테스트는 그 경로에 **일부러 로컬 파일을 둔다**: 원격 분기가 빠진 구현은 그 내용을 담고,
-// 올바른 구현은 `.unknown = .remote` 를 담는다. 봉인도 after 를 읽지 않고 `remote` 를 표시하며, 워크트리
-// 제외(`underNestedRepo`)는 로컬 파일시스템을 보는 것이라 원격에서는 돌지 않는다.
-test "훅 캡처: 원격 Term 은 경로만 적고 읽지 않는다 — 봉인은 remote 를 표시한다 (AT3c)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = try tmp.dir.realPath(io, &root_buf);
-    const root = root_buf[0..root_len];
-    try tmp.dir.createDirPath(io, ".git");
-    try tmp.dir.writeFile(io, .{ .sub_path = "edited.zig", .data = "LOCAL BYTES — must not be read\n" });
-    try tmp.dir.createDirPath(io, ".claude/worktrees/w/src");
-    try tmp.dir.writeFile(io, .{ .sub_path = ".claude/worktrees/w/.git", .data = "gitdir: elsewhere\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = ".claude/worktrees/w/src/other.zig", .data = "x\n" });
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    // **이 기계에는 저장소가 없다** — 원격 Term 의 캡처는 로컬 루트를 요구하면 안 된다(원격 pane 만 띄운 창이
-    // 정확히 이 상태다). 로컬 루트를 찾는 구현은 여기서 조용히 아무것도 안 적는다.
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-    // 관측이 «이 Term 은 원격» 이라고 말한다 — `maru ssh` 가 붙은 pane 의 사실.
-    term.rt.observation.ssh_remote_dest_present = true;
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-remote" });
-
-    var a_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const edited = try std.fmt.bufPrint(&a_buf, "{s}/edited.zig", .{root});
-    var c_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const in_worktree = try std.fmt.bufPrint(&c_buf, "{s}/.claude/worktrees/w/src/other.zig", .{root});
-
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-remote", .tool_name = "Edit", .file_path = edited, .tool_use_id = "toolu_e" });
-    // 상대경로 패치(Codex 모양)는 원격에서 루트를 몰라 잇지 못한다 — 지어내지 않고 건너뛴다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "codex", .session_id = "S-remote", .tool_name = "apply_patch", .tool_command = "*** Update File: rel.zig\\n@@\\n-a\\n+b\\n" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-remote", .tool_name = "Bash", .tool_command = "sed …", .tool_use_id = "toolu_s" });
-    var raw_buf: [3 * std.fs.max_path_bytes]u8 = undefined;
-    const raw = try std.fmt.bufPrint(&raw_buf, "[\"{s}\",\"/srv/elsewhere/README.md\",\"relative.txt\"]", .{in_worktree});
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .post_tool_use, .provider = "claude", .session_id = "S-remote", .tool_name = "Bash", .tool_use_id = "toolu_s", .duration_ms = 40, .changed_files_raw = raw });
-    {
-        const open = session.turn_captures.openTurn("S-remote") orelse return error.NoOpenTurn;
-        // edited + worktree(원격에서는 안 거른다) + elsewhere(루트 밖도 경로만) = 3. 상대경로 둘은 없다.
-        try std.testing.expectEqual(@as(usize, 3), open.entries.items.len);
-        const e = open.entries.items[open.find(edited) orelse return error.EditedMissing];
-        try std.testing.expect(e.before == .unknown);
-        try std.testing.expectEqual(maru.session.turn_capture.Unknown.remote, e.before.unknown);
-        try std.testing.expectEqual(maru.session.turn_capture.Trigger.edit, e.trigger);
-        try std.testing.expect(open.find(in_worktree) != null);
-        try std.testing.expect(open.find("/srv/elsewhere/README.md") != null);
-        try std.testing.expect(open.entries.items[open.find("/srv/elsewhere/README.md").?].shell_diff);
-    }
-
-    // 봉인: after 도 읽지 않는다(로컬 파일은 여전히 거기 있다) — 항목마다 `.remote`, 턴에 `remote`.
-    const id = agent_ops.sealTurnCaptureNow(session, term);
-    try std.testing.expect(id != 0);
-    const sealed = session.turn_captures.sealedTurn(id) orelse return error.NoSealedTurn;
-    try std.testing.expect(sealed.remote);
-    for (sealed.entries.items) |e| {
-        const after = e.after orelse return error.AfterMissing;
-        try std.testing.expect(after == .unknown);
-        try std.testing.expectEqual(maru.session.turn_capture.Unknown.remote, after.unknown);
-    }
-    // 편집 도구 겨냥은 목록 join 전까지 `✎` 가 아니고, 셸 diff 둘은 provider 를 믿어 `✎` 다.
-    try std.testing.expectEqual(@as(u32, 2), sealed.edited_count);
-    try std.testing.expect(sealed.entries.items[sealed.find(edited).?].editTargeted());
-    try std.testing.expect(!sealed.entries.items[sealed.find(edited).?].editedByAgent());
-
-    // 같은 Term 이 원격을 벗어나면(관측이 바뀐다) 다시 읽는다 — 분기가 Term 의 «지금» 을 본다.
-    term.rt.observation.ssh_remote_dest_present = false;
-    session.git_repo = try allocator.dupe(u8, root);
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-remote", .tool_name = "Edit", .file_path = edited, .tool_use_id = "toolu_e2" });
-    const local_open = session.turn_captures.openTurn("S-remote") orelse return error.NoOpenTurn;
-    try std.testing.expectEqualStrings("LOCAL BYTES — must not be read\n", local_open.entries.items[local_open.find(edited).?].before.text);
-}
-
-// [AT3b-1] **실제 로그 경로로 한 턴을 통째로 민다** — 파서 → 배치 루프 → 봉인. 위 배선 테스트는 `Event` 를
-// 손으로 만들어 seam 에 넣으므로 「훅이 적는 그 JSON 을 파서가 그 필드로 읽어 배선까지 닿는가」(필드 이름
-// 오타·kind 표 누락)는 한 번도 안 건넌다. 실측 payload 모양을 그대로 적어 `pollAgentHookEvents` 로 읽힌다.
-test "훅 캡처: 실측 모양의 ndjson 한 턴이 파서를 지나 셸 구간으로 봉인된다 (AT3b-1)" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const hook_command = maru.session.agent_hook_command;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    const a = std.testing.allocator;
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var env_guard = try workspace_ops.ProviderEnvGuard.capture(a);
-    defer env_guard.restore();
-    try tmp.dir.createDirPath(io, "home");
-    try tmp.dir.createDirPath(io, "cache");
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
-    const home = try std.fmt.allocPrintSentinel(a, "{s}/home", .{root}, 0);
-    defer a.free(home);
-    const cache = try std.fmt.allocPrintSentinel(a, "{s}/cache", .{root}, 0);
-    defer a.free(cache);
-    const config = try std.fmt.allocPrintSentinel(a, "{s}/missing-config", .{root}, 0);
-    defer a.free(config);
-    try std.testing.expectEqual(@as(c_int, 0), setenv("HOME", home.ptr, 1));
-    try std.testing.expectEqual(@as(c_int, 0), setenv("XDG_CACHE_HOME", cache.ptr, 1));
-    try std.testing.expectEqual(@as(c_int, 0), setenv("MARU_CONFIG", config.ptr, 1));
-    try std.testing.expectEqual(@as(c_int, 0), unsetenv("CLAUDE_CONFIG_DIR"));
-    test_config_text = agent_hooks_on_config;
-    defer test_config_text = "";
-
-    var session: AppSession = .{ .allocator = a, .io = std.testing.io };
-    try session.init(io, a, .{
-        .abi_version = abi_version,
-        .cols = 20,
-        .rows = 5,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    const term = pane_ops.activePane(&session).activeTerm();
-    term.agent_kind = .claude;
-    // AT3b-2: 셸 diff 가 가리킬 파일이 있는 저장소 루트 — 봉인이 after 를 여기서 읽는다.
-    session.git_repo = try a.dupe(u8, root);
-    try tmp.dir.writeFile(io, .{ .sub_path = "by_sed.txt", .data = "ALPHA\n" });
-    var by_sed_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const by_sed = try std.fmt.bufPrint(&by_sed_buf, "{s}/by_sed.txt", .{root});
-
-    const events_dir = try std.fmt.allocPrint(a, "home/.cache/maru/{s}/{d}", .{ hook_command.log_dir_rel, agent_ops.hookInstanceId() });
-    defer a.free(events_dir);
-    try tmp.dir.createDirPath(io, events_dir);
-    const log_rel = try std.fmt.allocPrint(a, "{s}/{d}.ndjson", .{ events_dir, term.surfaceId() });
-    defer a.free(log_rel);
-
-    // 한 턴: 성공한 Bash · 실패한 Bash · 배경 Bash · Read(경로는 없는 파일이라 «모름» 으로 접힌다) · Stop.
-    // 줄은 2026-09-19 격리 세션 실측 payload 의 키를 그대로 쓴다(값만 짧다).
-    const sid = "\"session_id\":\"cafe0000-0000-4000-8000-000000000001\"";
-    const template = "claude\t{\"hook_event_name\":\"SessionStart\"," ++ sid ++ ",\"source\":\"startup\"}\n" ++
-        "claude\t{\"hook_event_name\":\"UserPromptSubmit\"," ++ sid ++ ",\"prompt_id\":\"p-1\",\"prompt\":\"go\"}\n" ++
-        "claude\t{\"hook_event_name\":\"PreToolUse\"," ++ sid ++ ",\"prompt_id\":\"p-1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"sleep 4\",\"run_in_background\":false},\"tool_use_id\":\"toolu_01GxMwqMfHbwqq1dbuxDCwFB\"}\n" ++
-        "claude\t{\"hook_event_name\":\"PostToolUse\"," ++ sid ++ ",\"prompt_id\":\"p-1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"sleep 4\",\"run_in_background\":false},\"tool_response\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false},\"tool_use_id\":\"toolu_01GxMwqMfHbwqq1dbuxDCwFB\",\"duration_ms\":4260}\n" ++
-        // AT3b-2 — 실측 모양의 `bashEditDiff`(2026-09-20 격리 세션). hunks 는 실려 오지만 파서가 들지 않는다.
-        "claude\t{\"hook_event_name\":\"PreToolUse\"," ++ sid ++ ",\"prompt_id\":\"p-1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"sed -i '' 's/alpha/ALPHA/' by_sed.txt\"},\"tool_use_id\":\"toolu_sed\"}\n" ++
-        "claude\t{\"hook_event_name\":\"PostToolUse\"," ++ sid ++ ",\"prompt_id\":\"p-1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"sed -i '' 's/alpha/ALPHA/' by_sed.txt\"},\"tool_response\":{\"stdout\":\"\",\"stderr\":\"\",\"interrupted\":false,\"isImage\":false,\"noOutputExpected\":false,\"bashEditDiff\":{\"files\":[{\"filePath\":\"" ++ "__BY_SED__" ++ "\",\"hunks\":[{\"oldStart\":1,\"oldLines\":1,\"newStart\":1,\"newLines\":1,\"lines\":[\"-alpha\",\"+ALPHA\"]}]}],\"moreFiles\":0,\"changedFiles\":[\"" ++ "__BY_SED__" ++ "\"]}},\"tool_use_id\":\"toolu_sed\",\"duration_ms\":31}\n" ++
-        "claude\t{\"hook_event_name\":\"PreToolUse\"," ++ sid ++ ",\"prompt_id\":\"p-1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"sh -c 'exit 3'\"},\"tool_use_id\":\"toolu_013o3p6eudWZB6eggpZNHx4y\"}\n" ++
-        "claude\t{\"hook_event_name\":\"PostToolUseFailure\"," ++ sid ++ ",\"prompt_id\":\"p-1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"sh -c 'exit 3'\"},\"error\":\"Exit code 3\\nout\",\"is_interrupt\":false,\"duration_ms\":1024,\"tool_use_id\":\"toolu_013o3p6eudWZB6eggpZNHx4y\"}\n" ++
-        "claude\t{\"hook_event_name\":\"PreToolUse\"," ++ sid ++ ",\"prompt_id\":\"p-1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"sleep 9\",\"run_in_background\":true},\"tool_use_id\":\"toolu_012mYbdJzBhYSJhBwBAT56Ka\"}\n" ++
-        "claude\t{\"hook_event_name\":\"PostToolUse\"," ++ sid ++ ",\"prompt_id\":\"p-1\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"sleep 9\",\"run_in_background\":true},\"tool_response\":{\"stdout\":\"\"},\"tool_use_id\":\"toolu_012mYbdJzBhYSJhBwBAT56Ka\",\"duration_ms\":30}\n";
-    const log_text = try std.mem.replaceOwned(u8, a, template, "__BY_SED__", by_sed);
-    defer a.free(log_text);
-    try tmp.dir.writeFile(io, .{ .sub_path = log_rel, .data = log_text });
-    agent_ops.pollAgentHookEvents(&session, term, false);
-    const identity = "cafe0000-0000-4000-8000-000000000001";
-    try std.testing.expectEqualStrings(identity, term.hook.transcript.identity());
-    {
-        const open = session.turn_captures.openTurn(identity) orelse return error.NoOpenTurn;
-        try std.testing.expectEqual(@as(u32, 4), open.shell_calls);
-        try std.testing.expectEqual(@as(usize, 3), open.shell.sealed().len); // 성공·실패·sed
-        // AT3b-2: 실제 줄의 `changedFiles` 가 파서를 지나 엔트리가 됐다(경로 그대로, 플래그, before 는 «뜰 기회 없음»).
-        const sed_i = open.find(by_sed) orelse return error.ShellDiffNotCaptured;
-        try std.testing.expect(open.entries.items[sed_i].shell_diff);
-        try std.testing.expectEqual(maru.session.turn_capture.Unknown.no_before, open.entries.items[sed_i].before.unknown);
-        try std.testing.expect(open.shell.busy()); // 배경은 열려 있다
-        try std.testing.expectEqual(@as(u32, 0), open.shell.unmatched);
-        try std.testing.expect(!open.shell.overflow);
-        // 길이 보정이 실제로 실렸다. 관측은 같은 tick 이라 Pre≈Post 인데, 4260ms 짜리 길이가 시작을 되돌리면
-        // (되돌리기는 slack 하나로 잘린다 — `shell_bracket.closeBracket`) 폭이 **slack 둘**이 된다. 길이를
-        // 안 넘기는 배선은 slack 하나(500)만 낸다.
-        const iv = open.shell.sealed()[0];
-        try std.testing.expect(iv.end_ms - iv.start_ms >= 2 * agent_ops.agent_poll_interval_ms);
-        try std.testing.expect(iv.end_ms - iv.start_ms < 3 * agent_ops.agent_poll_interval_ms);
-    }
-    // 턴 끝이 오면 봉인된다 — 배경까지 셋.
-    try tmp.dir.writeFile(io, .{
-        .sub_path = log_rel,
-        .data = "claude\t{\"hook_event_name\":\"Stop\"," ++ sid ++ ",\"prompt_id\":\"p-1\",\"stop_hook_active\":false,\"last_assistant_message\":\"done\"}\n",
-    });
-    term.agent_hook_cursor = .{};
-    term.agent_hook_cursor_inode = 0;
-    agent_ops.pollAgentHookEvents(&session, term, false);
-    try std.testing.expect(session.turn_captures.openTurn(identity) == null);
-    var found = false;
-    var id: maru.session.turn_capture.Id = 1;
-    while (id < 8) : (id += 1) {
-        const t = session.turn_captures.sealedTurn(id) orelse continue;
-        found = true;
-        try std.testing.expectEqual(@as(usize, 4), t.shell.sealed().len);
-        try std.testing.expect(!t.shell.busy());
-        try std.testing.expectEqual(@as(u32, 4), t.shell_calls);
-        // 봉인이 after 를 읽었고 셸 diff 근거로 `✎` 가 하나 선다(by_sed).
-        try std.testing.expectEqual(@as(u32, 1), t.edited_count);
-        try std.testing.expectEqualStrings("ALPHA\n", t.entries.items[t.find(by_sed).?].after.?.text);
-    }
-    try std.testing.expect(found);
-}
-
-// [AT3b-1] **회전본의 `Post`·`Stop` 은 살아 있는 파일에서 연 셸 구간을 닫는다.** 사본은 봉인하지 않지만
-// (위 테스트) 구간은 닫아야 한다 — 안 닫으면 다음 턴의 `Stop` 까지 열려 다음 턴 전체를 덮는다.
-test "훅 캡처: 회전본의 Post 와 Stop 이 살아 있는 셸 구간을 닫는다 (AT3b-1)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = try tmp.dir.realPath(io, &root_buf);
-    const root = root_buf[0..root_len];
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-rotb" });
-    // 살아 있는 파일에서 둘을 열었다.
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-rotb", .tool_name = "Bash", .tool_command = "make", .tool_use_id = "toolu_p" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .pre_tool_use, .provider = "claude", .session_id = "S-rotb", .tool_name = "Bash", .tool_command = "sleep 1", .tool_use_id = "toolu_q" });
-    try std.testing.expect(session.turn_captures.openTurn("S-rotb").?.shell.busy());
-
-    // 회전본 tail: 하나는 `Post` 로, 하나는 `Stop` 으로 닫힌다. `Pre` 는 회전본에서 열리지 않는다.
-    try tmp.dir.writeFile(io, .{
-        .sub_path = "rot.ndjson",
-        .data = "claude\t{\"hook_event_name\":\"PostToolUse\",\"session_id\":\"S-rotb\",\"tool_name\":\"Bash\",\"tool_use_id\":\"toolu_p\",\"duration_ms\":7}\n" ++
-            "claude\t{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"S-rotb\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"old\"},\"tool_use_id\":\"toolu_old\"}\n" ++
-            "claude\t{\"hook_event_name\":\"Stop\",\"session_id\":\"S-rotb\",\"prompt_id\":\"p-1\"}\n",
-    });
-    var rot_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const rotated = try std.fmt.bufPrint(&rot_buf, "{s}/rot.ndjson", .{root});
-    agent_ops.drainRotatedAgentHookLogForTest(session, term, rotated);
-
-    // 버킷은 남아 있되(사본 규율) 구간은 **둘 다 닫혀** 있어야 한다. `toolu_old` 는 열리지 않았다.
-    const open = session.turn_captures.openTurn("S-rotb") orelse return error.BucketGone;
-    try std.testing.expect(!open.shell.busy());
-    try std.testing.expectEqual(@as(usize, 2), open.shell.sealed().len);
-    try std.testing.expectEqual(@as(u32, 2), open.shell_calls); // 회전본의 Pre 는 세지 않는다
-}
-
-// [AT3 §4.4] **회전본의 `PreToolUse` 로는 before 를 뜨지 않는다.** 회전본은 이미 지나간 이벤트라 그 도구는
-// **이미 끝났다** — 지금 그 파일을 읽으면 「끝난 턴의 before」 자리에 **그 편집의 결과**가 들어가, 그 턴의
-// diff 가 자기 편집을 통째로 숨긴다. backlog 와 사유가 같아 같은 게이트를 쓴다.
-test "훅 캡처: 회전본의 도구 이벤트로는 before 를 뜨지 않는다 (AT3)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = try tmp.dir.realPath(io, &root_buf);
-    const root = root_buf[0..root_len];
-    try tmp.dir.writeFile(io, .{ .sub_path = "old.zig", .data = "이미 고쳐진 내용\n" });
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.git_repo = try allocator.dupe(u8, root);
-
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-rot" });
-
-    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const abs = try std.fmt.bufPrint(&abs_buf, "{s}/old.zig", .{root});
-    var log_buf: [std.fs.max_path_bytes * 2]u8 = undefined;
-    const log_line = try std.fmt.bufPrint(&log_buf, "claude\t{{\"hook_event_name\":\"PreToolUse\",\"session_id\":\"S-rot\",\"tool_name\":\"Edit\",\"tool_input\":{{\"file_path\":\"{s}\"}}}}\n", .{abs});
-    try tmp.dir.writeFile(io, .{ .sub_path = "rotated.ndjson", .data = log_line });
-    var rot_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const rotated = try std.fmt.bufPrint(&rot_buf, "{s}/rotated.ndjson", .{root});
-
-    agent_ops.drainRotatedAgentHookLogForTest(session, term, rotated);
-    // **사본이 없어야 한다.** 게이트를 지운 구현은 여기서 죽는다.
-    try std.testing.expect(session.turn_captures.openTurn("S-rot") == null);
-
-    // **그리고 그 뒤의 «지금» 이벤트는 다시 잡힌다** — 플래그를 되돌리지 않는 구현이 여기서 죽는다.
-    try tmp.dir.writeFile(io, .{ .sub_path = "old.zig", .data = "지금 내용\n" });
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-rot",
-        .tool_name = "Edit",
-        .file_path = abs,
-    });
-    const open = session.turn_captures.openTurn("S-rot") orelse return error.CaptureStopped;
-    try std.testing.expectEqualStrings("지금 내용\n", open.entries.items[0].before.text);
-}
-
-// [AT3 §4.4] **훅 payload 의 경로는 이스케이프가 남은 원문이다.** `agent_hook_event` 가 그 사실을 계약으로
-// 적어 뒀고(「화면에 올릴 때만 `decodeInto` 로 푼다」) AT1 의 신원 채택이 같은 함수를 쓴다. 안 풀면
-// 따옴표·비ASCII 가 든 경로에서 **조용히** 캡처를 잃는다.
-test "훅 캡처: 경로의 JSON 이스케이프를 푼다 (AT3)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = try tmp.dir.realPath(io, &root_buf);
-    const root = root_buf[0..root_len];
-    // 이름에 따옴표가 든 파일 — JSON 에서는 `\"` 로 실려 온다.
-    try tmp.dir.writeFile(io, .{ .sub_path = "q\"uote.zig", .data = "따옴표\n" });
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.git_repo = try allocator.dupe(u8, root);
-
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-esc" });
-
-    // payload 원문 그대로 — 파서가 주는 값이 이 모양이다.
-    var raw_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const raw_path = try std.fmt.bufPrint(&raw_buf, "{s}/q\\\"uote.zig", .{root});
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-esc",
-        .tool_name = "Edit",
-        .file_path = raw_path,
-    });
-
-    const open = session.turn_captures.openTurn("S-esc") orelse return error.NoOpenTurn;
-    try std.testing.expectEqual(@as(usize, 1), open.entries.items.len);
-    // **내용이 실제로 읽혔는지**를 본다 — 안 푸는 구현은 `.unknown` 을 담고도 항목 수는 1이다.
-    try std.testing.expectEqualStrings("따옴표\n", open.entries.items[0].before.text);
-}
-
-// [AT3 §4.4] **Codex 패치의 상대경로도 잡는다.** 계약 §2.3.1 이 Codex 소스를 읽고 「경로는 패치에 쓰인
-// 철자 그대로이고 상대·절대가 섞일 수 있다」를 못 박았다. 상대경로를 그대로 넘기면 `underRoot` 이
-// 「루트 밖」으로 판정해 **조용히 캡처를 잃는다** — Codex 는 `apply_patch` 가 주 편집 경로라 그러면
-// 그 provider 의 `✎` 가 영영 0이 된다.
-test "훅 캡처: Codex 패치의 상대경로를 루트 기준으로 세운다 (AT3)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = try tmp.dir.realPath(io, &root_buf);
-    const root = root_buf[0..root_len];
-    try tmp.dir.writeFile(io, .{ .sub_path = "rel.zig", .data = "before\n" });
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.git_repo = try allocator.dupe(u8, root);
-
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .codex;
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-codex" });
-
-    // 패치 본문은 payload 안에서 줄바꿈이 `\n` 두 글자로 이스케이프돼 온다(파서 계약).
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-codex",
-        .tool_name = "apply_patch",
-        .tool_command = "*** Update File: rel.zig\\n@@\\n-before\\n+after\\n",
-    });
-
-    const open = session.turn_captures.openTurn("S-codex") orelse return error.NoOpenTurn;
-    try std.testing.expectEqual(@as(usize, 1), open.entries.items.len);
-    // **내용을 실제로 읽었는지**를 본다 — 상대경로를 그대로 넘기는 구현은 `.unknown = .outside_root` 를
-    // 담고도 항목 수는 1이라 「담겼다」만 보면 통과한다.
-    try std.testing.expectEqualStrings("before\n", open.entries.items[0].before.text);
-    try std.testing.expectEqual(maru.session.turn_capture.Trigger.edit, open.entries.items[0].trigger);
-}
-
-// [AT3 §4.4] **신원이 갈리면 진행 중 사본을 버린다.** 그 턴은 영영 안 끝난다 — 봉인은 새 신원으로 오므로
-// 옛 자리를 아무도 안 닫는다. 진행 중 자리가 8개뿐이라 안 버리면 `/clear` 여덟 번에 **캡처가 조용히 멈춘다.**
-test "훅 캡처: /clear 를 아홉 번 해도 캡처가 멈추지 않는다 (AT3)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = try tmp.dir.realPath(io, &root_buf);
-    const root = root_buf[0..root_len];
-    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = "x\n" });
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.git_repo = try allocator.dupe(u8, root);
-
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const abs = try std.fmt.bufPrint(&abs_buf, "{s}/a.zig", .{root});
-
-    // 진행 중 자리(8개)보다 **많이** 세션을 갈아 치운다. 각 세션이 사본을 하나 뜨고 턴은 끝내지 않는다.
-    var sid_buf: [32]u8 = undefined;
-    var i: usize = 0;
-    while (i < 9) : (i += 1) {
-        const sid = try std.fmt.bufPrint(&sid_buf, "S-clear-{d}", .{i});
-        _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = sid });
-        _ = agent_ops.testApplyHookEvent(session, term, .{
-            .kind = .pre_tool_use,
-            .session_id = sid,
-            .tool_name = "Edit",
-            .file_path = abs,
-        });
-        // **매번 담겨야 한다.** 옛 자리를 안 버리는 구현은 아홉 번째에서 자리를 못 얻어 여기서 죽는다.
-        const open = session.turn_captures.openTurn(sid) orelse return error.CaptureStopped;
-        try std.testing.expectEqual(@as(usize, 1), open.entries.items.len);
-    }
-    // 그리고 **옛 세션의 자리는 남아 있지 않다** — 「자리는 비웠지만 바이트는 든다」 구현이 여기서 죽는다.
-    try std.testing.expect(session.turn_captures.openTurn("S-clear-0") == null);
-}
-
-test "훅 캡처: backlog 따라잡기 중에는 before 를 뜨지 않는다 (AT3)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const root_len = try tmp.dir.realPath(io, &root_buf);
-    const root = root_buf[0..root_len];
-    try tmp.dir.writeFile(io, .{ .sub_path = "a.zig", .data = "x\n" });
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.git_repo = try allocator.dupe(u8, root);
-
-    const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-    term.agent_kind = .claude;
-    var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const abs = try std.fmt.bufPrint(&abs_buf, "{s}/a.zig", .{root});
-
-    _ = agent_ops.testApplyHookEvent(session, term, .{ .kind = .session_start, .session_id = "S-bl" });
-
-    term.hook.backlog_catchup = true;
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-bl",
-        .tool_name = "Edit",
-        .file_path = abs,
-    });
-    try std.testing.expect(session.turn_captures.openTurn("S-bl") == null);
-
-    // **뒤 절반이 없으면 「영영 캡처 안 하는」 구현이 통과한다.**
-    term.hook.backlog_catchup = false;
-    _ = agent_ops.testApplyHookEvent(session, term, .{
-        .kind = .pre_tool_use,
-        .session_id = "S-bl",
-        .tool_name = "Edit",
-        .file_path = abs,
-    });
-    const open = session.turn_captures.openTurn("S-bl") orelse return error.NoOpenTurn;
-    try std.testing.expectEqual(@as(usize, 1), open.entries.items.len);
-}
-
-test "세션 base 와 턴 끝은 한 이벤트가 동시에 만들지 못한다 (AT1)" {
-    // **이 배타성이 `SessionStart` 를 두 번 찍지 않게 하는 유일한 근거**다. 「겹치지 않는다」를 산문으로
-    // 두면 다음 사람이 `opensSessionBase` 의 `previous != .running` 을 «불필요한 가드» 로 읽고 지운다 —
-    // 그러면 turn-중간 resume 이 base 와 턴 끝을 동시에 세운다. 그래서 **값으로** 남긴다.
-    //
-    // 두 술어를 실제 제품 함수로 부른다(규칙을 여기서 다시 적지 않는다 — 그러면 단일 출처가 깨진다).
-    const hook_mode = maru.session.agent_hook_mode;
-    const turn_snapshot = maru.session.turn_snapshot;
-    const states = [_]maru.session.agent_observer.State{ .unknown, .running, .blocked, .idle };
-    for (states) |prev| {
-        for ([_]maru.session.agent_hook_event.Kind{ .session_start, .stop, .user_prompt_submit, .pre_tool_use, .notification }) |kind| {
-            const ev: maru.session.agent_hook_event.Event = .{ .kind = kind };
-            const now = hook_mode.next(prev, ev);
-            const ends = turn_snapshot.isTurnEnd(AppSession.turnStateOf(prev), AppSession.turnStateOf(now));
-            const opens = hook_mode.opensSessionBase(prev, ev);
-            try std.testing.expect(!(ends and opens));
-        }
-    }
-
-    // 그리고 **둘 다 실제로 일어나는** 값들이다 — 위 단언이 「둘 다 늘 거짓」이라는 항진명제로 통과하지
-    // 않게 각각 참이 되는 자리를 하나씩 못 박는다(적대적 검증: 그 함정을 이 저장소가 이미 겪었다).
-    const start: maru.session.agent_hook_event.Event = .{ .kind = .session_start };
-    try std.testing.expect(hook_mode.opensSessionBase(.unknown, start)); // cold start = base
-    try std.testing.expect(turn_snapshot.isTurnEnd( // 턴 중간 resume = 턴 끝
-        AppSession.turnStateOf(.running),
-        AppSession.turnStateOf(hook_mode.next(.running, start)),
-    ));
-}
-
 test "hook mode fills state and conversation from the event log, and only then" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const hook_mode = maru.session.agent_hook_mode;
@@ -30712,13 +28894,9 @@ test "hook mode fills state and conversation from the event log, and only then" 
         // 결과라 직접 쓰면 다음 판정이 그것을 덮는다. 「턴이 돌고 있다」를 말하는 자리는 훅 쪽이다.
         term.hook.state = .running;
         term.agent_state = .running;
-        agent_ops.test_turn_snapshot_calls = 0;
         agent_ops.drainRotatedAgentHookLogForTest(&session, term, rotated_abs);
         try std.testing.expectEqualStrings("회전본에 남아 있던 응답", term.hook.transcript.owned.reply());
         try std.testing.expectEqual(maru.session.agent_observer.State.idle, term.agent_state);
-        // **건진 이벤트도 턴 끝을 만든다.** 회전본 쪽만 빠뜨리면 «마지막 Stop 이 회전본에 들어간 턴» 의
-        // 작업트리가 통째로 안 굳는다 — 대화를 빠뜨렸던 것과 같은 부류의 누락이다.
-        try std.testing.expectEqual(@as(usize, 1), agent_ops.test_turn_snapshot_calls);
         try std.testing.expect(tmp.dir.statFile(io, rotated_rel, .{}) catch null == null); // 건진 뒤 지운다
     }
 
@@ -30927,7 +29105,6 @@ test "hook mode fills state and conversation from the event log, and only then" 
         term.agent_hook_cursor_inode = 0;
         term.hook.notice.clear();
         term.hook.transcript.owned.setReply("");
-        agent_ops.test_turn_snapshot_calls = 0;
 
         const real_turn = "claude\t{\"session_id\":\"fa0a0dd2-9bf5-4bae-9b9b-ac3369a2cada\",\"transcript_path\":\"/Users/u/.claude/projects/-private-tmp-maru-e2e-matrix/fa0a0dd2-9bf5-4bae-9b9b-ac3369a2cada.jsonl\",\"cwd\":\"/private/tmp/maru-e2e-matrix\",\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}\n" ++
             "claude\t{\"session_id\":\"fa0a0dd2-9bf5-4bae-9b9b-ac3369a2cada\",\"transcript_path\":\"/Users/u/.claude/projects/-private-tmp-maru-e2e-matrix/fa0a0dd2-9bf5-4bae-9b9b-ac3369a2cada.jsonl\",\"cwd\":\"/private/tmp/maru-e2e-matrix\",\"prompt_id\":\"b916795d-79e4-4142-9f06-5c1869e7d82c\",\"permission_mode\":\"bypassPermissions\",\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"Use the Task tool to launch exactly one general-purpose subagent that runs `echo from-child` and reports the output. Then reply with: done.\"}\n" ++
@@ -30953,8 +29130,6 @@ test "hook mode fills state and conversation from the event log, and only then" 
         try std.testing.expect(!std.mem.eql(u8, term.hook.transcript.owned.reply(), "from-child"));
         try std.testing.expect(std.mem.indexOf(u8, term.hook.transcript.owned.reply(), "done") != null);
         try std.testing.expect(term.hook.transcript.owned.prompt().len > 0);
-        // 작업트리도 굳었다(배치 안이므로 한 번).
-        try std.testing.expectEqual(@as(usize, 1), agent_ops.test_turn_snapshot_calls);
         // 완료 알림이 예약됐고 오류가 아니다.
         try std.testing.expectEqual(maru.session.agent_hook_mode.Notice.done, term.hook.notice.kind);
     }
@@ -31909,7 +30084,7 @@ test "statusline hook is removed on startup — the wrapped original comes back 
     session.deinit();
 
     // **원본이 돌아온다.** 감싸는 설계의 존재 이유가 이것이었고, 제거가 그 약속을 지키는 자리다.
-    // 64 KiB — 훅 세트가 11개(AT3b-1)라 우리 항목만 ~27 KB 다. 16 KiB 로 두면 `StreamTooLong` 으로 죽는다
+    // 64 KiB — 훅 세트가 아홉이라 우리 항목만 ~22 KB 다. 16 KiB 로 두면 `StreamTooLong` 으로 죽는다
     // (CI 가 그렇게 빨갰다). 제품 쪽 읽기(`readFileState`)는 파일 크기만큼 읽어 상한이 없다.
     const after = try tmp.dir.readFileAlloc(io, "claude/settings.json", a, .limited(1 << 20));
     defer a.free(after);
@@ -31980,7 +30155,7 @@ test "statusline removal leaves someone else's statusLine alone" {
     });
     session.deinit();
 
-    // 64 KiB — 훅 세트가 11개(AT3b-1)라 우리 항목만 ~27 KB 다. 16 KiB 로 두면 `StreamTooLong` 으로 죽는다
+    // 64 KiB — 훅 세트가 아홉이라 우리 항목만 ~22 KB 다. 16 KiB 로 두면 `StreamTooLong` 으로 죽는다
     // (CI 가 그렇게 빨갰다). 제품 쪽 읽기(`readFileState`)는 파일 크기만큼 읽어 상한이 없다.
     const after = try tmp.dir.readFileAlloc(io, "claude/settings.json", a, .limited(1 << 20));
     defer a.free(after);
@@ -41634,7 +39809,7 @@ test "훅이 받는 이름과 GUI 가 읽는 이름이 같은 파일을 가리�
     if (!is_macos) return error.SkipZigTest;
     // **집계 스위트에서는 건너뛴다.** 이 행은 실제 자식을 spawn 하고 `HOME`/`XDG_CACHE_HOME` 을 tmp 로 바꾼
     // 뒤 그 tmp 를 지운다 — 수천 개가 프로세스 전역 상태를 공유하는 aggregate 에서는 그 흔들림이 **무관한
-    // 테스트**를 깨뜨린다(실측: 턴 스냅샷 둘이 «링이 안 채워진다» 로, 그 다음엔 file_panel 이 누수로 죽었다).
+    // 테스트**를 깨뜨린다(실측: file_panel 이 누수로 죽었다).
     // 증거는 `test-provider-session-removal` 이 **별도 프로세스**에서 그대로 돌린다 — 같은 규율의 선례가
     // 이 파일에 이미 있다(C3-3b6 fresh-process 행).
     if (std.c.getenv("MARU_APP_HOST_FRESH_PROCESS_TESTS_AGGREGATE_SKIP") != null)
@@ -41662,7 +39837,7 @@ test "훅이 받는 이름과 GUI 가 읽는 이름이 같은 파일을 가리�
     defer a.free(config);
     // **바꾼 env 를 되돌린다.** 이 테스트는 tmp 를 가리키게 해 놓고 그 tmp 를 **지우고 나간다** — 되돌리지
     // 않으면 뒤 테스트들이 «없는 디렉터리» 를 HOME/캐시로 물려받는다. 그 피해는 조용하다: 자기 env 를 안
-    // 세우는 테스트(턴 스냅샷 계열)가 캡처에 실패해 «링이 안 채워진다» 로만 나타난다.
+    // 세우는 테스트가 엉뚱한 이유로 실패한다.
     const prev_home = test_env.Saved.save("HOME");
     defer prev_home.restore();
     const prev_cache = test_env.Saved.save("XDG_CACHE_HOME");
@@ -45137,7 +43312,7 @@ test "agent kind changes reproject sidebar rows without a config reload" {
     }
 }
 
-// 이름에 「훅」을 넣지 않는다 — `test-agent-turn-capture` 집중 게이트가 이름의 「훅」으로 골라 개수를 고정한다
+// 이름에 「훅」을 넣지 않는다 — `test-agent-hook-wiring` 집중 게이트가 이름의 「훅」으로 골라 개수를 고정한다
 // (이 판정자는 훅 배선이 아니라 관측 경로를 잰다).
 test "RB2-11 관측 경로(상태줄 파일)로 신원이 바뀌어도 checkpoint 가 더럽혀진다" {
     // 신원을 채택하는 자리는 둘이다 — 훅 payload(`adoptHookSessionIdentity`, 「훅 Term 은 두 소스…」 판정자가 잰다)와
@@ -82255,7 +80430,7 @@ test "소스 컨트롤: 원격 세션 터미널은 로컬 저장소를 가리키
 // ── 원격 SCM 가드 (RS2) ───────────────────────────────────────────────────────
 //
 // [계획](../../../docs/plans/remote-scm.md) §2.1 — 원격 목록을 보는 동안 **로컬에 손이 가면 안 된다.**
-// 적대적 검증 3 회에서 실제로 새던 자리를 그대로 고정한다: ⑴ 자동 읽기(히스토리·파일 목록·턴 스냅샷)가
+// 적대적 검증 3 회에서 실제로 새던 자리를 그대로 고정한다: ⑴ 자동 읽기(히스토리·파일 목록)가
 // `git_repo` 의 원격 경로로 **로컬 git** 을 불렀고 ⑵ 쓰기는 인텐트 밖(키 입력 커밋·base 메뉴)으로도
 // 들어왔으며 ⑶ 호스트만 바뀌는 전환(로컬 `/srv/app` → 원격 `/srv/app`)을 경로 비교가 못 봤다.
 //
@@ -82364,10 +80539,12 @@ test "원격 목록을 보는 동안 로컬 저장소에 손이 가지 않는다
                 // 우리가 **실행하지 않고** 활성 pane 에 넣는다 — 우리 ssh 에는 agent 도 tty 도 없다.
                 .fetch_remote, .open_remote_menu => {}, //               RS4c
                 // 원격에서 **읽는다**(RS2·RS3).
-                .open_row, .open_turn_file, .open_commit_file, .refresh_repo => {},
+                .open_row, .open_commit_file, .refresh_repo => {},
                 // 화면 상태만 바꾼다 — 호스트와 무관하다.
                 .toggle_section, .expand_section, .toggle_repo => {},
-                .select_commit, .select_turn, .load_more_commits, .select_tab => {},
+                .select_commit, .load_more_commits, .select_tab => {},
+                // 작업 묶음은 로컬 저장소에만 선다.
+                .toggle_task_group, .open_task_file => {},
                 .scroll_thumb, .scroll_track => {},
                 // 원격에선 **누를 수 없다** — 원격은 신뢰를 정할 수 없어(WT7 전) 신뢰 줄이 진술만 한다(계획 workspace-trust WT6b-2a).
                 .trust_repo => {},
@@ -82518,23 +80695,11 @@ test "원격 목록을 보는 동안 로컬 저장소에 손이 가지 않는다
 
     // **펼친 커밋의 파일 목록도 같은 규율이다**(RS7c). 소켓이 없으면 **보내지 않고 실패로 적는다** —
     // 조용히 무동작으로 두면 사용자는 커밋을 눌렀는데 아무 일도 안 일어나는 것만 본다.
-    scm_dock_ops.seedExpandedForTest(session, "aaaa1111", null);
+    scm_dock_ops.seedExpandedForTest(session, "aaaa1111");
     scm_dock_ops.pumpCommitFiles(session);
     try std.testing.expectEqual(@as(u64, 0), session.scm_commit_files_seq); // 로컬 git 으로 안 떨어졌다
     try std.testing.expect(session.scm_commit_files_inflight == 0);
     try std.testing.expect(session.scm_commit_files_failed); // 조용한 무동작이 아니다
-
-    // **턴 축은 원격으로 아예 안 간다**(RS7c §18.4). 그 키가 가리키는 tree 는 `captureTurnSnapshot` 이
-    // **로컬에** 찍은 것이라 저쪽 기계에는 그 object 가 없다 — 보내면 「없는 것을 묻는」 실패가 된다.
-    // **그래도 조용히 두지는 않는다**(적대적 검증 5회차): 그냥 돌아가면 펼친 그 줄이 영영 「읽는 중…」이다.
-    session.scm_commit_files_failed = false;
-    scm_dock_ops.seedExpandedForTest(session, null, "aaaa1111 bbbb2222");
-    session.scm_tab = .agent;
-    scm_dock_ops.pumpCommitFiles(session);
-    try std.testing.expectEqual(@as(u64, 0), session.scm_commit_files_seq); // 저쪽에 없는 tree 를 묻지 않는다
-    try std.testing.expect(session.scm_commit_files_failed); // 그리고 그 사실을 화면에 남긴다
-    scm_dock_ops.seedExpandedForTest(session, null, null);
-    session.scm_tab = .history;
 
     // **그리고 그 자리가 「읽는 중…」으로 남지 않는다**(계획 §2.3 — 지원하지 않으면 이유를 말한다).
     {
@@ -82565,20 +80730,6 @@ test "원격 목록을 보는 동안 로컬 저장소에 손이 가지 않는다
     scm_dock_ops.dropScmLogIfRepoChanged(session);
     try std.testing.expect(session.scm_log_repo == null);
     try std.testing.expectEqual(@as(usize, 0), session.scm_log_text.len);
-
-    // **에이전트 탭의 턴 요약도 같은 구멍이었다**(적대적 검증 5회차 — 계획 §18.1). 링을 채우는
-    // `captureTurnSnapshot` 은 원격에서 안 돌지만 **링은 로컬 세션에서 이미 차 있을 수 있고**, 그
-    // 미확인 턴이 `git_repo`(원격 경로)로 로컬 git 을 부른다. 그래서 링을 실제로 채운 뒤에 본다 —
-    // 비워 두면 `nextUnknownFiles()` 에서 빠져나가 가드를 시험하지 못한다.
-    const ring = testTurnRing(session);
-    ring.push(.{ .tree = "aaaa1111", .surface_id = 1, .captured_s = 100, .agent_kind = 1 });
-    ring.push(.{ .tree = "bbbb2222", .surface_id = 1, .captured_s = 200, .agent_kind = 1 });
-    try std.testing.expect(ring.nextUnknownFiles() != null); // 전제: 물어볼 턴이 있다
-    session.scm_tab = .agent;
-    scm_dock_ops.pumpTurnSummaries(session);
-    try std.testing.expectEqual(@as(u64, 0), session.scm_commit_files_seq);
-    try std.testing.expect(session.scm_turn_summary_inflight == 0);
-    session.scm_tab = .changes;
 
     // ⑷ **로컬로 돌아오면 원격 안내를 치운다.** 남기면 로컬 목록 위에 「원격 세션이라…」가 뜬다.
     git_ops.rememberGitRepoDest(session, null);
@@ -83204,7 +81355,7 @@ test "«다시 읽어라» 표식만 남은 목록도 기계가 갈리면 버린
     git_ops.rememberGitRepo(session, "/srv/app");
     git_ops.rememberGitRepoDest(session, "user@build-a");
     scm_dock_ops.seedScmLogForTest(session, "/srv/app", "aaaa1111\x1f\x1fAmy\x1f1\x1f\x1fA 의 커밋\x1e", "user@build-a");
-    scm_dock_ops.seedExpandedForTest(session, "aaaa1111", null);
+    scm_dock_ops.seedExpandedForTest(session, "aaaa1111");
 
     // **커밋을 하나 했다** — 표식만 지우고 원문은 남긴다(`invalidateScmLog` 의 계약 그대로).
     scm_dock_ops.invalidateScmLog(session);
@@ -83230,9 +81381,7 @@ test "히스토리: 실패도 답이다 — 매 tick 다시 묻지 않는다 (�
     // 실패로 오면 **매 tick 다시 물었다.** 첫 커밋 전(unborn) 저장소는 `git log` 가 exit 128 이라 그
     // 상태가 **영구적**이고, 그래서 프로세스를 프레임마다 띄웠다 — RS7b 뒤로는 그것이 **ssh 왕복**이다.
     //
-    // 이웃 둘이 이미 같은 규율을 적어 두었다: `pumpCommitFiles` 의 「실패도 답이다」와
-    // `applyTurnSummary` 의 「실패해도 «읽었다»로 표시한다 — 안 그러면 프로세스를 무한히 띄운다」.
-    // 히스토리만 그 규율 밖에 있었다.
+    // 이웃 `pumpCommitFiles` 의 「실패도 답이다」와 같은 규율이다.
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const session = try initSmokeSessionSized(allocator);
@@ -83312,94 +81461,6 @@ test "연결이 끊긴 원격 pane 은 «저장소를 확인할 수 없다»가 
     try term.surface.core.write("\x1b]5379;ssh-end\x07");
     try std.testing.expect(!git_ops.activeRemoteHasNoControlSocketForTest(session));
 }
-
-test "에이전트 탭은 링의 기계가 목록과 다르면 «다른 기계»라 말한다 — 로컬 턴을 원격 옆에 두지 않고, 그 기계의 링은 보인다" {
-    // **사용자 결정 2026-09-14.** 턴 링은 **에이전트 세션**의 것이지 저장소의 것이 아니라, 원격 pane 으로
-    // 옮겨도 **로컬 세션의 턴이 그대로 남는다.** 그 줄들은 원격 커밋 목록 옆에서 「이 기계의 기록」으로
-    // 읽히고, RS7-0 이 읽기를 막아 둔 탓에 개수(`N개 파일`)도 영영 안 차고 눌러도 이유 없이 실패한다 —
-    // 세 어긋남이 한 화면에 겹친다. 반쪽으로 보여 주느니 한 줄로 말한다(계약 §2.3).
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initSmokeSessionSized(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-    _ = try session.resize(1400, 900, 1000);
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-
-    // **링을 실제로 채운다** — 비워 두면 「원격이라 안 보인다」와 「원래 없다」를 못 가른다.
-    const ring = testTurnRing(session);
-    ring.push(.{ .tree = "aaaa1111", .surface_id = 1, .captured_s = 100, .agent_kind = 1 });
-    ring.push(.{ .tree = "bbbb2222", .surface_id = 1, .captured_s = 200, .agent_kind = 1 });
-    session.scm_tab = .agent;
-
-    // ⑴ 로컬에서는 그 턴이 보인다(전제 — 이 판정자가 뒤집는 것이 그 답이다).
-    {
-        const local = scm_dock_ops.projectTabForTest(session, arena_state.allocator()) orelse
-            return error.NoProjection;
-        var turn_rows: usize = 0;
-        for (local.items) |item| switch (item) {
-            .turn => turn_rows += 1,
-            else => {},
-        };
-        try std.testing.expect(turn_rows > 0);
-    }
-
-    // ⑵ 원격이면 **줄이 하나도 없고** 이유가 선다.
-    git_ops.rememberGitRepo(session, "/srv/app");
-    git_ops.rememberGitRepoDest(session, "user@build-box");
-    try std.testing.expect(git_ops.scmTargetIsRemote(session));
-
-    const remote = scm_dock_ops.projectTabForTest(session, arena_state.allocator()) orelse
-        return error.NoProjection;
-    var turn_rows: usize = 0;
-    var saw_reason = false;
-    for (remote.items) |item| switch (item) {
-        .turn => turn_rows += 1,
-        .notice => |text| {
-            if (std.mem.eql(u8, text, maru.i18n.t(.scm_turns_other_machine))) saw_reason = true;
-            // 로컬 링의 사정을 말하지 않는다 — 훅을 깔라는 말이 **저쪽 기계**에 대한 것으로 읽힌다.
-            try std.testing.expect(!std.mem.eql(u8, text, maru.i18n.t(.scm_turns_need_hooks)));
-            try std.testing.expect(!std.mem.eql(u8, text, maru.i18n.t(.scm_no_turns)));
-        },
-        else => {},
-    };
-    try std.testing.expectEqual(@as(usize, 0), turn_rows);
-    try std.testing.expect(saw_reason);
-
-    // ⑶ **그 원격 기계에서 찍힌 링은 그 원격 목록 옆에 선다**(AT3c). 링의 저장소 키에 기계가 들면 «다른 기계» 가
-    //    아니다 — 이것이 AT3c 가 하려는 일이고, 여기서 안 서면 원격 스냅샷을 찍어 놓고 화면이 계속 «다른 기계» 라 한다.
-    // (픽스처 링은 저장소 키가 비어 있어(`testTurnRing`) 여기서 키를 처음 배운다 — 키가 갈릴 때 비우는 판정은
-    //  `turn_snapshot.zig` 「저장소 키」 단위 판정자가 본다.)
-    const remote_ring = session.turn_rings.ringFor(test_turn_session, "user@build-box:/srv/app") orelse unreachable;
-    remote_ring.push(.{ .tree = "cccc3333", .surface_id = 1, .captured_s = 300, .agent_kind = 1 });
-    remote_ring.push(.{ .tree = "dddd4444", .surface_id = 1, .captured_s = 400, .agent_kind = 1 });
-    const same_machine = scm_dock_ops.projectTabForTest(session, arena_state.allocator()) orelse
-        return error.NoProjection;
-    var remote_turn_rows: usize = 0;
-    for (same_machine.items) |item| switch (item) {
-        .turn => remote_turn_rows += 1,
-        .notice => |text| try std.testing.expect(!std.mem.eql(u8, text, maru.i18n.t(.scm_turns_other_machine))),
-        else => {},
-    };
-    try std.testing.expect(remote_turn_rows > 0);
-
-    // ⑷ 다른 원격 목적지로 옮기면 다시 «다른 기계» 다.
-    git_ops.rememberGitRepoDest(session, "user@other-box");
-    const other = scm_dock_ops.projectTabForTest(session, arena_state.allocator()) orelse return error.NoProjection;
-    var other_turn_rows: usize = 0;
-    var other_reason = false;
-    for (other.items) |item| switch (item) {
-        .turn => other_turn_rows += 1,
-        .notice => |text| {
-            if (std.mem.eql(u8, text, maru.i18n.t(.scm_turns_other_machine))) other_reason = true;
-        },
-        else => {},
-    };
-    try std.testing.expectEqual(@as(usize, 0), other_turn_rows);
-    try std.testing.expect(other_reason);
-}
-
 test "히스토리 탭은 «이 커밋을 어느 기계에서 읽었나»를 말한다 (적대적 검증)" {
     // **결함**(2026-09-14). RS7 이 이 탭을 원격으로 열었는데, 정작 그 사실을 말할 자리가 없었다 —
     // 브랜치 줄은 `branch` 가 빈 이 탭에 안 서고, 화면 아래 폴더줄은 **터미널이 서 있는 곳**이라
@@ -84175,8 +82236,8 @@ test "OSC 7 authority가 로컬 이름과 어긋나면 로컬 저장소가 통�
     );
 }
 
-// 안내를 내는 소비처는 **전수로** 같은 3-상태 구분을 써야 한다. 저장소 판정을 쓰는 자리는 다섯인데 넷
-// (`refreshGitStatus`·`followActiveTerminalRepo`·`openDiffForScmRow`·`captureTurnSnapshot`)은 문구를 내지 않고,
+// 안내를 내는 소비처는 **전수로** 같은 3-상태 구분을 써야 한다. 저장소 판정을 쓰는 자리는 넷인데 셋
+// (`refreshGitStatus`·`followActiveTerminalRepo`·`openDiffForScmRow`)은 문구를 내지 않고,
 // 사용자에게 말하는 것은 도크의 빈 안내와 **브랜치 메뉴** 둘뿐이다(전수 표: editor-surface-dock.md "빈 상태").
 // 도크만 고치고 브랜치 메뉴를 놓쳤던 것을 적대적 검증에서 잡았고, 그때 적은 목록이 `followActiveTerminalRepo`를
 // 빠뜨려 "전수"가 아니었던 것도 같은 방식으로 잡았다.
@@ -84429,7 +82490,7 @@ test "소스 컨트롤 스크롤 상한은 그린 목록에서 나온다" {
     //
     // 그다음 판(이 테스트가 고정하는 것)은 **누가 세는가**이다. 상한을 별도 함수가 모델에서 다시 세던
     // 동안에는 그 값이 목록과 두 군데서 갈렸다 — 저장소 머리 줄·커밋 상자가 빠져 실제보다 짧았고,
-    // 히스토리·에이전트 탭에서는 아예 다른 목록의 길이가 걸렸다. 이제 **투영이 낸 값 하나**다.
+    // 히스토리 탭에서는 아예 다른 목록의 길이가 걸렸다. 이제 **투영이 낸 값 하나**다.
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const session = try initSmokeSessionSized(allocator);
@@ -85006,209 +83067,6 @@ test "히스토리 탭에서는 커밋 상자가 키를 먹지 않는다 (P4 적
     scm_dock_ops.selectScmTab(session, .changes);
     try std.testing.expect(session.scmCommitOwnsInput());
 }
-
-/// 테스트에서 **활성 세션의 링**을 얻는다(AT0 — 링의 키가 provider 세션 신원이다).
-///
-/// 예전에는 `session.turn_ring` 하나였지만 이제 키가 필요하다. 캡처 하니스와 같은 이유로 활성 Term 에
-/// 데모 신원을 붙이고 그 키로 링을 만든다 — 신원이 없으면 링도 없다는 계약(§6.1)이 테스트에도 그대로 산다.
-const test_turn_session = "test-turn-session";
-
-fn testTurnRing(session: *AppSession) *maru.session.turn_snapshot.Ring {
-    if (session.surface_initialized) {
-        const active_id = term_ops.activeSurface(session).id;
-        outer: for (session.tabs.items) |tab| {
-            for (tab.panes.items) |pane| {
-                for (pane.terms.items) |term| {
-                    if (term.surface.id != active_id) continue;
-                    term.hook.transcript.setIdentity(test_turn_session);
-                    break :outer;
-                }
-            }
-        }
-    }
-    return session.turn_rings.ringFor(test_turn_session, "") orelse unreachable;
-}
-
-/// 통합 테스트가 «캡처가 링에 들어왔나» 를 볼 때 쓴다. **신원을 심지 않는다** — 제품 경로가 붙인
-/// 신원으로 찾으므로, 신원이 없으면 null 이고 그 자체가 계약(§6.1)의 관측이다.
-fn turnRingForTest(session: *AppSession) ?*const maru.session.turn_snapshot.Ring {
-    if (!session.surface_initialized) return null;
-    const identity = git_ops.sessionIdentityFor(session, term_ops.activeSurface(session).id);
-    if (identity.len == 0) return null;
-    return session.turn_rings.find(identity);
-}
-
-fn turnRingLenForTest(session: *AppSession) usize {
-    const ring = turnRingForTest(session) orelse return 0;
-    return ring.len;
-}
-
-/// 그 surface 에 테스트용 세션 신원을 심는다. **링의 키가 신원**이므로(AT0), 신원 없이 캡처를 부르면
-/// 제품이 «관측 모드» 로 보고 아무것도 찍지 않는다 — 그 자체가 계약(§6.1)이고 아래 전용 테스트가 본다.
-fn seedTurnIdentity(session: *AppSession, surface_id: u64) void {
-    for (session.tabs.items) |tab| {
-        for (tab.panes.items) |pane| {
-            for (pane.terms.items) |term| {
-                if (term.surface.id == surface_id) term.hook.transcript.setIdentity(test_turn_session);
-            }
-        }
-    }
-}
-
-/// 심어 둔 키로 링을 **직접** 본다. 활성 Term 이 diff·파일 Term 인 테스트에서는 «활성 세션» 조회가
-/// 성립하지 않기 때문이다(그 Term 에는 에이전트가 없다).
-fn seededTurnRing(session: *AppSession) ?*const maru.session.turn_snapshot.Ring {
-    return session.turn_rings.find(test_turn_session);
-}
-
-fn seededTurnRingLen(session: *AppSession) usize {
-    const ring = seededTurnRing(session) orelse return 0;
-    return ring.len;
-}
-
-test "에이전트 탭: 턴 타임라인이 서고 진행 중이 맨 위다 (P5)" {
-    // 지금 결함(§2)을 구조로 고친다: 턴 K를 **스냅샷 두 개 사이**로 잡으면 작업트리가 어떻게 바뀌든
-    // 그 항목이 고정된다. 진행 중만 오른쪽이 작업트리다.
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initSmokeSessionSized(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    try openScmDockWithCommitBox(session, allocator, arena);
-    scm_dock_ops.selectScmTab(session, .agent);
-
-    // 링이 비면 **오류가 아니라** "이번 실행에서 관측한 턴이 없다"이다.
-    {
-        const projection = scm_dock_ops.project(session, arena) orelse return error.MissingProjection;
-        try std.testing.expectEqualStrings(maru.i18n.t(.scm_no_turns), projection.items[0].notice);
-    }
-
-    const now_s: i64 = @intCast(@divFloor(std.Io.Clock.real.now(session.io).nanoseconds, std.time.ns_per_s));
-    testTurnRing(session).push(.{ .tree = "aaaaaaa1111", .surface_id = 1, .captured_s = now_s - 7200, .agent_kind = 1 }); // claude
-    testTurnRing(session).push(.{ .tree = "bbbbbbb2222", .surface_id = 1, .captured_s = now_s - 10, .agent_kind = 2 }); // codex — 방금 끝난 턴이라 오늘 시각이다
-
-    const projection = scm_dock_ops.project(session, arena) orelse return error.MissingProjection;
-    try std.testing.expectEqual(@as(usize, 2), projection.items.len); // 진행 중 + 턴 하나
-    const live = projection.items[0].turn;
-    try std.testing.expectEqualStrings(maru.i18n.t(.scm_turn_live), live.title);
-    try std.testing.expect(live.live);
-    try std.testing.expectEqualStrings("", live.when); // 아직 끝나지 않았다
-    const last = projection.items[1].turn;
-    try std.testing.expectEqualStrings(maru.i18n.t(.scm_turn_last), last.title);
-    try std.testing.expect(!last.live);
-    try std.testing.expectEqualStrings("codex", last.agent); // "누가"는 오른쪽 스냅샷이 든다
-    // **턴은 절대 시각이다**(상대 표기는 커밋 히스토리 탭이 계속 쓴다 — `relativeTime`). 방금 끝난
-    // 턴이라 오늘이고, 그래서 `HH:MM` 다섯 자다. 실행 시각에 따라 값이 달라지므로 **모양**을 본다.
-    try std.testing.expectEqual(@as(usize, 5), last.when.len);
-    try std.testing.expectEqual(@as(u8, ':'), last.when[2]);
-    // 세션이 하나면 에이전트 자리에 번호가 붙지 않는다(구분할 것이 없다).
-}
-
-test "에이전트 탭: 밀려난 세션은 «관측한 턴이 없다» 가 아니라 «밀려났다» 고 말한다" {
-    // 맵 상한을 넘겨 버려진 세션에 「이번 실행에서 관측한 턴이 없다」고 하면, **있었던 기록을 없었던
-    // 것처럼** 만든다(적대적 검증 5회차). `/clear` 가 새 신원을 발급하므로 흔한 상태다.
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initSmokeSessionSized(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    try openScmDockWithCommitBox(session, allocator, arena);
-    scm_dock_ops.selectScmTab(session, .agent);
-    testTurnRing(session).push(.{ .tree = "aaaaaaa1111", .surface_id = 1, .captured_s = 100, .agent_kind = 1 }); // 활성 Term 에 신원을 심고 턴 하나
-
-    // 다른 세션 신원으로 맵을 채워 활성 세션을 밀어낸다.
-    var i: usize = 0;
-    while (i < maru.session.turn_snapshot.max_sessions) : (i += 1) {
-        var buf: [16]u8 = undefined;
-        _ = session.turn_rings.ringFor(std.fmt.bufPrint(&buf, "other-{d}", .{i}) catch unreachable, "").?;
-    }
-    try std.testing.expect(session.turn_rings.find(test_turn_session) == null);
-
-    {
-        const projection = scm_dock_ops.project(session, arena) orelse return error.MissingProjection;
-        try std.testing.expectEqualStrings(maru.i18n.t(.scm_turns_evicted), projection.items[0].notice);
-    }
-
-    // **돌아온 뒤에도 말한다.** 새 턴이 목록을 채우면 그 몇 개가 전부인 것처럼 보이기 때문이다
-    // (`Ring.history_evicted` — `missed` 와 같은 규율).
-    testTurnRing(session).push(.{ .tree = "bbbbbbb2222", .surface_id = 1, .captured_s = 200, .agent_kind = 1 });
-    {
-        const projection = scm_dock_ops.project(session, arena) orelse return error.MissingProjection;
-        try std.testing.expectEqualStrings(maru.i18n.t(.scm_turns_evicted), projection.items[0].notice);
-        try std.testing.expect(projection.items.len > 1); // 고지가 목록을 **대신하지 않는다**
-        try std.testing.expectEqualStrings(maru.i18n.t(.scm_turn_live), projection.items[1].turn.title);
-    }
-}
-
-test "에이전트 탭: 턴을 펼치면 그 턴이 바꾼 파일이 아래에 온다 (P5)" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initSmokeSessionSized(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    try openScmDockWithCommitBox(session, allocator, arena);
-    scm_dock_ops.selectScmTab(session, .agent);
-    testTurnRing(session).push(.{ .tree = "aaaaaaa1111", .surface_id = 1, .captured_s = 100, .agent_kind = 1 });
-    testTurnRing(session).push(.{ .tree = "bbbbbbb2222", .surface_id = 1, .captured_s = 200, .agent_kind = 1 });
-
-    // 완료된 턴(자리 1)을 펼친다.
-    scm_dock_ops.applyScmDockIntent(session, .{ .select_turn = 1 });
-    // **자리가 아니라 두 tree 키**를 든다 — 새 턴이 들어오면 자리가 밀린다.
-    try std.testing.expectEqualStrings("aaaaaaa1111 bbbbbbb2222", session.scm_expanded_turn.?);
-    session.scm_commit_files_oid = try allocator.dupe(u8, "aaaaaaa1111 bbbbbbb2222");
-    session.scm_commit_files_text = try allocator.dupe(u8, "M\tsrc/a.zig\n");
-    {
-        const projection = scm_dock_ops.project(session, arena) orelse return error.MissingProjection;
-        try std.testing.expectEqualStrings("a.zig", projection.items[2].commit_file.name);
-    }
-
-    // 같은 줄을 다시 누르면 접힌다.
-    scm_dock_ops.applyScmDockIntent(session, .{ .select_turn = 1 });
-    try std.testing.expect(session.scm_expanded_turn == null);
-}
-
-test "에이전트 탭: 새 턴이 들어와도 펼친 줄이 바뀌지 않는다 (P5 적대적 검증)" {
-    // 자리로 들면 새 턴이 push될 때마다 아래로 밀려 **같은 번호가 다른 턴**을 가리킨다.
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initSmokeSessionSized(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    try openScmDockWithCommitBox(session, allocator, arena);
-    scm_dock_ops.selectScmTab(session, .agent);
-    testTurnRing(session).push(.{ .tree = "aaaaaaa1111", .surface_id = 1, .captured_s = 100, .agent_kind = 1 });
-    testTurnRing(session).push(.{ .tree = "bbbbbbb2222", .surface_id = 1, .captured_s = 200, .agent_kind = 1 });
-    scm_dock_ops.applyScmDockIntent(session, .{ .select_turn = 1 }); // 마지막 턴
-
-    // 새 턴이 들어온다 — 그 줄은 이제 자리 2다.
-    testTurnRing(session).push(.{ .tree = "ccccccc3333", .surface_id = 1, .captured_s = 300, .agent_kind = 2 });
-    const projection = scm_dock_ops.project(session, arena) orelse return error.MissingProjection;
-    var expanded_count: usize = 0;
-    for (projection.items) |item| switch (item) {
-        .turn => |turn| if (turn.expanded) {
-            expanded_count += 1;
-            // 펼친 것은 여전히 **그 턴**이다(제목이 한 칸 밀렸다).
-            var title_buf: [32]u8 = undefined;
-            const want = try std.fmt.bufPrint(&title_buf, "2{s}", .{maru.i18n.t(.scm_turn_back_suffix)});
-            try std.testing.expectEqualStrings(want, turn.title);
-        },
-        else => {},
-    };
-    try std.testing.expectEqual(@as(usize, 1), expanded_count);
-}
-
 test "히스토리: 새 커밋이 생겨도 강조가 옮겨 가지 않는다 (적대적 검증)" {
     // 자리로 들면 목록이 한 칸 밀릴 때 **같은 번호가 다른 커밋**을 가리킨다 — 강조가 조용히 옮겨 간다.
     if (builtin.os.tag != .macos) return error.SkipZigTest;
@@ -85240,99 +83098,6 @@ test "히스토리: 새 커밋이 생겨도 강조가 옮겨 가지 않는다 (�
     // 고른 것은 여전히 **그 커밋**이다(자리는 밀렸다).
     try std.testing.expectEqualStrings("첫째", selected_subject);
 }
-
-test "펼친 항목의 파일만 그린다 — 탭을 오가도 남의 파일이 서지 않는다 (P5 적대적 검증)" {
-    // 읽기 슬롯을 두 탭이 공유한다. 키를 확인하지 않으면 앞서 펼친 커밋의 파일이 **턴 아래**에 그려진다.
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initSmokeSessionSized(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    try openScmDockWithCommitBox(session, allocator, arena);
-    testTurnRing(session).push(.{ .tree = "aaaaaaa1111", .surface_id = 1, .captured_s = 100, .agent_kind = 1 });
-    testTurnRing(session).push(.{ .tree = "bbbbbbb2222", .surface_id = 1, .captured_s = 200, .agent_kind = 1 });
-
-    // 턴을 펼쳐 두고,
-    scm_dock_ops.selectScmTab(session, .agent);
-    scm_dock_ops.applyScmDockIntent(session, .{ .select_turn = 1 });
-    // **커밋 쪽 파일**이 실려 있다고 하자(앞서 히스토리에서 펼쳤던 것).
-    session.scm_commit_files_oid = try allocator.dupe(u8, "abcdef1234567");
-    session.scm_commit_files_text = try allocator.dupe(u8, "M\t남의파일.zig\n");
-
-    const projection = scm_dock_ops.project(session, arena) orelse return error.MissingProjection;
-    for (projection.items) |item| switch (item) {
-        .commit_file => return error.ForeignFilesDrawn, // 그 목록은 이 턴의 것이 아니다
-        else => {},
-    };
-    // 대신 "읽는 중"이라고 말한다(그 턴의 답은 아직 없다).
-    try std.testing.expectEqualStrings(maru.i18n.t(.scm_loading), projection.items[2].notice);
-}
-
-// [AT4 §5] **고지가 투영에 실제로 들어가는지**를 잰다. `shellNoticeFor` 만 보는 테스트는 그 줄이 항목
-// 예산에서 잘려도 통과한다 — 그리고 파일이 많은 턴이야말로 그 고지가 필요한 자리다.
-test "셸 고지가 펼친 턴의 파일 줄 뒤에 실제로 실린다 (AT4)" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initSmokeSessionSized(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    try openScmDockWithCommitBox(session, allocator, arena);
-
-    // 셸을 쓴 턴을 봉인해 링에 싣는다.
-    const gpa = session.allocator;
-    session.turn_captures.noteShellCall(test_turn_session);
-    session.turn_captures.noteShellCall(test_turn_session);
-    const cap = session.turn_captures.seal(gpa, test_turn_session);
-    try std.testing.expect(cap != 0);
-
-    testTurnRing(session).push(.{ .tree = "aaaaaaa1111", .surface_id = 1, .captured_s = 100, .agent_kind = 1 });
-    testTurnRing(session).push(.{ .tree = "bbbbbbb2222", .surface_id = 1, .captured_s = 200, .agent_kind = 1, .capture_id = cap });
-
-    scm_dock_ops.selectScmTab(session, .agent);
-    // `select_turn` 이 그 줄을 고르고 **펼치기까지** 한다(`toggleTurnExpanded`).
-    scm_dock_ops.applyScmDockIntent(session, .{ .select_turn = 1 });
-    try std.testing.expect(session.scm_expanded_turn != null);
-    // 그 턴의 파일 목록이 실려 있다고 하자.
-    session.scm_commit_files_oid = try allocator.dupe(u8, "aaaaaaa1111 bbbbbbb2222");
-    session.scm_commit_files_text = try allocator.dupe(u8, "M\tsrc/a.zig\nM\tsrc/b.zig\n");
-
-    const projection = scm_dock_ops.project(session, arena) orelse return error.MissingProjection;
-    var files: usize = 0;
-    var notice_after_files = false;
-    for (projection.items) |item| switch (item) {
-        .commit_file => files += 1,
-        .notice => |text| {
-            // **파일 뒤에** 와야 한다 — 앞에 오면 그 줄들이 왜 `·` 인지를 설명하기 전에 말하는 것이다.
-            if (std.mem.indexOfScalar(u8, text, '2') != null and files == 2) notice_after_files = true;
-        },
-        else => {},
-    };
-    try std.testing.expectEqual(@as(usize, 2), files);
-    try std.testing.expect(notice_after_files);
-}
-
-test "커밋을 펼치면 턴 펼침이 접힌다(슬롯이 하나다) (P5 적대적 검증)" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initSmokeSessionSized(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    try openScmDockWithCommitBox(session, allocator, arena_state.allocator());
-
-    session.scm_expanded_turn = try allocator.dupe(u8, "aaaaaaa1111 bbbbbbb2222");
-    scm_dock_ops.toggleCommitExpanded(session, "abcdef1234567");
-    try std.testing.expect(session.scm_expanded_turn == null);
-    try std.testing.expectEqualStrings("abcdef1234567", session.scm_expanded_commit.?);
-}
-
 /// 히스토리 탭 커밋 줄 하나를 눌러 나온 intent. 발행된 rect로 좌표를 잡으므로 **그린 것과 같은 기하**를
 /// 지난다(제품 포인터 경로와 같은 자리).
 fn clickFirstHistoryRow(session: *AppSession) !?chrome.components.scm_dock.ids.Intent {
@@ -85453,10 +83218,7 @@ test "같은 화면을 다시 발행해도 누르고 있던 클릭은 살아 있
         else => return error.UnexpectedIntent,
     }
 }
-
-test "에이전트 탭: 턴 파일 클릭은 **턴 비교**를 연다 (P5 적대적 검증)" {
-    // 같은 줄 모양을 두 탭이 쓰지만 여는 비교가 다르다 — 구분이 없으면 intent가 커밋 경로로만 가서
-    // 턴 파일 클릭이 **아무 일도 안 한다**.
+test "펼친 커밋의 파일만 그린다 — 앞서 펼친 커밋의 파일이 서지 않는다 (P5 적대적 검증)" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const session = try initSmokeSessionSized(allocator);
@@ -85466,70 +83228,21 @@ test "에이전트 탭: 턴 파일 클릭은 **턴 비교**를 연다 (P5 적대
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     try openScmDockWithCommitBox(session, allocator, arena);
-    scm_dock_ops.selectScmTab(session, .agent);
-    testTurnRing(session).push(.{ .tree = "aaaaaaa1111", .surface_id = 1, .captured_s = 100, .agent_kind = 1 });
-    testTurnRing(session).push(.{ .tree = "bbbbbbb2222", .surface_id = 1, .captured_s = 200, .agent_kind = 1 });
-    scm_dock_ops.applyScmDockIntent(session, .{ .select_turn = 1 });
-    session.scm_commit_files_oid = try allocator.dupe(u8, "aaaaaaa1111 bbbbbbb2222");
-    session.scm_commit_files_text = try allocator.dupe(u8, "M\tsrc/a.zig\n");
+    scm_dock_ops.selectScmTab(session, .history);
+    session.scm_log_repo = try allocator.dupe(u8, "/repo");
+    session.scm_log_text = try allocator.dupe(u8, "abcdef1234567\x1fp\x1fA\x1f1\x1f\x1f제목\x1e");
+    scm_dock_ops.applyScmDockIntent(session, .{ .select_commit = 0 });
+    // 실려 있는 목록은 **다른 커밋의 것**이다.
+    session.scm_commit_files_oid = try allocator.dupe(u8, "9999999999999");
+    session.scm_commit_files_text = try allocator.dupe(u8, "M\t남의파일.zig\n");
 
-    // 그 줄이 실어 내는 intent가 **턴 쪽**이다.
     const projection = scm_dock_ops.project(session, arena) orelse return error.MissingProjection;
-    try std.testing.expect(projection.items[2].commit_file.from_turn);
-
-    // 그리고 그것을 적용하면 `스냅샷 ↔ 스냅샷` 탭이 열린다.
-    scm_dock_ops.applyScmDockIntent(session, .{ .open_turn_file = 0 });
-    var found = false;
-    for (session.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
-        const entry = term.file_entry orelse continue;
-        if (entry.kind != .diff or entry.diff_base != .turn_range) continue;
-        found = true;
-        try std.testing.expectEqualStrings("aaaaaaa1111", entry.diff_commit_oid); // 왼쪽 tree
-        try std.testing.expectEqualStrings("bbbbbbb2222", entry.diff_right_oid); // 오른쪽 tree
+    for (projection.items) |item| switch (item) {
+        .commit_file => return error.ForeignFilesDrawn,
+        else => {},
     };
-    try std.testing.expect(found);
-}
-
-test "에이전트 탭: 저장소가 갈리면 펼친 턴도 버린다 (P5 적대적 검증)" {
-    // 링은 저장소가 갈리면 통째로 비워진다 — 그 키는 어느 턴도 가리키지 않는다.
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initSmokeSessionSized(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    try openScmDockWithCommitBox(session, allocator, arena_state.allocator());
-
-    session.scm_log_repo = try allocator.dupe(u8, "/other");
-    session.scm_expanded_turn = try allocator.dupe(u8, "aaaaaaa1111 bbbbbbb2222");
-    session.scm_selected_turn = try allocator.dupe(u8, "aaaaaaa1111 bbbbbbb2222");
-    scm_dock_ops.dropScmLogIfRepoChanged(session);
-    try std.testing.expect(session.scm_expanded_turn == null);
-    try std.testing.expect(session.scm_selected_turn == null);
-}
-
-test "에이전트 탭: 진행 중인 턴은 tree 둘로 읽지 않는다 (P5)" {
-    // 오른쪽이 작업트리라 tree 비교가 성립하지 않는다 — 그 줄의 파일은 변경 사항 탭이 이미 보여 준다.
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initSmokeSessionSized(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    try openScmDockWithCommitBox(session, allocator, arena_state.allocator());
-    scm_dock_ops.selectScmTab(session, .agent);
-    testTurnRing(session).push(.{ .tree = "aaaaaaa1111", .surface_id = 1, .captured_s = 100, .agent_kind = 1 });
-
-    // **진행 중 줄은 변경 사항 탭으로 보낸다** — tree 둘로 읽을 수 없어 펼칠 것이 없는데, 아무 일도
-    // 안 하면 죽은 컨트롤이 된다. 그 줄이 가리키는 목록은 실제로 그 탭이 보여 준다.
-    scm_dock_ops.applyScmDockIntent(session, .{ .select_turn = 0 });
-    try std.testing.expectEqual(chrome.components.scm_dock.types.Tab.changes, session.scm_tab);
-    try std.testing.expect(session.scm_expanded_turn == null);
-    // 읽기도 걸지 않는다(키를 만들 수 없다).
-    scm_dock_ops.pumpCommitFiles(session);
-    try std.testing.expectEqual(@as(u64, 0), session.scm_commit_files_inflight);
+    // 대신 "읽는 중"이라고 말한다(그 커밋의 답은 아직 없다).
+    try std.testing.expectEqualStrings(maru.i18n.t(.scm_loading), projection.items[1].notice);
 }
 
 test "히스토리 탭: 커밋을 펼치면 그 커밋이 바꾼 파일이 아래에 온다 (P4b)" {
@@ -86642,7 +84355,7 @@ test "소스 컨트롤: `∨` 메뉴의 인덱스는 **자리가 아니라 뜻**
 }
 
 test "소스 컨트롤: 방금 누른 동작의 결과는 어느 탭에서도 보인다 (P6)" {
-    // `가져오기`는 **브랜치 줄**에 있어 히스토리·에이전트 탭에서도 눌린다. 결과 줄이 변경 사항 탭에만
+    // `가져오기`는 **브랜치 줄**에 있어 히스토리 탭에서도 눌린다. 결과 줄이 변경 사항 탭에만
     // 있으면 다른 탭에서는 눌러도 아무 말이 없어 "고장"으로 읽힌다.
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
@@ -86656,7 +84369,7 @@ test "소스 컨트롤: 방금 누른 동작의 결과는 어느 탭에서도 �
     const message = maru.i18n.t(.scm_fetch_done);
     session.scm_write_error = try allocator.dupe(u8, message);
 
-    for ([_]chrome.components.scm_dock.types.Tab{ .changes, .history, .agent }) |tab| {
+    for ([_]chrome.components.scm_dock.types.Tab{ .changes, .history }) |tab| {
         session.scm_tab = tab;
         const projection = scm_dock_ops.project(session, arena_state.allocator()) orelse return error.MissingProjection;
         try std.testing.expect(projection.items.len > 0);
@@ -86668,8 +84381,8 @@ test "소스 컨트롤: 방금 누른 동작의 결과는 어느 탭에서도 �
 }
 
 test "소스 컨트롤: 탭 이름 옆의 개수는 **어느 탭에서도** 작업트리 사실이다" {
-    // 사용자 보고(2026-08-20): `변경 사항 (285)`인 저장소인데 히스토리·에이전트 탭에 서면 `(0)`이 됐고,
-    // 변경 사항 탭을 눌러야 숫자가 돌아왔다. 원인은 그 두 탭의 투영이 `file_count`를 0으로 **하드코딩**한
+    // 사용자 보고(2026-08-20): `변경 사항 (285)`인 저장소인데 히스토리 탭에 서면 `(0)`이 됐고,
+    // 변경 사항 탭을 눌러야 숫자가 돌아왔다. 원인은 그 탭의 투영이 `file_count`를 0으로 **하드코딩**한
     // 것이었다 — 그 수는 작업트리가 답하는 사실이라 보고 있는 탭과 무관하다. `(0)`은 "바뀐 것이 없다"는
     // 틀린 진술이고, 사용자는 탭을 눌러 보고서야 아니라는 것을 안다.
     if (builtin.os.tag != .macos) return error.SkipZigTest;
@@ -86694,7 +84407,7 @@ test "소스 컨트롤: 탭 이름 옆의 개수는 **어느 탭에서도** 작�
     session.scm_log_text = try allocator.dupe(u8, "abcdef1234567\x1fp\x1fA\x1f1\x1f\x1f제목\x1e");
     session.scm_log_repo = try allocator.dupe(u8, "/repo");
 
-    for ([_]chrome.components.scm_dock.types.Tab{ .changes, .history, .agent }) |tab| {
+    for ([_]chrome.components.scm_dock.types.Tab{ .changes, .history }) |tab| {
         scm_dock_ops.selectScmTab(session, tab);
         const projection = scm_dock_ops.project(session, arena) orelse return error.MissingProjection;
         const props = scm_dock_ops.testProps(session, projection);
@@ -86863,8 +84576,7 @@ test "소스 컨트롤: 막힌 이유는 히스토리 탭으로 따라오지 않
 }
 
 test "소스 컨트롤: 커밋 메시지 임시 파일은 저장소 밖이다" {
-    // 저장소 안에 두면 그 파일이 목록에 뜨고, 최악에는 `add -A`가 자기를 담는다(턴 스냅샷 index가
-    // 같은 이유로 캐시에 산다).
+    // 저장소 안에 두면 그 파일이 목록에 뜨고, 최악에는 `add -A`가 자기를 담는다.
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const session = try initSmokeSessionSized(allocator);
@@ -87992,124 +85704,6 @@ test "diff Term을 읽는 중에 닫아도 결과가 안전하게 버려진다" 
         }
     }
 }
-
-// [E1 §6.1] 턴 스냅샷 전 구간을 **실제 git**으로 돌린다: 스냅샷 요청 → 링 적재 → base 가 직전 턴의 키·제목을
-// 물려받지 않는지까지. 에이전트 감지 자체는 별도(agent_observer·turn_snapshot 단위 테스트)이고, 여기서는 그 뒤
-// 배관을 본다.
-//
-// **한때 이 뒤에 «목록이 그 기준으로 턴 범위를 읽어 온다» 절반이 더 있었다**(2026-08-25 제거). 그쪽이 재던
-// `Result.turn_name_status` 는 상태 갱신 worker 가 채우기만 하고 **화면 소비자가 0** 이라, 그 배관과 함께 걷혔다.
-// 펼친 턴의 파일 목록은 그 경로가 아니라 `submitTurnFiles`(`Kind.turn_name_status`)가 답한다 — 이름이 비슷한
-// 다른 배관이다.
-test "턴 스냅샷이 링에 실리고 base 는 직전 턴의 키·제목을 물려받지 않는다" {
-    // **이 테스트는 턴 스냅샷을 실제로 찍겠다고 밝힌다.** 기본은 꺼짐이다 — 그 경로가 `git` 을 띄우고
-    // detached worker 에 job 을 넘겨, 곧바로 `deinit` 하는 테스트에서 타이밍 누수를 낸다
-    // (`test_allow_turn_snapshot`).
-    agent_ops.test_allow_turn_snapshot = true;
-    defer agent_ops.test_allow_turn_snapshot = false;
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const git_exe = git_backend_mod.locate(&exe_buf) orelse return error.SkipZigTest;
-
-    // 워크트리 밖의 유일한 임시 디렉터리(`git_backend.tmpRepoPath` — 겹친 시험이 개발자 워크트리를 건드리지 않게).
-    var repo_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const repo = git_backend_mod.testTmpRepoPath(&repo_buf, "tmp-session-turn") orelse return error.SkipZigTest;
-    if (!git_backend_mod.testRunQuiet(&.{ "/bin/rm", "-rf", repo })) return error.SkipZigTest;
-    defer _ = git_backend_mod.testRunQuiet(&.{ "/bin/rm", "-rf", repo });
-    if (!git_backend_mod.testRunQuiet(&.{ git_exe, "init", "-q", "-b", "main", repo })) return error.SkipZigTest;
-    if (!git_backend_mod.testRunQuiet(&.{ git_exe, "-C", repo, "config", "user.email", "t@t" })) return error.SkipZigTest;
-    if (!git_backend_mod.testRunQuiet(&.{ git_exe, "-C", repo, "config", "user.name", "t" })) return error.SkipZigTest;
-    git_backend_mod.testWriteFile(repo, "kept.txt", "v1\n") catch return error.SkipZigTest;
-    if (!git_backend_mod.testRunQuiet(&.{ git_exe, "-C", repo, "add", "kept.txt" })) return error.SkipZigTest;
-    if (!git_backend_mod.testRunQuiet(&.{ git_exe, "-C", repo, "commit", "-qm", "base" })) return error.SkipZigTest;
-
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(std.Io.Threaded.global_single_threaded.io(), allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    // 이 판정자는 신뢰와 무관한 턴 축을 잰다 — 판정 함수 없는 백엔드(판정자에서는 신뢰)를 미리 둔다. 제품 생성
-    // (`initWithTrust`)이면 신뢰 표에 결정이 없어 신뢰 전으로 스냅샷을 건너뛴다(계획 workspace-trust WT6b-1a).
-    session.git_backend = try git_backend_mod.Backend.init(session.io);
-    // 저장소를 목록의 root로 세운다 — 제품에서 파일을 열면 root가 추론되는 그 경로다.
-    var opened_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const opened = try std.fmt.bufPrint(&opened_buf, "{s}/kept.txt", .{repo});
-    try session.file_tree.recordOpened(opened, repo);
-    git_ops.rememberGitRepo(session, repo);
-
-    // **대상 저장소는 이제 활성 터미널이 정한다**(docs/editor-surface-dock.md §3.5). 이 테스트 프로세스의 터미널은
-    // maru 저장소에 서 있으므로, 그대로 두면 목록이 임시 저장소가 아니라 maru를 읽어 턴 범위가 비어 버린다.
-    // 그래서 **diff를 연 상태**를 만든다 — 활성 Term이 파일 Term이 되어 터미널 기준이 사라지고, §3.5의 2순위
-    // (직전에 목록을 읽은 저장소)가 대상을 고정한다. 제품에서 목록을 보다 diff를 연 바로 그 상태이고,
-    // 이 테스트가 그 2순위 규칙의 회귀 가드도 겸한다.
-    git_ops.openDiffTerm(session, repo, opened, "kept.txt", null, .unstaged);
-
-    // 턴이 끝났다 — 그 순간의 작업트리를 굳힌다(에이전트 상태 전이가 부르는 바로 그 함수).
-    // **신원을 먼저 심는다**(AT0): 링의 키가 provider 세션 신원이라, 신원 없이 부르면 제품이 아무것도
-    // 찍지 않는다(그 계약은 아래 «신원이 없으면 찍지 않는다» 테스트가 따로 본다).
-    // **실제 surface id 를 쓴다.** 예전에는 `1` 을 그대로 넘겼는데, 그때는 신원 게이트가 없어 어느 id 든
-    // 통했다. 이제 그 id 의 Term 에서 신원을 찾으므로 **없는 id 를 넘기면 조용히 아무것도 안 찍힌다.**
-    const turn_sid = tab_ops.activeTab(session).panes.items[0].terms.items[0].surfaceId();
-    seedTurnIdentity(session, turn_sid);
-    agent_ops.captureTurnSnapshot(session, turn_sid, .{ .key = "p-turn-1", .title = "다 했습니다" }, 0);
-    var spins: usize = 0;
-    while (spins < 500 and seededTurnRingLen(session) == 0) : (spins += 1) {
-        git_ops.drainGitStatus(session);
-        var ts: std.c.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
-        _ = std.c.nanosleep(&ts, null);
-    }
-    try std.testing.expect(seededTurnRingLen(session) == 1);
-    try std.testing.expect(seededTurnRing(session).?.latest().?.oid().len >= 40); // tree OID
-    // **턴 키가 링까지 왕복한다**(계약 §3.1). 순수 층 test 는 `Ring.push` 만 보고, 이 단언은 그 값이
-    // 요청 시점에 붙들려(`turn_snapshot_key`) 백엔드 왕복을 건너 수확 자리까지 살아 오는지를 본다 —
-    // 배관에서 끊기면 순수 층은 여전히 green 이라 여기서만 드러난다.
-    try std.testing.expectEqualStrings("p-turn-1", seededTurnRing(session).?.latest().?.turnKey());
-    // 제목도 같은 붙들기 자리를 지나 링까지 온다(AT2).
-    try std.testing.expectEqualStrings("다 했습니다", seededTurnRing(session).?.latest().?.titleText());
-
-    // **세션 base 에는 직전 턴의 키가 붙지 않는다.** `Progress.reset()` 이 턴 키를 일부러 남기므로
-    // (같은 턴의 다음 이벤트가 «키가 바뀌었다» 로 읽히면 안 된다) 캡처 자리가 그것을 그대로 넘기면
-    // base 에 옛 키가 실린다 — `/clear` 뒤라면 **옛 세션의 키가 새 세션 base 에** 붙는다.
-    git_backend_mod.testWriteFile(repo, "base.txt", "b\n") catch return error.SkipZigTest;
-    agent_ops.captureTurnSnapshot(session, turn_sid, .{}, 0); // base 가 넘기는 값과 같다
-    spins = 0;
-    while (spins < 500 and seededTurnRingLen(session) < 2) : (spins += 1) {
-        git_ops.drainGitStatus(session);
-        var ts2: std.c.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
-        _ = std.c.nanosleep(&ts2, null);
-    }
-    try std.testing.expectEqual(@as(usize, 2), seededTurnRingLen(session));
-    try std.testing.expectEqual(@as(usize, 0), seededTurnRing(session).?.latest().?.turnKey().len);
-    // 제목도 마찬가지다 — base 는 턴이 아니므로 직전 턴의 응답을 물려받지 않는다.
-    try std.testing.expectEqual(@as(usize, 0), seededTurnRing(session).?.latest().?.titleText().len);
-
-    // **가드를 직접 물어 본다.** 위 두 단언은 `captureTurnSnapshot` 을 빈 값으로 직접 부르므로
-    // `turnFactsForCapture` 의 가드를 **지나지 않는다** — 그 가드를 지운 뮤턴트가 통과한다(AT1 에서 같은
-    // 실패를 겪었다). `Progress.reset()` 이 턴 키를 일부러 남기므로, base 는 그 값을 **보고도** 빈 값을
-    // 내야 한다.
-    {
-        const term = tab_ops.activeTab(session).panes.items[0].terms.items[0];
-        var prompt: maru.session.agent_hook_event.Event = .{ .kind = .user_prompt_submit };
-        prompt.turn_key = "p-live";
-        _ = maru.session.agent_hook_mode.advance(&term.hook.progress, .unknown, prompt);
-        try std.testing.expectEqualStrings("p-live", term.hook.progress.turnKey());
-        // 턴 끝이면 그 키를 싣고,
-        try std.testing.expectEqualStrings("p-live", agent_ops.turnFactsForCapture(term, true).key);
-        // base 면 **같은 진행 상태를 보고도** 비운다.
-        try std.testing.expectEqual(@as(usize, 0), agent_ops.turnFactsForCapture(term, false).key.len);
-        try std.testing.expectEqual(@as(usize, 0), agent_ops.turnFactsForCapture(term, false).title.len);
-    }
-}
-
-// [E1 §6.1] **트리거까지** 제품 경로로 몬다: 실제 claude 화면(실행 중 footer → 프롬프트 상자)을 term 코어에 흘려
-// `pollAgentState`가 running → idle을 판정하고, 그 순간 스냅샷이 찍히는지 본다. 위 테스트가 "찍힌 뒤"를 보고
-// 이 테스트가 "언제 찍는가"를 봐서, 에이전트 없이 §6.1 전 구간이 닫힌다.
 test "AW4 화면이 뒤집은 배지에만 각주 표식이 붙는다 (§1.4 · 사이드바)" {
     // §1 은 「배지 옆에 소스를 밝힐 수 있어야 버그 보고가 성립한다」를 요구했는데 그 값이 로그까지만 가
     // 있었다 — 개발자는 재현할 수 있고 **사용자는 못 말하는** 상태였다. 이 표식이 그 간극을 메운다.
@@ -88396,46 +85990,25 @@ test "AW2 훅이 running 에 멈춰도 화면 idle 이 연속 3회면 턴이 닫
     try std.testing.expectEqual(seq_after, term.agent_screen_seq);
 }
 
-test "에이전트 화면이 running → idle이 되는 순간 작업트리가 굳는다" {
-    // **이 테스트도 턴 스냅샷을 실제로 찍겠다고 밝힌다**(`test_allow_turn_snapshot`) — 링이 채워지는지
-    // 보는 테스트라 게이트를 켜야 한다. 앞서 하나만 켜고 이 자리를 놓쳐 CI 가 빨개졌다.
-    agent_ops.test_allow_turn_snapshot = true;
-    defer agent_ops.test_allow_turn_snapshot = false;
+// 실제 claude 화면(실행 중 footer → 프롬프트 상자)을 term 코어에 흘려 `pollAgentState` 가 running → idle 을 판정하는지,
+// 그리고 그 턴 끝에 「변경」 목록을 다시 읽는지 본다(에이전트가 고친 폴더는 감시 밖일 수 있다).
+test "에이전트 화면이 running → idle이 되면 「변경」 목록을 다시 읽는다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
-    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const git_exe = git_backend_mod.locate(&exe_buf) orelse return error.SkipZigTest;
-
-    // 워크트리 밖의 유일한 임시 디렉터리(`git_backend.tmpRepoPath` — 겹친 시험이 개발자 워크트리를 건드리지 않게).
-    var repo_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const repo = git_backend_mod.testTmpRepoPath(&repo_buf, "tmp-session-turn-trigger") orelse return error.SkipZigTest;
-    if (!git_backend_mod.testRunQuiet(&.{ "/bin/rm", "-rf", repo })) return error.SkipZigTest;
-    defer _ = git_backend_mod.testRunQuiet(&.{ "/bin/rm", "-rf", repo });
-    if (!git_backend_mod.testRunQuiet(&.{ git_exe, "init", "-q", "-b", "main", repo })) return error.SkipZigTest;
-    git_backend_mod.testWriteFile(repo, "a.txt", "v1\n") catch return error.SkipZigTest;
-
-    const session = try allocator.create(AppSession);
+    const session = try initSmokeSessionSized(allocator);
     defer allocator.destroy(session);
-    try session.init(std.Io.Threaded.global_single_threaded.io(), allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 12,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
     defer session.deinit();
-    // 판정 함수 없는 백엔드(판정자 — 신뢰)를 미리 둔다 — 제품 경로가 게으르게 만들면 세션의 신뢰 판정이 꽂혀, 결정이 없는
-    // 이 저장소는 신뢰 전이라 스냅샷을 건너뛴다(계획 workspace-trust WT6b-1a).
-    session.git_backend = try git_backend_mod.Backend.init(session.io);
-    var opened_buf: [std.fs.max_path_bytes]u8 = undefined;
-    try session.file_tree.recordOpened(try std.fmt.bufPrint(&opened_buf, "{s}/a.txt", .{repo}), repo);
-    git_ops.rememberGitRepo(session, repo);
+    session.dock_initialized = true;
+    session.dock.presented = true;
+    session.dock.collapsed = false;
+    session.dock.view = .source_control;
+    // 읽기가 이미 도는 중으로 두어 git 을 띄우지 않고, 다시 읽을 차례가 됐다는 표식만 본다.
+    session.git_inflight = 1;
+    scm_dock_ops.seedRepoStatusForTest(session, "/r", "main", "");
+    const status = &session.scm_repo_status.items[0];
 
     const term = tab_ops.activeTab(session).activeTerm();
     term.agent_kind = .claude;
-    // **신원이 있어야 링에 들어간다**(AT0). 제품에서는 훅 payload 가 이 값을 준다 — 관측 모드에서는
-    // 대개 비어 있고, 그때 아무것도 안 찍히는 것이 계약이다(바로 아래 테스트가 그쪽을 본다).
-    seedTurnIdentity(session, term.surfaceId());
     const surface = session.term_backend.surfaceFor(term.rt.handle) orelse return error.SkipZigTest;
     // 관측은 화면과 별개 경로(폴링)라 테스트에서 현재 상태로 둔다 — 여기서 보려는 것은 화면 판정이다.
     term.rt.observation.availability = .current;
@@ -88445,7 +86018,7 @@ test "에이전트 화면이 running → idle이 되는 순간 작업트리가 �
     term.agent_output_batches +%= 1;
     agent_ops.pollAgentState(session, term, false);
     try std.testing.expectEqual(maru.session.agent_observer.State.running, term.agent_state);
-    try std.testing.expectEqual(@as(usize, 0), turnRingLenForTest(session)); // 아직 턴이 안 끝났다
+    try std.testing.expect(!status.stale); // 아직 턴이 안 끝났다
 
     // ② 턴 종료: footer가 사라지고 입력 프롬프트만 남는다(실측 규칙 `live_prompt` — 수평선 + `❯ `).
     //    화면 지우기로는 부족하다. 판정은 **스크롤백을 포함한 최근 48행**을 보므로, 실제 에이전트가 그러듯
@@ -88455,37 +86028,8 @@ test "에이전트 화면이 running → idle이 되는 순간 작업트리가 �
     term.agent_output_batches +%= 1;
     agent_ops.pollAgentState(session, term, false);
     try std.testing.expectEqual(maru.session.agent_observer.State.idle, term.agent_state);
-
-    var spins: usize = 0;
-    while (spins < 500 and seededTurnRingLen(session) == 0) : (spins += 1) {
-        git_ops.drainGitStatus(session);
-        var ts: std.c.timespec = .{ .sec = 0, .nsec = 10 * std.time.ns_per_ms };
-        _ = std.c.nanosleep(&ts, null);
-    }
-    try std.testing.expectEqual(@as(usize, 1), seededTurnRingLen(session));
-    try std.testing.expectEqual(term.surfaceId(), seededTurnRing(session).?.latest().?.surface_id);
+    try std.testing.expect(status.stale);
 }
-
-test "턴 스냅샷: 세션 신원이 없으면 링을 만들지 않는다 (AT0 — 관측 모드에는 이 기능이 없다)" {
-    // 계약 §6.1: 링의 키가 provider 세션 신원이고, 신원을 확실히 알 수 없으면 **아무것도 말하지 않는다.**
-    // 관측 모드에서 목록이 비는 이유가 이것이다 — 자식 프로세스 env 는 도구 실행 중에만 읽히고 폴링은
-    // 1초라 짧은 도구를 대부분 놓친다. 추측으로 붙이면 틀린 세션에 남으므로 붙이지 않는다.
-    agent_ops.test_allow_turn_snapshot = true;
-    defer agent_ops.test_allow_turn_snapshot = false;
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initSmokeSessionSized(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-
-    // **신원을 심지 않는다.** 그 밖의 조건은 앞 테스트와 같다.
-    agent_ops.captureTurnSnapshot(session, 1, .{}, 0);
-
-    // 링 자체가 만들어지지 않는다 — 빈 링이 생기는 것도 아니다(키가 없으므로 자리도 없다).
-    try std.testing.expect(session.turn_rings.find(test_turn_session) == null);
-    try std.testing.expectEqual(@as(usize, 0), session.turn_rings.len());
-}
-
 // [§2.6] 본문 우클릭 메뉴가 **native 경로로** 열리고, 항목마다 실행 주인이 갈리는지 본다. 화면 그리기는 이미 있는
 // 메뉴 경로(터미널 본문·파일 트리와 공유)가 하므로 여기서는 항목·좌표·동작만 검증한다.
 test "파일 본문 우클릭: 대상별 항목이 서고 실행 주인이 native/web으로 갈린다" {
@@ -92879,9 +90423,9 @@ test "native local reader keeps generation cursor on contention and reads same-s
         try std.testing.expectEqual(next.offset + 32 * maru.session.agent_hook_event.max_line_bytes, term.agent_hook_cursor.offset);
     }
     // No new bytes: retry publication only, with no event replay.
-    const snapshots_before_retry = agent_ops.test_turn_snapshot_calls;
+    const turns_before_retry = term.hook.turn_seq;
     agent_ops.pollAgentHookEvents(&session, term, false);
-    try std.testing.expectEqual(snapshots_before_retry, agent_ops.test_turn_snapshot_calls);
+    try std.testing.expectEqual(turns_before_retry, term.hook.turn_seq);
     const rotated_generation = term.agent_hook_generation.?;
     try std.testing.expect(!std.mem.eql(u8, &next.generation, &rotated_generation));
     try std.testing.expectEqual(@as(u64, 0), term.agent_hook_cursor.offset);
@@ -93122,7 +90666,6 @@ test "native local reader default carrier preserves live v1 and consumes install
             try envs.append(scratch, value.string);
         }
     }
-    agent_ops.test_last_turn_capture = 0;
     const fresh = try term_ops.createTerm(&session, .{ .command = argv.items[0], .args = argv.items[1..], .cwd = project, .shell_integration = null, .env_overrides = envs.items }, .{ .cols = 30, .rows = 8 }, 32, "new-v2", argv.items[0]);
     try pane.terms.append(a, fresh);
     term_ops.focusTerm(&session, pane.terms.items.len - 1);
@@ -93149,7 +90692,7 @@ test "native local reader default carrier preserves live v1 and consumes install
         }
         _ = usleep(10 * 1000);
     }
-    if (std.c.getenv("MARU_NATIVE_DEFAULT_ARGV") != null and agent_ops.test_last_turn_capture == 0) {
+    if (std.c.getenv("MARU_NATIVE_DEFAULT_ARGV") != null and fresh.hook.progress.turn_open) {
         const path = agent_ops.agentHookLogPath(scratch, fresh).?;
         std.debug.print("native capture file={s} generation_known={any} offset={d} kind={s}\n", .{ std.fs.path.basename(path), fresh.agent_hook_generation != null, fresh.agent_hook_cursor.offset, @tagName(fresh.agent_kind) });
         const held = try maru.agent_log_record.openPrivateDirectory(io, std.fs.path.dirname(path).?);
@@ -93181,8 +90724,6 @@ test "native local reader default carrier preserves live v1 and consumes install
         try std.testing.expect(!fresh.hook.progress.turn_open);
         try std.testing.expectEqual(maru.session.agent_hook_mode.State.idle, fresh.hook.state);
         try std.testing.expectEqual(.idle, fresh.agent_state);
-        try std.testing.expect(agent_ops.test_last_turn_capture != 0);
-        try std.testing.expect(session.turn_captures.sealedTurn(agent_ops.test_last_turn_capture) != null);
     }
     try std.testing.expectEqual(maru.session.agent_log_profile.Profile.v1, old.agent_hook_log_profile);
 }
@@ -93268,8 +90809,8 @@ test "generation receiver legacy upgrade preserves cursors atomically on allocat
 }
 
 // Replay real loopback SSH frames, including installed provider turns, through
-// the product Channel, hook state arbiter and remote capture path.
-test "generation receiver actual mixed SSH frames reach badge and sealed capture" {
+// the product Channel and hook state arbiter.
+test "generation receiver actual mixed SSH frames reach badge" {
     if (!is_macos) return error.SkipZigTest;
     const path = std.c.getenv("MARU_REMOTE_NATIVE_FRAMES") orelse return error.SkipZigTest;
     const a = std.testing.allocator;
@@ -93282,13 +90823,12 @@ test "generation receiver actual mixed SSH frames reach badge and sealed capture
     session.window_focused = false;
     const term = pane_ops.activePane(&session).activeTerm();
     term.agent_remote_channel = maru.session.remote_agent_stream.Channel.initMixed(0, false);
-    const nonce = "4331_7"; // Issued to the owned SSH fixture, as in AT3c.
+    const nonce = "4331_7"; // Issued to the owned SSH fixture.
     @memcpy(term.agent_remote_nonce[0..nonce.len], nonce);
     term.agent_remote_nonce_len = nonce.len;
     term.rt.observation.ssh_remote_dest_present = true;
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, std.mem.span(path), a, .limited(2 * 1024 * 1024));
     defer a.free(bytes);
-    agent_ops.test_last_turn_capture = 0;
     var frames = std.mem.splitScalar(u8, bytes, '\n');
     var now: u64 = 1;
     while (frames.next()) |frame| {
@@ -93300,9 +90840,7 @@ test "generation receiver actual mixed SSH frames reach badge and sealed capture
     try std.testing.expect(session.remote_nonce_matched > 0);
     try std.testing.expectEqual(maru.session.agent_hook_mode.State.idle, term.hook.state);
     try std.testing.expectEqual(maru.session.agent_observer.State.idle, term.agent_state);
-    try std.testing.expect(agent_ops.test_last_turn_capture != 0);
-    const sealed = session.turn_captures.sealedTurn(agent_ops.test_last_turn_capture) orelse return error.NoSealedTurn;
-    try std.testing.expect(sealed.remote);
+    try std.testing.expect(term.hook.turn_seq > 0);
     try std.testing.expect(!term.hook.progress.turn_open);
 }
 
@@ -93320,13 +90858,12 @@ test "remote restart replay must restore badge without old completion notice" {
     session.window_focused = false;
     const term = pane_ops.activePane(&session).activeTerm();
     term.agent_remote_channel = maru.session.remote_agent_stream.Channel.initMixed(0, false);
-    const nonce = "4331_7"; // Issued to the owned SSH fixture, as in AT3c.
+    const nonce = "4331_7"; // Issued to the owned SSH fixture.
     @memcpy(term.agent_remote_nonce[0..nonce.len], nonce);
     term.agent_remote_nonce_len = nonce.len;
     term.rt.observation.ssh_remote_dest_present = true;
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, std.mem.span(path), a, .limited(2 * 1024 * 1024));
     defer a.free(bytes);
-    agent_ops.test_last_turn_capture = 0;
     var frames = std.mem.splitScalar(u8, bytes, '\n');
     var now: u64 = 1;
     while (frames.next()) |frame| {
@@ -93346,18 +90883,15 @@ test "remote restart replay must restore badge without old completion notice" {
     try std.testing.expectEqual(maru.session.agent_observer.State.idle, term.agent_state);
     if (std.c.getenv("MARU_REMOTE_REPLAY_LIVE") != null) {
         try std.testing.expectEqual(maru.session.agent_hook_mode.Notice.done, term.hook.notice.kind);
-        try std.testing.expect(agent_ops.test_last_turn_capture != 0);
-        try std.testing.expect(session.turn_captures.sealedTurn(agent_ops.test_last_turn_capture).?.remote);
         return;
     }
     try std.testing.expectEqual(maru.session.agent_hook_mode.Notice.none, term.hook.notice.kind);
-    try std.testing.expectEqual(@as(maru.session.turn_capture.Id, 0), agent_ops.test_last_turn_capture);
     try std.testing.expect(!term.hook.progress.turn_open);
 }
 
 // The carrier owns sshd/master and marker files. This test never spawns the replacement
 // itself: EOF schedules it through the same drain path used by the GUI tick.
-test "remote automatic reconnect preserves mixed cursor and seals recovered turn" {
+test "remote automatic reconnect preserves mixed cursor and recovers the turn" {
     if (!is_macos) return error.SkipZigTest;
     const root_z = std.c.getenv("MARU_REMOTE_AUTO_ROOT") orelse return error.SkipZigTest;
     const root = std.mem.span(root_z);
@@ -93403,8 +90937,7 @@ test "remote automatic reconnect preserves mixed cursor and seals recovered turn
     var first_v2: u64 = 0;
     var ready_sent = false;
     var saw_retry = false;
-    var sealed_before: maru.session.turn_capture.Id = 0;
-    agent_ops.test_last_turn_capture = 0;
+    var turns_before: u64 = 0;
     for (0..1000) |_| {
         const now = session.awakeMs();
         remote_agent_ops.ensureRemoteAgentTerm(&session, term, ctx, now);
@@ -93412,7 +90945,7 @@ test "remote automatic reconnect preserves mixed cursor and seals recovered turn
         if (!ready_sent and host.saw_hello and host.cursors.contains("1:4331_7") and host.cursors.contains("2:4331_7")) {
             first_v1 = host.cursors.get("1:4331_7").?.offset;
             first_v2 = host.cursors.get("2:4331_7").?.offset;
-            sealed_before = agent_ops.test_last_turn_capture;
+            turns_before = term.hook.turn_seq;
             try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = ready, .data = gui_nonce });
             ready_sent = true;
         }
@@ -93429,9 +90962,7 @@ test "remote automatic reconnect preserves mixed cursor and seals recovered turn
             try std.testing.expect(term.agent_remote_channel != null and term.agent_remote_channel.?.isOpen());
             try std.testing.expectEqual(maru.session.agent_hook_mode.State.idle, term.hook.state);
             try std.testing.expectEqual(maru.session.agent_observer.State.idle, term.agent_state);
-            try std.testing.expect(agent_ops.test_last_turn_capture != 0 and agent_ops.test_last_turn_capture != sealed_before);
-            const sealed = session.turn_captures.sealedTurn(agent_ops.test_last_turn_capture) orelse return error.NoSealedTurn;
-            try std.testing.expect(sealed.remote);
+            try std.testing.expect(term.hook.turn_seq != turns_before);
             try std.testing.expectEqual(@as(u8, 0), host.retries);
             return;
         }
@@ -98351,13 +95882,13 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
     };
     try taskLaunchTickUntil(session, session, Dock.ready);
     const items = task_merge_ops.dockItems(session, arena.allocator());
-    try std.testing.expect(items[0] == .turn and items[0].turn.expanded);
+    try std.testing.expect(items[0] == .task_group and items[0].task_group.expanded);
     // 묶음이 서면 탭의 수는 어느 탭에서나 그 묶음의 파일 수이고, 아래 그룹은 무엇인지 제목으로 말한다. 작업트리 합과 겹치는 배지는 없다.
     const counted = for (session.task_merge.entries.items) |*entry| {
         if (entry.key == key) break &entry.survey.?.files;
     } else unreachable;
     counted.* = 3; // 커밋한 파일이 하나 더 있는 셈 — 작업트리의 둘과 갈라 본다
-    for ([_]chrome.components.scm_dock.types.Tab{ .history, .agent, .changes }) |tab_now| {
+    for ([_]chrome.components.scm_dock.types.Tab{ .history, .changes }) |tab_now| {
         scm_dock_ops.selectScmTab(session, tab_now);
         const shown_tab = scm_dock_ops.testProps(session, scm_dock_ops.project(session, arena.allocator()).?);
         try std.testing.expect(shown_tab.changed_file_count == 3 and !shown_tab.show_summary);
@@ -98375,13 +95906,13 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
     try std.testing.expect(std.mem.endsWith(u8, listed[0].path, "my repo.tasks/fix-it-now") and !listed[0].primary);
     try std.testing.expectEqualStrings("a.txt", items[1].commit_file.name);
     try std.testing.expectEqualStrings("main", scm_dock_ops.scmBaseRefFor(session, session.git_repo.?)); // 원격이 없어도 기준이 있다
-    scm_dock_ops.applyScmDockIntent(session, .{ .open_turn_file = 0 });
+    scm_dock_ops.applyScmDockIntent(session, .{ .open_task_file = 0 });
     // 비교는 대화를 덮지 않는다 — 곁에 서고 키보드는 대화에 남는다. 다음 파일은 같은 자리를 바꿔 쓴다.
     try std.testing.expect(pane_ops.activePane(session).activeTerm() == term);
-    scm_dock_ops.applyScmDockIntent(session, .{ .open_turn_file = 1 });
+    scm_dock_ops.applyScmDockIntent(session, .{ .open_task_file = 1 });
     try std.testing.expectEqualStrings("new.txt", std.fs.path.basename(Dock.beside(session).?.path));
-    scm_dock_ops.applyScmDockIntent(session, .{ .open_turn_file = 0 });
-    scm_dock_ops.applyScmDockIntent(session, .{ .open_turn_file = 0 }); // 두 번 눌러도 자리가 옮겨 가지 않는다
+    scm_dock_ops.applyScmDockIntent(session, .{ .open_task_file = 0 });
+    scm_dock_ops.applyScmDockIntent(session, .{ .open_task_file = 0 }); // 두 번 눌러도 자리가 옮겨 가지 않는다
     try std.testing.expect(pane_ops.activePane(session).activeTerm() == term);
     const shown = Dock.beside(session).?;
     try std.testing.expectEqualStrings("a.txt", std.fs.path.basename(shown.path));
@@ -98450,7 +95981,7 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
         compared.rt.editor_diff_selection = null;
         try std.testing.expect(session.activateSurfaceById(key));
     }
-    scm_dock_ops.applyScmDockIntent(session, .{ .select_turn = 0 }); // 접는다
+    scm_dock_ops.applyScmDockIntent(session, .toggle_task_group); // 접는다
     try std.testing.expectEqual(@as(usize, 1), task_merge_ops.dockItems(session, arena.allocator()).len);
 
     const Main = struct {

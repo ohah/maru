@@ -207,7 +207,6 @@ pub fn request(self: *AppSession, term: *Term) void {
         "",
         // stage 번호는 지정자가 든 리터럴이라 rev 자리가 빈다.
         "",
-        "",
         .merge_stages,
         state.request_id,
         // 원격 병합은 아직 없다 — 원격 저장소에서 충돌을 고치는 길 자체가 서 있지 않다.

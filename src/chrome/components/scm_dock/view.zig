@@ -148,22 +148,20 @@ pub fn drawBufferSizes(props: types.Props, entry_count: usize) struct { ops: usi
             bytes += commit.subject.len + commit.author.len + commit.when.len + commit.short_oid.len + commit.ref.len;
             bytes += 8; // `+N` 접힘 표시(§3.5.3) — 자릿수가 늘어도 담기게 넉넉히 잡는다
         },
-        // 제목·에이전트·시각 — 셋.
-        .turn => |turn| {
-            text_ops += 3;
-            quad_extra += 2; // 위 구분선 + 선택 막대(커밋 줄과 같은 규율)
-            bytes += turn.title.len + turn.agent.len + turn.when.len;
+        // 제목·수 — 둘.
+        .task_group => |group| {
+            text_ops += 2;
+            bytes += group.title.len + group.detail.len;
         },
-        // 아이콘·이름·경로·상태 문자·증감 둘(`-N`·`+N`) — 여섯. 소행 표시(`✎`·`·`)는 그 자리를 상태
-        // 문자와 나눠 쓰지 않으므로 따로 센다.
+        // 아이콘·이름·경로·상태 문자·증감 둘(`-N`·`+N`) — 여섯.
         .commit_file => |file| {
-            text_ops += 7;
+            text_ops += 6;
             quad_extra += 2; // 세로 안내선 + 선택 막대
             bytes += icon_bytes + file.name.len + file.dir.len + 2;
-            // `-N`·`+N`(부호 포함 `count_digits + 1` 씩)·`bin`·소행 표시. **u32 최대 자릿수로 잡는다** —
+            // `-N`·`+N`(부호 포함 `count_digits + 1` 씩)·`bin`. **u32 최대 자릿수로 잡는다** —
             // 24 로 두면 `-4294967295 +4294967295` 조합에서 한 바이트가 모자라고, 그때는 그 조각이
             // 빠지는 게 아니라 **프레임이 통째로 버려진다**(이 함수 위 주석의 두 사고가 그것이었다).
-            bytes += (count_digits + 1) * 2 + 3 + icon_bytes;
+            bytes += (count_digits + 1) * 2 + 3;
         },
         .load_more => {
             text_ops += 1;
@@ -238,7 +236,7 @@ pub fn view(
 
     const m = types.DockMetrics.resolve(props.scale_milli);
 
-    // ── 탭 줄: `변경 사항 (N) │ 히스토리 │ 에이전트`(§3.5.1). **칸은 tree가 나눠 놨다** — 여기서는
+    // ── 탭 줄: `변경 사항 (N) │ 히스토리`(§3.5.1). **칸은 tree가 나눠 놨다** — 여기서는
     // 그 rect를 받아 글자만 얹는다.
     for (build.tab_order, 0..) |tab, index| {
         const slot = frame.tree.find(build.NodeIds.tab(index)) orelse continue;
@@ -279,8 +277,8 @@ pub fn view(
                 try writer.commitButton(frame.tree.entries[face_index], button, state, tk, m);
             },
             .commit => |commit| try writer.commitRow(row, commit, m),
-            // 턴 줄도 두 줄이다: 제목 / 에이전트 · 시각. **진행 중은 시각이 없다**(끝나지 않았다).
-            .turn => |turn| try writer.turnRow(row, turn, m),
+            // 작업 묶음도 두 줄이다: 제목 / 수.
+            .task_group => |group| try writer.taskGroupRow(row, group, m),
             // 목록 끝의 "더 보기". `모두 보기`와 같은 자리·같은 색이다(둘 다 목록을 늘리는 컨트롤이다).
             // 펼친 커밋의 파일 줄 — 상태 문자는 오른쪽 끝, 이름은 한 칸 더 들여쓴다(그 커밋에 속한다).
             .commit_file => |file| try writer.commitFileRow(row, file, m),
@@ -560,7 +558,6 @@ fn tabTitle(tab: types.Tab) []const u8 {
     return switch (tab) {
         .changes => i18n.t(.scm_tab_changes),
         .history => i18n.t(.scm_history),
-        .agent => i18n.t(.scm_tab_agent),
     };
 }
 
@@ -577,7 +574,7 @@ fn actionOf(item: types.Item) types.RowAction {
         .section => |section| section.action,
         .file => |file| file.action,
         // 히스토리 줄에는 행 동작이 없다(고르기뿐이다 — P4).
-        .repo, .commit, .turn, .commit_file, .load_more, .commit_box, .commit_button, .more, .notice, .blocker, .trust_notice => .none,
+        .repo, .commit, .task_group, .commit_file, .load_more, .commit_box, .commit_button, .more, .notice, .blocker, .trust_notice => .none,
     };
 }
 
@@ -613,18 +610,6 @@ fn clipRectOf(entry: tree.RectEntry) ?draw.Rect {
 }
 
 /// 상태 문자의 색. **모양(글자)과 함께** 쓰는 보조 신호라 색만으로 구분하지 않는다(§3.5.2).
-/// 배지 글리프. **글자가 아니라 기호인 이유**: 파일 행은 이름이 주인이라 낱말이 들어갈 폭이 없다.
-/// 뜻은 계약 §4.2 가 정하고(`✎ AI 편집`·`· 턴 중 변경`) 여기서는 그 첫 글자만 쓴다.
-fn originMark(origin: types.TurnFileOrigin) ?[]const u8 {
-    return switch (origin) {
-        // 근거가 없으면 **아무것도 그리지 않는다** — 「모른다」를 기호로 지어내면 「셸이 고쳤다」와 섞인다.
-        .unknown => null,
-        // 셸 diff 도 같은 기호다 — provider 가 내용 diff 로 검증한 근거라 편집 도구와 같은 급(types 주석).
-        .ai_edit, .shell_edit => "✎",
-        .turn_change => "·",
-    };
-}
-
 fn statusRole(status: types.StatusKind) tokens.ColorRole {
     return switch (status) {
         .modified => .git_modified_fg,
@@ -661,7 +646,7 @@ const Writer = struct {
         const line_h: f32 = @floatFromInt(typography.lineHeightPx(.control, scale));
         if (rect.rect.height < line_h or rect.rect.width <= 0) return;
 
-        // 개수는 `변경 사항` 탭 이름 옆에만 붙는다 — 나머지 둘은 셀 것이 다르다(커밋·턴은 목록이 스스로
+        // 개수는 `변경 사항` 탭 이름 옆에만 붙는다 — 히스토리는 셀 것이 다르다(커밋은 목록이 스스로
         // 길이를 말한다). **활성 탭인지와는 무관하다**: 이 수는 작업트리 사실이라 히스토리를 보는 동안에도
         // 참이고, 활성일 때만 채우면 다른 탭에서 `0`이 되어 화면이 "바뀐 것이 없다"고 거짓말한다.
         var buf: [48]u8 = undefined;
@@ -1407,86 +1392,22 @@ const Writer = struct {
         }
     }
 
-    /// 에이전트 탭의 턴 한 줄(P5 — §3.5.4).
-    ///
-    /// 위: 제목(`진행 중`·`마지막 턴`·`N턴 전`). 아래: 에이전트 · 상대시각(흐리게).
-    /// **진행 중은 강조색**이다 — 그 줄만 오른쪽이 작업트리라 계속 변한다는 사실을 색이 말한다.
-    fn turnRow(self: *Writer, rect: tree.RectEntry, turn: types.TurnItem, m: types.DockMetrics) ViewError!void {
+    /// 작업 폴더의 맨 위 묶음. 위: 무엇과 견주나. 아래: 파일 수와 증감(흐리게). 커밋 줄과 같은 격자다.
+    fn taskGroupRow(self: *Writer, rect: tree.RectEntry, group: types.TaskGroupItem, m: types.DockMetrics) ViewError!void {
         const scale = effectiveScale(self.props.scale_milli);
-        const inset: f32 = @floatFromInt(m.inset_x);
-        const gap: f32 = @floatFromInt(m.gap);
         const title_h: f32 = @floatFromInt(typography.lineHeightPx(.control, scale));
         const sub_h: f32 = @floatFromInt(typography.lineHeightPx(.supporting, scale));
         if (rect.rect.height < title_h + sub_h) return;
         const pad_y = (rect.rect.height - title_h - sub_h) / 2;
-
-        // 커밋 줄과 **같은 규율**이다(그 함수 주석) — 두 목록이 다른 리듬으로 갈리면 탭을 오갈 때
-        // 같은 화면이 아닌 것처럼 읽힌다.
-        if (turn.index > 0) try self.rowTopDivider(rect, m);
-        if (turn.selected) try self.selectionBar(rect, m);
-
+        const inset: f32 = @floatFromInt(m.inset_x);
         const left = rect.rect.x + inset;
-        const right = rect.rect.x + rect.rect.width - inset;
-        // **요약은 제목 줄 오른쪽에 선다.** 아래 줄(에이전트 · 시각)은 이미 양끝이 차 있어 여기밖에
-        // 자리가 없다. 제목이 먼저이므로 요약이 안 들어가면 요약을 뺀다 — 제목을 밀어내지 않는다.
-        var title_right = right;
-        if (turn.summary.len > 0) {
-            const w = self.measureBudget(turn.summary, .supporting);
-            if (title_right - w > left) {
-                try self.emitAt(title_right - w, rect.rect.y + pad_y, turn.summary, .muted_fg, .supporting);
-                title_right -= w + gap;
-            }
-        }
-        if (title_right > left) {
-            try self.emit(
-                left,
-                rect.rect.y + pad_y,
-                turn.title,
-                self.colsFor(title_right - left),
-                // **강조색을 쓰지 않는다**: 이 테마에서 그 역할은 본문보다 흐려서, 진행 중 줄이 오히려
-                // 덜 중요해 보였다(제품 캡처 2026-08-18). "진행 중"이라는 말과 빈 시각이 이미 그 사실을
-                // 말하므로 색을 하나 더 얹지 않는다.
-                .surface_fg,
-                .control,
-                true,
-                @intFromFloat(@max(title_right - left, 0)),
-                .origin,
-            );
-        }
-
-        const sub_y = rect.rect.y + pad_y + title_h;
-        var sub_right = right;
-        if (turn.when.len > 0) {
-            const w = self.measureBudget(turn.when, .supporting);
-            if (sub_right - w > left) {
-                try self.emitAt(sub_right - w, sub_y, turn.when, .muted_fg, .supporting);
-                sub_right -= w + gap;
-            }
-        }
-        var sub_left = left;
-        if (turn.agent.len > 0 and left + self.measureBudget(turn.agent, .supporting) < sub_right) {
-            try self.emitAt(left, sub_y, turn.agent, .muted_fg, .supporting);
-            sub_left += self.measureBudget(turn.agent, .supporting) + gap;
-        }
-        // **무엇을 했는지**(AT2). 에이전트 이름 뒤 남은 폭에만 넣고 **넘치면 안 그린다** — 위치 이름
-        // (`마지막 턴`)이 그 줄이 어느 턴인지를 말하므로, 자리가 없을 때 밀어낼 것은 이쪽이다.
-        //
-        // ⚠️ **`lineWithin` 을 쓰지 않는다.** 그것은 **행 세로 중앙**에 그리는 한 줄짜리 도우미라, 두 줄
-        // 행의 아랫줄에 쓰면 제목 줄 위에 겹쳐 그린다(적대적 검증에서 그렇게 짰다가 잡았다). 이 줄은
-        // `sub_y` 가 정한다.
-        if (turn.reply.len > 0 and sub_right > sub_left) {
-            try self.emit(
-                sub_left,
-                sub_y,
-                turn.reply,
-                self.colsFor(sub_right - sub_left),
-                .muted_fg,
-                .supporting,
-                false,
-                @intFromFloat(@max(sub_right - sub_left, 0)),
-                .origin,
-            );
-        }
+        const width = rect.rect.width - inset * 2;
+        if (width <= 0) return;
+        const cols = self.colsFor(width);
+        const w: u32 = @intFromFloat(width);
+        // 아랫줄은 `lineWithin`(행 세로 중앙)으로 그리면 제목 위에 겹친다 — 자리를 직접 준다.
+        try self.emit(left, rect.rect.y + pad_y, group.title, cols, .surface_fg, .control, true, w, .origin);
+        if (group.detail.len > 0) try self.emit(left, rect.rect.y + pad_y + title_h, group.detail, cols, .muted_fg, .supporting, false, w, .origin);
     }
 
     /// 펼친 커밋 아래의 파일 한 줄(P4b). 파일 행과 같은 격자이되 **동작 버튼이 없다** — 지난 커밋의
@@ -1509,27 +1430,23 @@ const Writer = struct {
             self.measureBudget("bin", .supporting) + gap
         else
             self.measureBudget(delta_removed, .supporting) + self.measureBudget(delta_added, .supporting) + gap * 2;
-        const mark = originMark(file.origin);
-        const mark_w: f32 = if (mark) |text| self.measureBudget(text, .supporting) + gap else 0;
         const status_w: f32 = @floatFromInt(m.status_extent + m.gap);
 
-        // 사다리: 이름이 목표 폭에 못 미치면 **증감 → 소행 표시 → 상태 문자** 순으로 내려놓는다.
+        // 사다리: 이름이 목표 폭에 못 미치면 **증감 → 상태 문자** 순으로 내려놓는다.
         // 이름이 마지막까지 남는 이유는 파일 행과 같다 — 어느 파일인지가 이 줄의 존재 이유다.
         const floor = types.DockMetrics.name_floor_px;
         const right_edge = rect.rect.x + rect.rect.width - @as(f32, @floatFromInt(m.inset_x));
         var show_delta = delta_w > 0;
-        var show_mark = mark != null;
         var show_status = true;
         const nameSpace = struct {
-            fn f(edge: f32, start: f32, d: f32, mk: f32, st: f32, sd: bool, sm: bool, ss: bool) f32 {
-                return edge - start - (if (sd) d else 0) - (if (sm) mk else 0) - (if (ss) st else 0);
+            fn f(edge: f32, start: f32, d: f32, st: f32, sd: bool, ss: bool) f32 {
+                return edge - start - (if (sd) d else 0) - (if (ss) st else 0);
             }
         }.f;
-        if (nameSpace(right_edge, name_x, delta_w, mark_w, status_w, show_delta, show_mark, show_status) < floor) show_delta = false;
-        if (nameSpace(right_edge, name_x, delta_w, mark_w, status_w, show_delta, show_mark, show_status) < floor) show_mark = false;
-        if (nameSpace(right_edge, name_x, delta_w, mark_w, status_w, show_delta, show_mark, show_status) < floor) show_status = false;
+        if (nameSpace(right_edge, name_x, delta_w, status_w, show_delta, show_status) < floor) show_delta = false;
+        if (nameSpace(right_edge, name_x, delta_w, status_w, show_delta, show_status) < floor) show_status = false;
 
-        // 그 줄들이 **바로 위 커밋/턴에 속한다**는 사실을 안내선이 말한다(들여쓰기만으로는 목록의
+        // 그 줄들이 **바로 위 커밋·작업 묶음에 속한다**는 사실을 안내선이 말한다(들여쓰기만으로는 목록의
         // 다음 항목처럼 읽혔다 — 사용자 캡처 2026-08-27).
         try self.childRail(rect, m);
         if (file.selected) try self.selectionBar(rect, m);
@@ -1558,35 +1475,20 @@ const Writer = struct {
                 right_inset += @intFromFloat(self.measureBudget(delta_added, .supporting) + gap);
             }
         }
-        // **누가 바꿨나**(계약 §4.2). 상태 글자·증감 **왼쪽**에 선다 — 그것들은 다른 축이라(무엇이
-        // 일어났나 / 얼마나 / 누가 했나) 한 자리에 겹칠 수 없다. `.unknown` 은 **아무것도 안 그린다**:
-        // 근거가 없다는 것과 「셸이 고쳤다」는 다른 사실이라, 없는 근거를 기호로 지어내지 않는다.
-        if (show_mark) {
-            if (mark) |text| {
-                try self.trailing(rect, text, switch (file.origin) {
-                    // 본문 색이다 — 흐린 `·` 와 **대비가 나야** 두 근거가 갈려 보인다. 새 역할을 만들지
-                    // 않는다(테마마다 두 곳을 고치게 된다 — `statusRole` 과 같은 규율).
-                    .ai_edit, .shell_edit => .surface_fg,
-                    else => .muted_fg,
-                }, .supporting, right_inset);
-                right_inset += @intFromFloat(self.measureBudget(text, .supporting) + gap);
-            }
-        }
         // 위 변경 파일 행과 **같은 목록 행 타이포**다(한 화면에서 두 목록이 다른 크기면 안 된다).
         //
         // **이름 끝은 사다리가 쓴 그 수에서 나온다** — 위에서 조각을 놓으며 누적한 `right_inset` 을
         // 쓰면 안 된다. 그쪽은 `u32` 라 조각마다 `@intFromFloat` 으로 **버려지고**(예: 8.4 → 8),
-        // 조각이 셋이면 최대 3px 이 덜 예약되어 긴 이름이 증감 위로 파고든다. 파일 행이 예약을
+        // 조각마다 1px 씩 덜 예약되어 긴 이름이 증감 위로 파고든다. 파일 행이 예약을
         // `fileRowLadder` 하나에서만 내는 이유가 그것이다(`text_end` 주석 — 두 값이 갈리면 겹친다).
         const name_end = right_edge -
             (if (show_delta) delta_w else 0) -
-            (if (show_mark) mark_w else 0) -
             (if (show_status) status_w else 0);
         try self.lineWithin(rect, name_x - rect.rect.x, name_end, file.name, if (file.selected) .focus_accent else .list_secondary_fg, .list_row, false);
     }
 
     /// 고른 줄의 **좌측 강조 막대**. 밴드(`variant = .selected`)와 **함께** 선다 — 밴드는 「이 줄」을
-    /// 말하고 막대는 「고른 줄」을 말한다. 두 줄짜리 행이 이어지는 히스토리·에이전트 목록에서는 밴드만으로
+    /// 말하고 막대는 「고른 줄」을 말한다. 두 줄짜리 행이 이어지는 히스토리 목록에서는 밴드만으로
     /// 「조금 밝은 줄」과 구별되지 않는다(사용자 지적 2026-08-27).
     ///
     /// **행 왼쪽 끝에 붙는다**(들여쓰기 안이 아니라). 목록 격자의 밖이어야 그 줄 전체를 가리키는 표시로
@@ -1604,7 +1506,7 @@ const Writer = struct {
         });
     }
 
-    /// 항목 사이의 **얇은 가로선**. 두 줄짜리 행(커밋·턴)은 자기 안에 이미 두 층이 있어, 선이 없으면
+    /// 항목 사이의 **얇은 가로선**. 두 줄짜리 행(커밋)은 자기 안에 이미 두 층이 있어, 선이 없으면
     /// 어디서 한 항목이 끝나는지가 안 보인다 — 파일 행에는 그리지 않는다(한 줄짜리라 표가 된다는
     /// 2026-08-14 지적이 그대로 산다).
     fn rowTopDivider(self: *Writer, rect: tree.RectEntry, m: types.DockMetrics) ViewError!void {
@@ -1621,7 +1523,7 @@ const Writer = struct {
     }
 
     /// 펼친 항목 아래 파일 줄의 **세로 안내선**. 파일 탐색기의 들여쓰기 안내선과 같은 값·같은 뜻이다 —
-    /// 그 줄들이 바로 위 커밋/턴에 속한다는 사실을 들여쓰기 하나로는 말하지 못한다(사용자 캡처에서
+    /// 그 줄들이 바로 위 커밋·작업 묶음에 속한다는 사실을 들여쓰기 하나로는 말하지 못한다(사용자 캡처에서
     /// 파일 목록이 목록 전체의 다음 항목처럼 보였다).
     fn childRail(self: *Writer, rect: tree.RectEntry, m: types.DockMetrics) ViewError!void {
         if (rect.rect.width <= 0 or rect.rect.height <= 0) return;
@@ -2833,7 +2735,7 @@ test "긴 제목은 배지 밑으로 파고들지 않는다" {
     try testing.expect(title.origin.x + @as(i32, @intCast(budget)) <= left);
 }
 
-test "탭 줄은 세 탭을 전부 그리고 활성만 강조한다" {
+test "탭 줄은 두 탭을 모두 그리고 활성만 강조한다" {
     // P1 계약: 갈 수 없는 탭도 **감추지 않고** 비활성으로 표시한다. 탭 줄이 통째로 없으면 사용자는
     // 이 뷰가 목록 하나뿐인 화면이라고 읽는다.
     var storage: TestStorage = .{};
@@ -2841,21 +2743,17 @@ test "탭 줄은 세 탭을 전부 그리고 활성만 강조한다" {
 
     const changes = findText(draws, i18n.t(.scm_tab_changes)) orelse return error.MissingChangesTab;
     const history = findExactText(draws, i18n.t(.scm_history)) orelse return error.MissingHistoryTab;
-    const agent = findExactText(draws, i18n.t(.scm_tab_agent)) orelse return error.MissingAgentTab;
 
     // 활성은 색과 **굵기** 둘 다로 구별한다 — 색만으로 구별하지 않는다는 규율(§3.5.2)이 여기도 간다.
     try testing.expectEqual(tokens.ColorRole.surface_fg, changes.role);
     try testing.expect(changes.runs[0].bold);
     try testing.expectEqual(tokens.ColorRole.muted_fg, history.role);
     try testing.expect(!history.runs[0].bold);
-    try testing.expectEqual(tokens.ColorRole.muted_fg, agent.role);
 
     // 왼쪽에서 오른쪽으로 이 순서다.
     try testing.expect(changes.origin.x < history.origin.x);
-    try testing.expect(history.origin.x < agent.origin.x);
-    // 셋 다 같은 줄이다.
+    // 둘 다 같은 줄이다.
     try testing.expectEqual(changes.origin.y, history.origin.y);
-    try testing.expectEqual(history.origin.y, agent.origin.y);
 }
 
 test "활성 탭 이름에만 전체 파일 수가 붙는다" {
@@ -2884,11 +2782,11 @@ test "활성 탭 이름에만 전체 파일 수가 붙는다" {
     const draws = try viewBudgeted(&storage, props, frame, .{});
 
     try testing.expect(findExactText(draws, "변경 42") != null);
-    // 나머지 두 탭은 아직 셀 것이 없다(P4·P5) — 개수를 붙이지 않는다.
+    // 히스토리에는 개수를 붙이지 않는다.
     try testing.expect(findExactText(draws, i18n.t(.scm_history)) != null);
 }
 
-test "탭은 줄을 3등분해 나눠 갖고 개수가 커져도 경계가 그대로다" {
+test "탭은 줄을 2등분해 나눠 갖고 개수가 커져도 경계가 그대로다" {
     // 라벨 폭대로 왼쪽에 몰면 이름 길이가 자리를 정해 버려, 개수가 한 자리에서 세 자리로 늘 때 탭 줄이
     // 통째로 흔들린다. 등분이면 밑줄(=칸)이 제자리에 있고 라벨만 칸 안에서 움직인다.
     const width: f32 = 330;
@@ -2900,21 +2798,19 @@ test "탭은 줄을 3등분해 나눠 갖고 개수가 커져도 경계가 그�
     const small_bar = findTabUnderline(small) orelse return error.MissingUnderline;
     const large_bar = findTabUnderline(large) orelse return error.MissingUnderline;
 
-    // 활성 탭은 첫 칸이다 — 밑줄은 줄 왼쪽 끝에서 시작해 정확히 1/3을 덮는다.
+    // 활성 탭은 첫 칸이다 — 밑줄은 줄 왼쪽 끝에서 시작해 정확히 절반을 덮는다.
     try testing.expectEqual(@as(i32, 0), small_bar.rect.x);
-    try testing.expectEqual(@as(u32, @intFromFloat(width / 3)), small_bar.rect.w);
+    try testing.expectEqual(@as(u32, @intFromFloat(width / 2)), small_bar.rect.w);
     // 개수가 세 자리가 되어도 칸은 같은 자리·같은 폭이다.
     try testing.expectEqual(small_bar.rect.x, large_bar.rect.x);
     try testing.expectEqual(small_bar.rect.w, large_bar.rect.w);
 
     // 라벨은 자기 칸 **안**에 있고, 뒤 탭은 각자 칸 안에서 시작한다.
-    const slot: i32 = @intFromFloat(width / 3);
+    const slot: i32 = @intFromFloat(width / 2);
     const changes = findText(small, i18n.t(.scm_tab_changes)) orelse return error.MissingChangesTab;
     const history = findExactText(small, i18n.t(.scm_history)) orelse return error.MissingHistoryTab;
-    const agent = findExactText(small, i18n.t(.scm_tab_agent)) orelse return error.MissingAgentTab;
     try testing.expect(changes.origin.x >= 0 and changes.origin.x < slot);
     try testing.expect(history.origin.x >= slot and history.origin.x < slot * 2);
-    try testing.expect(agent.origin.x >= slot * 2);
 }
 
 test "그룹 헤더의 일괄 동작 버튼은 개수 배지와 겹치지 않는다" {
@@ -3025,90 +2921,16 @@ test "그룹 제목은 일괄 동작 버튼 밑으로 파고들지 않는다" {
     // 제목의 폭 예산이 버튼 **왼쪽 끝**을 넘지 않아야 한다.
     try testing.expect(title.origin.x + @as(i32, @intCast(budget)) <= @as(i32, @intFromFloat(action.x)));
 }
-
-// [AT3 §4.2] 배지는 **상태 문자 왼쪽**에 서고 이름을 밀어낸다 — 두 축(무엇이 일어났나 / 누가 했나)이
-// 한 자리에 겹치면 어느 쪽도 못 읽는다.
-test "턴 파일 배지는 상태 문자와 겹치지 않고 이름보다 오른쪽이다" {
+test "작업 묶음의 수는 제목 아랫줄에 선다" {
     var storage: TestStorage = .{};
     const items = [_]types.Item{
-        .{ .commit_file = .{
-            .name = "edited.zig",
-            .status = .modified,
-            .letter = 'M',
-            .from_turn = true,
-            .origin = .ai_edit,
-        } },
+        .{ .task_group = .{ .title = "main 에서 갈라진 뒤", .detail = "파일 3개 · +12 −4", .expanded = true } },
     };
     const draws = try renderFixture(&storage, .{}, &items);
-    const mark = findExactText(draws, "✎") orelse return error.MissingBadge;
-    const letter = findExactText(draws, "M") orelse return error.MissingStatus;
-    const name = findText(draws, "edited.zig") orelse return error.MissingName;
-    // 배지 < 상태 문자 (배지가 왼쪽)
-    try testing.expect(mark.origin.x < letter.origin.x);
-    // 이름 < 배지 (이름이 더 왼쪽)
-    try testing.expect(name.origin.x < mark.origin.x);
-    // 이름의 폭 예산이 배지를 침범하지 않는다.
-    const budget = name.max_width_px orelse return error.MissingBudget;
-    try testing.expect(name.origin.x + @as(i32, @intCast(budget)) <= mark.origin.x);
-}
-
-// [AT3b-2] 셸 diff 근거는 편집 도구와 **같은 기호·같은 색**이다(사용자 결정 2026-09-20 — 둘 다 내용 diff 로 검증됐다).
-// 다른 값(`.shell_edit`)을 두는 것은 테스트·툴팁·뒷날의 분리를 위해서지 지금 화면이 다르기 때문이 아니다.
-test "턴 파일 배지: 셸 diff 근거는 편집 도구와 같은 ✎ 이고 같은 색이다" {
-    var storage: TestStorage = .{};
-    const items = [_]types.Item{
-        .{ .commit_file = .{ .name = "by_tool.zig", .status = .modified, .letter = 'M', .from_turn = true, .origin = .ai_edit } },
-        .{ .commit_file = .{ .name = "by_shell.zig", .status = .modified, .letter = 'M', .from_turn = true, .origin = .shell_edit } },
-    };
-    const draws = try renderFixture(&storage, .{}, &items);
-    var marks: usize = 0;
-    var color: ?tokens.ColorRole = null;
-    for (draws.ops) |op| switch (op) {
-        .text => |text| for (text.runs) |run| {
-            if (!std.mem.eql(u8, run.text, "✎")) continue;
-            marks += 1;
-            const role = run.role orelse text.role;
-            if (color) |c| try testing.expectEqual(c, role) else color = role;
-        },
-        else => {},
-    };
-    try testing.expectEqual(@as(usize, 2), marks);
-    try testing.expectEqual(tokens.ColorRole.surface_fg, color.?);
-}
-
-// **근거가 없으면 아무것도 그리지 않는다.** 「모른다」를 기호로 지어내면 「셸이 고쳤다」와 섞인다.
-test "턴 파일 배지: 캡처가 없는 턴에는 기호가 없다" {
-    var storage: TestStorage = .{};
-    const items = [_]types.Item{
-        .{ .commit_file = .{ .name = "x.zig", .status = .modified, .letter = 'M', .from_turn = true, .origin = .unknown } },
-    };
-    const draws = try renderFixture(&storage, .{}, &items);
-    try testing.expect(findExactText(draws, "✎") == null);
-    try testing.expect(findExactText(draws, "·") == null);
-    // 대조군: 상태 문자는 그대로 있다(배지를 뺀 것이지 행을 죽인 것이 아니다).
-    try testing.expect(findExactText(draws, "M") != null);
-}
-
-// [AT2] 턴 줄의 응답은 **아랫줄**에 선다 — `lineWithin`(행 중앙)으로 그리면 제목 줄에 겹친다.
-test "턴 줄의 응답 제목은 제목 줄이 아니라 아랫줄에 그려진다" {
-    var storage: TestStorage = .{};
-    const items = [_]types.Item{
-        .{ .turn = .{
-            .title = "마지막 턴",
-            .agent = "claude",
-            .when = "방금",
-            .reply = "테스트를 고쳤습니다",
-        } },
-    };
-    const draws = try renderFixture(&storage, .{}, &items);
-    const title = findText(draws, "마지막 턴") orelse return error.MissingTitle;
-    const reply = findText(draws, "테스트를 고쳤습니다") orelse return error.MissingReply;
-    const agent = findText(draws, "claude") orelse return error.MissingAgent;
-    // **제목보다 아래**여야 한다 — 같은 y 면 겹쳐 그린 것이다.
-    try testing.expect(reply.origin.y > title.origin.y);
-    // 에이전트 이름과 **같은 줄**이고 그 오른쪽이다.
-    try testing.expectEqual(agent.origin.y, reply.origin.y);
-    try testing.expect(reply.origin.x > agent.origin.x);
+    const title = findText(draws, "main 에서 갈라진 뒤") orelse return error.MissingTitle;
+    const detail = findText(draws, "파일 3개 · +12 −4") orelse return error.MissingDetail;
+    try testing.expect(detail.origin.y > title.origin.y);
+    try testing.expectEqual(title.origin.x, detail.origin.x);
 }
 
 test "파일 이름·경로는 증감·상태 문자 자리를 침범하지 않는다" {
@@ -3805,7 +3627,7 @@ test "이름이 길면 이름이 먼저 잘린다(어느 저장소인지가 어�
     try testing.expect(name.origin.x + @as(i32, @intCast(name.max_width_px.?)) <= branch.origin.x);
 }
 
-test "고른 줄은 좌측 강조 막대를 갖는다 — 커밋·턴·파일 모두 (P4c)" {
+test "고른 줄은 좌측 강조 막대를 갖는다 — 커밋·파일 모두 (P4c)" {
     // 밴드(`variant = .selected`)만으로는 두 줄짜리 행이 이어지는 목록에서 「조금 밝은 줄」로만 읽힌다.
     // **예산과 함께 고정된다**: `quad_extra` 가 모자라면 `viewBudgeted` 가 아니라 `view` 가 실패해
     // 이 테스트가 깨진다(프레임이 통째로 버려지는 그 상태다).
@@ -3829,12 +3651,6 @@ test "고른 줄은 좌측 강조 막대를 갖는다 — 커밋·턴·파일 �
         .{ .commit_file = .{ .index = 0, .name = "a.zig", .status = .modified, .letter = 'M', .selected = true } },
     };
     try testing.expectEqual(baseline + 1, countQuads(try renderFixture(&storage3, .{}, &file_selected), .accent_bar));
-
-    var storage4: TestStorage = .{};
-    const turn_selected = [_]types.Item{
-        .{ .turn = .{ .index = 0, .title = "마지막 턴", .selected = true } },
-    };
-    try testing.expectEqual(baseline + 1, countQuads(try renderFixture(&storage4, .{}, &turn_selected), .accent_bar));
 }
 
 test "항목 사이 가로선은 두 줄 행에만 있고 첫 줄에는 없다 (P4c)" {

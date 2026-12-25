@@ -1180,7 +1180,6 @@ const Table = struct {
     scm_history: [:0]const u8,
     /// 도크 탭의 짧은 이름 — 기본 폭 180pt 에 셋이 나란히 들어가야 한다.
     scm_tab_changes: [:0]const u8,
-    scm_tab_agent: [:0]const u8,
     scm_staged: [:0]const u8,
 
     // ── session 레이어 (I3d) ──
@@ -1210,8 +1209,6 @@ const Table = struct {
     dock_new_file: [:0]const u8,
     /// diff 탭 라벨: 히스토리에서 고른 커밋 하나(`커밋^ ↔ 커밋`).
     dock_commit: [:0]const u8,
-    /// diff 탭 라벨: 에이전트 타임라인의 완료된 턴 하나(`스냅샷 ↔ 스냅샷`).
-    dock_turn: [:0]const u8,
     dock_task: [:0]const u8,
     dock_conflict: [:0]const u8,
     arch_untitled: [:0]const u8,
@@ -1236,56 +1233,6 @@ const Table = struct {
     scm_commit_files_truncated: [:0]const u8,
     /// 그 커밋이 바꾼 파일이 없다(빈 커밋 — `--allow-empty`가 실제로 있다).
     scm_commit_no_files: [:0]const u8,
-    /// 에이전트 탭: 이번 실행에서 관측한 턴이 없다. **오류가 아니다**(링은 메모리·창 로컬이다).
-    scm_no_turns: [:0]const u8,
-    /// 에이전트 탭: 그 Term 에 에이전트가 있는데 **세션 신원을 모른다**. 훅 모드에서만 이 목록이 서므로
-    /// (계약 §6.1) 빈 이유를 «아직 턴이 없다» 와 구별해 말한다 — 관측 모드에서는 영영 안 뜨기 때문이다.
-    scm_turns_need_hooks: [:0]const u8,
-    /// 에이전트 탭: **기록하지 못한 턴 수.** 백엔드의 스냅샷 자리가 하나라 다른 세션의 캡처가 도는 중에
-    /// 턴이 끝나면 그 요청이 거절되고 그 턴은 영영 안 찍힌다. 재시도하지 않는 대신(스냅샷 시점이 어긋나
-    /// 내용이 틀린 턴이 된다) **몇 개를 놓쳤는지 말한다** — 한계를 숨기지 않는다.
-    scm_turns_missed: [:0]const u8,
-    /// 에이전트 탭: **그 세션의 이전 기록이 밀려났다.** 링 맵은 최근 세션 신원 몇 개까지만 들고, 넘으면
-    /// 가장 오래 안 쓴 세션부터 버린다(`turn_snapshot.max_sessions`). 이 줄이 없으면 화면은 「밀려났다」를
-    /// 「이번 실행에서 관측한 턴이 없다」로 말해, 있었던 기록을 없었던 것처럼 만든다.
-    ///
-    /// **목록이 비어 있든 아니든 뜬다**(`scm_turns_missed` 와 같은 규율) — 밀린 세션이 다시 돌기 시작하면
-    /// 새 턴이 목록을 채우는데, 그때 이 줄이 없으면 그 몇 개가 전부인 것처럼 보인다.
-    scm_turns_evicted: [:0]const u8,
-    /// 재시작 뒤 되살린 턴 기록의 tree 가 이미 gc 되어 **통째로 접었다**(AT7 — 계약 §6.3). «밀림» 과 다른 사실.
-    scm_turns_expired: [:0]const u8,
-    /// 원격 pane 을 보는 동안 에이전트 탭. 턴 링은 **에이전트 세션**의 것이라 원격으로 옮겨도 로컬
-    /// 기록이 그대로 남는데, 그것을 원격 목록 옆에 두면 「이 기계의 기록」으로 읽힌다. 반쪽으로 보여
-    /// 주느니 **한 줄로 말한다**(원격 SCM 계약 §2.3 — 지원하지 않는 동작은 이유를 말한다).
-    scm_turns_other_machine: [:0]const u8,
-    /// 에이전트 탭: 마지막 스냅샷 이후 작업트리에 생긴 변경(오른쪽이 작업트리라 계속 변한다).
-    ///
-    /// ⚠️ **에이전트 상태가 아니다.** 이 줄은 링에 스냅샷이 하나라도 있으면 **늘 선다** — 에이전트가
-    /// 놀고 있어도, 사용자가 에디터로 고친 것만 있어도 선다. 예전 문구가 `진행 중` 이라 «에이전트가
-    /// 지금 돌고 있다» 로 읽혔고, 실제로 그렇게 오해됐다(사용자 지적 2026-08-23). 진짜 실행 상태는
-    /// 사이드바 배지가 말한다.
-    scm_turn_live: [:0]const u8,
-    /// 에이전트 탭: 직전에 끝난 턴.
-    scm_turn_last: [:0]const u8,
-    /// 에이전트 탭: `N턴 전`의 접미. 숫자는 host가 붙인다.
-    scm_turn_back_suffix: [:0]const u8,
-    /// 에이전트 탭: 그 턴이 바꾼 파일 수. 0이면 **자리를 비운다**(«0개»를 그리지 않는다 — 읽지 못한
-    /// 턴도 0으로 오기 때문이다).
-    scm_turn_file_count: [:0]const u8,
-    /// 그 턴에 **에이전트 편집 도구가 실제로 바꾼** 파일 수. 문구는 계약 §4.2 의 배지 이름을 그대로 쓴다.
-    /// 옆의 `scm_turn_file_count` 와 **다른 질문의 답**이다 — 그쪽은 작업트리 전체가 바뀐 수라
-    /// 셸 편집·사용자·다른 세션이 섞이고, 이쪽은 세션별로 확정된 수다.
-    scm_turn_edited_count: [:0]const u8,
-    /// 펼친 턴의 파일 행 **뒤**에 서는 고지(계약 §5). 그 턴에 셸 도구를 부른 횟수를 말한다.
-    ///
-    /// **커버리지가 아니라 귀속을 말한다.** tree 가 셸 편집도 잡으므로 그 파일들은 목록에 이미 `·` 로
-    /// 떠 있다 — 모르는 것은 「그 N개 중 무엇이 어느 파일을 고쳤는가」다. (계약 §5 의 예시 문구는
-    /// **캡처만 남는 세계**를 그린 것이라 커버리지 어투다.)
-    scm_turn_shell_notice: [:0]const u8,
-    /// 에이전트 탭: 그 턴의 파일 목록을 읽지 못했다.
-    scm_turn_files_failed: [:0]const u8,
-    /// 에이전트 탭: 그 턴이 바꾼 파일이 없다.
-    scm_turn_no_files: [:0]const u8,
     ctx_group_pin_header: [:0]const u8,
     set_ansi_palette: [:0]const u8,
     set_syntax_color: [:0]const u8,
@@ -2459,7 +2406,6 @@ const en: Table = .{
     .dock_worktree = "Worktree",
     .dock_new_file = "New file",
     .dock_commit = "Commit",
-    .dock_turn = "Turn",
     .dock_task = "Whole task",
     .dock_conflict = "Conflict",
     .arch_untitled = "Untitled session",
@@ -2478,20 +2424,6 @@ const en: Table = .{
     .scm_commit_files_failed = "Could not read this commit's files",
     .scm_commit_files_truncated = "This commit's file list was truncated",
     .scm_commit_no_files = "This commit changed no files",
-    .scm_no_turns = "No agent turns observed in this run",
-    .scm_turns_need_hooks = "Agent turns need hooks enabled",
-    .scm_turns_missed = "{0} turns were not recorded",
-    .scm_turns_evicted = "Earlier turns were dropped for newer sessions",
-    .scm_turns_expired = "Saved turn history expired (its snapshots were garbage-collected)",
-    .scm_turns_other_machine = "These agent turns were recorded on another machine",
-    .scm_turn_live = "Since last turn",
-    .scm_turn_last = "Last turn",
-    .scm_turn_back_suffix = " turns ago",
-    .scm_turn_file_count = "{0} files",
-    .scm_turn_edited_count = "✎ AI edits {0}",
-    .scm_turn_shell_notice = "⚠ {0} shell commands — their edits cannot be attributed to the agent",
-    .scm_turn_files_failed = "Could not read this turn's files",
-    .scm_turn_no_files = "This turn changed no files",
     .ctx_group_pin_header = "Pin group",
     .set_ansi_palette = "ANSI palette",
     .set_syntax_color = "Syntax color",
@@ -2883,7 +2815,6 @@ const en: Table = .{
     .scm_all_committed = "All committed",
     .scm_history = "History",
     .scm_tab_changes = "Diff",
-    .scm_tab_agent = "AI",
     .scm_staged = "Staged changes",
     .task_folder_add_failed = "Could not create the task folder, so the agent was not started.",
     .task_folder_kept_changes = "Kept the task folder because it still has changes: {0}",
@@ -2985,7 +2916,7 @@ const en: Table = .{
     .cfg_sidebar_show_branch = "Show git branch on sidebar cards",
     .cfg_sidebar_view = "What the sidebar shows (tasks or workspaces)",
     .cfg_sidebar_show_folder = "Show folder path on sidebar cards",
-    .cfg_sidebar_agent_hooks = "Install provider hooks for agent state, notifications and turns",
+    .cfg_sidebar_agent_hooks = "Install provider hooks for agent state and notifications",
     .agent_hook_notice_done = "Turn finished",
     .agent_hook_notice_failed = "Turn ended with an error",
     .agent_hook_notice_attention = "Waiting for your approval",
@@ -3913,7 +3844,6 @@ const ko: Table = .{
     .dock_worktree = "작업트리",
     .dock_new_file = "새 파일",
     .dock_commit = "커밋",
-    .dock_turn = "턴",
     .dock_task = "작업 전체",
     .dock_conflict = "충돌",
     .arch_untitled = "제목 없는 세션",
@@ -3932,20 +3862,6 @@ const ko: Table = .{
     .scm_commit_files_failed = "이 커밋의 파일을 읽지 못했습니다",
     .scm_commit_files_truncated = "이 커밋의 파일 목록이 잘렸습니다",
     .scm_commit_no_files = "이 커밋이 바꾼 파일이 없습니다",
-    .scm_no_turns = "이번 실행에서 관측한 에이전트 턴이 없습니다",
-    .scm_turns_need_hooks = "에이전트 훅을 켜야 턴이 기록됩니다",
-    .scm_turns_missed = "기록하지 못한 턴 {0}개",
-    .scm_turns_evicted = "최근 세션에 밀려 이전 턴 기록이 사라졌습니다",
-    .scm_turns_expired = "저장된 턴 기록이 오래되어 사라졌습니다 (스냅샷이 정리됨)",
-    .scm_turns_other_machine = "이 세션의 턴은 다른 기계에서 기록됐습니다",
-    .scm_turn_live = "마지막 턴 이후",
-    .scm_turn_last = "마지막 턴",
-    .scm_turn_back_suffix = "턴 전",
-    .scm_turn_file_count = "{0}개 파일",
-    .scm_turn_edited_count = "✎ AI 편집 {0}",
-    .scm_turn_shell_notice = "⚠ 셸 명령 {0}개 — 그 편집은 에이전트 소행으로 확정할 수 없습니다",
-    .scm_turn_files_failed = "이 턴의 파일을 읽지 못했습니다",
-    .scm_turn_no_files = "이 턴이 바꾼 파일이 없습니다",
     .ctx_group_pin_header = "그룹 고정",
     .set_ansi_palette = "ANSI 팔레트",
     .set_syntax_color = "구문 색",
@@ -4337,7 +4253,6 @@ const ko: Table = .{
     .scm_all_committed = "모두 커밋함",
     .scm_history = "기록",
     .scm_tab_changes = "변경",
-    .scm_tab_agent = "AI 턴",
     .scm_staged = "스테이지된 변경",
     .task_folder_add_failed = "작업 폴더를 만들지 못해 AI 를 띄우지 않았습니다.",
     .task_folder_kept_changes = "변경이 남아 있어 작업 폴더를 지우지 않았습니다: {0}",
@@ -4439,7 +4354,7 @@ const ko: Table = .{
     .cfg_sidebar_show_branch = "사이드바 카드에 git 브랜치 표시",
     .cfg_sidebar_view = "사이드바에 보일 것(작업 또는 워크스페이스)",
     .cfg_sidebar_show_folder = "사이드바 카드에 폴더 경로 표시",
-    .cfg_sidebar_agent_hooks = "에이전트 상태·알림·턴을 받는 provider 훅 설치",
+    .cfg_sidebar_agent_hooks = "에이전트 상태·알림을 받는 provider 훅 설치",
     .agent_hook_notice_done = "턴이 끝났습니다",
     .agent_hook_notice_failed = "턴이 오류로 끝났습니다",
     .agent_hook_notice_attention = "승인을 기다리는 중",

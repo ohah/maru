@@ -75,10 +75,10 @@ test "codex 데몬 귀속 — 배치 루프는 판정을 지나서만 적용하�
     const src = try normalize(a, raw);
     defer a.free(src);
 
-    // ⑴ 로컬 배치 루프: 모든 이벤트가 `routeHookEvent` 를 지나고, 이 Term 의 배치에 넣는 것은 `.here` 갈래뿐이다.
+    // ⑴ 로컬 배치 루프: 모든 이벤트가 `routeHookEvent` 를 지나고, 이 Term 에 적용하는 것은 `.here` 갈래뿐이다.
     const poll = try fnBody(src, "pollAgentHookEvents");
-    _ = try expectOnce(poll, "for (events[0..batch.count]) |ev| switch (routeHookEvent(self, term, ev)) { .here => turn_batch.step(self, term, ev), .elsewhere, .dropped => {}, };", "배치 루프");
-    try expectCount(poll, "turn_batch.step(", 1, "배치 루프 밖의 적용");
+    _ = try expectOnce(poll, "for (events[0..batch.count]) |ev| switch (routeHookEvent(self, term, ev)) { .here => if (stepHookEvent(self, term, &term.hook, ev)) { conversation_changed = true; }, .elsewhere, .dropped => {}, };", "배치 루프");
+    try expectCount(poll, "stepHookEvent(", 1, "배치 루프 밖의 적용");
 
     // ⑵ 판정의 입구: 데몬이 돌린 이벤트가 아니면 예전 그대로(`.here`), 맞으면 순수 판정 **한 번**을 지난다.
     const route = try fnBody(src, "routeHookEvent");
@@ -139,17 +139,16 @@ test "codex 데몬 귀속 — 재배정받은 Term 은 자기 파일이 없어�
     const save_at = try expectOnce(routed, "const restore_catchup = target.hook.backlog_catchup;", "따라잡기 저장");
     const set_at = try expectOnce(routed, "target.hook.backlog_catchup = restore_catchup or backlog;", "따라잡기 세움");
     const back_at = try expectOnce(routed, "defer target.hook.backlog_catchup = restore_catchup;", "따라잡기 되돌림");
-    const step_at = try expectOnce(routed, "tb.step(self, target, ev);", "재배정 적용");
-    const finish_at = try expectOnce(routed, "tb.finish(self, target);", "재배정 배치 끝");
+    const step_at = try expectOnce(routed, "_ = stepHookEvent(self, target, &target.hook, ev);", "재배정 적용");
     // 배지는 권위표를 지나야 움직인다 — 훅 자리만 쓰고 끝나면 받는 Term 의 배지가 안 바뀐다.
     const arb_at = try expectOnce(routed, "arbitrateAgentState(self, target, false);", "재배정 뒤 권위표");
-    if (!(save_at < set_at and set_at < back_at and back_at < step_at and step_at < finish_at and finish_at < arb_at)) return error.WiringChanged;
+    if (!(save_at < set_at and set_at < back_at and back_at < step_at and step_at < arb_at)) return error.WiringChanged;
     _ = try expectOnce(routed, "if (backlog) target.hook.notice.clear();", "따라잡기 중 알림 억제");
 
     // 회전본 건지기도 귀속을 지난다 — 이 파일에 적힌 남의 세션 이벤트가 여기서 이 Term 에 붙으면 안 된다.
     const rotated = try fnBody(src, "drainRotatedAgentHookLog");
     const route_at = try expectOnce(rotated, "switch (routeHookEvent(self, term, ev)) { .here => {}, .elsewhere, .dropped => continue, }", "회전본 귀속");
-    const apply_at = try expectOnce(rotated, "const applied = applyHookEvent(self, term, ev);", "회전본 적용");
+    const apply_at = try expectOnce(rotated, "_ = applyHookEvent(self, term, ev);", "회전본 적용");
     if (!(route_at < apply_at)) return error.WiringChanged;
 
     const poll = try fnBody(src, "pollAgentHookEvents");

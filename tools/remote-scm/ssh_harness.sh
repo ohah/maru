@@ -80,7 +80,7 @@ PermitRootLogin no
 PermitUserRC no
 PermitUserEnvironment no
 # stock sshd 와 같은 게이트 — `maru ssh` 가 SendEnv 로 보내는 pane 신원(`LC_MARU_PANE`, RA2)이 통과해야 원격 훅이 그 pane 의
-# 이름으로 적는다. 없으면 훅은 tmux 밖에서 아무것도 안 적고 에이전트 턴 e2e(agent_turn_e2e.sh)가 «이벤트 0» 으로 끝난다.
+# 이름으로 적는다. 없으면 훅은 tmux 밖에서 아무것도 안 적고 원격 에이전트 e2e(remote_agent_e2e.sh)가 «이벤트 0» 으로 끝난다.
 AcceptEnv LANG LC_*
 AllowTcpForwarding no
 AllowAgentForwarding no

@@ -151,7 +151,7 @@ printf '%s\n' "$huge2" | env MARU_HOOK_INSTANCE=$inst MARU_HOOK_PANE=11 /bin/sh 
 grep -q '__oversized__' "$evdir/11.ndjson" || fail "모르는 이름인데 표식이 없다"
 pass "상한 접기(미지 이름)"
 
-echo "4c) 상한을 넘겨도 tool_use_id 는 살아남는다 — 없으면 셸 구간을 닫을 수 없다(AT3b-1)"
+echo "4c) 상한을 넘겨도 tool_use_id 는 살아남는다 — 없으면 질문과 답변을 짝지을 수 없다"
 # `PostToolUse(Bash)` 는 명령 출력을 실어 0.1% 가 상한을 넘긴다. 이름만 남기면 그 구간은 짝지을 id 가
 # 없어 턴 끝까지 열린 채 사용자 편집을 끌어들인다. 파라미터 확장뿐이라 프로세스는 늘지 않는다.
 huge3=$(awk 'BEGIN { printf "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_response\":{\"stdout\":\""; for (i = 0; i < 40000; i++) printf "x"; printf "\"},\"tool_use_id\":\"toolu_01GxMwqMfHbwqq1dbuxDCwFB\"}" }')
@@ -172,7 +172,7 @@ grep -q '"tool_use_id":"toolu_real"' "$evdir/14.ndjson" || fail "stdout 안의 �
 # id 가 없는 이벤트(`Stop`)는 예전 모양 그대로다 — 4) 가 그것을 본다.
 pass "상한 접기(tool_use_id 보존·검증)"
 
-echo "4d) 상한을 넘긴 PostToolUse(Bash) 에서 hunks 만 잘라내고 changedFiles 는 살린다 (AT3b-2)"
+echo "4d) 상한을 넘긴 PostToolUse(Bash) 에서 hunks 만 잘라내고 changedFiles 는 살린다"
 # `bashEditDiff` 는 `files`(hunks)·`moreFiles`·`changedFiles` 순이다(실측 528/528). hunks 가 상한을 밀어내면
 # 귀속 근거(`changedFiles`)까지 함께 잃으므로 그 절만 잘라낸다. stdout 안의 `\"files\":` 는 이스케이프라 안 걸린다.
 huge6=$(awk 'BEGIN { big=""; for (i = 0; i < 40000; i++) big = big "x"; printf "{\"hook_event_name\":\"PostToolUse\",\"tool_name\":\"Bash\",\"tool_response\":{\"stdout\":\"\\\"files\\\":[1]\",\"bashEditDiff\":{\"files\":[{\"filePath\":\"/r/a\",\"hunks\":[{\"lines\":[\"+%s\"]}]}],\"moreFiles\":2,\"changedFiles\":[\"/r/a\",\"/r/b c\"]}},\"tool_use_id\":\"toolu_big\"}", big }')
@@ -189,7 +189,7 @@ printf '%s\n' "$huge7" | env MARU_HOOK_INSTANCE=$inst MARU_HOOK_PANE=16 /bin/sh 
 grep -q '^claude	{"hook_event_name":"PostToolUse","tool_use_id":"toolu_rev"}$' "$evdir/16.ndjson" || fail "순서가 다른데 잘라낸 것을 실었다: $(cut -c1-200 "$evdir/16.ndjson")"
 pass "상한 접기(hunks 만 잘라내기·순서 가드)"
 
-echo "4e) 상한은 바이트로 센다 — UTF-8 로케일에서 한글 payload 가 글자 수로 상한 안이어도 접힌다 (AT3b-2)"
+echo "4e) 상한은 바이트로 센다 — UTF-8 로케일에서 한글 payload 가 글자 수로 상한 안이어도 접힌다"
 # macOS `/bin/sh`(bash 3.2)는 UTF-8 로케일에서 `${#var}` 를 글자 수로 센다. 그러면 60 KB 짜리 한글 payload 가
 # 검사를 지나 통째로 적히고, 파서의 바이트 상한이 그 줄을 **통째로** 버린다(이름·id 까지). 개발자 환경이
 # `LC_ALL=ko_KR.UTF-8` 이라 가상의 경우가 아니다 — 실제 bashEditDiff 563건 중 15건이 이 틈에 있었다.

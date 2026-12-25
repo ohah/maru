@@ -22,8 +22,6 @@ for provider in providers:
         'missing_stop': re.sub(r'^PROVIDER_APPLIED provider=' + provider + r' event=stop .*\n', '', text, flags=re.M),
         'replay_only': text.replace('replay=false', 'replay=true'),
         'missing_product_badge': re.sub(r'^PROVIDER_BADGE provider=' + provider + r' .*\n', '', text, flags=re.M),
-        'foreign_capture': re.sub(r'PROVIDER_CAPTURE session=\S+', 'PROVIDER_CAPTURE session=foreign', text),
-        'no_shell_capture': text.replace('shell_calls=1', 'shell_calls=0'),
     }
     for name, mutated in mutations.items():
         try: probe.verify_provider_gui(mutated, provider)

@@ -24,8 +24,6 @@ const terminal = maru.terminal; // Page/Home/End 키 이벤트 타입
 const dock_ops = @import("dock.zig");
 const git_ops = @import("git.zig");
 const lsp_client = @import("editor/lsp.zig"); // 도크 저장소의 신뢰 상태·묻기(계획 workspace-trust WT6b-2a)
-const turn_ring_persist = @import("turn_ring_persist.zig"); // AT7: 링이 바뀌면 디스크도
-const agent_ops = @import("agent.zig");
 const scroll_ops = @import("scroll.zig"); // 목록 스크롤 상한(스크롤바 기하의 max_offset)
 const term_ops = @import("term.zig"); // 명령 주입 대상(활성 터미널) 판정 — P6b
 const task_merge = @import("task_merge.zig"); // 작업 폴더의 「갈라진 뒤」 묶음과 그 수
@@ -140,7 +138,7 @@ const commit_max_rows: usize = 8;
 /// 알려면 안 보이는 줄까지 세야 한다).
 const commit_wrap_max_rows: usize = 256;
 
-/// 요약 줄(`+N -N`)이 서나. 작업트리의 숫자라 커밋·턴 목록 위에서는 틀린 말이고, 작업 폴더에서는 맨 위 묶음이 제 합을 말해 두 합이 겹친다.
+/// 요약 줄(`+N -N`)이 서나. 작업트리의 숫자라 커밋 목록 위에서는 틀린 말이고, 작업 폴더에서는 맨 위 묶음이 제 합을 말해 두 합이 겹친다.
 fn showsSummary(self: *AppSession) bool {
     return self.scm_tab == .changes and task_merge.dockFiles(self) == null;
 }
@@ -199,8 +197,8 @@ pub const Extent = AppSession.FileTreeScrollExtent;
 /// (`rememberScrollExtent`) — 여기서 다시 세지 않는다.
 ///
 /// 예전에는 이 함수가 **변경 사항 탭의 모델을 직접 세어** 상한을 만들었다. 그 값은 두 가지로 틀렸다:
-/// ⑴ 히스토리·에이전트 탭의 목록은 출처가 아예 다른데(커밋·턴) 상한만 작업트리에서 왔다 — 작업트리가
-/// 깨끗하면 상한이 0이라 그 탭들이 **아예 안 굴러갔고**, 스크롤바도 `max_offset == 0`이면 잡히지 않아
+/// ⑴ 히스토리 탭의 목록은 출처가 아예 다른데(커밋) 상한만 작업트리에서 왔다 — 작업트리가
+/// 깨끗하면 상한이 0이라 그 탭이 **아예 안 굴러갔고**, 스크롤바도 `max_offset == 0`이면 잡히지 않아
 /// 끌 수도 없었다. ⑵ 변경 사항 탭에서도 `model.rows`만 세어 **저장소 머리 줄·커밋 상자·안내 줄**이
 /// 빠졌다 — 목록이 실제보다 짧다고 믿으니 끝까지 내려가지지 않았다.
 /// **값은 마지막 투영의 것이다** — 투영을 한 번도 안 지났으면 0이고(그리지 않은 목록에는 굴릴 것도
@@ -210,7 +208,7 @@ pub fn scrollExtent(self: *AppSession) Extent {
 }
 
 /// 이번 투영이 만든 상한을 세션에 남긴다. **목록을 만든 그 자리가 그 목록의 높이를 아는 유일한 자리**라
-/// 세 투영(변경 사항·히스토리·에이전트)이 전부 여기를 지난다.
+/// 두 투영(변경 사항·히스토리)이 모두 여기를 지난다.
 fn rememberScrollExtent(self: *AppSession, scroll: chrome.ui.scroll_area.Projection, viewport_h_px: u32) void {
     self.scm_scroll_extent = .{
         .content_h_px = scroll.content_height_px,
@@ -241,12 +239,12 @@ fn forgetScrollExtent(self: *AppSession) void {
 }
 
 /// 탭 이름 옆에 붙는 **변경 파일 수**. `git status`가 답하는 작업트리 사실이라 **활성 탭과 무관하다** —
-/// 히스토리·에이전트 탭에서 0으로 두면 화면이 "바뀐 것이 없다"고 **거짓말**을 하고, 사용자는 변경 사항
+/// 히스토리 탭에서 0으로 두면 화면이 "바뀐 것이 없다"고 **거짓말**을 하고, 사용자는 변경 사항
 /// 탭을 눌러 보고서야 아니라는 것을 안다(실제 증상이었다).
 ///
 /// **모델을 만들지 않는다.** 이 수를 알려고 `buildScmModel`을 부르면 행마다 numstat 전체를 훑는
 /// 비용까지 함께 내는데(285파일·"모두 보기"에서 실측 378µs), 그 숫자는 탭 라벨에 쓰이지 않는다 —
-/// 이 자리는 히스토리·에이전트 탭의 **매 프레임 투영**이라 그 차이가 그대로 낭비가 된다. 세는 술어
+/// 이 자리는 히스토리 탭의 **매 프레임 투영**이라 그 차이가 그대로 낭비가 된다. 세는 술어
 /// (`belongs`)는 목록과 같은 것을 쓴다(실측 12.8µs — 적대적 검증 4회차).
 ///
 /// 작업 폴더에서는 맨 위 묶음(갈라진 뒤 바뀐 것 전부)의 수다 — 작업 목록의 띠도 그 수를 말한다.
@@ -267,7 +265,7 @@ pub const Projection = struct {
     behind: u32,
     has_ab: bool,
     /// 아직 push하지 않은 것이 있나(`@{u}` 기준). 기본 브랜치 기준인 위 둘과 **다른 사실**이다.
-    /// 히스토리·에이전트 탭은 `branch`가 빈 값이라 브랜치 줄 자체가 없고(높이 0), 그래서 이 값도 그 탭들에선
+    /// 히스토리 탭은 `branch`가 빈 값이라 브랜치 줄 자체가 없고(높이 0), 그래서 이 값도 그 탭에선
     /// 쓰이지 않는다 — 기본값 false로 둔다.
     unpushed: bool = false,
     summary: component.types.Summary,
@@ -299,7 +297,6 @@ fn projectTab(self: *AppSession, arena: std.mem.Allocator) ?Projection {
     // **히스토리 탭은 다른 목록이다**(P4). 같은 스크롤·같은 격자를 쓰지만 행의 출처가 `git log`라
     // 여기서 갈린다 — 두 목록을 한 함수에 섞으면 "이 행이 어느 탭 것인가" 판정이 행마다 생긴다.
     if (self.scm_tab == .history) return projectHistory(self, arena);
-    if (self.scm_tab == .agent) return projectAgentTurns(self, arena);
 
     var rows_buf: [scm_row_capacity]scm_view.Row = undefined;
     var scratch: [std.fs.max_path_bytes]u8 = undefined;
@@ -559,483 +556,6 @@ fn revealCommitBox(self: *AppSession, items: []const component.types.Item, m: co
 /// 히스토리 탭의 투영(P4). 커밋 원문 한 덩어리를 행으로 편다.
 ///
 /// **상대 시각은 여기서 만든다** — component에는 시간이 없고, `%ar`는 git의 로케일·문구를 탄다.
-/// **활성 세션**의 턴 링(없으면 null). 목록·클릭이 모두 이 자리를 거친다(AT0 — 계약 §6.1).
-///
-/// 활성 pane 을 옮기면 목록이 통째로 바뀐다 — «세션별» 이라는 말의 정직한 귀결이다. 에이전트가 붙지
-/// 않은 Term 이 활성이거나 신원이 없으면(관측 모드) null 이고, 그때 화면은 «관측한 턴이 없다» 를 말한다.
-///
-/// **`find` 를 쓴다(`ringFor` 가 아니다)** — 그리기만 하는 자리가 맵을 늘리면 안 된다.
-fn activeTurnRing(self: *AppSession) ?*const maru.session.turn_snapshot.Ring {
-    const identity = git_ops.activeOrLastSessionIdentity(self);
-    if (identity.len == 0) return null;
-    return self.turn_rings.find(identity);
-}
-
-/// 활성 세션의 링이 **목록과 다른 기계의 것**인가(AT3c). 링의 저장소 키에 든 기계(`turn_snapshot.machineOf` —
-/// 로컬은 빈 값)와 활성 목록의 목적지(`git_repo_dest` — 로컬은 null)를 맞춘다. 링이 없으면(신원 없음·아직 안 찍힘)
-/// **낯설지 않다** — 어디에도 기록이 없는데 «다른 기계의 기록» 이라 하면 거짓이고, 그때의 «훅을 깔라» 는 원격
-/// 훅도 우리가 심으므로(§11.6) 저쪽 기계에 대한 말로 읽혀도 맞는 말이다(뮤턴트 M14 가 이 판단을 뒤집어 보였다).
-fn turnRingIsForeign(self: *AppSession) bool {
-    const dest = self.git_repo_dest orelse "";
-    const identity = git_ops.activeOrLastSessionIdentity(self);
-    if (identity.len == 0 or self.turn_rings.find(identity) == null) return false;
-    const machine = maru.session.turn_snapshot.machineOf(self.turn_rings.repoFor(identity));
-    return !std.mem.eql(u8, machine, dest);
-}
-
-/// 활성 세션의 링이 **밀려나서** 없나. 맵이 최근 세션 신원 몇 개까지만 들기 때문에 생기는 일이고
-/// (`turn_snapshot.max_sessions` — `/clear` 도 새 신원을 만든다), 그때 「관측한 턴이 없다」고 말하면
-/// 있었던 기록을 없었던 것처럼 만든다. **링이 아예 없을 때만** 묻는다 — 링이 다시 섰으면 그쪽이
-/// `history_evicted` 로 답한다(맵의 자취는 그때 지워진다).
-fn activeTurnRingEvicted(self: *AppSession) bool {
-    const identity = git_ops.activeOrLastSessionIdentity(self);
-    if (identity.len == 0) return false;
-    return self.turn_rings.wasEvicted(identity);
-}
-
-/// 활성 세션의 기록이 **오래되어 사라졌나**(AT7 — 디스크에서 되살렸는데 tree 가 이미 gc 됐다). «밀림» 과 다른 사실이라 다른 문구.
-/// 링이 다시 섰으면(새 턴) 자취가 지워지므로 링이 **없을 때만** 묻는다 — `activeTurnRingEvicted` 와 같은 규율.
-fn activeTurnRingExpired(self: *AppSession) bool {
-    const identity = git_ops.activeOrLastSessionIdentity(self);
-    if (identity.len == 0) return false;
-    return self.turn_rings.wasExpired(identity);
-}
-
-/// 활성 Term 에 **에이전트는 붙어 있는데 신원이 없나**. 그 조합이 곧 «훅 모드가 아니다» 다(§6.1).
-fn agentPresentWithoutIdentity(self: *AppSession) bool {
-    if (!self.surface_initialized) return false;
-    const active_id = term_ops.activeSurface(self).id;
-    for (self.tabs.items) |tab| {
-        for (tab.panes.items) |pane| {
-            for (pane.terms.items) |term| {
-                if (term.surface.id != active_id) continue;
-                return term.agent_kind != .none and agent_ops.primaryHookSlot(self, term).transcript.identity().len == 0;
-            }
-        }
-    }
-    return false;
-}
-
-/// 에이전트 탭의 투영(P5 — §3.5.4). **1급 항목은 턴이다.**
-///
-/// 링은 **메모리·창 로컬**이라 앱을 껐다 켜면 사라진다 — 빈 목록은 오류가 아니라 "이번 실행에서 관측한
-/// 턴이 없다"이고, 안내 문구도 그렇게 쓴다.
-fn projectAgentTurns(self: *AppSession, arena: std.mem.Allocator) ?Projection {
-    const m = component.types.DockMetrics.resolve(scmDockScaleMilli(self));
-    const now_s: i64 = @intCast(@divFloor(std.Io.Clock.real.now(self.io).nanoseconds, std.time.ns_per_s));
-
-    // ⚠️ **링의 기계가 목록의 기계와 다르면 이 탭은 그 사실을 한 줄로 말한다**(사용자 결정 2026-09-14, AT3c 로 좁힘).
-    //
-    // 링은 **에이전트 세션**의 것이지 저장소의 것이 아니라, 원격 pane 으로 옮겨도 **로컬 세션의 턴이
-    // 그대로 남는다.** 그 줄들은 원격 커밋 목록 옆에서 「이 기계의 기록」으로 읽히고, tree 는 저쪽에 없어
-    // 개수(`N개 파일`)도 영영 안 차고 눌러도 이유 없이 실패한다 — **세 가지 어긋남이 한 화면에 겹친다.**
-    // 반쪽으로 보여 주느니 **한 줄로 말한다**(계약 §2.3).
-    //
-    // AT3c 뒤 원격 Term 의 턴은 **저쪽 기계에** 찍히고 링의 저장소 키에 그 기계가 든다(`turn_snapshot.repoKey`).
-    // 그래서 판정은 «원격인가» 가 아니라 **«링의 기계 = 목록의 기계인가»** 다 — 원격 세션의 링을 그 원격 목록
-    // 옆에 두는 것이 정확히 이 기능이 하려는 일이다. 로컬 링 + 원격 목록, 원격 링 + 로컬 목록, 다른 원격끼리는
-    // 전부 «다른 기계» 다.
-    const remote = turnRingIsForeign(self);
-
-    var rows_buf: [maru.session.turn_snapshot.capacity]maru.session.turn_snapshot.Ring.TimelineRow = undefined;
-    // **한 번만 조회한다** — 행과 «놓친 턴» 이 같은 링을 보므로 두 번 물으면 같은 답을 두 번 계산한다.
-    const active_ring = if (remote) null else activeTurnRing(self);
-    const rows = if (active_ring) |ring| ring.timeline(&rows_buf) else &[_]maru.session.turn_snapshot.Ring.TimelineRow{};
-
-    // 펼친 턴의 파일 줄도 목록에 든다(커밋과 같은 규율·같은 슬롯).
-    var file_rows: usize = 0;
-    if (!remote and self.scm_expanded_turn != null) {
-        var files = maru.session.git_status.iterateCommitFiles(self.scm_commit_files_text);
-        while (files.next()) |_| file_rows += 1;
-        if (file_rows == 0) file_rows = 1; // 읽는 중·실패·빈 턴을 한 줄로 말한다
-        if (self.scm_commit_files_truncated) file_rows += 1;
-        // **셸 고지 한 줄**(AT4 §5). 여기서 안 세면 파일이 있는 턴에서 `n < items.len` 에 걸려
-        // **조용히 잘린다** — 그리고 파일이 많은 턴이야말로 그 고지가 필요한 자리다.
-        // 실제로 붙일지는 아래에서 정하므로 **넉넉히 하나**만 잡는다(안 붙으면 배열이 한 칸 남을 뿐이다).
-        file_rows += 1;
-    }
-    const notice_rows: usize = if (rows.len == 0) 1 else 0;
-    // **놓친 턴은 목록이 비어 있든 아니든 말한다** — 그 사실이 목록의 완전성을 좌우한다.
-    const missed = if (active_ring) |ring| ring.missed else 0;
-    const missed_rows: usize = if (missed > 0) 1 else 0;
-    // **밀려난 기록도 목록이 비어 있든 아니든 말한다** — 바로 위와 같은 이유다. 링이 다시 섰으면 그 링이
-    // 그 사실을 들고 있고(`history_evicted`), 아직 안 돌아왔으면 맵의 자취가 답한다.
-    // 원격이면 **로컬 링의 사정을 말하지 않는다** — 「밀려났다」는 이 화면의 사실이 아니다.
-    const evicted = if (remote) false else if (active_ring) |ring| ring.history_evicted else activeTurnRingEvicted(self);
-    // 목록이 비면 **아래 «빈 이유» 가 이 말을 대신한다** — 같은 사실을 두 줄로 내지 않는다.
-    const evicted_rows: usize = if (evicted and rows.len > 0) 1 else 0;
-    // 히스토리 탭과 같은 이유로 동작 결과 줄을 남긴다(P6 — 쓰기는 변경 사항 탭에서 걸지만 **결과는 탭을
-    // 따라온다**).
-    //
-    // **막힌 이유는 따라오지 않는다**(사용자 제보 2026-08-31). 「커밋 메시지를 입력하세요」는 그 상자
-    // 옆에서만 뜻이 있는데, 이 탭에는 커밋 상자가 없어 **읽고도 할 수 있는 것이 없다** — 게다가 그 말이
-    // 목록 맨 위에 붙어 히스토리를 한 줄 밀어낸다. 「결과는 탭을 따라온다」가 지키려던 것은 *"내가 방금
-    // 누른 것이 어떻게 됐나"* 이고, 그것은 **끝난 동작의 결과**(원격 갱신 완료 등)를 말한다.
-    const carries_across_tabs = self.scm_write_error != null and !self.scm_write_error_blocking;
-    const action_rows: usize = if (carries_across_tabs) 1 else 0;
-    const items = arena.alloc(component.types.Item, rows.len + notice_rows + missed_rows + evicted_rows + action_rows + file_rows) catch return null;
-    var n: usize = 0;
-    if (carries_across_tabs) {
-        items[n] = .{ .notice = self.scm_write_error.? };
-        n += 1;
-    }
-    if (missed > 0 and n < items.len) {
-        var buf: [48]u8 = undefined;
-        const text = maru.i18n.format(&buf, maru.i18n.t(.scm_turns_missed), &.{.{ .d = @intCast(missed) }});
-        items[n] = .{ .notice = arena.dupe(u8, text) catch "" };
-        n += 1;
-    }
-    if (evicted_rows > 0 and n < items.len) {
-        items[n] = .{ .notice = maru.i18n.t(.scm_turns_evicted) };
-        n += 1;
-    }
-    if (rows.len == 0) {
-        // **빈 이유를 구별해 말한다**(적대적 검증 2회차). 관측 모드에서는 이 목록이 영영 안 서는데
-        // «이번 실행에서 관측한 턴이 없다» 는 곧 뜰 것처럼 읽혀 고장으로 보인다. 에이전트는 붙어 있는데
-        // 신원이 없다 = 훅이 없다는 뜻이므로(계약 §6.1) 그때는 무엇을 해야 하는지 말한다.
-        //
-        // **밀려난 것도 «없다» 가 아니다**(적대적 검증 5회차). 맵 상한을 넘겨 그 세션이 버려졌으면 기록은
-        // 있었는데 사라진 것이라, 같은 문구로 말하면 화면이 없던 일로 만든다.
-        items[n] = .{
-            .notice = if (remote)
-                // **다른 기계가 맨 앞이다** — 아래 셋은 전부 «이 링이 왜 비었나» 라서, 기계가 다르면 물음 자체가
-                // 다르다(훅을 깔라는 말이 저쪽 기계에 대한 것으로 읽히면 사용자는 엉뚱한 일을 한다).
-                maru.i18n.t(.scm_turns_other_machine)
-            else if (agentPresentWithoutIdentity(self))
-                maru.i18n.t(.scm_turns_need_hooks)
-            else if (evicted)
-                maru.i18n.t(.scm_turns_evicted)
-            else if (active_ring == null and activeTurnRingExpired(self))
-                maru.i18n.t(.scm_turns_expired)
-            else
-                maru.i18n.t(.scm_no_turns),
-        };
-        n += 1;
-    }
-
-    for (rows, 0..) |row, index| {
-        if (n >= items.len) break;
-        const live = row.head == null;
-        // "언제·누가"는 **오른쪽 스냅샷**(그 턴이 끝난 순간)이 든다. 진행 중은 아직 끝나지 않았다.
-        const head = row.head;
-        items[n] = .{
-            .turn = .{
-                .index = @intCast(index),
-                .title = turnTitle(arena, row.back, live),
-                // **순번을 붙이지 않는다**(AT0). 목록이 이미 한 세션 것이라 번호가 가리킬 대상이 없다
-                // — `마지막 턴` 이 세션마다 한 줄씩 나오던 문제도 링이 갈리면서 함께 사라졌다.
-                .agent = if (head) |snap| agentKindLabel(snap.agent_kind) else "",
-                // **턴은 절대 시각이다**(커밋 히스토리는 상대 — `relativeTime`). 근거는 `formatTurnTime`.
-                .when = if (head) |snap|
-                    (if (snap.captured_s == 0) "" else turnTime(arena, snap.captured_s, now_s))
-                else
-                    "",
-                .summary = if (head) |snap| turnSummary(arena, snap, editedCountFor(self, snap)) else "",
-                // **무엇을 했는지**(AT2). 링에는 AT2 부터 실려 있었는데 화면에 올 자리가 없었다.
-                .reply = if (head) |snap| snap.titleText() else "",
-                .selected = keyMatches(self.scm_selected_turn, row),
-                .expanded = keyMatches(self.scm_expanded_turn, row),
-                .live = live,
-            },
-        };
-        n += 1;
-        if (!keyMatches(self.scm_expanded_turn, row)) continue;
-
-        var row_key_buf: [maru.session.turn_snapshot.max_oid_len * 2 + 2]u8 = undefined;
-        const row_key = timelineRowKey(row, &row_key_buf) orelse continue;
-        if (!filesLoadedFor(self, row_key) or self.scm_commit_files_failed) {
-            if (n < items.len) {
-                items[n] = .{ .notice = if (self.scm_commit_files_failed and filesLoadedFor(self, row_key))
-                    maru.i18n.t(.scm_turn_files_failed)
-                else
-                    maru.i18n.t(.scm_loading) };
-                n += 1;
-            }
-            continue;
-        }
-        if (self.scm_commit_files_truncated and n < items.len) {
-            items[n] = .{ .notice = maru.i18n.t(.scm_commit_files_truncated) };
-            n += 1;
-        }
-        var files = maru.session.git_status.iterateCommitFiles(self.scm_commit_files_text);
-        var file_index: u32 = 0;
-        var any_file = false;
-        // **사본은 파일마다가 아니라 한 번 찾는다.** 이 투영은 **매 프레임** 도는데, 파일마다 찾으면
-        // 봉인 슬롯(최대 65)을 파일 수만큼 다시 훑고 그 안에서 다시 경로를 최대 256개 비교한다.
-        const turn_capture_ref = turnCaptureRef(self, head);
-        while (files.next()) |entry| : (file_index += 1) {
-            if (n >= items.len) break;
-            any_file = true;
-            items[n] = .{
-                .commit_file = .{
-                    .index = file_index,
-                    .name = std.fs.path.basename(entry.path),
-                    .dir = entry.path[0 .. entry.path.len - std.fs.path.basename(entry.path).len],
-                    .status = commitFileStatus(entry.letter),
-                    .letter = entry.letter,
-                    // 증감은 같은 출력에서 온다(`--raw --numstat`). **읽지 못했으면 자리를 비운다** —
-                    // 0/0 은 「안 바뀐 파일」이라는 거짓 진술이다.
-                    .added = entry.added,
-                    .removed = entry.removed,
-                    .binary = entry.binary,
-                    .has_delta = entry.has_delta,
-                    .selected = self.scm_selected_commit_file != null and self.scm_selected_commit_file.? == file_index,
-                    .from_turn = true, // 이 줄을 누르면 `스냅샷 ↔ 스냅샷`이 열린다(커밋과 다른 비교다)
-                    .origin = turnFileOrigin(self, turn_capture_ref, entry.path),
-                },
-            };
-            n += 1;
-        }
-        if (!any_file and n < items.len) {
-            items[n] = .{ .notice = maru.i18n.t(.scm_turn_no_files) };
-            n += 1;
-        }
-        // **셸 고지는 파일 행 뒤에 선다**(계약 §5). 그 위 행들이 왜 `·` 인지를 여기서 말한다.
-        if (shellNoticeFor(self, arena, head)) |text| {
-            if (n < items.len) {
-                items[n] = .{ .notice = text };
-                n += 1;
-            }
-        }
-    }
-
-    const list_items = ScrollItems{ .items = items[0..n], .metrics = m };
-    const viewport_h = listViewportHeightPx(self, false);
-    const scroll = chrome.ui.scroll_area.project(
-        list_items,
-        ScrollItems.heightPx,
-        list_items.extent(viewport_h),
-        self.scm_scroll.offset_y_px,
-    );
-    // **이 목록이 곧 이 탭의 스크롤 상한이다** — 휠·스크롤바가 읽을 값을 여기서 남긴다.
-    rememberScrollExtent(self, scroll, viewport_h);
-    return .{
-        .items = items[0..n],
-        .scroll = scroll,
-        .branch = "",
-        .ahead = 0,
-        .behind = 0,
-        .has_ab = false,
-        .summary = .{ .added = 0, .removed = 0 },
-        .has_rows = rows.len > 0,
-        .file_count = changedFileCount(self),
-        .has_staged = false,
-    };
-}
-
-/// 그 턴 줄이 지금 고른/펼친 것인가. **키는 두 tree**(`<A> <B>`)라 링이 밀려도 같은 턴을 가리킨다.
-fn keyMatches(stored: ?[]const u8, row: maru.session.turn_snapshot.Ring.TimelineRow) bool {
-    const key = stored orelse return false;
-    var buf: [maru.session.turn_snapshot.max_oid_len * 2 + 2]u8 = undefined;
-    const made = timelineRowKey(row, &buf) orelse return false;
-    return std.mem.eql(u8, key, made);
-}
-
-/// 타임라인 행의 키. **진행 중은 오른쪽이 작업트리**라 키가 없다(그 줄은 읽지 않는다).
-fn timelineRowKey(row: maru.session.turn_snapshot.Ring.TimelineRow, buf: []u8) ?[]const u8 {
-    const head = row.head orelse return null;
-    return std.fmt.bufPrint(buf, "{s} {s}", .{ row.base.oid(), head.oid() }) catch null;
-}
-
-/// 턴 줄의 제목. **세는 규칙이 곧 화면 문구다** — `마지막 턴 이후`·`마지막 턴`·`N턴 전`.
-fn turnTitle(arena: std.mem.Allocator, back: usize, live: bool) []const u8 {
-    if (live) return maru.i18n.t(.scm_turn_live);
-    if (back == 1) return maru.i18n.t(.scm_turn_last);
-    return std.fmt.allocPrint(arena, "{d}{s}", .{ back, maru.i18n.t(.scm_turn_back_suffix) }) catch
-        maru.i18n.t(.scm_turn_last);
-}
-
-/// 그 턴이 바꾼 파일 수를 사람이 읽을 꼴로. **아직 모르거나 0이면 빈 문자열**이다.
-///
-/// 0을 그리지 않는 이유: 읽기에 실패한 턴도 0으로 적히기 때문이다(무한 재요청을 막으려고 실패도
-/// «읽었다»로 표시한다 — `applyTurnSummary`). «바꾼 것이 없다»와 «못 읽었다»를 한 글자로 구분할 수
-/// 없으니 둘 다 조용히 비운다. 실제로 아무것도 안 바꾼 턴은 링이 이미 걸러 낸다(같은 tree 연속이면
-/// push 하지 않는다).
-/// 그 턴의 셸 고지 한 줄(계약 §5). 없으면 null.
-///
-/// **두 경우에 줄이 없고, 그 둘은 다른 사실이다:**
-///
-/// - `shell_calls == 0` — 셸을 **안 썼다**(계약 §5: 「0이면 줄이 사라진다」).
-/// - 캡처가 없다(`capture_id == 0`) — 셸을 썼는지 **모른다**. 훅이 없으면 셀 방법이 없다.
-///   여기서 「0개」를 그리면 「셸을 안 썼다」는 **거짓**이 된다(`✎ 0` 을 안 그리는 것과 같은 규율).
-fn shellNoticeFor(
-    self: *AppSession,
-    arena: std.mem.Allocator,
-    head: ?*const maru.session.turn_snapshot.Snapshot,
-) ?[]const u8 {
-    const snap = head orelse return null;
-    if (snap.capture_id == 0) return null;
-    const turn = self.turn_captures.sealedTurn(snap.capture_id) orelse return null;
-    if (turn.shell_calls == 0) return null;
-    // **여유를 크게 둔다.** `i18n.format` 은 넘치면 글자 경계에서 자르고 「…」로 끝낸다 — 문장이 잘려 보인다.
-    // 지금 한국어 문구가 ~110 B 라 128 로는 번역자가 몇 글자만 더해도 잘린다.
-    var buf: [256]u8 = undefined;
-    const text = maru.i18n.format(&buf, maru.i18n.t(.scm_turn_shell_notice), &.{.{ .d = @intCast(turn.shell_calls) }});
-    return arena.dupe(u8, text) catch null;
-}
-
-/// 그 파일을 **누가** 바꿨나(계약 §4.2). 목록은 tree 가 만들고 근거는 캡처가 붙인다 — 그 둘을 잇는
-/// 유일한 자리다.
-///
-/// ⚠️ **경로의 모양이 다르다.** 훅은 **절대경로**를 주고(실측 610/610) `git diff --name-status` 는
-/// **저장소 상대경로**를 준다. 정규화 없이 맞대면 **하나도 안 맞아 전부 `.turn_change` 로 떨어지는데**,
-/// 「배지가 뜬다」만 보는 테스트는 그것을 통과시킨다. 아래 테스트는 **편집한 파일이 `.ai_edit` 인지**를
-/// 직접 잰다.
-///
-/// 「캡처에 있는데 편집 도구 소행이 아님」은 `.turn_change` 다 — `Read` 로 열어 두고 셸로 고친 경우가
-/// 그것이고, 그 판정은 `Entry.editedByAgent` 한 자리에 있다.
-/// 스냅샷이 가리키는 봉인 사본(없으면 `null`).
-///
-/// **한 자리에 모아 둔 이유**: 「`capture_id == 0` 은 «모른다»」가 이 기능의 규율인데, 이 해상을
-/// 부르는 쪽마다 인라인으로 쓰면 그 규율이 여러 벌로 갈린다. 제품(투영)과 테스트가 **같은 것**을 쓴다.
-fn turnCaptureRef(
-    self: *AppSession,
-    head: ?*const maru.session.turn_snapshot.Snapshot,
-) ?*const maru.session.turn_capture.Turn {
-    const snap = head orelse return null;
-    if (snap.capture_id == 0) return null;
-    return self.turn_captures.sealedTurn(snap.capture_id);
-}
-
-/// 판정자용 seam — 목록 한 경로의 origin 을 제품 규칙(`turnFileOrigin`)으로 묻는다.
-pub fn turnFileOriginForTest(
-    self: *AppSession,
-    snap: *const maru.session.turn_snapshot.Snapshot,
-    rel_path: []const u8,
-) chrome.components.scm_dock.types.TurnFileOrigin {
-    comptime std.debug.assert(builtin.is_test);
-    return turnFileOrigin(self, turnCaptureRef(self, snap), rel_path);
-}
-
-fn turnFileOrigin(
-    self: *AppSession,
-    turn: ?*const maru.session.turn_capture.Turn,
-    rel_path: []const u8,
-) chrome.components.scm_dock.types.TurnFileOrigin {
-    const found = turn orelse return .unknown;
-    const repo = self.git_repo orelse return .unknown;
-    for (found.entries.items) |entry| {
-        if (!turnEntryMatches(self, found, entry.path, repo, rel_path)) continue;
-        // **겨냥 ∧ 목록**(AT3d — 로컬·원격 공통): 편집 도구가 겨냥했고 **목록에 있다**(이 함수는 목록 경로로만 불린다)
-        // 가 `✎` 의 첫 근거다. before≠after 를 요구하지 않는다 — `Pre(Edit)` 에서 뜬 before 는 500 ms 폴링 탓에 이미
-        // 편집 뒤 내용이라(계획 AT3d ②·⑦) 그 비교는 «안 바뀜» 을 거짓으로 말했다. 되돌림(`↩`)은 `Read` 에서 뜬
-        // before 가 있을 때만(`revertedByAgent`) — 그때 목록에 있는 것은 사용자·셸 등 다른 변경이다.
-        if (entry.editTargeted() and !entry.revertedByAgent()) return .ai_edit;
-        if (!entry.editedByAgent()) return .turn_change;
-        // 근거가 셸 diff 뿐이면 갈라 둔다 — 기호는 같지만(`view.originMark`) 사실은 다르다(AT3b-2).
-        return if (entry.shellOnly()) .shell_edit else .ai_edit;
-    }
-    // 캡처가 있는 턴인데 이 파일이 없다 = 편집 도구도 셸 diff 도 안 만졌다(사용자·다른 세션·gitignore 파일).
-    return .turn_change;
-}
-
-/// 캡처 경로(훅이 준 **절대경로**)가 목록 경로(**저장소 상대**)와 같은 파일인가 — `turnFileOrigin` 과 요약 join 의
-/// 단일 출처.
-///
-/// 로컬은 `git_repo`(cwd = 루트) 로 상대화해 정확히 맞춘다. **원격 턴**(AT3c)의 절대경로는 저쪽 기계의 것이라
-/// `git_repo`(원격 cwd) 로는 못 자른다 — 저장소 루트를 물어 알았으면(`git_repo_remote_root`, RS3) 그것으로,
-/// 아직이면 **꼬리 일치**(`…/<rel>`) 로 맞춘다. 꼬리 일치는 다른 디렉터리의 같은 상대경로를 오인할 수 있지만
-/// 그것은 캡처가 같은 턴 안에서 두 저장소를 만졌을 때뿐이고, 원격 루트가 오면 정확해진다.
-fn turnEntryMatches(
-    self: *AppSession,
-    turn: *const maru.session.turn_capture.Turn,
-    entry_path: []const u8,
-    repo: []const u8,
-    rel_path: []const u8,
-) bool {
-    if (!turn.remote) return std.mem.eql(u8, maru.session.repo_path.displayRelative(entry_path, repo), rel_path);
-    if (self.git_repo_remote_root) |root| {
-        return std.mem.eql(u8, maru.session.repo_path.displayRelative(entry_path, root), rel_path);
-    }
-    if (rel_path.len == 0 or entry_path.len <= rel_path.len) return false;
-    return std.mem.endsWith(u8, entry_path, rel_path) and entry_path[entry_path.len - rel_path.len - 1] == '/';
-}
-
-/// 그 스냅샷이 가리키는 사본에서 **에이전트 편집 도구가 실제로 바꾼 파일 수**. 없으면 0.
-///
-/// `turnSummary` 밖에 두는 이유: 그 함수는 세션 없이 값으로 검증되어야 한다(아래 테스트).
-fn editedCountFor(self: *AppSession, snap: *const maru.session.turn_snapshot.Snapshot) u32 {
-    if (snap.capture_id == 0) return 0;
-    // **목록과 join 해 센 값이 권위다**(AT3c 원격 → AT3d 로컬도). 봉인 캐시(`edited_count`)는 내용 비교라 `Pre(Edit)` 의
-    // 가짜 before(편집 뒤 읽음)를 «안 바뀜» 으로 세어 편집 도구 몫을 빠뜨린다. 목록이 아직 안 왔으면 0 — 화면은 0을
-    // 그리지 않으므로 «모른다» 와 같은 자리이고, 목록은 이 탭을 보는 동안 `pumpTurnSummaries` 가 한 번 읽는다.
-    if (self.turn_captures.sealedTurn(snap.capture_id) == null) return 0;
-    return if (snap.edited_joined_known) snap.edited_joined else 0;
-}
-
-/// 목록과 캡처를 join 해 `✎` 를 센다(AT3c 원격 → AT3d 로컬도). 목록이 오는 자리(`applyTurnSummary`)에서 한 번만
-/// 돈다 — 매 프레임 join 하지 않으려고 링에 적어 둔다(공격 G). 캡처가 없는 턴은 `null`(«모른다»).
-fn joinedEditedCount(self: *AppSession, head_oid: []const u8, sid: []const u8, text: []const u8) ?u32 {
-    const ring = self.turn_rings.find(sid) orelse return null;
-    const snap = ring.findOid(head_oid) orelse return null;
-    if (snap.capture_id == 0) return null;
-    const turn = self.turn_captures.sealedTurn(snap.capture_id) orelse return null;
-    var n: u32 = 0;
-    var files = maru.session.git_status.iterateCommitFiles(text);
-    while (files.next()) |f| {
-        switch (turnFileOrigin(self, turn, f.path)) {
-            .ai_edit, .shell_edit => n +|= 1,
-            else => {},
-        }
-    }
-    return n;
-}
-
-fn turnSummary(
-    arena: std.mem.Allocator,
-    snap: *const maru.session.turn_snapshot.Snapshot,
-    edited: u32,
-) []const u8 {
-    if (!snap.files_known or snap.changed_files == 0) return "";
-    var buf: [32]u8 = undefined;
-    const text = maru.i18n.format(&buf, maru.i18n.t(.scm_turn_file_count), &.{.{ .d = @intCast(snap.changed_files) }});
-    // **두 소스가 한 줄에서 갈린다**(계약 §4.4-3). 왼쪽은 tree 가 세는 «그 턴 구간에 작업트리에서 바뀐
-    // 파일» 이라 셸 편집·사용자·다른 세션이 **원리적으로 섞이고**, 오른쪽은 캡처가 세는 «에이전트 편집
-    // 도구가 만졌고 실제로 내용이 달라진 파일» 이다. 둘의 차이가 곧 «내 것이 아닌 변경» 이다.
-    //
-    // ⚠️ **`Read` 를 여기 더하면 안 된다.** 경로를 실은 `PreToolUse` 의 70%가 `Read` 라(실측) 읽기만 한
-    // 파일이 «편집» 으로 뜬다. 판정은 `Entry.editedByAgent` 한 자리에 있다.
-    //
-    // ⚠️ **오른쪽이 왼쪽보다 클 수 있다 — 그리고 그때 펼친 목록과 수가 안 맞는다.** `add -A` 가
-    // gitignore 를 지키므로 에이전트가 **무시되는 파일**(`.env`·빌드 산출물·로컬 설정)을 고치면 tree 는
-    // 못 보고 캡처는 본다. 그러면 `3개 파일 · ✎ AI 편집 5` 가 뜨는데 펼치면 `✎` 가 **3개뿐**이다 —
-    // 목록은 tree 가 만들기 때문이다.
-    //
-    // **그래도 줄이지 않는다.** 「git 이 3개만 보지만 에이전트는 5개를 고쳤다」는 **사실이고 쓸모 있다** —
-    // 수를 tree 에 맞춰 깎으면 그 사실이 사라진다. 두 라벨이 서로 다른 것을 센다고 이미 말하고 있다
-    // (`N개 파일` 은 작업트리, `✎ N` 은 편집 도구). 목록이 캡처로 옮겨가면(tree 제거 뒤) 이 어긋남도
-    // 함께 사라진다.
-    //
-    // 0이면 붙이지 않는다 — `files_known` 이 「0과 모름을 가른다」와 같은 규율이다. 캡처가 없는 턴
-    // (관측 모드·훅 없는 세션·셸 전용 턴)에서 «✎ 0» 은 «에이전트가 아무것도 안 했다» 로 읽히는데,
-    // 우리가 아는 것은 «편집 도구로는 아무것도 안 했다» 뿐이다.
-    if (edited == 0) return arena.dupe(u8, text) catch "";
-    // 문구는 계약 §4.2 의 배지 이름 그대로다(`✎ AI 편집`). 한글이 들어가는 것은 i18n 게이트의 요구이기도
-    // 하다 — 기호만 쓰면 「번역을 빠뜨리고 영어를 복사한 항목」으로 잡힌다(실제로 잡혔다).
-    var edited_buf: [48]u8 = undefined;
-    const edited_text = maru.i18n.format(&edited_buf, maru.i18n.t(.scm_turn_edited_count), &.{.{ .d = @intCast(edited) }});
-    var joined: [96]u8 = undefined;
-    const both = std.fmt.bufPrint(&joined, "{s} · {s}", .{ text, edited_text }) catch
-        return arena.dupe(u8, text) catch "";
-    return arena.dupe(u8, both) catch "";
-}
-
-/// 에이전트 종류 라벨(모르면 빈 문자열 — 그 자리를 비운다).
-fn agentKindLabel(kind: u8) []const u8 {
-    // 값 집합이 갈리면 여기서 컴파일로 걸린다(순수 층은 정수만 받으므로 여기서 되돌린다).
-    const parsed: app_session_mod.AgentKind = switch (kind) {
-        0 => .none,
-        1 => .claude,
-        2 => .codex,
-        else => return "",
-    };
-    return switch (parsed) {
-        .none => "",
-        .claude => "claude",
-        .codex => "codex",
-    };
-}
-
 fn projectHistory(self: *AppSession, arena: std.mem.Allocator) ?Projection {
     const m = component.types.DockMetrics.resolve(scmDockScaleMilli(self));
     // **벽시계다**(`awake`는 부팅 이후 경과라 커밋 시각과 뺄 수 없다 — 그러면 전부 "방금"이 된다).
@@ -1280,38 +800,11 @@ fn openCommitFileDiff(self: *AppSession, index: u32) void {
     }
 }
 
-/// 펼친 턴의 그 파일 비교를 연다(P5). **양쪽 다 tree**라 작업트리를 읽지 않는다 — 그 턴의 결과가
-/// 지금 파일 상태와 무관하게 고정된다(§3.5.4가 타임라인을 두 스냅샷 사이로 잡은 이유).
-fn openTurnFileDiff(self: *AppSession, index: u32) void {
-    const repo = self.git_repo orelse return;
-    const key = expandedTurnKey(self) orelse return;
-    if (!filesLoadedFor(self, key)) return; // 위와 같은 이유
-
-    const sep = std.mem.indexOfScalar(u8, key, ' ') orelse return;
-    const base_tree = key[0..sep];
-    const head_tree = key[sep + 1 ..];
-    var it = maru.session.git_status.iterateCommitFiles(self.scm_commit_files_text);
-    var i: u32 = 0;
-    while (it.next()) |entry| : (i += 1) {
-        if (i != index) continue;
-        if (!maru.session.repo_path.isSafeRelative(entry.path)) {
-            self.showNoticeKey(.git_path_outside_repo);
-            return;
-        }
-        var abs_buf: [std.fs.max_path_bytes]u8 = undefined;
-        const abs = std.fmt.bufPrint(&abs_buf, "{s}/{s}", .{ repo, entry.path }) catch return;
-        git_ops.openTurnDiffTerm(self, repo, abs, entry.path, entry.orig_path, base_tree, head_tree);
-        self.scm_selected_commit_file = index;
-        self.metal_dirty = true;
-        return;
-    }
-}
-
 /// macOS libc 의 `struct tm`. **zig 0.16 std 에는 `tm` 도 `localtime_r` 도 없어** 여기서 최소한만 선언한다
 /// (`gmtoff`·`zone` 이 붙은 BSD 배치다 — 그 둘이 빠진 선언을 쓰면 `gmtoff` 자리가 어긋난다).
 ///
-/// **이것으로 얻는 것은 오프셋 하나뿐이다.** 날짜·시각 계산은 아래 `formatTurnTime` 이 순수하게 한다 —
-/// libc 가 채운 필드를 그대로 화면에 쓰면 그 자리가 테스트 밖으로 나간다(이 파일의 다른 순수 헬퍼와 같은 규율).
+/// **이것으로 얻는 것은 오프셋 하나뿐이다.** 날짜·시각 계산은 쓰는 쪽이 순수하게 한다 —
+/// libc 가 채운 필드를 그대로 화면에 쓰면 그 자리가 테스트 밖으로 나간다.
 const CTm = extern struct {
     sec: c_int,
     min: c_int,
@@ -1328,8 +821,8 @@ const CTm = extern struct {
 
 extern "c" fn localtime_r(timep: *const i64, result: *CTm) ?*CTm;
 
-/// 그 **시점의** UTC 오프셋(초). 시점마다 구하는 이유는 서머타임이다 — 지금 오프셋 하나로 과거 턴을
-/// 환산하면 경계를 넘은 턴이 한 시간 어긋난다. 실패하면 0(UTC)으로 본다: 시각을 안 보여 주는 것보다
+/// 그 **시점의** UTC 오프셋(초). 시점마다 구하는 이유는 서머타임이다 — 지금 오프셋 하나로 과거 시각을
+/// 환산하면 경계를 넘은 것이 한 시간 어긋난다. 실패하면 0(UTC)으로 본다: 시각을 안 보여 주는 것보다
 /// 낫고, 그 환경에서는 어차피 로컬이 UTC다. 신뢰 목록의 마지막 변경 시각(`trust_ui`)도 이것을 쓴다.
 pub fn utcOffsetAt(unix_s: i64) i64 {
     var tm: CTm = undefined;
@@ -1337,60 +830,10 @@ pub fn utcOffsetAt(unix_s: i64) i64 {
     return @intCast(tm.gmtoff);
 }
 
-/// 턴이 끝난 **시각**. 오늘이면 `14:32`, 아니면 `08-22 14:32`.
-///
-/// **왜 상대 표기가 아닌가**(2026-08-23 사용자 결정): 턴 목록에서 알고 싶은 것은 «얼마나 지났나» 가 아니라
-/// «언제 것인가» 다. `2턴 전` 옆의 `5분 전` 은 둘 다 상대라 서로를 설명하지 못하고, 특히 같은 저장소에
-/// 세션이 여럿이면 «어느 것이 내가 방금 돌린 턴인가» 를 시각으로 짚게 된다. 커밋 히스토리 탭은 그대로
-/// 상대 표기를 쓴다 — 몇 달 전 커밋에 `03-14 09:21` 은 오히려 읽기 어렵다.
-///
-/// ⚠️ **날짜가 붙으면 그 줄의 에이전트 라벨이 밀릴 수 있다.** `turnRow`(view.zig)는 시각을 오른쪽에
-/// 먼저 앉히고 남는 폭이 모자라면 라벨을 **통째로 그리지 않는다**. 오늘 턴(`14:32`, 5자)은 옛 `2시간 전`
-/// 보다 짧아 오히려 여유가 늘지만, 하루를 넘긴 턴(`08-22 14:32`, 11자)은 좁은 사이드바에서 라벨을
-/// 밀어낸다. 링이 메모리·창 로컬이라 그런 턴 자체가 드물고, 그때도 제목(`3턴 전`)은 남는다 —
-/// 우선순위를 뒤집는 것은 레이아웃 결정이라 여기서 하지 않는다.
-///
-/// **순수 함수다.** 오프셋은 호출자가 넘긴다(위 `utcOffsetAt`). 각 시점의 오프셋을 따로 받는 이유도
-/// 서머타임이다 — 하나로 합치면 경계를 넘은 턴에서 «오늘» 판정이 틀린다.
-fn formatTurnTime(buf: []u8, captured_s: i64, captured_off: i64, now_s: i64, now_off: i64) []const u8 {
-    const local = captured_s + captured_off;
-    if (local < 0) return ""; // 1970 이전은 그릴 값이 아니다(캡처 시각 0은 호출자가 이미 거른다)
-    const day: i64 = @divFloor(local, std.time.s_per_day);
-    const secs_in_day: u17 = @intCast(local - day * std.time.s_per_day);
-    const hour = secs_in_day / 3600;
-    const minute = (secs_in_day % 3600) / 60;
-
-    const now_local = now_s + now_off;
-    const now_day: i64 = @divFloor(now_local, std.time.s_per_day);
-    if (day == now_day) {
-        return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}", .{ hour, minute }) catch "";
-    }
-
-    const year_day = (std.time.epoch.EpochDay{ .day = @intCast(day) }).calculateYearDay();
-    const month_day = year_day.calculateMonthDay();
-    return std.fmt.bufPrint(buf, "{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}", .{
-        month_day.month.numeric(),
-        @as(u32, month_day.day_index) + 1, // `day_index`는 0-based다
-        hour,
-        minute,
-    }) catch "";
-}
-
-/// 위 순수 함수를 arena 문자열로. 화면 항목이 프레임 동안만 들고 있으므로 arena 로 복사한다.
-fn turnTime(arena: std.mem.Allocator, captured_s: i64, now_s: i64) []const u8 {
-    var buf: [24]u8 = undefined;
-    const text = formatTurnTime(&buf, captured_s, utcOffsetAt(captured_s), now_s, utcOffsetAt(now_s));
-    if (text.len == 0) return "";
-    return arena.dupe(u8, text) catch "";
-}
-
 /// `3시간 전`처럼 사람이 읽는 상대 시각. **arena에 만든다**(프레임 안에서만 쓴다).
 ///
 /// git의 `%ar`를 쓰지 않는 이유: 그 문구는 git의 로케일을 타서 같은 화면 안에서 다른 상대시각 표기와
 /// 규칙이 갈린다. 미래 시각(시계가 어긋난 커밋)은 `방금`으로 접는다 — "-3시간 전"은 읽을 수 없다.
-///
-/// **턴 목록은 이것을 쓰지 않는다**(2026-08-23 — `formatTurnTime` 의 절대 표기로 갔다). 남은 사용처는
-/// 커밋 히스토리 탭이다: 몇 달 전 커밋에 `03-14 09:21` 은 오히려 읽기 어렵다.
 fn relativeTime(self: *AppSession, arena: std.mem.Allocator, delta_s: i64) []const u8 {
     _ = self;
     // 문구는 `past_sessions`·`notification` 과 **같은 키를 쓴다** — 같은 개념을 세 파일이 각자 적으면
@@ -1966,8 +1409,7 @@ pub fn blurCommitIfOutside(self: *AppSession, x_px: f64, y_px: f64) void {
 }
 
 /// 판정자가 켜는 스위치 — **테스트 빌드에서만 읽는다**. 끄면(기본) 신뢰 줄을 안 세운다: 도크 판정자 대부분은 신뢰와 무관한 행 배치·클릭을
-/// 재는데 그 저장소는 신뢰 전이라 줄 하나가 모든 행을 밀고, 판정이 사용자 기계의 신뢰 파일을 읽게 된다. 신뢰 줄을 재는 판정자만 켠다
-/// (`agent_ops.test_allow_turn_snapshot` 과 같은 규율).
+/// 재는데 그 저장소는 신뢰 전이라 줄 하나가 모든 행을 밀고, 판정이 사용자 기계의 신뢰 파일을 읽게 된다. 신뢰 줄을 재는 판정자만 켠다.
 pub var test_trust_line: bool = false;
 
 /// 도크 머리의 신뢰 전 줄(계획 workspace-trust WT6b-2a) — 도크 저장소가 신뢰 전이면 그 사실을, 신뢰했으면 null. 판정(`repoTrustState` —
@@ -2165,21 +1607,9 @@ pub fn applyScmDockIntent(self: *AppSession, intent: component.ids.Intent) void 
         },
         // 펼친 커밋의 파일 → `커밋^ ↔ 커밋` 비교를 연다.
         .open_commit_file => |index| openCommitFileDiff(self, index),
-        // 턴 줄도 **고르기이자 펼치기**다(커밋 줄과 같은 규율).
-        .select_turn => |index| {
-            if (self.scm_tab == .changes) return task_merge.toggleDock(self); // 작업 폴더의 맨 위 묶음
-            // **진행 중 줄은 변경 사항 탭으로 보낸다**(적대적 검증). 그 줄은 오른쪽이 작업트리라 tree
-            // 둘로 읽을 수 없어 펼칠 것이 없는데, 아무 일도 안 하면 죽은 컨트롤이 된다 — 그 줄이
-            // 가리키는 목록은 실제로 변경 사항 탭이 이미 보여 준다.
-            if (isLiveTurnRow(self, index)) {
-                selectScmTab(self, .changes);
-                return;
-            }
-            selectTurn(self, index);
-            toggleTurnExpanded(self, index);
-            self.metal_dirty = true;
-        },
-        .open_turn_file => |index| if (self.scm_tab == .changes) task_merge.openFile(self, index) else openTurnFileDiff(self, index),
+        // 작업 폴더의 맨 위 묶음 — 접고 펴기, 그리고 그 파일의 비교.
+        .toggle_task_group => task_merge.toggleDock(self),
+        .open_task_file => |index| task_merge.openFile(self, index),
         .toggle_repo => |index| {
             // **인덱스는 목록 기준**이라 지금 목록에서 다시 찾는다 — 늦게 온 클릭이 다른 저장소를 접지
             // 않게(파일 행이 모델 인덱스를 다시 조회하는 것과 같은 규율).
@@ -2679,9 +2109,7 @@ pub fn pumpScmLog(self: *AppSession) void {
     // exit 128 이라 그 상태가 **영구적**이고, 그래서 프로세스를 프레임마다 띄웠다. RS7b 뒤로는 그것이
     // **ssh 왕복**이다.
     //
-    // 이웃 둘이 이미 같은 규율을 적어 두었다 — `pumpCommitFiles` 의 「실패도 답이다」와
-    // `applyTurnSummary` 의 「실패해도 «읽었다»로 표시한다 — 안 그러면 같은 턴을 매 tick 다시 물어
-    // 프로세스를 무한히 띄운다」. 히스토리만 그 규율 밖에 있었다.
+    // 이웃 `pumpCommitFiles` 의 「실패도 답이다」와 같은 규율이다.
     //
     // **다시 읽는 길은 그대로다**: 저장소·기계가 바뀌면 `dropScmLogIfRepoChanged` 가 버리고,
     // `더 보기` 와 쓰기 뒤 재읽기는 표식을 지우며, 사용자는 새로고침을 누른다.
@@ -2835,11 +2263,6 @@ pub fn dropScmLogIfRepoChanged(self: *AppSession) void {
     // 대개 실패하지만, 실패든 아니든 그건 이 저장소의 사실이 아니다.
     if (self.scm_expanded_commit) |oid| self.allocator.free(oid);
     self.scm_expanded_commit = null;
-    // 턴 쪽도 같이 버린다 — 링은 저장소가 갈리면 통째로 비워지므로 그 키는 어느 턴도 가리키지 않는다.
-    if (self.scm_expanded_turn) |key| self.allocator.free(key);
-    self.scm_expanded_turn = null;
-    if (self.scm_selected_turn) |key| self.allocator.free(key);
-    self.scm_selected_turn = null;
     dropCommitFiles(self);
 }
 
@@ -2857,79 +2280,18 @@ pub fn toggleCommitExpanded(self: *AppSession, oid: []const u8) void {
         }
     }
     self.scm_expanded_commit = self.allocator.dupe(u8, oid) catch null;
-    // 턴 쪽 펼침도 접는다 — 슬롯이 하나라 둘이 동시에 열려 있으면 서로의 파일을 그린다(적대적 검증).
-    if (self.scm_expanded_turn) |key| {
-        self.allocator.free(key);
-        self.scm_expanded_turn = null;
-    }
     self.metal_dirty = true;
 }
 
-/// 실려 있는 파일 목록이 **그 키의 것**인가. 슬롯을 두 탭이 공유하므로, 키를 확인하지 않으면 앞서
-/// 펼친 항목의 파일이 새 항목 아래에 그려진다(적대적 검증에서 실제로 그랬다 — 탭을 오가면 커밋의 파일이
-/// 턴 아래에 섰다). 읽는 중에도 같은 이유로 옛 목록이 남지 않는다.
+/// 실려 있는 파일 목록이 **그 커밋의 것**인가. 확인하지 않으면 앞서 펼친 커밋의 파일이 새 커밋 아래에
+/// 그려진다. 읽는 중에도 같은 이유로 옛 목록이 남지 않는다.
 fn filesLoadedFor(self: *const AppSession, key: []const u8) bool {
     const current = self.scm_commit_files_oid orelse return false;
     return std.mem.eql(u8, current, key);
 }
 
-/// 그 자리가 **진행 중** 줄인가(오른쪽이 작업트리라 tree 둘로 읽을 수 없는 줄).
-fn isLiveTurnRow(self: *AppSession, index: u32) bool {
-    var rows_buf: [maru.session.turn_snapshot.capacity]maru.session.turn_snapshot.Ring.TimelineRow = undefined;
-    const rows = if (activeTurnRing(self)) |ring| ring.timeline(&rows_buf) else &[_]maru.session.turn_snapshot.Ring.TimelineRow{};
-    if (index >= rows.len) return false;
-    return rows[index].head == null;
-}
-
-/// 고른 턴을 세운다. **키로 든다**(자리는 새 턴이 들어오면 밀린다). 진행 중은 키가 없어 강조가 없다 —
-/// 그 줄은 늘 맨 위라 눈으로 찾기 쉽고, 밴드가 없다고 잃을 것이 없다.
-fn selectTurn(self: *AppSession, index: u32) void {
-    var rows_buf: [maru.session.turn_snapshot.capacity]maru.session.turn_snapshot.Ring.TimelineRow = undefined;
-    const rows = if (activeTurnRing(self)) |ring| ring.timeline(&rows_buf) else &[_]maru.session.turn_snapshot.Ring.TimelineRow{};
-    if (index >= rows.len) return;
-    var key_buf: [maru.session.turn_snapshot.max_oid_len * 2 + 2]u8 = undefined;
-    if (self.scm_selected_turn) |old| self.allocator.free(old);
-    self.scm_selected_turn = null;
-    const key = timelineRowKey(rows[index], &key_buf) orelse return;
-    self.scm_selected_turn = self.allocator.dupe(u8, key) catch null;
-}
-
-/// 턴을 펼치거나 접는다(P5). 같은 줄을 다시 누르면 접힌다 — 커밋 줄과 같은 규율이고, 파일 목록
-/// 슬롯도 **같은 것**을 쓴다(두 탭 모두 한 번에 하나만 펼친다).
-pub fn toggleTurnExpanded(self: *AppSession, index: u32) void {
-    var rows_buf: [maru.session.turn_snapshot.capacity]maru.session.turn_snapshot.Ring.TimelineRow = undefined;
-    const rows = if (activeTurnRing(self)) |ring| ring.timeline(&rows_buf) else &[_]maru.session.turn_snapshot.Ring.TimelineRow{};
-    if (index >= rows.len) return;
-    var key_buf: [maru.session.turn_snapshot.max_oid_len * 2 + 2]u8 = undefined;
-    // **진행 중은 키가 없다** — 그래도 고르기는 되고, 펼침만 성립하지 않는다.
-    const key = timelineRowKey(rows[index], &key_buf);
-    if (self.scm_expanded_turn) |current| {
-        const same = if (key) |k| std.mem.eql(u8, current, k) else false;
-        self.allocator.free(current);
-        self.scm_expanded_turn = null;
-        dropCommitFiles(self);
-        if (same) {
-            self.metal_dirty = true;
-            return;
-        }
-    }
-    if (key) |k| self.scm_expanded_turn = self.allocator.dupe(u8, k) catch null;
-    // 커밋 쪽 펼침도 함께 접는다 — 슬롯이 하나라 둘이 동시에 열려 있으면 서로의 파일을 그린다.
-    if (self.scm_expanded_commit) |oid| {
-        self.allocator.free(oid);
-        self.scm_expanded_commit = null;
-    }
-    self.metal_dirty = true;
-}
-
-/// 펼친 턴의 두 tree 키(없으면 null). **저장된 키를 그대로 쓴다** — 자리로 다시 찾으면 링이 밀렸을 때
-/// 다른 턴을 읽는다.
-fn expandedTurnKey(self: *AppSession) ?[]const u8 {
-    return self.scm_expanded_turn;
-}
-
-/// 펼친 커밋·턴의 파일 원문을 버리고 도는 요청을 끊는다 — 다음 tick 이 다시 읽는다(신뢰가 바뀌었다 — 계획 workspace-trust
-/// WT6b-1a). 턴 요약(`scm_turn_summary_inflight`)은 건드리지 않는다 — 신뢰 전엔 턴 스냅샷을 안 찍는다.
+/// 펼친 커밋의 파일 원문을 버리고 도는 요청을 끊는다 — 다음 tick 이 다시 읽는다(신뢰가 바뀌었다 — 계획 workspace-trust
+/// WT6b-1a).
 pub fn invalidateScmCommitFiles(self: *AppSession) void {
     dropCommitFiles(self);
     self.scm_commit_files_inflight = 0;
@@ -2952,47 +2314,22 @@ fn dropCommitFiles(self: *AppSession) void {
 pub fn pumpCommitFiles(self: *AppSession) void {
     if (self.dock.view != .source_control or !dock_ops.dockVisible(self)) return;
     if (self.scm_commit_files_inflight != 0) return;
-    // 두 탭이 **같은 슬롯**을 쓴다(한 번에 하나만 펼친다). 무엇을 읽을지는 지금 보고 있는 탭이 정한다.
-    const key: []const u8 = switch (self.scm_tab) {
-        .history => self.scm_expanded_commit orelse return,
-        .agent => expandedTurnKey(self) orelse return,
-        .changes => return,
-    };
+    if (self.scm_tab != .history) return;
+    const key = self.scm_expanded_commit orelse return;
     if (self.scm_commit_files_oid) |current| {
         if (std.mem.eql(u8, current, key)) return; // 이미 그것을 읽어 뒀다(실패도 답이다)
     }
+    const repo = self.git_repo orelse return;
     var ctl_buf: [std.fs.max_path_bytes]u8 = undefined;
-    var remote: ?maru.session.git_command.Remote = null;
-    var repo: []const u8 = self.git_repo orelse return;
-    switch (self.scm_tab) {
-        .history => {
-            // **커밋 쪽은 활성 저장소의 기계로 간다**(RS7c — [계획](../../../../docs/plans/remote-scm.md) §18.4).
-            if (self.git_repo_dest) |dest| {
-                // 소켓이 없으면 **보내지 않고 실패로 적는다** — 로컬로 떨어지지 않는다(§5 6회차).
-                const ctl = git_ops.remoteControlSocketFor(self, dest, &ctl_buf) orelse {
-                    markCommitFilesFailed(self, key);
-                    return;
-                };
-                remote = .{ .dest = dest, .control_path = ctl };
-            }
-        },
-        .agent => {
-            // **턴 쪽은 tree 가 있는 기계로 간다**(AT3c) — 활성 저장소가 아니라 **그 링의 저장소 키**가 정한다.
-            // 읽기를 안 걸고 조용히 돌아가면 펼친 그 줄이 **영영 「읽는 중…」**이라(적대적 검증 5회차) 못 가는
-            // 경우는 실패로 적는다.
-            switch (turnReadTarget(self, git_ops.activeOrLastSessionIdentity(self), &ctl_buf)) {
-                .read => |t| {
-                    repo = t.repo;
-                    remote = t.remote;
-                },
-                .unavailable => {
-                    markCommitFilesFailed(self, key);
-                    return;
-                },
-            }
-        },
-        .changes => unreachable,
-    }
+    // **활성 저장소의 기계로 간다**(RS7c — [계획](../../../../docs/plans/remote-scm.md) §18.4).
+    const remote: ?maru.session.git_command.Remote = if (self.git_repo_dest) |dest| blk: {
+        // 소켓이 없으면 **보내지 않고 실패로 적는다** — 로컬로 떨어지지 않는다(§5 6회차).
+        const ctl = git_ops.remoteControlSocketFor(self, dest, &ctl_buf) orelse {
+            markCommitFilesFailed(self, key);
+            return;
+        };
+        break :blk .{ .dest = dest, .control_path = ctl };
+    } else null;
 
     // **원격이면 로컬 git 을 찾지 않는다**(`pumpScmLog` 와 같은 규율 — `buildRemote` 가 `argv[0]` 을 버린다).
     var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -3004,41 +2341,8 @@ pub fn pumpCommitFiles(self: *AppSession) void {
         self.git_backend = git_backend_mod.Backend.initWithTrust(self.io, self.gitTrustCheck()) catch return;
     }
     self.scm_commit_files_seq += 1;
-    const submitted = switch (self.scm_tab) {
-        .history => self.git_backend.?.submitCommitFiles(git_exe, repo, key, self.scm_commit_files_seq, remote),
-        .agent => self.git_backend.?.submitTurnFiles(git_exe, repo, key, self.scm_commit_files_seq, remote),
-        .changes => false,
-    };
-    if (!submitted) return;
+    if (!self.git_backend.?.submitCommitFiles(git_exe, repo, key, self.scm_commit_files_seq, remote)) return;
     self.scm_commit_files_inflight = self.scm_commit_files_seq;
-}
-
-/// 그 세션의 턴 tree 를 **어디서 읽는가**(AT3c). 링의 저장소 키(`turn_snapshot.repoKey`)가 기계를 말한다:
-///
-/// - 로컬 링 — 로컬 git, 링에 적힌 경로. 단 **활성 목록이 원격이면 읽지 않는다**(RS7-0, 적대적 검증
-///   2026-09-13 5회차): 로컬 tree 를 로컬 git 에 묻는 것 자체는 옳지만, 그 목록은 원격 저장소 옆에 서 있어
-///   「이 기계의 기록」으로 읽히고 그 자리는 RS7-0 이 비워 두기로 했다.
-/// - 원격 링 — **그 기계**의 control socket 으로 간다(활성 저장소와 무관하다 — tree 는 거기에만 있다). 소켓이
-///   없으면 `.unavailable` — 로컬로 떨어뜨리면 원격 경로를 로컬 git 에 넘긴다(RS2 1회차의 그 함정).
-pub const TurnReadTarget = union(enum) {
-    read: struct { repo: []const u8, remote: ?maru.session.git_command.Remote },
-    unavailable,
-};
-
-pub fn turnReadTarget(self: *AppSession, identity: []const u8, ctl_buf: []u8) TurnReadTarget {
-    const key = self.turn_rings.repoFor(identity);
-    const machine = maru.session.turn_snapshot.machineOf(key);
-    if (machine.len == 0) {
-        if (git_ops.scmTargetIsRemote(self)) return .unavailable;
-        // 키를 못 담은 링(`repo_len == 0`)은 활성 저장소로 떨어진다 — 종전 동작 그대로다.
-        const repo = if (key.len > 0) key else (self.git_repo orelse return .unavailable);
-        return .{ .read = .{ .repo = repo, .remote = null } };
-    }
-    const ctl = git_ops.remoteControlSocketFor(self, machine, ctl_buf) orelse return .unavailable;
-    return .{ .read = .{
-        .repo = maru.session.turn_snapshot.pathOf(key),
-        .remote = .{ .dest = machine, .control_path = ctl },
-    } };
 }
 
 /// 파일 목록 읽기를 **걸지 않고** 실패로 적는다(RS7c). 소켓이 없을 때뿐이다 — 조용히 무동작으로 두면
@@ -3053,101 +2357,8 @@ fn markCommitFilesFailed(self: *AppSession, key: []const u8) void {
     if (self.scm_commit_files_text.len > 0) self.allocator.free(self.scm_commit_files_text);
     self.scm_commit_files_text = &.{};
     self.scm_commit_files_failed = true;
-    // 소켓이 없으면 「거기까지 못 갔다」이고(RS7d), 턴 축이면 분류할 사유가 없다(`generic`).
-    self.scm_commit_files_failure = if (self.scm_tab == .history) .remote_transport else .generic;
+    self.scm_commit_files_failure = .remote_transport; // 소켓이 없다 = 「거기까지 못 갔다」(RS7d)
     self.scm_commit_files_truncated = false;
-    self.metal_dirty = true;
-}
-
-/// 턴 줄의 요약(`N개 파일`)을 **한 번에 하나씩** 채운다.
-///
-/// `pumpCommitFiles` 의 «펼쳤을 때만 읽는다» 규율과 다른 판단이 필요한 자리다. 커밋 히스토리는 수백 개라
-/// 미리 읽으면 프로세스를 공짜로 띄우지만, **턴은 최대 7개고 결과가 링에 남아 다시 묻지 않는다.**
-/// tree↔tree `--raw --numstat` 은 실측 30 ms 라 목록 하나를 채우는 데 드는 총비용이 240 ms 남짓이고,
-/// 그것도 도크의 에이전트 탭을 **보고 있을 때만** 든다.
-///
-/// **슬롯을 펼침 요청과 공유하므로** 둘 중 하나만 돈다(§6 — `git_backend` 의 결과 자리가 하나다).
-/// 펼침이 먼저다: 사용자가 방금 누른 것이 요약보다 급하다.
-pub fn pumpTurnSummaries(self: *AppSession) void {
-    if (self.dock.view != .source_control or !dock_ops.dockVisible(self)) return;
-    if (self.scm_tab != .agent) return; // 안 보는 탭 때문에 프로세스를 띄우지 않는다
-    if (self.scm_commit_files_inflight != 0 or self.scm_turn_summary_inflight != 0) return;
-    const identity = git_ops.activeOrLastSessionIdentity(self);
-    if (identity.len == 0) return;
-    const ring = self.turn_rings.find(identity) orelse return;
-    const turn = ring.nextUnknownFiles() orelse return;
-
-    // **tree 가 있는 기계에서 읽는다**(AT3c — `turnReadTarget`). 로컬 링을 원격 목록 옆에서 읽지 않는 RS7-0
-    // 가드도 그 안에 있다(RS2 1회차가 놓쳤던 자리 — 링은 로컬 세션에서 이미 차 있을 수 있다). 못 가는 경우는
-    // **읽었다(0)로 적는다** — 매 tick 다시 묻지 않게(`applyTurnSummary` 의 실패 규율과 같다).
-    var ctl_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const target = switch (turnReadTarget(self, identity, &ctl_buf)) {
-        .read => |t| t,
-        .unavailable => {
-            // 로컬 링 + 원격 목록(RS7-0)은 **적지 않는다** — 로컬 목록으로 돌아오면 그때 읽는다. 원격 링인데
-            // 소켓이 없는 것만 0 으로 닫는다(그 세션의 `maru ssh` 가 끊겼다 — 돌아와도 링은 새 세션이다).
-            if (maru.session.turn_snapshot.machineOf(self.turn_rings.repoFor(identity)).len == 0) return;
-            if (self.turn_rings.findMut(identity)) |r| r.markFiles(turn.head, 0, null);
-            return;
-        },
-    };
-    const repo = target.repo;
-    var exe_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const git_exe = if (target.remote != null)
-        maru.session.git_command.remote_git_exe
-    else
-        git_backend_mod.locate(&exe_buf) orelse return;
-    if (self.git_backend == null) {
-        self.git_backend = git_backend_mod.Backend.initWithTrust(self.io, self.gitTrustCheck()) catch return;
-    }
-
-    var key_buf: [maru.session.turn_snapshot.max_oid_len * 2 + 2]u8 = undefined;
-    const key = std.fmt.bufPrint(&key_buf, "{s} {s}", .{ turn.base, turn.head }) catch return;
-    const head_owned = self.allocator.dupe(u8, turn.head) catch return;
-    // **어느 세션의 링에 적을지도 지금 기억한다**(AT0). 도착 시점의 «지금 활성» 을 쓰면 그 사이 pane 을
-    // 옮겼을 때 남의 세션에 숫자를 적는다.
-    const session_owned = self.allocator.dupe(u8, identity) catch {
-        self.allocator.free(head_owned);
-        return;
-    };
-
-    self.scm_commit_files_seq += 1;
-    if (!self.git_backend.?.submitTurnFiles(git_exe, repo, key, self.scm_commit_files_seq, target.remote)) {
-        self.allocator.free(head_owned);
-        self.allocator.free(session_owned);
-        return;
-    }
-    if (self.scm_turn_summary_head) |old| self.allocator.free(old);
-    if (self.scm_turn_summary_session) |old| self.allocator.free(old);
-    self.scm_turn_summary_head = head_owned;
-    self.scm_turn_summary_session = session_owned;
-    self.scm_turn_summary_inflight = self.scm_commit_files_seq;
-}
-
-/// 요약 결과를 링에 적는다. **실패해도 «읽었다»로 표시한다** — 안 그러면 같은 턴을 매 tick 다시 물어
-/// 프로세스를 무한히 띄운다. 그때 수는 0이고, 화면은 0을 그리지 않으므로 그 줄만 요약 없이 선다.
-pub fn applyTurnSummary(self: *AppSession, ok: bool, text: []const u8) void {
-    self.scm_turn_summary_inflight = 0;
-    const head = self.scm_turn_summary_head orelse return;
-    var count: u32 = 0;
-    if (ok) {
-        // 같은 출력 형식이므로 **같은 이터레이터로 센다**(`--raw --numstat` — numstat 줄까지 세면
-        // 파일 수가 정확히 두 배가 된다).
-        var files = maru.session.git_status.iterateCommitFiles(text);
-        while (files.next()) |_| count +|= 1;
-    }
-    // **어느 세션의 링인지 요청 시점에 기억해 둔 값으로 되찾는다**(AT0). 결과가 오는 사이 활성 세션이
-    // 바뀌었을 수 있고, 그때 «지금 활성» 링에 적으면 남의 세션에 숫자를 적는다. 그 세션이 맵에서
-    // 밀려났으면 버린다 — 화면에도 없는 링이다.
-    if (self.scm_turn_summary_session) |sid| {
-        const joined: ?u32 = if (ok) joinedEditedCount(self, head, sid, text) else null;
-        if (self.turn_rings.findMut(sid)) |ring| ring.markFiles(head, count, joined);
-        turn_ring_persist.persist(self, sid); // 파일 수·`✎` 가 뒤늦게 왔다 — 디스크도 따라간다(AT7)
-    }
-    self.allocator.free(head);
-    self.scm_turn_summary_head = null;
-    if (self.scm_turn_summary_session) |sid| self.allocator.free(sid);
-    self.scm_turn_summary_session = null;
     self.metal_dirty = true;
 }
 
@@ -3157,12 +2368,6 @@ pub fn drainCommitFiles(self: *AppSession) void {
     const backend = &(self.git_backend orelse return);
     var taken = backend.takeCommitFilesResult() orelse return;
     defer taken.deinit(git_backend_mod.worker_allocator);
-    // **한 슬롯을 둘이 쓴다** — 요청 번호로 갈라 보낸다(§3.5.4 요약). 순서를 뒤집으면 요약 결과가
-    // 「내 것이 아니다」로 버려져 그 줄이 영영 안 채워진다.
-    if (taken.request_id == self.scm_turn_summary_inflight and self.scm_turn_summary_inflight != 0) {
-        applyTurnSummary(self, taken.ok, taken.text);
-        return;
-    }
     if (taken.request_id != self.scm_commit_files_inflight) return;
     self.scm_commit_files_inflight = 0;
     self.metal_dirty = true;
@@ -4418,8 +3623,7 @@ pub fn switchCommitDraft(self: *AppSession, from: ?[]const u8, to: []const u8) v
 // ── 커밋 실행(P3c-2) ───────────────────────────────────────────────────────────
 
 /// 커밋 메시지를 담을 임시 파일 경로. **저장소 밖**이다(캐시 디렉터리) — 저장소 안에 두면 그 파일이
-/// 작업트리에 나타나 목록에 뜨고, 최악에는 `add -A`가 자기를 담는다(턴 스냅샷 index가 같은 이유로
-/// 캐시에 산다). 창마다 다른 이름을 써서 두 창이 동시에 커밋해도 서로의 메시지를 덮지 않는다.
+/// 작업트리에 나타나 목록에 뜨고, 최악에는 `add -A`가 자기를 담는다. 창마다 다른 이름을 써서 두 창이 동시에 커밋해도 서로의 메시지를 덮지 않는다.
 pub fn testCommitMessagePath(self: *AppSession, buf: []u8) ?[]const u8 {
     return commitMessagePath(self, buf);
 }
@@ -4799,13 +4003,11 @@ pub fn forgetRepoStatus(self: *AppSession) void {
     self.metal_dirty = true;
 }
 
-/// 판정자용: 「이 커밋(또는 턴)을 펼쳐 뒀다」를 직접 세운다. 제품 경로는 목록 행 클릭이라, 저장소
+/// 판정자용: 「이 커밋을 펼쳐 뒀다」를 직접 세운다. 제품 경로는 목록 행 클릭이라, 저장소
 /// 없이 그 상태를 만들 방법이 이것뿐이다. 소유는 세션이 진다(`deinit` 가 푼다).
-pub fn seedExpandedForTest(self: *AppSession, commit: ?[]const u8, turn: ?[]const u8) void {
+pub fn seedExpandedForTest(self: *AppSession, commit: ?[]const u8) void {
     if (self.scm_expanded_commit) |old| self.allocator.free(old);
     self.scm_expanded_commit = if (commit) |c| (self.allocator.dupe(u8, c) catch null) else null;
-    if (self.scm_expanded_turn) |old| self.allocator.free(old);
-    self.scm_expanded_turn = if (turn) |t| (self.allocator.dupe(u8, t) catch null) else null;
 }
 
 /// 판정자용: 커밋 목록을 직접 심는다. 진짜 저장소 없이 「화면에 이미 선 목록이 있다」를 세울 방법이
@@ -5288,383 +4490,6 @@ fn draftTextFor(self: *const AppSession, repo: []const u8) []const u8 {
     }
     return "";
 }
-
-test "턴 시각: 오늘이면 시:분, 다른 날이면 월-일까지 — 오프셋은 호출자가 넘긴다" {
-    var buf: [24]u8 = undefined;
-    const kst: i64 = 9 * 3600;
-
-    // 2026-08-23 17:14 UTC+9 (= 08:14 UTC).
-    const captured: i64 = 1787472840;
-    const same_day_now: i64 = captured + 3600; // 같은 날 한 시간 뒤
-    try std.testing.expectEqualStrings("17:14", formatTurnTime(&buf, captured, kst, same_day_now, kst));
-
-    // 하루 뒤에서 보면 «오늘»이 아니므로 날짜가 붙는다.
-    const next_day_now: i64 = captured + std.time.s_per_day;
-    try std.testing.expectEqualStrings("08-23 17:14", formatTurnTime(&buf, captured, kst, next_day_now, kst));
-
-    // **오프셋이 시각을 가른다.** 같은 순간을 UTC 로 보면 08:14 이다.
-    try std.testing.expectEqualStrings("08:14", formatTurnTime(&buf, captured, 0, same_day_now, 0));
-}
-
-test "턴 시각: 같은 순간도 오프셋이 다르면 다른 시각으로 그린다" {
-    var buf: [24]u8 = undefined;
-    var utc_buf: [24]u8 = undefined;
-    const kst: i64 = 9 * 3600;
-    const captured: i64 = 1787498400;
-    const utc_text = formatTurnTime(&utc_buf, captured, 0, captured, 0);
-    const kst_text = formatTurnTime(&buf, captured, kst, captured, kst);
-    // 둘 다 자기 기준으로는 «오늘»이라 시:분만 나오고, 그 값이 9시간 어긋난다.
-    try std.testing.expectEqual(@as(usize, 5), utc_text.len);
-    try std.testing.expectEqual(@as(usize, 5), kst_text.len);
-    try std.testing.expect(!std.mem.eql(u8, utc_text, kst_text));
-}
-
-test "턴 시각: 1970 이전은 그리지 않는다(빈 문자열)" {
-    var buf: [24]u8 = undefined;
-    try std.testing.expectEqualStrings("", formatTurnTime(&buf, -1, 0, 0, 0));
-    // 오프셋 때문에 음수가 되는 경우도 같다.
-    try std.testing.expectEqualStrings("", formatTurnTime(&buf, 100, -3600, 0, 0));
-}
-
-test "턴 요약: 모르거나 0이면 자리를 비운다(실패한 턴도 0으로 오기 때문이다)" {
-    var buf: [256]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&buf);
-    const a = fba.allocator();
-
-    // 아직 안 읽었다 — `0개 파일` 이라고 말하면 거짓이다.
-    var unknown: maru.session.turn_snapshot.Snapshot = .{};
-    try std.testing.expectEqualStrings("", turnSummary(a, &unknown, 0));
-
-    // 읽었는데 0이다. 실패한 턴도 이 모양으로 오므로(무한 재요청을 막으려고 실패를 «읽었다»로 표시한다)
-    // 둘을 가를 수 없어 둘 다 비운다.
-    var zero: maru.session.turn_snapshot.Snapshot = .{ .files_known = true, .changed_files = 0 };
-    try std.testing.expectEqualStrings("", turnSummary(a, &zero, 0));
-
-    // 실제로 바꾼 것이 있으면 그 수를 말한다.
-    var three: maru.session.turn_snapshot.Snapshot = .{ .files_known = true, .changed_files = 3 };
-    const text = turnSummary(a, &three, 0);
-    try std.testing.expect(text.len > 0);
-    try std.testing.expect(std.mem.indexOfScalar(u8, text, '3') != null);
-    // **캡처가 없으면 `✎` 를 안 붙인다** — «✎ 0» 은 «에이전트가 아무것도 안 했다» 로 읽히는데
-    // 우리가 아는 것은 «편집 도구로는 안 했다» 뿐이다.
-    try std.testing.expect(std.mem.indexOf(u8, text, "✎") == null);
-}
-
-// [AT4 §5] 셸 고지는 **두 경우에 없고 그 둘은 다른 사실이다** — 「안 썼다」와 「모른다」.
-test "셸 고지: 썼으면 수를 말하고, 0이거나 모르면 줄이 없다" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = app_session_mod.abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(app_session_mod.CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const a = arena_state.allocator();
-    const gpa = session.allocator;
-
-    // ① 셸을 썼다 — 수가 문구에 든다.
-    session.turn_captures.noteShellCall("S1");
-    session.turn_captures.noteShellCall("S1");
-    session.turn_captures.noteShellCall("S1");
-    const used = session.turn_captures.seal(gpa, "S1");
-    try std.testing.expect(used != 0);
-    var snap_used: maru.session.turn_snapshot.Snapshot = .{ .capture_id = used };
-    const text = shellNoticeFor(session, a, &snap_used) orelse return error.MissingNotice;
-    try std.testing.expect(std.mem.indexOfScalar(u8, text, '3') != null);
-
-    // ② 캡처는 있는데 셸은 **안 썼다** — 줄이 없다(계약 §5).
-    try std.testing.expect(session.turn_captures.noteBefore(gpa, "S2", "/r/a.zig", .edit, .empty));
-    const no_shell = session.turn_captures.seal(gpa, "S2");
-    try std.testing.expect(no_shell != 0);
-    var snap_no_shell: maru.session.turn_snapshot.Snapshot = .{ .capture_id = no_shell };
-    try std.testing.expect(shellNoticeFor(session, a, &snap_no_shell) == null);
-
-    // ③ **캡처가 없다 — 썼는지 «모른다».** 여기서 「0개」를 그리면 「안 썼다」는 거짓이 된다.
-    //    ②만 보는 테스트는 이 구현을 통과시킨다.
-    var snap_unknown: maru.session.turn_snapshot.Snapshot = .{};
-    try std.testing.expect(shellNoticeFor(session, a, &snap_unknown) == null);
-    try std.testing.expect(shellNoticeFor(session, a, null) == null);
-}
-
-// [AT3 §4.2] **배지 join 의 핵심 위험은 경로 모양이다.** 훅은 절대경로를(실측 610/610), `git diff
-// --name-status` 는 저장소 상대경로를 준다. 정규화가 없으면 **하나도 안 맞아 전부 `.turn_change`** 로
-// 떨어지는데 「배지가 뜬다」만 보는 테스트는 그것을 통과시킨다 — 그래서 **`.ai_edit` 인지**를 직접 잰다.
-test "턴 파일 배지: 절대경로 캡처와 상대경로 목록이 같은 파일로 맞는다" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = app_session_mod.abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(app_session_mod.CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.git_repo = try allocator.dupe(u8, "/repo");
-
-    // 편집 도구가 고친 파일 하나, 읽기만 한 파일 하나 — 둘 다 내용이 달라졌다.
-    const gpa = session.allocator;
-    try std.testing.expect(session.turn_captures.noteBefore(gpa, "S1", "/repo/src/edited.zig", .edit, .{ .text = try gpa.dupe(u8, "before") }));
-    session.turn_captures.noteAfter(gpa, "S1", "/repo/src/edited.zig", .{ .text = try gpa.dupe(u8, "after") });
-    try std.testing.expect(session.turn_captures.noteBefore(gpa, "S1", "/repo/src/shell.zig", .read, .{ .text = try gpa.dupe(u8, "before") }));
-    session.turn_captures.noteAfter(gpa, "S1", "/repo/src/shell.zig", .{ .text = try gpa.dupe(u8, "after") });
-    // 셸 diff 가 검증한 파일 셋(AT3b-2): before 없이 바뀐 것 · Read 로 before 를 떠 뒀는데 되돌린 것 · 편집 도구와 겹친 것.
-    try std.testing.expect(session.turn_captures.noteShellDiff(gpa, "S1", "/repo/src/by_shell.zig"));
-    session.turn_captures.noteAfter(gpa, "S1", "/repo/src/by_shell.zig", .{ .text = try gpa.dupe(u8, "written by sed") });
-    try std.testing.expect(session.turn_captures.noteBefore(gpa, "S1", "/repo/src/reverted.zig", .read, .{ .text = try gpa.dupe(u8, "same") }));
-    try std.testing.expect(!session.turn_captures.noteShellDiff(gpa, "S1", "/repo/src/reverted.zig"));
-    session.turn_captures.noteAfter(gpa, "S1", "/repo/src/reverted.zig", .{ .text = try gpa.dupe(u8, "same") });
-    try std.testing.expect(!session.turn_captures.noteShellDiff(gpa, "S1", "/repo/src/edited.zig"));
-    // AT3d 5회차: 편집 도구가 **새로 만든** 파일(before 없음 → after 있음)과 **지운** 파일(apply_patch «Delete File»)도 겨냥이다 —
-    // 목록에는 각각 `A`·`D` 행으로 온다.
-    try std.testing.expect(session.turn_captures.noteBefore(gpa, "S1", "/repo/src/new.zig", .edit, .absent));
-    session.turn_captures.noteAfter(gpa, "S1", "/repo/src/new.zig", .{ .text = try gpa.dupe(u8, "fresh") });
-    try std.testing.expect(session.turn_captures.noteBefore(gpa, "S1", "/repo/src/gone.zig", .edit, .{ .text = try gpa.dupe(u8, "old") }));
-    session.turn_captures.noteAfter(gpa, "S1", "/repo/src/gone.zig", .absent);
-    const id = session.turn_captures.seal(gpa, "S1");
-    try std.testing.expect(id != 0);
-
-    var snap: maru.session.turn_snapshot.Snapshot = .{ .capture_id = id };
-
-    // 목록이 주는 것은 **저장소 상대경로**다.
-    try std.testing.expectEqual(
-        chrome.components.scm_dock.types.TurnFileOrigin.ai_edit,
-        turnFileOrigin(session, turnCaptureRef(session, &snap), "src/edited.zig"),
-    );
-    // 읽기만 한 파일은 내용이 달라졌어도 **편집 도구 소행이 아니다**.
-    try std.testing.expectEqual(
-        chrome.components.scm_dock.types.TurnFileOrigin.turn_change,
-        turnFileOrigin(session, turnCaptureRef(session, &snap), "src/shell.zig"),
-    );
-    // 캡처에 없는 파일도 마찬가지다.
-    try std.testing.expectEqual(
-        chrome.components.scm_dock.types.TurnFileOrigin.turn_change,
-        turnFileOrigin(session, turnCaptureRef(session, &snap), "src/never_touched.zig"),
-    );
-    // 셸 diff 가 유일한 근거면 `.shell_edit`(기호는 `✎` 와 같다), 되돌린 것은 `.turn_change`, 편집 도구와 겹치면 `.ai_edit`.
-    try std.testing.expectEqual(
-        chrome.components.scm_dock.types.TurnFileOrigin.shell_edit,
-        turnFileOrigin(session, turnCaptureRef(session, &snap), "src/by_shell.zig"),
-    );
-    try std.testing.expectEqual(
-        chrome.components.scm_dock.types.TurnFileOrigin.turn_change,
-        turnFileOrigin(session, turnCaptureRef(session, &snap), "src/reverted.zig"),
-    );
-    try std.testing.expectEqual(
-        chrome.components.scm_dock.types.TurnFileOrigin.ai_edit,
-        turnFileOrigin(session, turnCaptureRef(session, &snap), "src/edited.zig"),
-    );
-    // **로컬 join 은 상대화로 정확히 맞춘다** — 꼬리 일치면 루트의 `edited.zig`(다른 파일)가 `src/edited.zig` 의 캡처에
-    // 걸려 `✎` 가 된다(뮤턴트 E2 가 이것을 잡을 판정자가 없어 살아남았다). 꼬리 일치는 원격에서 루트를 모를 때만이다.
-    try std.testing.expectEqual(
-        chrome.components.scm_dock.types.TurnFileOrigin.turn_change,
-        turnFileOrigin(session, turnCaptureRef(session, &snap), "edited.zig"),
-    );
-    try std.testing.expectEqual(
-        chrome.components.scm_dock.types.TurnFileOrigin.turn_change,
-        turnFileOrigin(session, turnCaptureRef(session, &snap), "other/src/edited.zig"),
-    );
-    // 턴 줄의 `✎N` 은 **목록 join** 으로 센다(AT3d — 로컬도). 목록 전엔 0(그리지 않는 자리), 목록이 오면
-    // edited(편집 도구) + by_shell(셸 diff) = 2 — reverted·shell(읽기만)·never_touched 는 세지 않는다.
-    try std.testing.expectEqual(@as(u32, 0), editedCountFor(session, &snap));
-    {
-        const ring = session.turn_rings.ringFor("S1", "/repo").?;
-        ring.push(.{ .tree = "base0000", .surface_id = 1 });
-        ring.push(.{ .tree = "head1111", .surface_id = 1, .capture_id = id });
-        session.scm_turn_summary_head = try allocator.dupe(u8, "head1111");
-        session.scm_turn_summary_session = try allocator.dupe(u8, "S1");
-        const list =
-            ":100644 100644 a b M\tsrc/edited.zig\n:100644 100644 a b M\tsrc/shell.zig\n:100644 100644 a b M\tsrc/by_shell.zig\n" ++
-            ":100644 100644 a b M\tsrc/reverted.zig\n:100644 100644 a b M\tsrc/never_touched.zig\n" ++
-            ":000000 100644 0 b A\tsrc/new.zig\n:100644 000000 a 0 D\tsrc/gone.zig\n" ++
-            "1\t1\tsrc/edited.zig\n1\t1\tsrc/shell.zig\n1\t1\tsrc/by_shell.zig\n1\t1\tsrc/reverted.zig\n1\t1\tsrc/never_touched.zig\n" ++
-            "1\t0\tsrc/new.zig\n0\t1\tsrc/gone.zig\n";
-        applyTurnSummary(session, true, list);
-        const marked = session.turn_rings.find("S1").?.findOid("head1111").?;
-        try std.testing.expectEqual(@as(u32, 7), marked.changed_files);
-        // edited + by_shell + new(A) + gone(D) = 4
-        try std.testing.expectEqual(@as(u32, 4), editedCountFor(session, marked));
-        try std.testing.expectEqual(chrome.components.scm_dock.types.TurnFileOrigin.ai_edit, turnFileOrigin(session, turnCaptureRef(session, marked), "src/new.zig"));
-        try std.testing.expectEqual(chrome.components.scm_dock.types.TurnFileOrigin.ai_edit, turnFileOrigin(session, turnCaptureRef(session, marked), "src/gone.zig"));
-    }
-    // **캡처가 없는 턴은 `.unknown`** 이다 — 「셸이 고쳤다」와 「우리가 못 봤다」를 가른다.
-    var no_capture: maru.session.turn_snapshot.Snapshot = .{};
-    try std.testing.expectEqual(
-        chrome.components.scm_dock.types.TurnFileOrigin.unknown,
-        turnFileOrigin(session, turnCaptureRef(session, &no_capture), "src/edited.zig"),
-    );
-    try std.testing.expectEqual(
-        chrome.components.scm_dock.types.TurnFileOrigin.unknown,
-        turnFileOrigin(session, turnCaptureRef(session, null), "src/edited.zig"),
-    );
-}
-
-// 원격 Term(AT3c)의 턴은 **내용을 읽지 않는다** — 캡처는 경로와 트리거뿐이고(`.unknown = .remote`), `✎` 는
-// 「편집 도구가 겨냥했고 tree 목록에 있다」와 「provider 의 셸 diff 에 있다」로만 선다. 그래서 봉인 캐시
-// (`edited_count`)는 0이고, 목록이 온 자리에서 join 해 센 `edited_joined` 가 `✎N` 의 권위다(공격 G).
-test "턴 파일 배지: 원격 턴은 겨냥 ∧ 목록으로 ✎ 를 세우고, ✎N 은 목록 join 값을 쓴다 (AT3c)" {
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = app_session_mod.abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(app_session_mod.CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    // 원격 cwd 는 저장소 **하위** 디렉터리다 — 루트를 아직 모르는 동안은 꼬리 일치로, 루트가 오면 상대화로 맞는다.
-    session.git_repo = try allocator.dupe(u8, "/srv/work/app/src");
-
-    const gpa = session.allocator;
-    // 편집 도구가 겨냥한 둘(하나는 실패해서 목록에 없다) · Read 만 한 것 · 셸 diff 가 준 것.
-    try std.testing.expect(session.turn_captures.noteBefore(gpa, "R1", "/srv/work/app/src/edited.zig", .edit, .{ .unknown = .remote }));
-    try std.testing.expect(session.turn_captures.noteBefore(gpa, "R1", "/srv/work/app/src/denied.zig", .edit, .{ .unknown = .remote }));
-    try std.testing.expect(session.turn_captures.noteBefore(gpa, "R1", "/srv/work/app/src/read_only.zig", .read, .{ .unknown = .remote }));
-    try std.testing.expect(session.turn_captures.noteBefore(gpa, "R1", "/srv/work/app/src/notes.md", .edit, .{ .unknown = .remote }));
-    try std.testing.expect(session.turn_captures.noteShellDiff(gpa, "R1", "/srv/work/app/README.md"));
-    session.turn_captures.markRemote("R1");
-    const id = session.turn_captures.seal(gpa, "R1");
-    try std.testing.expect(id != 0);
-    const turn = session.turn_captures.sealedTurn(id).?;
-    try std.testing.expect(turn.remote);
-    // 봉인 캐시는 편집 도구 몫을 못 센다(내용을 안 읽었다) — 셸 diff 만 1.
-    try std.testing.expectEqual(@as(u32, 1), turn.edited_count);
-
-    var snap: maru.session.turn_snapshot.Snapshot = .{ .capture_id = id };
-    const Origin = chrome.components.scm_dock.types.TurnFileOrigin;
-    // 목록 경로는 **저장소 루트 상대**라 cwd(`src/`) 보다 위에서 시작한다.
-    try std.testing.expectEqual(Origin.ai_edit, turnFileOrigin(session, turnCaptureRef(session, &snap), "src/edited.zig"));
-    try std.testing.expectEqual(Origin.shell_edit, turnFileOrigin(session, turnCaptureRef(session, &snap), "README.md"));
-    try std.testing.expectEqual(Origin.turn_change, turnFileOrigin(session, turnCaptureRef(session, &snap), "src/read_only.zig"));
-    try std.testing.expectEqual(Origin.turn_change, turnFileOrigin(session, turnCaptureRef(session, &snap), "src/untouched.zig"));
-    // 꼬리 일치는 **경로 경계**를 본다 — `xedited.zig` 는 `edited.zig` 가 아니고, 루트의 `es.md` 는 `src/notes.md` 의 꼬리가 아니다.
-    try std.testing.expectEqual(Origin.turn_change, turnFileOrigin(session, turnCaptureRef(session, &snap), "src/xedited.zig"));
-    try std.testing.expectEqual(Origin.turn_change, turnFileOrigin(session, turnCaptureRef(session, &snap), "es.md"));
-
-    // 루트를 알면 상대화로 맞춘다 — 같은 답이어야 한다.
-    session.git_repo_remote_root = try allocator.dupe(u8, "/srv/work/app");
-    try std.testing.expectEqual(Origin.ai_edit, turnFileOrigin(session, turnCaptureRef(session, &snap), "src/edited.zig"));
-    try std.testing.expectEqual(Origin.turn_change, turnFileOrigin(session, turnCaptureRef(session, &snap), "src/xedited.zig"));
-
-    // 목록이 오기 전 `✎N` 은 0(그리지 않는 자리) — 캐시 1을 **원격에서는 쓰지 않는다**.
-    try std.testing.expectEqual(@as(u32, 0), editedCountFor(session, &snap));
-
-    // 목록 도착: 링에 실린 턴에 join 값이 적힌다. denied.zig 는 목록에 없으므로 세지 않는다 → edited + README = 2.
-    const ring = session.turn_rings.ringFor("R1", "/srv/work/app/src").?;
-    ring.push(.{ .tree = "base0000", .surface_id = 1 });
-    ring.push(.{ .tree = "head1111", .surface_id = 1, .capture_id = id });
-    session.scm_turn_summary_head = try allocator.dupe(u8, "head1111");
-    session.scm_turn_summary_session = try allocator.dupe(u8, "R1");
-    const list =
-        ":100644 100644 aaaaaaa bbbbbbb M\tsrc/edited.zig\n" ++
-        ":100644 100644 aaaaaaa bbbbbbb M\tREADME.md\n" ++
-        ":100644 100644 aaaaaaa bbbbbbb M\tsrc/untouched.zig\n" ++
-        "3\t1\tsrc/edited.zig\n1\t0\tREADME.md\n2\t2\tsrc/untouched.zig\n";
-    applyTurnSummary(session, true, list);
-    const marked = session.turn_rings.find("R1").?.findOid("head1111").?;
-    try std.testing.expect(marked.files_known);
-    try std.testing.expectEqual(@as(u32, 3), marked.changed_files);
-    try std.testing.expect(marked.edited_joined_known);
-    try std.testing.expectEqual(@as(u32, 2), marked.edited_joined);
-    try std.testing.expectEqual(@as(u32, 2), editedCountFor(session, marked));
-}
-
-// 턴 목록·요약 읽기가 **tree 가 있는 기계**로 가는지(AT3c). 링의 저장소 키가 기계를 말하고, 원격 링은
-// 활성 저장소와 무관하게 그 기계의 소켓으로 간다 — 소켓이 없으면 로컬로 떨어지지 않는다(RS2 1회차의 함정).
-test "턴 스냅샷 읽기 대상: 링의 저장소 키가 기계를 정한다 — 원격 링은 그 소켓으로, 없으면 안 읽는다 (AT3c)" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const io = std.Io.Threaded.global_single_threaded.io();
-    // HOME 은 **짧은 우리 자리**로 — 소켓 경로는 103 바이트 규격이라 다른 판정자가 남긴 긴 HOME 으로는 못 만든다,
-    // 그리고 사용자의 `~/.cache/maru` 에 파일을 놓지 않는다.
-    var env_guard = try app_session_mod.workspace_ops.ProviderEnvGuard.capture(allocator);
-    defer env_guard.restore();
-    var home_buf: [64]u8 = undefined;
-    const home = try std.fmt.bufPrintSentinel(&home_buf, "/tmp/maru-at3c-{d}", .{std.c.getpid()}, 0);
-    try std.Io.Dir.cwd().createDirPath(io, home);
-    defer std.Io.Dir.cwd().deleteTree(io, home) catch {};
-    try std.testing.expectEqual(@as(c_int, 0), app_session_mod.setenv("HOME", home.ptr, 1));
-    var cache_buf: [96]u8 = undefined;
-    try std.Io.Dir.cwd().createDirPath(io, try std.fmt.bufPrint(&cache_buf, "{s}/.cache/maru", .{home}));
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(io, allocator, .{
-        .abi_version = app_session_mod.abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(app_session_mod.CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.git_repo = try allocator.dupe(u8, "/local/repo");
-    var ctl_buf: [std.fs.max_path_bytes]u8 = undefined;
-
-    // ⑴ 로컬 링 — 링에 적힌 경로로 로컬 git.
-    _ = session.turn_rings.ringFor("L1", "/local/repo").?;
-    switch (turnReadTarget(session, "L1", &ctl_buf)) {
-        .read => |t| {
-            try std.testing.expectEqualStrings("/local/repo", t.repo);
-            try std.testing.expect(t.remote == null);
-        },
-        .unavailable => return error.LocalRingShouldRead,
-    }
-
-    // ⑵ 원격 링, 소켓 없음 — **로컬로 떨어지지 않는다.**
-    const dest = "maru-at3c-judge@127.0.0.1";
-    _ = session.turn_rings.ringFor("R1", dest ++ ":/srv/app").?;
-    try std.testing.expect(turnReadTarget(session, "R1", &ctl_buf) == .unavailable);
-
-    // ⑶ 원격 링, 소켓 있음 — 그 기계의 소켓과 **경로 부분**으로 간다(키 그대로 넘기면 `git -C user@host:/…` 다).
-    const ctl = try maru.cli.ssh.controlSocketPath(allocator, home, dest);
-    defer allocator.free(ctl);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = ctl, .data = "" });
-    defer std.Io.Dir.cwd().deleteFile(io, ctl) catch {};
-    switch (turnReadTarget(session, "R1", &ctl_buf)) {
-        .read => |t| {
-            try std.testing.expectEqualStrings("/srv/app", t.repo);
-            const r = t.remote orelse return error.RemoteRingShouldGoRemote;
-            try std.testing.expectEqualStrings(dest, r.dest);
-            try std.testing.expectEqualStrings(ctl, r.control_path);
-        },
-        .unavailable => return error.RemoteRingWithSocketShouldRead,
-    }
-
-    // ⑷ 활성 저장소가 원격이어도 원격 링은 **자기 기계**로 간다(활성 목적지가 아니다) — 로컬 링은 RS7-0 대로 막힌다.
-    session.git_repo_dest = try allocator.dupe(u8, "someone@else");
-    try std.testing.expect(turnReadTarget(session, "R1", &ctl_buf) == .read);
-    try std.testing.expect(turnReadTarget(session, "L1", &ctl_buf) == .unavailable);
-}
-
-test "턴 요약: 캡처가 센 편집 수를 tree 의 수와 **나란히** 말한다" {
-    var buf: [256]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&buf);
-    const a = fba.allocator();
-
-    var snap: maru.session.turn_snapshot.Snapshot = .{ .files_known = true, .changed_files = 12 };
-    const text = turnSummary(a, &snap, 3);
-    // 두 수가 **둘 다** 있어야 한다 — 한쪽이 다른 쪽을 대체하면 그 줄이 답하는 질문이 바뀐다.
-    try std.testing.expect(std.mem.indexOf(u8, text, "12") != null);
-    try std.testing.expect(std.mem.indexOfScalar(u8, text, '3') != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "✎") != null);
-
-    // **tree 가 0이면 캡처가 있어도 줄이 빈다** — 그 자리는 「못 읽었다」와 구분되지 않는다.
-    var zero: maru.session.turn_snapshot.Snapshot = .{ .files_known = true, .changed_files = 0 };
-    try std.testing.expectEqualStrings("", turnSummary(a, &zero, 5));
-}
-
 /// 도크가 **소스 컨트롤 뷰로 키를 들고 있을 때**의 PageUp/PageDown/Home/End.
 ///
 /// 상한은 마지막 투영이 남긴 `scmScrollExtent`를 읽는다(세 탭의 목록 출처가 달라 그 자리가 유일한

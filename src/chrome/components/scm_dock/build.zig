@@ -15,7 +15,7 @@ const types = @import("types.zig");
 
 /// 탭이 놓이는 **순서**. build가 칸을, view가 라벨을 이 순서로 읽는다 — 두 곳이 각자 배열을 들면
 /// 라벨이 남의 칸에 그려진다.
-pub const tab_order = [_]types.Tab{ .changes, .history, .agent };
+pub const tab_order = [_]types.Tab{ .changes, .history };
 
 pub const NodeIds = struct {
     pub const root: u64 = 0x5343_0000;
@@ -96,7 +96,7 @@ fn rightMarkerExtent(item: types.Item, props: types.Props, m: types.DockMetrics)
         // 머리 줄의 동작 버튼은 **가장 바깥**에 앉으므로 비켜설 것이 없다(자리를 비우는 쪽은 브랜치 칩과
         // 개수 배지이고, 그건 `view.repoRow`가 같은 상수로 한다 — ②c).
         // 커밋 줄은 오른쪽 끝에 **짧은 해시**가 앉지만 동작 버튼이 없어 비켜설 것이 없다.
-        .repo, .commit, .turn, .commit_file, .load_more, .commit_box, .commit_button, .more, .notice, .blocker, .trust_notice => base,
+        .repo, .commit, .task_group, .commit_file, .load_more, .commit_box, .commit_button, .more, .notice, .blocker, .trust_notice => base,
     };
 }
 
@@ -199,7 +199,7 @@ fn rowPaint(item: types.Item) tree.PaintStyle {
             // "여기에 caret을 놓는다"이고 그건 커서 모양이 말한다(사용자 지적 2026-08-17).
             .state_fill = false,
         },
-        // 펼친 커밋·턴의 파일 줄은 **한 단 들어간 면**에 앉는다. 그 묶음이 바로 위 항목에 속한다는 사실을
+        // 펼친 커밋·작업 묶음의 파일 줄은 **한 단 들어간 면**에 앉는다. 그 묶음이 바로 위 항목에 속한다는 사실을
         // 세로 안내선(`view.childRail`)과 면이 **함께** 말한다 — 들여쓰기 하나로는 좁은 도크에서 약해서,
         // 사용자 캡처에서 파일 목록이 목록 전체의 다음 항목처럼 보였다(2026-08-27).
         //
@@ -233,7 +233,7 @@ fn rowCursor(item: types.Item) tree.CursorHint {
     return switch (item) {
         // 상자는 누르는 것이 아니라 **caret이 서는 자리**다.
         .commit_box => .text,
-        .repo, .section, .file, .more, .commit, .turn, .commit_file, .load_more => .press,
+        .repo, .section, .file, .more, .commit, .task_group, .commit_file, .load_more => .press,
         // 안내는 상태 진술이지 컨트롤이 아니다(action도 없다).
         .notice, .blocker => .auto,
         .trust_notice => |trust| if (trust.actionable) .press else .auto,
@@ -247,7 +247,7 @@ fn actionOf(item: types.Item) types.RowAction {
         .section => |section| section.action,
         .file => |file| file.action,
         // 머리 줄의 동작은 `RowAction`(스테이지/언스테이지) 어휘가 아니다 — 자기 버튼 둘을 따로 낸다(②c).
-        .repo, .commit_box, .commit_button, .more, .notice, .blocker, .trust_notice, .commit, .turn, .commit_file, .load_more => .none,
+        .repo, .commit_box, .commit_button, .more, .notice, .blocker, .trust_notice, .commit, .task_group, .commit_file, .load_more => .none,
     };
 }
 
@@ -276,7 +276,7 @@ pub fn build(props: types.Props, buffers: Buffers) BuildError!Frame {
             const intent: ids.Intent = switch (item) {
                 .section => |section| .{ .section_action = .{ .repo_index = section.repo_index, .section = section.section } },
                 .file => |file| .{ .row_action = .{ .repo_index = file.repo_index, .model_index = file.model_index } },
-                .repo, .commit_box, .commit_button, .more, .notice, .blocker, .trust_notice, .commit, .turn, .commit_file, .load_more => unreachable, // actionOf가 이미 `.none`으로 걸렀다
+                .repo, .commit_box, .commit_button, .more, .notice, .blocker, .trust_notice, .commit, .task_group, .commit_file, .load_more => unreachable, // actionOf가 이미 `.none`으로 걸렀다
             };
             const action = table.append(props.snapshot_generation, intent, true) catch return error.InsufficientActionBuffer;
             slot[0] = tree.button(.{
@@ -416,11 +416,11 @@ pub fn build(props: types.Props, buffers: Buffers) BuildError!Frame {
             // 없는데 intent만 실으면 host가 "무엇을 열지" 두 곳에서 정하게 된다.
             .commit => |commit| .{ .select_commit = commit.index },
             .load_more => .load_more_commits,
-            .commit_file => |file| if (file.from_turn)
-                .{ .open_turn_file = file.index }
+            .commit_file => |file| if (file.from_task)
+                .{ .open_task_file = file.index }
             else
                 .{ .open_commit_file = file.index },
-            .turn => |turn| .{ .select_turn = turn.index },
+            .task_group => .toggle_task_group,
             // 안내는 진술이지 컨트롤이 아니다 — action을 붙이지 않는다.
             .notice, .blocker => null,
             // 신뢰할 수 있는 저장소일 때만 누른다 — 원격·묻지 않는 root 는 진술이다.
@@ -497,10 +497,8 @@ pub fn build(props: types.Props, buffers: Buffers) BuildError!Frame {
     }
 
     const top = buffers.nodes[action_cursor + tab_order.len ..][0..4];
-    // 탭 줄은 뷰 스위처와 요약 줄 **사이**다(§3.5.1 목업). **action을 붙이지 않는다** — 히스토리·에이전트
-    // 탭은 P4·P5에 생기고, 지금 눌러도 갈 곳이 없다. 그래도 그리는 이유는 P1 계약이 "누를 수 없는
-    // 컨트롤은 비활성으로 **표시**한다(감추지 않는다)"이기 때문이다: 탭 줄이 통째로 없으면 사용자는
-    // 이 뷰가 목록 하나뿐인 화면이라고 읽는다.
+    // 탭 줄은 뷰 스위처와 요약 줄 **사이**다(§3.5.1 목업). 줄 자체에는 action이 없다 —
+    // 누르는 것은 칸이다.
     // ── 순서(§3.5 3판): 탭 줄 → **커밋 입력 → 커밋 버튼** → 요약 → 목록 → 브랜치 줄.
     // 커밋 상자가 이 뷰의 주 동작인데 2판은 그것을 가장 먼 곳(맨 아래)에 뒀고, 목록이 길면 스크롤 밖으로
     // 밀려 보이지 않는 상태까지 생겼다. 브랜치 줄은 아래에 남는다 — 그건 "지금 어디에 있나"라는 **상태**다.
@@ -662,9 +660,8 @@ fn isSelected(item: types.Item) bool {
     return switch (item) {
         .file => |file| file.selected,
         .commit => |commit| commit.selected,
-        .turn => |turn| turn.selected,
         .commit_file => |file| file.selected,
-        .repo, .load_more, .commit_box, .commit_button, .section, .more, .notice, .blocker, .trust_notice => false,
+        .repo, .load_more, .commit_box, .commit_button, .section, .task_group, .more, .notice, .blocker, .trust_notice => false,
     };
 }
 
@@ -999,7 +996,7 @@ test "action 표가 행마다 의도를 복원한다(히트테스트는 ID만 �
             saw_expand = true;
             try testing.expectEqual(types.Section.changes, section);
         },
-        .section_action, .scroll_thumb, .scroll_track, .commit_focus, .commit, .toggle_repo, .refresh_repo, .stage_all_repo, .select_tab, .select_commit, .load_more_commits, .open_commit_file, .select_turn, .open_turn_file, .fetch_remote, .open_remote_menu, .trust_repo => {},
+        .section_action, .scroll_thumb, .scroll_track, .commit_focus, .commit, .toggle_repo, .refresh_repo, .stage_all_repo, .select_tab, .select_commit, .load_more_commits, .open_commit_file, .toggle_task_group, .open_task_file, .fetch_remote, .open_remote_menu, .trust_repo => {},
     };
     try testing.expect(saw_toggle and saw_open and saw_row_action and saw_expand);
 }
@@ -1035,9 +1032,7 @@ test "탭 줄은 요약 줄·목록 위에 있고 목록에서 자기 높이만�
     );
 }
 
-test "탭 줄에는 action이 없다(누를 수 없는 컨트롤을 누를 수 있게 두지 않는다)" {
-    // 히스토리·에이전트 탭은 P4·P5에 생긴다. 지금 action을 달면 눌러도 아무 일 없는 컨트롤이 된다 —
-    // 그리는 것(비활성 표시)과 누를 수 있는 것은 다른 결정이다.
+test "탭 줄 자체에는 action이 없다(누르는 것은 칸이다)" {
     var storage: Storage = .{};
     const props: types.Props = .{
         .viewport_px = .{ .x = 0, .y = 0, .width = 320, .height = 400 },
@@ -1072,7 +1067,7 @@ test "탭 칸 rect가 tree에 있고 줄을 균등하게 덮는다" {
             const slot = entry.rect;
             // 칸끼리 겹치지도 벌어지지도 않는다.
             try testing.expectEqual(prev_right, slot.x);
-            // 셋이 같은 폭이다(정수 나머지는 레이아웃 엔진이 float으로 들고 있어 생기지 않는다).
+            // 칸들이 같은 폭이다(정수 나머지는 레이아웃 엔진이 float으로 들고 있어 생기지 않는다).
             try testing.expectEqual(row.width / @as(f32, @floatFromInt(tab_order.len)), slot.width);
             try testing.expectEqual(row.height, slot.height);
             prev_right = slot.x + slot.width;
@@ -1365,7 +1360,7 @@ test "저장소 머리 줄은 동작 버튼 둘을 갖는다(꺼져도 히트 �
 }
 
 test "탭 줄의 칸은 누를 수 있다(P4 — 그전에는 컨테이너라 action이 없었다)" {
-    // 탭 셋이 그려져 있는데 눌러도 아무 일이 없으면, 사용자는 그 화면이 목록 하나뿐인 줄로 읽는다.
+    // 탭이 그려져 있는데 눌러도 아무 일이 없으면, 사용자는 그 화면이 목록 하나뿐인 줄로 읽는다.
     var storage: Storage = .{};
     const items = [_]types.Item{};
     const frame = try buildTest(.{
@@ -1376,8 +1371,8 @@ test "탭 줄의 칸은 누를 수 있다(P4 — 그전에는 컨테이너라 ac
     var tabs_seen: usize = 0;
     for (frame.actions) |entry| switch (entry.intent) {
         .select_tab => |tab| {
+            try testing.expectEqual(tab_order[tabs_seen], tab);
             tabs_seen += 1;
-            try testing.expect(tab == .changes or tab == .history or tab == .agent);
         },
         else => {},
     };

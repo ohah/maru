@@ -18,7 +18,7 @@ def emit_offline_hooks(remote, identity="offline", nonce="4331_7", message=""):
                    LC_MARU_PANE=nonce, LC_MARU_LOG_FORMAT=str(profile))
         for key in ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'MARU_HOOK_INSTANCE', 'MARU_HOOK_PANE', 'TMUX', 'TMUX_PANE']:
             env.pop(key, None)
-        for event in ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop']:
+        for event in ['UserPromptSubmit', 'PreToolUse', 'Stop']:
             command = settings['hooks'][event][0]['hooks'][0]['command']
             payload = {'hook_event_name': event, 'session_id': f'{identity}-{profile}',
                        'cwd': str(remote), 'prompt': 'synthetic offline turn',
@@ -70,7 +70,7 @@ def reconnect_probe(peer, remote, sshconfig, alias, controls, frames):
             payload = json.loads(frame['line'].split('\t', 1)[1])
             events.append((row['format'], payload['session_id'], payload['hook_event_name']))
     expected = [(profile, f'offline-{profile}', event)
-                for profile in [1, 2] for event in ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop']]
+                for profile in [1, 2] for event in ['UserPromptSubmit', 'PreToolUse', 'Stop']]
     assert sorted(events) == sorted(expected), events
     print(json.dumps({'case': 'reconnect', 'offline_events': len(events), 'old_events_replayed': 0}), flush=True)
     return b''.join(raw)
@@ -146,7 +146,7 @@ def automatic_gui_probe(test_binary, root, remote, sshconfig, alias, env, trace)
         if proc.returncode != 0:
             failure = Path('/tmp/remote-native-auto-gui-failure.log'); failure.write_bytes((root / 'gui-test.log').read_bytes()); failure.chmod(0o600)
             raise AssertionError(failure.read_text()[:3500])
-        print(json.dumps({'case': 'automatic-gui', 'retry_spawn': 'product', 'badge': 'idle', 'capture': 'sealed'}), flush=True)
+        print(json.dumps({'case': 'automatic-gui', 'retry_spawn': 'product', 'badge': 'idle'}), flush=True)
     finally:
         if proc.poll() is None: proc.kill(); proc.wait(timeout=3)
         log.close()
@@ -263,14 +263,14 @@ def replay_boundary_probe(peer, remote, sshconfig, alias):
             sid = event.get('session_id', '')
             if not sid.startswith('boundary-'): continue
             seen.append((row['format'], sid, event['hook_event_name'], row.get('replay')))
-            if sum(sid.startswith('boundary-live') for _, sid, _, _ in seen) == 8 and len(seen) == 808: break
+            if sum(sid.startswith('boundary-live') for _, sid, _, _ in seen) == 6 and len(seen) == 606: break
         expected = {(profile, f'boundary-old-{index}-{profile}', event, True)
                     for index in range(100) for profile in [1, 2]
-                    for event in ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop']}
+                    for event in ['UserPromptSubmit', 'PreToolUse', 'Stop']}
         expected.update((profile, f'boundary-live-{profile}', event, False)
-                        for profile in [1, 2] for event in ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop'])
-        assert len(seen) == 808 and set(seen) == expected, (len(seen), list(set(seen) ^ expected)[:10])
-        print(json.dumps({'case': 'startup-boundary', 'old': 800, 'live': 8, 'duplicates': 0}), flush=True)
+                        for profile in [1, 2] for event in ['UserPromptSubmit', 'PreToolUse', 'Stop'])
+        assert len(seen) == 606 and set(seen) == expected, (len(seen), list(set(seen) ^ expected)[:10])
+        print(json.dumps({'case': 'startup-boundary', 'old': 600, 'live': 6, 'duplicates': 0}), flush=True)
         return b''.join(raw)
     finally:
         proc.terminate(); proc.wait(timeout=3)
@@ -482,7 +482,7 @@ if (root/"automatic-hold").exists():
                             frame_path.write_bytes(live_wire)
                             childenv['MARU_REMOTE_REPLAY_LIVE'] = '1'
                             run([str(Path(args.restart_test).resolve()), '--maru-expect-tests=6', '--maru-expect-passed=1'], env=childenv)
-                            print(json.dumps({'case': 'fresh-app-live-after-replay', 'new_notice': True, 'sealed_capture': True}), flush=True)
+                            print(json.dumps({'case': 'fresh-app-live-after-replay', 'new_notice': True}), flush=True)
                             records = [json.loads(line) for line in live_wire.splitlines()]
                             live_prompt = next(row for row in records if row.get('format') == 1 and row.get('replay') is False and 'line' in row.get('frame', {}) and json.loads(row['frame']['line'].split('\t', 1)[1]).get('hook_event_name') == 'UserPromptSubmit')
                             old_stop = next(row for row in records if row.get('format') == 2 and row.get('replay') is True and 'line' in row.get('frame', {}) and json.loads(row['frame']['line'].split('\t', 1)[1]).get('hook_event_name') == 'Stop')

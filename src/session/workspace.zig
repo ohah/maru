@@ -352,9 +352,6 @@ pub const Window = struct {
     explorer: ExplorerPersistedState = .{},
     /// 저장소별 비교 기준(§3.5). 빈 목록이면 전부 기본값(`origin/HEAD`)이다.
     scm_bases: []const ScmBase = &.{},
-    /// 이 창의 에이전트 탭이 마지막으로 보인 **에이전트 세션 신원**(AT7 — 계약 §6.2). 빈 문자열이면 없음(키 생략).
-    /// 창 상태의 일부라 여기 둔다 — 창 A 의 탭이 창 B 의 세션을 보이면 안 된다(사용자 결정 2026-09-22).
-    last_agent_session: []const u8 = "",
     /// 작업 목록에서 접어 둔 묶음의 이름들(docs/task-list.md). 비면 키를 생략한다.
     task_folds: []const []const u8 = &.{},
     /// 이 파일을 쓸 때의 **부팅 신원**(macOS `kern.bootsessionuuid`, RB1 — docs/workspace-restore.md 「재부팅 뒤
@@ -585,12 +582,6 @@ fn writeWindow(w: *std.Io.Writer, win: Window) !void {
             try w.print("{d}:", .{root.len});
             try writeEscaped(w, root);
         }
-        try w.writeByte('"');
-    }
-    // 최근 에이전트 세션(AT7) — 빈 값은 키를 생략한다(additive · 옛 파일 고정점).
-    if (win.last_agent_session.len != 0) {
-        try w.writeAll(" last-agent-session=\"");
-        try writeEscaped(w, win.last_agent_session);
         try w.writeByte('"');
     }
     if (win.task_folds.len > 0) {
@@ -965,9 +956,6 @@ fn parseWindow(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Par
     // 기억이 사라지면 사용자는 기본값 화면을 보고 다시 고르면 되지만, 깨진 값을 실으면 다음 실행이
     // 그 값을 argv에 넣는다. 잃는 쪽이 안전한 쪽이다.
     const scm_bases = parseScmBases(a, f.find("scm-bases"));
-    // 최근 에이전트 세션(AT7): 없으면 빈 값. 상한을 넘는 값은 손상으로 보지 않고 **버린다** — 잃는 쪽이 안전하다(기준 목록과 같은 판단).
-    const last_agent_session_raw = try f.getQuoted(a, "last-agent-session", "");
-    const last_agent_session = if (last_agent_session_raw.len <= 64) last_agent_session_raw else "";
     // 부팅 신원(RB1): **못 읽으면 없는 것**이다 — 따옴표 없음·중복·형식 불량 모두. 이 키는 동작을 켜기만 하므로
     // 버리면 지금의 안전한 동작으로 떨어지고, `getQuoted` 의 BadLine 을 그대로 올리면 **창 전체**를 잃는다.
     const boot_session: []const u8 = blk: {
@@ -992,7 +980,7 @@ fn parseWindow(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Par
         while (parts.next()) |id| try agent_hub_ids.append(a, id);
         if (!validHubIds(agent_hub_id, agent_hub_ids.items)) return error.BadLine;
     }
-    return .{ .agent_return_tab = agent_return_tab, .agent_hub_ids = try agent_hub_ids.toOwnedSlice(a), .editor_documents = try documents.toOwnedSlice(a), .active_tab = active_tab, .active = active, .frame = frame, .dock = dock_with_presented, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .last_agent_session = last_agent_session, .task_folds = try parseTaskFolds(a, f), .boot_session = boot_session, .agent_hub_id = agent_hub_id, .tabs = try tabs.toOwnedSlice(a) };
+    return .{ .agent_return_tab = agent_return_tab, .agent_hub_ids = try agent_hub_ids.toOwnedSlice(a), .editor_documents = try documents.toOwnedSlice(a), .active_tab = active_tab, .active = active, .frame = frame, .dock = dock_with_presented, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .task_folds = try parseTaskFolds(a, f), .boot_session = boot_session, .agent_hub_id = agent_hub_id, .tabs = try tabs.toOwnedSlice(a) };
 }
 
 /// UUIDs identify stores, never authority. Reject ambiguous ownership lists
@@ -3462,20 +3450,21 @@ test "diff 파일 Term은 저장되지 않고 파일에서 읽히지도 않는�
     try std.testing.expect(parseEntryKindName("markdown") != null);
 }
 
-test "window 줄의 last-agent-session (AT7): 있으면 인용해 쓰고 되읽으며, 비면 키를 생략한다" {
+test "옛 앱이 쓴 window 줄의 모르는 키(last-agent-session)는 버리고 그 창을 그대로 연다" {
     const a = std.testing.allocator;
-    const with = [_]Window{.{ .tabs = &.{}, .last_agent_session = "0f6c1a2e-1111-4222-8333-444455556666" }};
+    const folds = [_][]const u8{"app"};
+    const with = [_]Window{.{ .tabs = &.{}, .task_folds = &folds }};
     const text = try serialize(a, .{ .windows = &with });
     defer a.free(text);
-    try std.testing.expect(std.mem.indexOf(u8, text, " last-agent-session=\"0f6c1a2e-1111-4222-8333-444455556666\"") != null);
-    const without = [_]Window{.{ .tabs = &.{} }};
-    const none = try serialize(a, .{ .windows = &without });
-    defer a.free(none);
-    try std.testing.expect(std.mem.indexOf(u8, none, "last-agent-session") == null);
-
-    var parsed = try parse(a, text);
+    const at = std.mem.indexOf(u8, text, " task-folds=").?;
+    const old = try std.mem.concat(a, u8, &.{ text[0..at], " last-agent-session=\"0f6c1a2e-1111-4222-8333-444455556666\"", text[at..] });
+    defer a.free(old);
+    var parsed = try parse(a, old);
     defer parsed.deinit();
-    try std.testing.expectEqualStrings("0f6c1a2e-1111-4222-8333-444455556666", parsed.workspace.windows[0].last_agent_session);
+    try std.testing.expectEqualStrings("app", parsed.workspace.windows[0].task_folds[0]);
+    const again = try serialize(a, parsed.workspace);
+    defer a.free(again);
+    try std.testing.expectEqualStrings(text, again);
 }
 
 test "RB1-1 window 줄의 boot-session: 형식이 맞으면 인용해 쓰고 되읽으며, 비거나 틀리면 키를 안 쓴다" {

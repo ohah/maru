@@ -1005,25 +1005,11 @@ MARU_FORCE_SCM_FETCH=1         # 그 저장소에 원격 갱신(fetch --prune)�
 MARU_FORCE_SCM_MENU=1          # 브랜치 줄 `∨`의 보조 메뉴(push·pull 주입·기준 고르기)를 연 상태 — 메뉴는 클릭으로만 열린다(P6b)
 MARU_FORCE_SCM_BASE_MENU=1     # 그 메뉴에서 "기준 브랜치 고르기"까지 눌러 **기준 목록**을 연 상태(§3.5). 목록 읽기가 비동기라 메뉴는 두 tick 뒤에 뜬다
 MARU_FORCE_SCM_COMMIT_WHEEL=<n> # 커밋 상자를 휠로 n틱 굴린 상태(음수면 위로) — 휠은 하니스가 못 내는 포인터 입력이다
-MARU_FORCE_SCM_TAB=agent       # 에이전트 탭을 고른 상태 — 탭 전환은 클릭으로만 일어난다(P4)
-MARU_FORCE_SCM_TURNS=<n>       # 턴 스냅샷 n개를 심는다. 링은 «이번 실행에서 관측한 것»이라 헤드리스에는 비어 있고,
-                               # AT0 이후로는 **세션 신원**도 함께 심는다(링의 키가 provider 세션 id 이므로 신원 없이는 목록을 못 찾는다)
-MARU_FORCE_SCM_TURN_TREES=<oid>,<oid>,…  # 그 스냅샷에 **진짜 tree**를 쓴다(오래된 것부터). 가짜 OID 면 `git diff` 가 실패해
-                               # `N개 파일` 요약이 영영 안 뜬다 — 앱이 스스로 `rev-parse` 를 부르지 않는 이유는 그것이 비동기라
-                               # 캡처 시점에 결과가 없기 때문이다(스크립트가 `git rev-parse HEAD~n^{tree}` 로 구해 넘긴다)
-                               # ⚠️ 커밋 tree 를 빌리는 것은 **헤드리스 편의**다(에이전트가 없어 진짜 스냅샷을 못 만든다).
-                               # 제품은 커밋과 무관하다 — 임시 index 로 작업트리를 `write-tree` 하므로 **커밋하지 않은 변경이
-                               # 그대로 잡힌다**(agent-turn-changes.md §2.4 가 커밋 0회로 실증)
-MARU_FORCE_SCM_TURNS_MISSED=<n> # 「기록하지 못한 턴 N개」 줄을 세운다 — 실제로는 다른 세션의 캡처와 겹쳐야 나는 값이라
-                               # 헤드리스로는 재현할 방법이 없다
+MARU_FORCE_SCM_TAB=history     # 히스토리 탭을 고른 상태 — 탭 전환은 클릭으로만 일어난다(P4)
 MARU_FORCE_SYS_APPEARANCE_LATER=<light|dark>@<ms> # 앱이 뜬 뒤 <ms> 지나 시스템 외관을 한 번 바꾼다 — pane 안의 앱이 `?2031h` 를 보낸 **뒤**의
                                # 색 구성 통지를 보려고(첫 frame 의 MARU_FORCE_SYS_APPEARANCE 는 그 전이다). theme.follow-system=true 필요
 MARU_FORCE_REMOTE_PANES=<n>[,<evicted>] # 활성 Term 을 원격 tmux pane n 개의 에이전트 Term 처럼(사이드바 pane 행) + 밀린 pane <evicted> 개의
                                # «+N pane 밀림» 고지 — 17개째가 밀리는 화면은 실기로 못 만든다(RA7 조각 5)
-MARU_FORCE_SCM_TURNS_EVICTED=1 # 「최근 세션에 밀려 이전 턴 기록이 사라졌습니다」 줄을 세운다 — 같은 이유로 헤드리스에서
-                               # 못 만든다(서로 다른 세션 신원 아홉이 맵을 넘겨야 하고 신원은 provider 훅이 발급한다).
-                               # `MARU_FORCE_SCM_TURNS` 값이 화면을 가른다: n>0 이면 **목록이 찬 채로** 고지가 함께 서고
-                               # (그 줄이 목록을 대신하지 않는다는 계약), n=0 이면 빈 목록의 「이유」 자리에 대신 선다
 MARU_FORCE_SIDEBAR_CARDS=<n>   # 워크스페이스 카드 n개 — 사이드바가 뷰포트를 넘치게(경계를 만든다)
 MARU_FORCE_SIDEBAR_HOVER=edge  # 뷰포트 바닥에 걸친 카드에 호버 밴드(§5.3의 quad 클립을 겨냥)
 MARU_FORCE_SIDEBAR_SCROLL=max  # 사이드바를 끝까지 굴려 둔 상태(상단 클립 분기를 켠다)

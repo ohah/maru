@@ -84,7 +84,7 @@ pub fn maybeDebugOpenSettings(self: *AppSession) void {
     // MARU_FORCE_REMOTE_PANES=<n>[,<evicted>] — 활성 Term 을 원격 tmux pane n 개의 에이전트 Term 처럼 만든다(RA7 조각 4·5):
     // pane 슬롯 `%0..%n-1`(짝수는 idle+응답, 홀수는 running) + 밀린 pane <evicted> 개의 자취(다른 surface 가 나머지 칸을
     // 채워 LRU 로 이 Term 의 오래된 pane 을 밀어낸 상태). 실기 e2e 는 pane 둘까지가 현실적이라 **17 개째가 밀리는 화면**은
-    // 캡처로 만들 수 없다 — `MARU_FORCE_SCM_TURNS_EVICTED` 와 같은 이유.
+    // 캡처로 만들 수 없다.
     if (std.c.getenv("MARU_FORCE_REMOTE_PANES")) |raw| {
         const spec = std.mem.span(raw);
         var parts = std.mem.splitScalar(u8, spec, ',');
@@ -1273,11 +1273,10 @@ pub fn maybeDebugOpenFilePanel(self: *AppSession) void {
 /// 상자 높이·목록 뷰포트는 전부 제품 tick이 정한다.
 ///
 /// **한 번만 넣는다.** 매 tick 넣으면 같은 글자가 무한히 쌓인다 — 포커스 플래그가 그 가드다.
-/// 캡처 전용: 소스 컨트롤 도크의 **탭·턴 목록·펼친 커밋**을 강제한다(env 미설정이면 무동작).
+/// 캡처 전용: 소스 컨트롤 도크의 **탭·펼친 커밋**을 강제한다(env 미설정이면 무동작).
 ///
 /// `app_session.zig` 의 tick 안에 인라인으로 있던 것을 옮겼다 — 이 모듈이 존재하는 이유가 정확히
-/// «제품 경로를 읽는 사람이 디버그 스캐폴딩을 지나지 않게» 이고, 그 블록은 턴 하니스가 커지면서
-/// 40줄을 넘었다(적대적 검증에서 잡혔다).
+/// «제품 경로를 읽는 사람이 디버그 스캐폴딩을 지나지 않게» 이다.
 /// MARU_FORCE_EDITOR_HOVER=1 — caret 자리의 호버 박스를 `show_hover` 명령으로 연다(캡처 전용, tooling §8.2b). 실제 호버는
 /// 포인터 정지가 필요해 헤드리스로는 못 만든다. **작업 공간 복원 알림이 떠 있으면 먼저 내린다** — 하니스 환경(빈 HOME)의
 /// 산물이고, 오버레이가 있으면 상자가 서지 않는다(§8.2b 「닫힘」). 매 프레임 돌되 이미 열려 있거나 응답을 기다리면 손을 뗀다.
@@ -1478,105 +1477,17 @@ pub fn applyForcedQuickFix(self: *AppSession) void {
 }
 
 pub fn applyForcedScmTab(self: *AppSession) void {
-    // MARU_FORCE_SCM_TAB=history|agent — 그 탭을 고른 것처럼 만든다(P4). 탭 전환은 클릭으로만
+    // MARU_FORCE_SCM_TAB=history — 그 탭을 고른 것처럼 만든다(P4). 탭 전환은 클릭으로만
     // 일어나므로 포인터 없는 캡처 하니스에서는 히스토리 화면을 얻을 방법이 없다(행 호버와 같은 자리).
     if (std.c.getenv("MARU_FORCE_SCM_TAB")) |raw| {
         const spec = std.mem.span(raw);
         const tab: chrome.components.scm_dock.types.Tab = if (std.mem.eql(u8, spec, "history"))
             .history
-        else if (std.mem.eql(u8, spec, "agent"))
-            .agent
         else
             .changes;
         scm_dock_ops.selectScmTab(self, tab);
         // MARU_FORCE_SCM_COMMIT_EXPAND=<n> — 그 자리의 커밋을 펼친 것처럼 만든다(P4b). 펼치기는
         // 클릭으로만 일어나므로 포인터 없는 캡처 하니스에서는 그 화면을 얻을 방법이 없다.
-        // MARU_FORCE_SCM_TURNS=<n> — 관측한 턴이 없는 하니스에서 타임라인을 찍기 위해 스냅샷을
-        // n개 심는다(P5). 링은 **이번 실행에서 관측한 것**이라 헤드리스에는 비어 있다.
-        //
-        // **AT0 이후로는 신원도 함께 심는다.** 링의 키가 provider 세션 id 이고 화면은 «활성 세션의
-        // 링» 을 그리므로, 신원 없이 링만 채우면 그 목록을 찾을 수 없다. 캡처 하니스에는 진짜
-        // 에이전트가 없으므로 활성 Term 에 데모 신원을 붙이고 같은 키로 링을 만든다.
-        if (tab == .agent) {
-            if (std.c.getenv("MARU_FORCE_SCM_TURNS")) |raw_count| {
-                const demo_session = "maru-demo-session";
-                if (self.turn_rings.find(demo_session) == null) {
-                    if (self.surface_initialized) {
-                        const active_id = term_ops.activeSurface(self).id;
-                        outer: for (self.tabs.items) |tab_item| {
-                            for (tab_item.panes.items) |pane| {
-                                for (pane.terms.items) |term| {
-                                    if (term.surface.id != active_id) continue;
-                                    term.hook.transcript.setIdentity(demo_session);
-                                    break :outer;
-                                }
-                            }
-                        }
-                    }
-                    var repo_buf: [std.fs.max_path_bytes]u8 = undefined;
-                    const repo = self.git_repo orelse (git_ops.gitRepoRoot(self, &repo_buf) orelse "");
-                    // `orelse return` 을 쓰지 않는다 — 여기서 나가면 그 프레임의 나머지 tick 작업이 통째로 스킵된다.
-                    if (self.turn_rings.ringFor(demo_session, repo)) |ring| {
-                        const count = std.fmt.parseInt(usize, std.mem.span(raw_count), 10) catch 3;
-                        const now_s: i64 = @intCast(@divFloor(std.Io.Clock.real.now(self.io).nanoseconds, std.time.ns_per_s));
-                        // MARU_FORCE_SCM_TURN_TREES=<oid>,<oid>,… — **진짜 tree** 를 밖에서 받는다(오래된 것부터).
-                        // 가짜 OID 를 심으면 `git diff` 가 실패해 `N개 파일` 요약이 영영 안 뜬다 — 그 줄을
-                        // 캡처로 확인할 방법이 없어진다. 앱이 스스로 `rev-parse` 를 부르지 않는 이유는 그것이
-                        // 비동기 배관이라 캡처 시점에 결과가 없기 때문이다(스크립트가 구해서 넘긴다).
-                        //
-                        // ⚠️ **스크립트가 커밋 tree(`HEAD~n^{tree}`)를 빌리는 것은 헤드리스 편의다.**
-                        // 캡처 하니스에는 에이전트가 없어 진짜 턴 스냅샷을 만들 수 없으므로 이미 있는 tree 를
-                        // 쓴다. **제품은 커밋과 무관하다** — `captureTurnSnapshot` 은 임시 index 로
-                        // `read-tree HEAD → add -A → write-tree` 를 돌려 **작업트리**를 굳히므로 커밋하지 않은
-                        // 변경이 그대로 잡힌다(계약 §2.4 가 커밋 0회·스테이징 0회로 실증했고, 그 경로는
-                        // 「턴 스냅샷이 링에 실리고…」 통합 테스트가 실제로 돌린다). tree 는 «그 시점 파일들의
-                        // 내용 스냅샷» 이라 어느 쪽으로 만들었든 diff 계산은 같다 — 그래서 이 빌림이 성립한다.
-                        //
-                        // 캡처 방식 전환(계약 §4.4) 뒤에는 tree 개념이 사라지므로 **이 게이트와 요약 배관이
-                        // 함께 걷힌다** — 그때 파일 수는 우리가 든 그림자 사본에서 바로 나온다.
-                        var trees_it: ?std.mem.SplitIterator(u8, .scalar) = if (std.c.getenv("MARU_FORCE_SCM_TURN_TREES")) |raw_trees|
-                            std.mem.splitScalar(u8, std.mem.span(raw_trees), ',')
-                        else
-                            null;
-                        var i: usize = 0;
-                        while (i < count) : (i += 1) {
-                            var oid_buf: [16]u8 = undefined;
-                            const fallback = std.fmt.bufPrint(&oid_buf, "{d:0>10}ab", .{i}) catch continue;
-                            const oid = if (trees_it) |*it| (it.next() orelse fallback) else fallback;
-                            // 종류만 번갈아 심는다 — 한 링은 한 세션이므로 `surface_id` 는 하나다.
-                            ring.push(.{
-                                .tree = oid,
-                                .surface_id = 1,
-                                .captured_s = now_s - @as(i64, @intCast((count - i) * 900)),
-                                .agent_kind = if (i % 2 == 0) 1 else 2,
-                                // 턴 키는 심지 않는다 — 하니스에는 provider 훅이 없어 **모르는 것**이고,
-                                // 가짜 키를 심으면 AT3 귀속이 그 항목에 없는 기록을 붙이려 든다.
-                            });
-                        }
-                        // MARU_FORCE_SCM_TURNS_MISSED=<n> — 「기록하지 못한 턴」 줄을 세운다. 실제로는
-                        // 다른 세션의 캡처와 겹쳐야 나는 값이라 헤드리스로는 재현할 방법이 없다.
-                        if (std.c.getenv("MARU_FORCE_SCM_TURNS_MISSED")) |raw_missed| {
-                            ring.missed = std.fmt.parseInt(u32, std.mem.span(raw_missed), 10) catch 0;
-                        }
-                        // MARU_FORCE_SCM_TURNS_EVICTED=1 — 「최근 세션에 밀려 이전 턴 기록이 사라졌습니다」
-                        // 줄을 세운다. `_MISSED` 와 같은 성격이고 이유도 같다: 실제로 이 값이 서려면 **서로
-                        // 다른 세션 신원 아홉**이 맵을 넘겨야 하는데, 신원은 provider 훅이 발급하므로 에이전트
-                        // 없는 헤드리스에서는 만들 방법이 없다.
-                        //
-                        // `MARU_FORCE_SCM_TURNS` 값에 따라 **두 화면**이 나온다(문구는 같은 자리에 선다):
-                        //   n>0 → 목록이 찬 채로 고지가 함께 선다(그 줄이 목록을 대신하지 않는다는 계약)
-                        //   n=0 → 빈 목록의 «이유» 자리에 고지가 대신 선다
-                        //
-                        // ⚠️ **링이 아예 없는 경로(`RingMap.wasEvicted`)는 여기로 못 온다** — 그쪽은 밀린 뒤
-                        // 아직 안 돌아온 세션이고, 이 게이트는 링을 세워야 하는 자리에 있다. 그 분기는 단위
-                        // test 가 본다(`app_session.test.에이전트 탭: 밀려난 세션은 …`).
-                        if (std.c.getenv("MARU_FORCE_SCM_TURNS_EVICTED") != null) {
-                            ring.history_evicted = true;
-                        }
-                    }
-                }
-            }
-        }
         if (tab == .history) {
             if (std.c.getenv("MARU_FORCE_SCM_COMMIT_EXPAND")) |raw_index| {
                 if (self.scm_expanded_commit == null) {
@@ -1662,7 +1573,7 @@ pub fn applyForcedBranchMenu(self: *AppSession) void {
 /// 클릭과 **같은 경로**(`openDockTo`)를 태우므로, 저장소 판정·목록 읽기·안내 문구는 전부 제품
 /// tick이 그대로 정한다.
 ///
-/// tick 에서 뒤따르는 `scm_dock_ops.pump*` **앞**에 부른다 — `pumpScmLog`·`pumpTurnSummaries` 가
+/// tick 에서 뒤따르는 `scm_dock_ops.pump*` **앞**에 부른다 — `pumpScmLog` 가
 /// `dock.view != .source_control` 에서 곧바로 나가므로, 뒤로 밀면 목록 읽기가 한 tick 늦는다. **이것이
 /// 이 자리가 못 박는 유일한 순서다.**
 ///

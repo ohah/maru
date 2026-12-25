@@ -11,6 +11,9 @@
 워크스페이스가 사라졌으면 다른 일반 화면으로, 하나도 없으면 새 일반 화면을 준비한 뒤 전환한다.
 전환 준비 실패는 현재 실행을 끝내지 않는다. GUI 설정의 종료는 기존 확인 보호를 사용한다.
 
+전용 화면에도 일반 워크스페이스와 같은 pane 탭바가 뜬다(사용자 요청 2026-12-25). ✕는 Cmd+W와 같은 숨기기,
+＋는 Cmd+T와 같이 일반 워크스페이스로 돌아가 거기에 새 터미널을 연다. 끌어 옮길 수 없으므로 손잡이를 그리지 않는다.
+
 workspace v1의 선택적 `agent-view-hub`/`agent-view-role`과 `agent-return-tab`은 표시 복원용이다.
 이 값만으로 agent 권한이나 종료 대상을 얻지 못한다. 권한·실행 종료는 기존 kernel/runtime proof를
 사용한다. CLI `workspaces list`는 기존 index 계약을 유지하고 `category=agent|workspace`를 추가한다.

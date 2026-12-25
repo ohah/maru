@@ -397,7 +397,6 @@ pub fn createTab(
     title: []const u8,
     command: []const u8,
 ) !*Tab {
-    const was_agent_view = @import("agent_view.zig").active(self) != null;
     const caret_focus_before = editor_ops.caretFocusId(self);
     defer editor_ops.noteCaretFocusChange(self, caret_focus_before);
     const tab = try self.allocator.create(Tab);
@@ -436,7 +435,6 @@ pub fn createTab(
     self.app_window.tabs = self.surface_ptrs.items;
     self.app_window.active_tab = insert_at;
     @import("agent_view.zig").noteSelection(self, null, tab);
-    if (was_agent_view) pane_ops.resizeTabPanes(self, tab);
     pane_ops.recomputeActivePaneRect(self); // 새 탭이 활성이 됐으니 좌표 origin 갱신(init 중엔 사이드바 폭이 아직
     // 0이라 init 끝의 recompute가 다시 잡고, post-init newTab은 여기서 바로 맞는다)
     // 탭 집합/활성이 바뀌었으니 사이드바 셀을 다시 만든다. 실패는 탭 생성을 무르지 않고(탭은 이미

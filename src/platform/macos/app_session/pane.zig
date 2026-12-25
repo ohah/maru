@@ -470,7 +470,6 @@ pub fn rebootRevivalSpawn(
 /// paneTermRect가 이 높이만큼 내려 터미널 영역을 잘라 바와 터미널 첫 줄이 안 겹친다.
 /// chrome_minimal(quick terminal minimal)이면 0 — 바를 안 예약해 paneTermRect/paneBarRect가 탭 바를 통째로 끈다.
 pub fn paneBarHeightPx(self: *const AppSession) u32 {
-    if (@import("agent_view.zig").active(self) != null) return 0;
     if (self.chrome_minimal) return 0;
     return self.chromeBarHeightPx();
 }
@@ -666,7 +665,9 @@ pub fn paneBar(self: *const AppSession, rect: maru.session.SplitRect, pane: *Pan
     const bar_cols = full.w / cw;
     // grip 핸들은 항상 예약하되, 탭 영역 최소(min_tab_cols)가 안 남는 좁은 바면 생략(0). 라벨 폭은 grip을 뺀
     // 나머지(avail) 기준으로 잡아 grip+라벨+탭이 모두 들어가게 한다.
-    const grip = if (bar_cols > pane_grip_cols + pane_min_tab_cols) pane_grip_cols else 0;
+    // 에이전트 전용 화면에는 손잡이를 두지 않는다 — 그 화면의 pane 은 일반 워크스페이스로 끌어 옮기지 않는다(누름 쪽도 같은 판정).
+    const draggable = @import("agent_view.zig").active(self) == null;
+    const grip = if (draggable and bar_cols > pane_grip_cols + pane_min_tab_cols) pane_grip_cols else 0;
     const avail = bar_cols - grip;
     // rename 편집 중인 pane이면 custom_name이 비어도 편집 텍스트 폭으로 세그먼트를 띄운다(caret이 보이게).
     const label_cols = if (renamingPane(self, pane))

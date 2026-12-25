@@ -16036,6 +16036,8 @@ pub const AppSession = struct {
         if (kind == 1) {
             var leaf_rects: std.ArrayList(PaneTree.LeafRect) = .empty;
             defer leaf_rects.deinit(self.allocator);
+            // 에이전트 전용 화면의 pane·탭은 끌지 않는다 — 일반 워크스페이스에 섞이지 않게(docs/agent-control-hub.md).
+            const agent_view_shown = @import("app_session/agent_view.zig").active(self) != null;
             if (tab_ops.activeTabLeafRects(self, self.allocator, self.termRect(), &leaf_rects)) |_| {
                 // ① 탭 바 클릭 → pane 포커스 + Term 탭 전환. 클릭이 호버된 탭의 ✕ zone이면 그 Term을 닫는다
                 //    (focusPaneByPtr+focusTerm로 그 탭을 활성으로 만든 뒤 closeActiveTermOrPane cascade). 단일 panel도
@@ -16049,7 +16051,7 @@ pub const AppSession = struct {
                         // 더블클릭·우클릭 rename은 같은 영역에서 renameTargetAt이 따로 처리(kind 4/우클릭은 위에서 분기).
                         if ((pb.grip_cols > 0 or pb.label_cols > 0) and x_px < @as(f64, @floatFromInt(pb.tabs.x))) {
                             _ = pane_ops.focusPaneByPtr(self, lr.leaf);
-                            self.beginPointerGesture(.{ .pane = .{ .pane = lr.leaf, .x = x_px, .y = y_px } });
+                            if (!agent_view_shown) self.beginPointerGesture(.{ .pane = .{ .pane = lr.leaf, .x = x_px, .y = y_px } });
                             self.drag_autoscroll = 0;
                             self.mouse_drag_selecting = false;
                             return;
@@ -16072,7 +16074,9 @@ pub const AppSession = struct {
                         // 바 우측 "+" 버튼 클릭 → 그 pane을 포커스하고 새 Term을 띄운다(⌘T의 마우스 버전). 탭/✕보다 먼저.
                         if (m) |bm| if (bm.inPlusZone(x_px)) {
                             _ = pane_ops.focusPaneByPtr(self, lr.leaf);
-                            pane_ops.newTermInActivePane(self) catch {};
+                            // ⌘T 와 **같은 길**로 보낸다 — 에이전트 전용 화면이면 먼저 일반 워크스페이스로 돌아가 거기에 만든다.
+                            // 여기서 바로 만들면 일반 터미널이 워크스페이스 목록에 없는 화면 안에 숨는다.
+                            self.dispatchAppAction(.new_term);
                             self.drag_autoscroll = 0;
                             self.mouse_drag_selecting = false;
                             return;
@@ -16099,7 +16103,7 @@ pub const AppSession = struct {
                             self.hovered_file_header_mode = null; // 파일 헤더 mode 호버도 같은 자리에서 정리(stale 강조 방지)
                             // 위에서 focusPaneByPtr+focusTerm로 클릭한 Term을 활성으로 만든 뒤라, 활성 cascade로 닫는다.
                             self.requestClose(.term_or_pane); // 실행 중 명령 있으면 확인 모달(없으면 즉시 닫음)
-                        } else if (button == 0) {
+                        } else if (button == 0 and !agent_view_shown) {
                             // ✕가 아니면 탭 드래그를 arm한다(이어지는 drag(2)가 pane 내 재정렬). 안 끌면 그냥 전환.
                             // **primary 버튼에서만** arm한다 — 드래그를 끝내는 것도 primary up뿐이라, 다른 버튼이
                             // 제스처를 세우면 그 버튼의 up이 위 capture 블록에 들어가 사용자가 요청하지 않은
@@ -107345,7 +107349,6 @@ test "agent hub native dedicated view hides without ending its terminal or chang
     const agent_term = view.activePane().activeTerm();
     const surface_id = agent_term.surface.id;
     try std.testing.expect(session.tabs.items[session.app_window.active_tab] == view);
-    try std.testing.expectEqual(@as(u32, 0), pane_ops.paneBarHeightPx(session));
     session.requestClose(.term_or_pane);
     try std.testing.expect(session.tabs.items[session.app_window.active_tab] == workspace);
     try std.testing.expectEqual(@as(usize, 3), session.tabs.items.len);
@@ -107354,6 +107357,67 @@ test "agent hub native dedicated view hides without ending its terminal or chang
     try std.testing.expect(!session.anyOverlayOpen());
     try std.testing.expect(agent_term.surface.process_state != .exited);
     for (session.sidebar_rows.items) |row| if (row == .card) try std.testing.expect(session.tabs.items[row.card.tab] != view);
+}
+
+test "agent hub native dedicated view shows the pane bar and its buttons follow the workspace keys" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    session.window_padding_px = .{};
+    _ = try session.resize(session.sidebar_width_px + 800, 600, session.scale_milli);
+    const workspace = session.tabs.items[0];
+    const ordinary_rect = session.active_pane_rect;
+    const view = try dedicatedAgentTestTab(session);
+    const agent_term = view.activePane().activeTerm();
+    // 일반 워크스페이스와 같은 바·같은 본문 — 화면을 오가도 터미널이 위로 밀리지 않는다.
+    try std.testing.expect(pane_ops.paneBarHeightPx(session) > 0);
+    try std.testing.expectEqual(ordinary_rect, session.active_pane_rect);
+
+    const Bar = struct {
+        fn read(s: *AppSession) !struct { x: f64, close: f64, plus: f64, y: f64, grip: u32 } {
+            const pane = pane_ops.activePane(s);
+            const pb = pane_ops.paneBarForLeaf(s, pane).?;
+            const m = barMetrics(pb.tabs, s.cell_width_px, pane.terms.items.len, s.buildChromeTokens().space.tab_width_cols, pane.tab_scroll_cols).?;
+            const seg = m.segOf(0);
+            try std.testing.expect(seg.has_close and m.hasPlusZone());
+            return .{
+                .x = (seg.start_px + seg.end_px) / 2, // 왼쪽 끝은 사이드바 크기 조절선이 먼저 받는다
+                .close = (seg.close_start_px + seg.end_px) / 2,
+                .plus = @floatFromInt(pb.tabs.x + (m.plusZoneStart() + chrome.components.tabbar.Metrics.plus_button_cols / 2) * s.cell_width_px),
+                .y = @floatFromInt(pb.full.y + 1),
+                .grip = pb.grip_cols,
+            };
+        }
+    };
+    // 끌 손잡이가 없고, 탭을 눌러도 끌기가 시작되지 않는다(대화가 일반 워크스페이스로 새지 않는다).
+    var bar = try Bar.read(session);
+    try std.testing.expectEqual(@as(u32, 0), bar.grip);
+    session.mouse(1, bar.x, bar.y, 0, 0);
+    try std.testing.expect(!session.pointerGestureIs(.terminal_tab) and !session.pointerGestureIs(.pane));
+    session.mouse(3, bar.x, bar.y, 0, 0);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == view);
+
+    // ✕ = ⌘W: 접기만 하고 실행은 그대로다.
+    session.mouse(1, bar.close, bar.y, 0, 0);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == workspace);
+    try std.testing.expect(agent_term == view.activePane().activeTerm() and agent_term.surface.process_state != .exited);
+    try std.testing.expect(!session.anyOverlayOpen());
+
+    // ＋ = ⌘T: 일반 워크스페이스에 만들고, 대화 화면에는 섞지 않는다.
+    try std.testing.expect(session.activateSurfaceById(agent_term.surface.id));
+    bar = try Bar.read(session);
+    session.mouse(1, bar.plus, bar.y, 0, 0);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == workspace);
+    try std.testing.expectEqual(@as(usize, 2), workspace.activePane().terms.items.len);
+    try std.testing.expectEqual(@as(usize, 1), view.activePane().terms.items.len);
+    // 일반 워크스페이스의 바는 그대로 — 손잡이가 있고 탭을 끌 수 있다.
+    bar = try Bar.read(session);
+    try std.testing.expect(bar.grip > 0);
+    session.mouse(1, bar.x, bar.y, 0, 0);
+    try std.testing.expect(session.pointerGestureIs(.terminal_tab));
+    session.mouse(3, bar.x, bar.y, 0, 0);
 }
 
 test "agent hub native workspace shortcuts and search exclude dedicated views" {

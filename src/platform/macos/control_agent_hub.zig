@@ -698,7 +698,7 @@ pub const Instance = struct {
         var shell_plan = try maru.agent_shell.Plan.init(temp, .{ .shell = shell, .argv = launch.argv, .gate = gate });
         defer shell_plan.deinit();
         const cfg = session.new_tab_config;
-        const rect = session.termRect();
+        const rect = @import("app_session/pane.zig").paneTermRect(session, session.termRect());
         const size = root.layout_math.gridFromRectPx(session.cell_width_px, session.cell_height_px, rect.w, rect.h);
         var req = root.spawnRequest(cfg, session.loaded_config.config.term, session.loaded_config.config.term_program, session.loaded_config.config.shell, session.loaded_config.config.env, session.shellIntegrationZdotdir(), session.new_tab_ssh_bin);
         req.command = shell;

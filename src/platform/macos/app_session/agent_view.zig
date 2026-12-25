@@ -6,7 +6,6 @@ const root = @import("../app_session.zig");
 const tabs = @import("tab.zig");
 const terms = @import("term.zig");
 const sidebar = @import("sidebar.zig");
-const panes = @import("pane.zig");
 const AppSession = root.AppSession;
 const Tab = root.Tab;
 const Identity = maru.session.workspace.AgentView;
@@ -97,10 +96,6 @@ pub fn mark(session: *AppSession, surface: u64, identity: Identity) void {
     tab.top_level = true;
     tab.agent_view = identity;
     session.sidebar_identity_epoch +%= 1;
-    if (session.tabs.items[session.app_window.active_tab] == tab) {
-        panes.resizeTabPanes(session, tab);
-        panes.recomputeActivePaneRect(session);
-    }
     sidebar.rebuildSidebar(session) catch {};
     session.workspaceChanged(.topology);
     session.metal_dirty = true;

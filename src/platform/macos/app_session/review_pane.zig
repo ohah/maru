@@ -207,6 +207,53 @@ pub fn pumpOffer(self: *AppSession) void {
     self.metal_dirty = true;
 }
 
+/// 비교의 **줄 번호 칸**을 누르면 그 줄을 통째로 고르고, 끌면 줄 단위로 늘린다. 편집기의 선택은 글자 자리에서만 시작하므로, 여기서는 그 줄의 처음과
+/// 끝 자리를 대신 짚어 준다 — 선택과 끌기는 편집기의 것 그대로다.
+pub fn beginLines(self: *AppSession, pane: *Pane, x: f64, y: f64) bool {
+    self.review_lines = null;
+    const term = pane.activeTerm();
+    if (term.kind != .editor or term.rt.editor_diff == null or !std.math.isFinite(x)) return false;
+    const g = term.rt.editor_diff_hit_geom;
+    if (g.content_left_px == 0 or y < @as(f64, @floatFromInt(g.body_y))) return false;
+    const side: editor_ops.DiffSide = if (x >= @as(f64, @floatFromInt(g.right_x))) .right else .left;
+    const column = if (side == .right) g.right_x else g.left_x;
+    const text_x: f64 = @floatFromInt(column + @as(i32, @intCast(g.content_left_px)));
+    if (x < @as(f64, @floatFromInt(column)) or x >= text_x) return false; // 번호 칸이 아니다
+    const count = if (side == .right) term.rt.editor_diff_hit_len_right else term.rt.editor_diff_hit_len_left;
+    if (y >= @as(f64, @floatFromInt(g.body_y)) + @as(f64, @floatFromInt(count * g.cell_h_px))) return false; // 마지막 줄 아래
+    if (!editor_ops.beginDiffBodySelection(self, pane, text_x, y)) return false;
+    self.review_lines = .{ .from_y = y, .start_x = text_x, .end_x = text_x + @as(f64, @floatFromInt(@as(u32, g.content_width) * g.cell_w_px)) };
+    _ = editor_ops.dragDiffBodySelection(self, 2, self.review_lines.?.end_x, y); // 한 줄은 누르기만 해도 골라진다
+    return true;
+}
+
+pub const Lines = struct { from_y: f64, start_x: f64, end_x: f64 };
+
+/// 끌고 있는 자리를 줄의 끝으로 바꾼다. 위로 끌면 그 줄의 처음이다(시작한 줄은 놓친다 — 아래 `anchor` 가 되살린다).
+pub fn lineDragX(self: *AppSession, x: f64, y: f64) f64 {
+    const lines = self.review_lines orelse return x;
+    const term = switch (self.pointer_gesture_owner) {
+        .editor_diff_selection_drag => |g| g.term,
+        else => {
+            self.review_lines = null;
+            return x;
+        },
+    };
+    const cell: f64 = @floatFromInt(@max(term.rt.editor_diff_hit_geom.cell_h_px, 1));
+    const top: f64 = @floatFromInt(term.rt.editor_diff_hit_geom.body_y);
+    const up = @floor((y - top) / cell) < @floor((lines.from_y - top) / cell);
+    // 시작한 줄도 통째로 남게 붙들린 쪽을 옮긴다: 내려가면 줄의 처음, 올라가면 줄의 끝.
+    if (term.rt.editor_diff_selection) |*picked_lines| {
+        const st = term.rt.editor_diff orelse return x;
+        const texts = if (picked_lines.side == .right) st.right_texts else st.left_texts;
+        const row = picked_lines.sel.anchor_start.row;
+        const byte = if (up and row < texts.len) texts[row].len else 0;
+        picked_lines.sel.anchor_start.byte = byte;
+        picked_lines.sel.anchor_end = picked_lines.sel.anchor_start;
+    }
+    return if (up) lines.start_x else lines.end_x;
+}
+
 /// 지금 떠 있는 상자가 비교의 것인가. 아니면 편집기가 돌본다.
 pub fn owns(self: *AppSession) bool {
     if (!self.chrome_host.send_helper.open) return false;

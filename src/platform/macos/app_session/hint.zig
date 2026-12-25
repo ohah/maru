@@ -14,7 +14,8 @@ const AppSession = app_session_mod.AppSession;
 const Rect = maru.session.SplitRect;
 const i18n = maru.i18n;
 
-pub const Hint = struct { key: i18n.Key, action: ?maru.config.Action = null, rect: Rect };
+/// `title` 이 있으면 정해진 글(`key`) 대신 그것을 보인다.
+pub const Hint = struct { key: ?i18n.Key = null, action: ?maru.config.Action = null, rect: Rect, title: []const u8 = "" };
 
 /// 지금 포인터 아래의 단추. 웹 탭과 겹치지 않는다 — 사이드바와 도크와 제목 띠에만 있다.
 pub fn at(self: *const AppSession) ?Hint {
@@ -27,6 +28,11 @@ pub fn at(self: *const AppSession) ?Hint {
             .changes => .hint_task_changes,
             .finish => .hint_task_finish,
             .tidy => .hint_task_tidy,
+            // 줄에는 두 줄까지만 보인다 — 비슷하게 시킨 작업은 앞이 같아 뒤를 봐야 가른다.
+            .open => |id| {
+                const title = task_list.cutTitle(self, id) orelse return null;
+                return .{ .title = title, .rect = found.rect };
+            },
             else => return null, // 제 글자가 이미 말한다
         };
         return .{ .key = key, .rect = found.rect };
@@ -58,7 +64,7 @@ pub fn at(self: *const AppSession) ?Hint {
 
 /// 툴팁 글 — 단축키가 있으면 뒤에 붙인다.
 pub fn text(self: *const AppSession, hint: Hint, buf: []u8) []const u8 {
-    const said = i18n.t(hint.key);
+    const said = i18n.t(hint.key orelse return hint.title);
     const chord = command_catalog.chordForAction(self.loaded_config.keyBindingResolver(), hint.action orelse return said) orelse return said;
     var key_buf: [command_catalog.max_chord_display_len]u8 = undefined;
     return std.fmt.bufPrint(buf, "{s}  {s}", .{ said, command_catalog.formatChord(chord, &key_buf) }) catch said;

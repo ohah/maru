@@ -6622,6 +6622,8 @@ pub const AppSession = struct {
     send_helper_source: u64 = 0,
     /// 비교에서 마지막으로 본 선택(`review_pane.zig` — 바뀔 때만 상자를 띄운다).
     review_offer: @import("app_session/review_pane.zig").Offer = .{},
+    /// 비교의 줄 번호를 끌고 있나.
+    review_lines: ?@import("app_session/review_pane.zig").Lines = null,
     /// 헬퍼 한 줄의 라벨. **열 때 굳힌다** — 매 프레임 다시 만들면 대상 열거(cwd·브랜치 조회)가
     /// 프레임마다 돌고, 그 값이 프레임 사이에 바뀌면 상자 폭이 흔들린다.
     send_helper_label_buf: [160]u8 = undefined,
@@ -14565,7 +14567,7 @@ pub const AppSession = struct {
             // Chromium 탭 본문에서 시작한 누름(W4b) — 끌기·뗌은 본문 밖이어도 그 탭이 받는다.
             if (web_ops.osrGesture(self, kind, x_px, y_px, mods, button)) return true;
             if (editor_ops.dragBodySelection(self, @intCast(kind), x_px, y_px)) return true;
-            if (editor_ops.dragDiffBodySelection(self, @intCast(kind), x_px, y_px)) return true;
+            if (editor_ops.dragDiffBodySelection(self, @intCast(kind), @import("app_session/review_pane.zig").lineDragX(self, x_px, y_px), y_px)) return true;
         }
         if (self.pointerGestureIs(.sidebar_tab) and (kind == 2 or kind == 3)) {
             const drag = &self.pointer_gesture_owner.sidebar_tab;
@@ -15675,7 +15677,7 @@ pub const AppSession = struct {
                         self.mouse_drag_selecting = false;
                         return;
                     }
-                    if (editor_ops.beginDiffBodySelection(self, pane, x_px, y_px)) {
+                    if (review_pane.beginLines(self, pane, x_px, y_px) or editor_ops.beginDiffBodySelection(self, pane, x_px, y_px)) {
                         _ = pane_ops.focusPaneByPtr(self, pane);
                         self.drag_autoscroll = 0;
                         self.mouse_drag_selecting = false;
@@ -63711,6 +63713,14 @@ test "agent hub native hint: 글자 없는 단추에 올리면 설명이 뜨고,
     try std.testing.expectEqualStrings(maru.i18n.t(.hint_task_close), shown.text);
     try std.testing.expect(layout_math.pointInRect(close.x, close.y, shown.rect.?));
     try std.testing.expectEqual(shown.serial, web_ops.osrTooltip(session).serial); // 가만히 있으면 다시 달지 않는다
+    // 두 줄에 다 안 들어가는 제목은 전부를 보인다. 짧으면 없다.
+    const row = try Point.of(session, .{ .open = term.surface.id });
+    task_list.hover(session, row.x, row.y);
+    try std.testing.expectEqualStrings("", web_ops.osrTooltip(session).text);
+    const long = "in login.txt replace the text of line five with the words sign in here and nothing else at all please";
+    _ = task_list.renameSeed(session, term.surface.id);
+    task_list.commitRename(session, term.surface.id, long);
+    try std.testing.expectEqualStrings(long, web_ops.osrTooltip(session).text);
     // 글자가 이미 말하는 자리에는 없다.
     const add = try Point.of(session, .new_task);
     task_list.hover(session, add.x, add.y);
@@ -98294,6 +98304,24 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
         try std.testing.expect(review.owns(session) and session.chrome_host.send_helper.open);
         var quoted: [1024]u8 = undefined;
         try std.testing.expectEqualStrings("@a.txt:2\n> 2\n", review.quoteForTest(session, &quoted).?);
+        // 줄 번호를 누르면 그 줄이, 끌면 지나간 줄들이 통째로 골라진다 — 위로 끌어도 시작한 줄이 남는다.
+        const g = compared.rt.editor_diff_hit_geom;
+        const gutter: f64 = @floatFromInt(g.right_x + 4);
+        const Y = struct {
+            fn of(at: usize, geom: anytype) f64 {
+                return @floatFromInt(geom.body_y + @as(i32, @intCast(at * geom.cell_h_px + geom.cell_h_px / 2)));
+            }
+        };
+        session.mouse(1, gutter, Y.of(row, g), 0, 0);
+        try std.testing.expectEqualStrings("@a.txt:2\n> 2\n", review.quoteForTest(session, &quoted).?);
+        session.mouse(2, gutter, Y.of(row + 1, g), 0, 0);
+        session.mouse(3, gutter, Y.of(row + 1, g), 0, 0);
+        try std.testing.expectEqualStrings("@a.txt:2-3\n> 2\n> three\n", review.quoteForTest(session, &quoted).?);
+        session.mouse(1, gutter, Y.of(row + 1, g), 0, 0);
+        session.mouse(2, gutter, Y.of(row - 1, g), 0, 0);
+        session.mouse(3, gutter, Y.of(row - 1, g), 0, 0);
+        try std.testing.expectEqualStrings("@a.txt:1-3\n> one\n> 2\n> three\n", review.quoteForTest(session, &quoted).?);
+        compared.rt.editor_diff_selection = .{ .side = .right, .sel = .{ .anchor_start = .{ .row = row, .byte = 0 }, .anchor_end = .{ .row = row, .byte = 0 }, .focus = .{ .row = row + 1, .byte = 0 } } };
         // 고치기 전의 줄은 지금 파일의 줄로 적지 않는다.
         compared.rt.editor_diff_selection.?.side = .left;
         try std.testing.expectEqualStrings("@a.txt (before the change, line 2)\n> two\n", review.quoteForTest(session, &quoted).?);

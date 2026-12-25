@@ -1537,7 +1537,7 @@ pub fn osrTooltip(self: *AppSession) struct { serial: u64, text: []const u8, rec
     const sid = self.osr_hover_surface;
     // 웹 탭 위가 아니면 maru 의 단추 설명이다. 번호는 탭 번호와 겹치지 않게 맨 위 비트를 세운다.
     if (sid == 0) if (hint_ops.at(self)) |hint| {
-        const serial = self.osr_tooltip_seen.observe(1 << 63 | @as(u64, hint.rect.x) << 32 | hint.rect.y, @backingInt(hint.key));
+        const serial = self.osr_tooltip_seen.observe(1 << 63 | @as(u64, hint.rect.x) << 32 | hint.rect.y, if (hint.key) |key| @backingInt(key) else @truncate(std.hash.Wyhash.hash(0, hint.title)));
         return .{ .serial = serial, .text = hint_ops.text(self, hint, &self.hint_buf), .rect = hint.rect };
     };
     const t = if (sid != 0) web_osr.tooltip(sid) else null;

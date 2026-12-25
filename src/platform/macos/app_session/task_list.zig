@@ -359,6 +359,17 @@ pub fn hoveredControl(self: *const AppSession) ?struct { intent: c.Intent, rect:
     return null;
 }
 
+/// 줄에서 잘려 보이는 제목의 전부. 다 보이면 null. 폭은 글자 칸으로 어림한다 — 앞의 표시와 여백이 네 칸쯤이다.
+pub fn cutTitle(self: *const AppSession, key: u64) ?[]const u8 {
+    for (root.liveWindows()) |window| if (findTerm(window, key)) |found| {
+        const title = titleOf(window, window.tabs.items[found.tab], found.term);
+        const cells = maru.chrome.text_layout.displayCols(title, null);
+        const row = (self.sidebar_width_px / @max(self.cell_width_px, 1)) -| 4;
+        return if (cells > row * 2) title else null;
+    };
+    return null;
+}
+
 /// 이 자리의 작업 줄(단추 위는 아니다) — 더블클릭과 우클릭 「이름 바꾸기」가 함께 쓴다.
 pub fn rowAt(self: *const AppSession, x: f64, y: f64) ?u64 {
     const found = hitAt(self, x, y) orelse return null;

@@ -27,7 +27,6 @@ const input_math = app_session_mod.input_math;
 const term_ops = @import("term.zig");
 const git_ops = @import("git.zig");
 const chrome_draw_lowering = app_session_mod.chrome_draw_lowering;
-const agent_dock = app_session_mod.agent_dock;
 const overlay_scrollbar_inset_px = app_session_mod.overlay_scrollbar_inset_px;
 const layout_math = app_session_mod.layout_math;
 const overlay_scrollbar_width_px = app_session_mod.overlay_scrollbar_width_px;
@@ -283,31 +282,6 @@ pub fn scrollWheel(self: *AppSession, delta_y: f64, delta_x: f64, precise: bool,
     }
     // W4b: Chromium(OSR) 탭 본문 위의 휠은 그 페이지를 굴린다(오버레이 게이트 뒤 — 위에서 이미 막혔다).
     if (web_ops.osrWheel(self, delta_y, delta_x, precise, x_px, y_px)) return;
-    const session_dock_wheel_target = dock_ops.dockVisible(self) and self.dock.view == .agent_sessions and
-        layout_math.pointInRect(x_px, y_px, dock_ops.dockGeometry(self).tree_content);
-    // Do not carry a sub-pixel trackpad remainder from the dock into a later re-entry. The
-    // next dock gesture must start from its own physical direction and owner.
-    // 도크를 떠났으면 분수 잔여를 남기지 않는다 — 다시 들어왔을 때 첫 틱이 엉뚱하게 튄다.
-    if (!session_dock_wheel_target) self.agent_session_archive_scroll.dropWheelResidue();
-    if (session_dock_wheel_target) {
-        // 도크는 양쪽 clamp 경계에서도 자기 휠 이벤트를 소비한다. 안 그러면 목록 끝에 닿은
-        // 트랙패드 제스처가 뒤 터미널/PTY로 샌다.
-        const dock_scale_milli = agent_dock.agentSessionDockScaleMilli(self);
-        const m = chrome.components.session_dock.types.DockMetrics.resolve(dock_scale_milli);
-        // precise(트랙패드)는 논리 픽셀, 아니면 카드 한 장이 한 틱이다.
-        const unit: f64 = if (precise)
-            @as(f64, @floatFromInt(dock_scale_milli)) / 1000.0
-        else
-            @as(f64, @floatFromInt(m.card_h));
-        // 잔여 축적·방향 전환·정수부 소비·overflow 가드는 `State`가 소유한다.
-        const projection = agent_dock.agentSessionDockScrollProjection(self);
-        if (self.agent_session_archive_scroll.scrollByWheel(
-            delta_y * @as(f64, self.appearance.scroll_multiplier),
-            unit,
-            projection.max_offset_px,
-        )) self.metal_dirty = true;
-        return;
-    }
     // 소스 컨트롤도 **자기 상태**(scm_scroll)로 굴린다 — 뷰별로 나눠 두지 않으면 안 보이는 목록이
     // 움직인다. 탐색기와 같은 픽셀 경로이므로 줄 환산 앞에 둔다(SV3a).
     const scm_wheel_target = dock_ops.dockVisible(self) and self.dock.view == .source_control and
@@ -805,7 +779,7 @@ pub fn updateScrollbarFade(self: *AppSession) void {
 /// offset** 을 본다(뷰가 바뀌면 값이 달라져 자연히 리셋된다).
 fn updateDockScrollAreaFade(self: *AppSession, visible_ticks: u32, fade_done_ticks: u32) void {
     const offset: u32 = if (!dock_ops.dockVisible(self)) 0 else switch (self.dock.view) {
-        .agent_sessions => self.agent_session_archive_scroll.offset_y_px,
+        .agent_sessions => 0, // Windows 도크에만 있는 화면
         .source_control => scmEffectiveScrollPx(self),
         .explorer, .outline, .project_search => 0, // 두 목록의 스크롤바는 공통 dock_list 경로다.
     };
@@ -823,7 +797,7 @@ fn updateDockScrollAreaFade(self: *AppSession, visible_ticks: u32, fade_done_tic
     }
     // **잡고 있는 동안은 full 로 핀한다.** 다른 세 갈래가 이미 그렇게 하는데 여기만 빠지면 thumb 을
     // 쥔 채 멈춰 있을 때 손 밑에서 흐려진다 — offset 이 안 변하니 위 갈래가 그 상황을 못 본다.
-    if (self.agent_session_dock_scroll_drag.active or self.scm_scroll_drag.active or scrollbarCaptureActive(self)) {
+    if (self.scm_scroll_drag.active or scrollbarCaptureActive(self)) {
         if (self.dock_scroll_area_idle_ticks != 0) self.metal_dirty = true;
         self.dock_scroll_area_idle_ticks = 0;
         return;
@@ -1016,6 +990,7 @@ pub fn appendOverlayScrollbar(self: *AppSession, viewport: chrome.draw.Rect, ext
 fn listOverlayTotal(self: *const AppSession) ?usize {
     if (self.chrome_host.recovery_picker.open) return self.editor_recovery.shown.items.len;
     if (self.chrome_host.trust_picker.open) return self.editor_trust_list.shown.items.len;
+    if (self.chrome_host.past_sessions.open) return self.past_sessions.shown.items.len;
     if (self.chrome_host.palette.open) return self.palette_filtered.items.len;
     return null;
 }
@@ -1024,6 +999,7 @@ fn listOverlayTotal(self: *const AppSession) ?usize {
 fn listOverlayScroll(self: *AppSession) ?*chrome.ui.scroll_area.State {
     if (self.chrome_host.recovery_picker.open) return &self.editor_recovery.scroll;
     if (self.chrome_host.trust_picker.open) return &self.editor_trust_list.scroll;
+    if (self.chrome_host.past_sessions.open) return &self.past_sessions.scroll;
     if (self.chrome_host.palette.open) return &self.palette_scroll;
     return null;
 }
@@ -1256,13 +1232,14 @@ test "도크 ScrollArea 스크롤바 fade: 굴리면 선명 · 두면 흐려짐 
     session.dock_initialized = true;
     session.dock.presented = true;
     session.dock.collapsed = false;
-    session.dock.view = .agent_sessions;
+    session.dock.view = .source_control;
     const visible = scrollbarVisibleTicks(session);
     const fade_done = scrollbarFadeCompleteTicks(session);
 
     // ① 굴리면 선명해진다.
     session.dock_scroll_area_idle_ticks = fade_done;
-    session.agent_session_archive_scroll.offset_y_px = 120;
+    session.scm_scroll_extent.max_offset_px = 400;
+    session.scm_scroll.offset_y_px = 120;
     updateDockScrollAreaFade(session, visible, fade_done);
     try std.testing.expectEqual(@as(u32, 0), session.dock_scroll_area_idle_ticks);
     try std.testing.expectEqual(scrollbar_alpha_full, dockScrollAreaAlpha(session));
@@ -1272,10 +1249,10 @@ test "도크 ScrollArea 스크롤바 fade: 굴리면 선명 · 두면 흐려짐 
     try std.testing.expectEqual(scrollbar_alpha_idle, dockScrollAreaAlpha(session));
 
     // ③ **잡고 있으면 full 로 핀한다** — offset 이 안 변하니 ①의 갈래가 이 상황을 못 본다.
-    session.agent_session_dock_scroll_drag.active = true;
+    session.scm_scroll_drag.active = true;
     updateDockScrollAreaFade(session, visible, fade_done);
     try std.testing.expectEqual(@as(u32, 0), session.dock_scroll_area_idle_ticks);
-    session.agent_session_dock_scroll_drag.active = false;
+    session.scm_scroll_drag.active = false;
 
     // ④ 탐색기 뷰는 이 갈래가 안 센다 — 그쪽 스크롤바는 host 가 직접 그리고 자기 타이머를 든다.
     session.dock.view = .explorer;
@@ -1284,7 +1261,7 @@ test "도크 ScrollArea 스크롤바 fade: 굴리면 선명 · 두면 흐려짐 
     try std.testing.expectEqual(fade_done, session.dock_scroll_area_idle_ticks);
 
     // ⑤ 도크가 안 보이면 다음 등장이 full 로 시작하지 않게 되돌린다.
-    session.dock.view = .agent_sessions;
+    session.dock.view = .source_control;
     session.dock.presented = false;
     session.dock_scroll_area_idle_ticks = 0;
     updateDockScrollAreaFade(session, visible, fade_done);

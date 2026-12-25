@@ -34,7 +34,7 @@ test "P4 C3b topology selection naming SCM mutation은 app-global owner 하나�
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, settings, "self.workspaceChanged(.naming)"));
     try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, scm, "self.workspaceChanged(.scm_base)"));
     try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, dock, "self.workspaceChanged(.dock)"));
-    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, file_panel, "self.workspaceChanged(.dock)"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, file_panel, "self.workspaceChanged(.dock)")); // −1: 하단 도크로 바꾸기를 지웠다(2026-12-25)
     try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, file_panel, "self.workspaceChanged(.explorer_roots)"));
     try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, file_panel, "self.workspaceChanged(.persisted_surface)"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, web, "self.workspaceChanged(.persisted_surface)"));

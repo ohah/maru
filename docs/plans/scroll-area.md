@@ -504,8 +504,7 @@ tree 교체에서 capture carry 누락(드래그가 첫 move에 죽음)·스크�
    identity navigates scrolls」 판정자가 빨개져서야 알았다. 다음에 이 축을 넓힐 때는 **그 키에 이미
    주인이 있는지부터** 본다.
 
-   구현 노트: 키 소유는 도크 공용 `AppSession.dockKeyFocus()` 가 답하고(필드 이름은 Session Dock 시절
-   것이지만 도크는 하나이고 뷰만 갈아 끼운다), 도크 안 primary down 이 뷰와 무관하게 그 소유권을 준다.
+   구현 노트: 키 소유는 도크 공용 `AppSession.dockKeyFocus()` 가 답하고(도크는 하나이고 뷰만 갈아 끼운다), 도크 안 primary down 이 뷰와 무관하게 그 소유권을 준다.
    커밋 상자가 편집 중이면 Home/End 를 caret 에 양보한다. 경계에서도 키를 **소비한다** — 보이는 목록을
    겨눈 키가 뒤의 터미널로 새면 셸이 스크롤백을 감는다.
 

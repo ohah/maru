@@ -18,7 +18,6 @@ const chrome_draw_lowering = app_session_mod.chrome_draw_lowering;
 const metal_frame = app_session_mod.metal_frame;
 const file_tree = maru.session.file_tree;
 const i18n = maru.i18n;
-const agent_dock = @import("agent_dock.zig");
 const dock_ops = @import("dock.zig");
 const file_panel_ops = @import("file_panel.zig");
 const settings_ops = @import("settings.zig"); // 이름 변경 편집 글자(라벨 치환)
@@ -28,7 +27,7 @@ const component = chrome.components.file_tree;
 /// 트리가 그릴 **backing 스케일**. 같은 컬럼의 다른 뷰(SCM·AI 세션)와 **같은 값**을 쓴다 — 뷰를 갈아
 /// 끼울 때 행 높이가 튀면 안 된다(`scm_dock.scmDockScaleMilli`와 같은 판단).
 pub fn fileTreeScaleMilli(self: *const AppSession) u32 {
-    return agent_dock.agentSessionDockScaleMilli(self);
+    return dock_ops.dockScaleMilli(self);
 }
 
 /// **행 높이의 단일 출처.** 예전에는 `cell_height_px`(터미널 폰트 종속)였고, 그래서 트리 밀도가

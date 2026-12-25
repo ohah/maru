@@ -172,21 +172,6 @@ var app_instance_lease_slot: LeaseSlot = .{};
 // 여기서는 ABI 표면으로 re-export만 한다.
 pub const EventKind = session_mod.EventKind;
 
-/// Fixed-width, read-only projection for the AS4-c AppKit fixture. Coordinates are backing
-/// pixels in the window's Metal view coordinate system; `present=0` makes every other field
-/// unusable. It deliberately contains no source-derived strings or action payload.
-pub const AgentSessionArchiveSmokeProbe = extern struct {
-    request_id: u64 = 0,
-    generation: u64 = 0,
-    x_px: f32 = 0,
-    y_px: f32 = 0,
-    width_px: f32 = 0,
-    height_px: f32 = 0,
-    state: u32 = 0,
-    present: u32 = 0,
-    enabled: u32 = 0,
-};
-
 test "BI1: 실행 파일 mtime 을 읽어 낸다 — 빌드 신원의 출처다" {
     // `app.log` 는 append 라 앱을 재시작하지 않으면 **옛 바이너리가 계속 쓴다**. 2026-09-10 에 그 때문에
     // 「고쳤는데 그대로다」를 두 번 겪었고, 옛 로그 위에 새 가설을 세울 뻔했다.
@@ -207,7 +192,7 @@ test "BI1: 못 읽어도 줄은 만든다 — 부재가 같은 혼동을 만들�
 }
 
 test "ABI v192 early app log redirect and pre-session exports match the C header" {
-    try std.testing.expectEqual(@as(u32, 271), abi_version);
+    try std.testing.expectEqual(@as(u32, 272), abi_version);
     const Location = session_mod.web_ops.LocationStatus;
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_POSITION), @backingInt(Location.position));
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_UNAVAILABLE), @backingInt(Location.unavailable));
@@ -1767,83 +1752,12 @@ pub export fn maru_macos_app_session_key_down(
     return @backingInt(Status.ok);
 }
 
-/// AS4-c fixture-only synchronization.  This never opens a tab, reads a
-/// provider source, or resolves an archive action; it merely releases the
-/// detail worker after the AppKit host has observed the loading frame.
-pub export fn maru_macos_app_session_set_agent_session_archive_detail_smoke_gate(
-    session: ?*AppSession,
-    blocked: u32,
-) c_int {
-    const app_session = session orelse return @backingInt(Status.null_out);
-    if (blocked > 1) return @backingInt(Status.invalid_config);
-    app_session.setAgentSessionArchiveDetailSmokeGate(blocked != 0);
-    return @backingInt(Status.ok);
-}
-
-/// Read-only companion for the fixture's bounded wait.  A false result means
-/// either an unarmed gate or that the worker has not reached it yet.
-pub export fn maru_macos_app_session_agent_session_archive_detail_smoke_gate_reached(
+/// Read-only observer for the divider smoke: how many terminals this window holds. It is not automation.
+pub export fn maru_macos_app_session_smoke_term_count(
     session: ?*const AppSession,
 ) u32 {
     const app_session = session orelse return 0;
-    return @intFromBool(app_session.agentSessionArchiveDetailSmokeGateReached());
-}
-
-/// AS4 snapshot-replace fixture-only synchronization. This has no archive/action mutation
-/// capability: it can only hold/release a detached scan before discovery.
-pub export fn maru_macos_app_session_set_agent_session_archive_smoke_gate(
-    session: ?*AppSession,
-    blocked: u32,
-) c_int {
-    const app_session = session orelse return @backingInt(Status.null_out);
-    if (blocked > 1) return @backingInt(Status.invalid_config);
-    app_session.setAgentSessionArchiveSmokeGate(blocked != 0);
-    return @backingInt(Status.ok);
-}
-
-/// Read-only companion for the fixture's bounded wait. A false result means an unarmed gate or
-/// a worker that has not reached it yet.
-pub export fn maru_macos_app_session_agent_session_archive_smoke_gate_reached(
-    session: ?*const AppSession,
-) u32 {
-    const app_session = session orelse return 0;
-    return @intFromBool(app_session.agentSessionArchiveSmokeGateReached());
-}
-
-/// Closed-fixture evidence only. The host can read this after dispatching a real pointer event,
-/// but cannot use it to mutate archive state or invoke an action.
-pub export fn maru_macos_app_session_agent_session_archive_smoke_stale_reveal_count(
-    session: ?*const AppSession,
-) u32 {
-    const app_session = session orelse return 0;
-    return app_session.agentSessionArchiveSmokeStaleRevealCount();
-}
-
-/// Closed-fixture evidence only. This exposes no archive data, only whether the ready active
-/// detail is a Claude record with a parsed model.
-pub export fn maru_macos_app_session_agent_session_archive_smoke_claude_model_present(
-    session: ?*const AppSession,
-) u32 {
-    const app_session = session orelse return 0;
-    return @intFromBool(app_session.agentSessionArchiveSmokeClaudeModelPresent());
-}
-
-/// Closed-fixture-only ownership observer. It exposes no text, path, action, or mutable
-/// archive state; it lets the AppKit smoke prove that a dock disclosure retained focus.
-pub export fn maru_macos_app_session_agent_session_archive_smoke_active_surface_id(
-    session: ?*const AppSession,
-) u64 {
-    const app_session = session orelse return 0;
-    return app_session.agentSessionArchiveSmokeActiveSurfaceId();
-}
-
-/// Closed-fixture-only ownership observer paired with `...active_surface_id`. The AppKit
-/// smoke compares this before card activation and while loading/ready; it is not automation.
-pub export fn maru_macos_app_session_agent_session_archive_smoke_term_count(
-    session: ?*const AppSession,
-) u32 {
-    const app_session = session orelse return 0;
-    return app_session.agentSessionArchiveSmokeTermCount();
+    return app_session.smokeTermCount();
 }
 
 pub const EditorSaveConflictSmokeProbe = session_mod.EditorSaveConflictSmokeProbe;
@@ -2095,46 +2009,6 @@ pub export fn maru_macos_app_session_divider_smoke_probe(
         .tab_drag_active = @intFromBool(probe.tab_drag_active),
         .tab_visible_first_id = probe.tab_visible_first_id,
         .tab_model_first_id = probe.tab_model_first_id,
-    };
-    return @backingInt(Status.ok);
-}
-
-/// Reads one already-published archive capability for the dedicated AppKit smoke fixture.
-/// This is intentionally not a general automation API: target is a closed enum and the result
-/// carries neither user/provider content nor a callable action identity.
-pub export fn maru_macos_app_session_agent_session_archive_smoke_probe(
-    session: ?*const AppSession,
-    target: u32,
-    out_probe: ?*AgentSessionArchiveSmokeProbe,
-) c_int {
-    const app_session = session orelse return @backingInt(Status.null_out);
-    const out = out_probe orelse return @backingInt(Status.null_out);
-    const typed_target: session_mod.AgentSessionArchiveSmokeProbeTarget = switch (target) {
-        c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_DOCK_CARD => .session_dock_card,
-        c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_RESUME => .archive_resume,
-        c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_REVEAL_LOG => .archive_reveal_log,
-        c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_FOCUS_LIVE => .archive_focus_live,
-        c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_DOCK_AGENT_SESSIONS => .dock_agent_sessions,
-        c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_DOCK_LAUNCHER => .dock_launcher,
-        c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_REFRESH => .archive_refresh,
-        c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_EXPANDED_SCROLL_ANCHOR => .archive_expanded_scroll_anchor,
-        c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_SCOPE_ROW => .archive_scope_row,
-        c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_SEARCH => .archive_search,
-        c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_EXPANDED_CARD => .archive_expanded_card,
-        c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_SORT_TOGGLE => .archive_sort_toggle,
-        else => return @backingInt(Status.invalid_config),
-    };
-    const probe = app_session.agentSessionArchiveSmokeProbe(typed_target);
-    out.* = .{
-        .request_id = probe.request_id,
-        .generation = probe.generation,
-        .x_px = probe.x_px,
-        .y_px = probe.y_px,
-        .width_px = probe.width_px,
-        .height_px = probe.height_px,
-        .state = probe.state,
-        .present = @intFromBool(probe.present),
-        .enabled = @intFromBool(probe.enabled),
     };
     return @backingInt(Status.ok);
 }
@@ -12015,25 +11889,6 @@ test "macOS app host ABI header and Zig declarations stay aligned" {
     try std.testing.expectEqual(@sizeOf(c.MaruAppHostSessionConfig), @sizeOf(AppSessionConfig));
     try std.testing.expectEqual(@alignOf(c.MaruAppHostSessionConfig), @alignOf(AppSessionConfig));
     // AS4-c fixture probe는 mixed-width ABI라 size만으로 field reorder를 잡지 못한다.
-    try std.testing.expectEqual(@as(u32, c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_DOCK_CARD), @backingInt(session_mod.AgentSessionArchiveSmokeProbeTarget.session_dock_card));
-    try std.testing.expectEqual(@as(u32, c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_RESUME), @backingInt(session_mod.AgentSessionArchiveSmokeProbeTarget.archive_resume));
-    try std.testing.expectEqual(@as(u32, c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_REVEAL_LOG), @backingInt(session_mod.AgentSessionArchiveSmokeProbeTarget.archive_reveal_log));
-    try std.testing.expectEqual(@as(u32, c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_FOCUS_LIVE), @backingInt(session_mod.AgentSessionArchiveSmokeProbeTarget.archive_focus_live));
-    try std.testing.expectEqual(@as(u32, c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_DOCK_AGENT_SESSIONS), @backingInt(session_mod.AgentSessionArchiveSmokeProbeTarget.dock_agent_sessions));
-    try std.testing.expectEqual(@as(u32, c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_DOCK_LAUNCHER), @backingInt(session_mod.AgentSessionArchiveSmokeProbeTarget.dock_launcher));
-    try std.testing.expectEqual(@as(u32, c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_REFRESH), @backingInt(session_mod.AgentSessionArchiveSmokeProbeTarget.archive_refresh));
-    try std.testing.expectEqual(@as(u32, c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_EXPANDED_SCROLL_ANCHOR), @backingInt(session_mod.AgentSessionArchiveSmokeProbeTarget.archive_expanded_scroll_anchor));
-    try std.testing.expectEqual(@as(u32, c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_SCOPE_ROW), @backingInt(session_mod.AgentSessionArchiveSmokeProbeTarget.archive_scope_row));
-    try std.testing.expectEqual(@as(u32, c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_SEARCH), @backingInt(session_mod.AgentSessionArchiveSmokeProbeTarget.archive_search));
-    try std.testing.expectEqual(@as(u32, c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_EXPANDED_CARD), @backingInt(session_mod.AgentSessionArchiveSmokeProbeTarget.archive_expanded_card));
-    try std.testing.expectEqual(@as(u32, c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_SORT_TOGGLE), @backingInt(session_mod.AgentSessionArchiveSmokeProbeTarget.archive_sort_toggle));
-    try std.testing.expectEqual(@sizeOf(c.MaruAppHostAgentSessionArchiveSmokeProbe), @sizeOf(AgentSessionArchiveSmokeProbe));
-    try std.testing.expectEqual(@alignOf(c.MaruAppHostAgentSessionArchiveSmokeProbe), @alignOf(AgentSessionArchiveSmokeProbe));
-    try std.testing.expectEqual(@offsetOf(c.MaruAppHostAgentSessionArchiveSmokeProbe, "request_id"), @offsetOf(AgentSessionArchiveSmokeProbe, "request_id"));
-    try std.testing.expectEqual(@offsetOf(c.MaruAppHostAgentSessionArchiveSmokeProbe, "generation"), @offsetOf(AgentSessionArchiveSmokeProbe, "generation"));
-    try std.testing.expectEqual(@offsetOf(c.MaruAppHostAgentSessionArchiveSmokeProbe, "x_px"), @offsetOf(AgentSessionArchiveSmokeProbe, "x_px"));
-    try std.testing.expectEqual(@offsetOf(c.MaruAppHostAgentSessionArchiveSmokeProbe, "state"), @offsetOf(AgentSessionArchiveSmokeProbe, "state"));
-    try std.testing.expectEqual(@offsetOf(c.MaruAppHostAgentSessionArchiveSmokeProbe, "enabled"), @offsetOf(AgentSessionArchiveSmokeProbe, "enabled"));
     try std.testing.expectEqual(@sizeOf(c.MaruAppHostQuickTerminalConfig), @sizeOf(session_mod.QuickTerminalConfig));
     try std.testing.expectEqual(@alignOf(c.MaruAppHostQuickTerminalConfig), @alignOf(session_mod.QuickTerminalConfig));
     try std.testing.expectEqual(@sizeOf(c.MaruAppHostQuickTerminalFrames), @sizeOf(session_mod.QuickTerminalFrames));
@@ -12783,32 +12638,8 @@ test "macOS app exported session API reports null outputs as ABI errors" {
         maru_macos_app_session_key_down(null, null, null),
     );
     try std.testing.expectEqual(
-        @as(c_int, @backingInt(Status.null_out)),
-        maru_macos_app_session_set_agent_session_archive_detail_smoke_gate(null, 0),
-    );
-    try std.testing.expectEqual(
         @as(u32, 0),
-        maru_macos_app_session_agent_session_archive_detail_smoke_gate_reached(null),
-    );
-    try std.testing.expectEqual(
-        @as(c_int, @backingInt(Status.null_out)),
-        maru_macos_app_session_set_agent_session_archive_smoke_gate(null, 0),
-    );
-    try std.testing.expectEqual(
-        @as(u32, 0),
-        maru_macos_app_session_agent_session_archive_smoke_gate_reached(null),
-    );
-    try std.testing.expectEqual(
-        @as(u64, 0),
-        maru_macos_app_session_agent_session_archive_smoke_active_surface_id(null),
-    );
-    try std.testing.expectEqual(
-        @as(u32, 0),
-        maru_macos_app_session_agent_session_archive_smoke_term_count(null),
-    );
-    try std.testing.expectEqual(
-        @as(c_int, @backingInt(Status.null_out)),
-        maru_macos_app_session_agent_session_archive_smoke_probe(null, c.MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_DOCK_CARD, null),
+        maru_macos_app_session_smoke_term_count(null),
     );
     try std.testing.expectEqual(
         @as(c_int, @backingInt(Status.null_out)),

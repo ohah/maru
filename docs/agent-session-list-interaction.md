@@ -1,5 +1,7 @@
 # 에이전트 세션 도크 — 선택·확장·geometry (§2.2)
 
+> **2026-12-25**: macOS 는 이 도크 화면을 지우고 [「이전 대화」 창](agent-session-list.md)으로 바꿨다. 남은 뜻은 Windows 도크와 중립 컴포넌트의 계약이고, macOS·AppKit 을 말하는 문장은 기록이다.
+
 카드 선택과 확장, 그 geometry 계약이다. 카드가 **어떻게 그려지는지**는 [카드 레이아웃](agent-session-list-layout.md)이 소유한다.
 
 > **절 번호는 파일을 넘어 이어진다.** 본문이 `§2.1.3`처럼 절만 가리키면 아래에서 소유 파일을 찾는다 — §1~§2·§2.3·§3~§5·§7~§8 [agent-session-list.md](agent-session-list.md) · §2.1~§2.1.3 [카드 레이아웃](agent-session-list-layout.md) · §2.2 [선택·확장·geometry](agent-session-list-interaction.md) · §2.1.4·§6 [구현 계획](plans/agent-session-list.md)

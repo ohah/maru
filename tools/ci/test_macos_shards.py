@@ -52,8 +52,8 @@ class Shards(unittest.TestCase):
 
     def test_all_extra_gates_once(self):
         actual = [n for i in range(3) for n, _ in m.sequence(i, 'test') if n != 'native-gates']
-        self.assertEqual(len(actual), 12)
-        self.assertEqual(len(set(actual)), 12)
+        self.assertEqual(len(actual), 11)
+        self.assertEqual(len(set(actual)), 11)
         self.assertEqual(set(actual), {x[2] for x in m.EXTRAS})
         for i in range(3):
             self.assertEqual(len(m.sequence(i, 'compile')), 1)

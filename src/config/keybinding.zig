@@ -455,6 +455,7 @@ pub const default_app_bindings = [_]AppBinding{
     .{ .chord = .{ .modifiers = .{ .command = true, .option = true }, .key = .{ .char = 'U' } }, .action = .view_page_source }, // Opt+Cmd+U: 페이지 소스 보기(Chrome 과 같다)
     .{ .chord = .{ .modifiers = .{ .command = true }, .key = .{ .char = 'P' } }, .action = .print_page }, // Cmd+P: Chromium 탭 인쇄(macOS 관례)
     .{ .chord = .{ .modifiers = .{ .command = true, .shift = true }, .key = .{ .char = 'N' } }, .action = .new_task }, // Cmd+Shift+N: 새 작업
+    .{ .chord = .{ .modifiers = .{ .command = true, .shift = true }, .key = .{ .char = 'H' } }, .action = .past_sessions }, // Cmd+Shift+H: 이전 대화
     .{ .chord = .{ .modifiers = .{ .command = true, .shift = true }, .key = .{ .char = 'U' } }, .action = .next_waiting_task }, // Cmd+Shift+U: 나를 기다리는 다음 작업
     .{ .chord = .{ .modifiers = .{ .command = true, .shift = true }, .key = .{ .char = 'L' } }, .action = .toggle_task_list }, // Cmd+Shift+L: 작업 ↔ 워크스페이스
     // Cmd+F: 스크롤백 Find 토글(macOS 보편 Find 단축키 — Terminal.app/iTerm2/브라우저 관례). 'f'→'F' fold,

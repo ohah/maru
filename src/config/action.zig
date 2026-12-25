@@ -153,6 +153,8 @@ pub const Action = union(enum) {
     toggle_devtools,
     // 「새 작업」 창을 연다(⌘⇧N) — 할 일을 적으면 AI 를 (고르면 독립 폴더 + 브랜치에) 띄운다. docs/task-list.md.
     new_task,
+    /// 이 Mac 에서 Claude·Codex 와 나눈 이전 대화를 찾아 잇는다(docs/agent-session-list.md). 기본 `Cmd+Shift+H`.
+    past_sessions,
     // 나를 기다리는 다음 작업으로 간다(⌘⇧U) — 답 필요가 먼저, 그다음 아직 안 본 결과. 답한 뒤 스스로 옮기지는 않는다.
     next_waiting_task,
     // 사이드바를 「작업」 목록과 「워크스페이스」 목록 사이에서 바꾼다(⌘⇧L).
@@ -384,6 +386,7 @@ pub fn parseAction(value: []const u8) ?Action {
     if (std.mem.eql(u8, value, "print_page")) return .print_page;
     if (std.mem.eql(u8, value, "toggle_devtools")) return .toggle_devtools;
     if (std.mem.eql(u8, value, "new_task")) return .new_task;
+    if (std.mem.eql(u8, value, "past_sessions")) return .past_sessions;
     if (std.mem.eql(u8, value, "next_waiting_task")) return .next_waiting_task;
     if (std.mem.eql(u8, value, "toggle_task_list")) return .toggle_task_list;
     if (std.mem.eql(u8, value, "show_task_changes")) return .show_task_changes;

@@ -66,7 +66,7 @@ pub fn formatRelativeTime(self: *AppSession, arena: std.mem.Allocator, delta_ns:
     _ = self;
     const ns: i128 = if (delta_ns < 0) 0 else delta_ns;
     const sec = @divFloor(ns, std.time.ns_per_s);
-    // 문구는 `agent_dock.formatAgentSessionArchiveRelativeAge` 와 **같은 키를 쓴다** — 같은 개념을
+    // 문구는 `past_sessions.relativeAge` 와 **같은 키를 쓴다** — 같은 개념을
     // 두 파일이 각자 적고 있었고(중복 리터럴), 그러면 한쪽만 고쳐지는 드리프트가 생긴다.
     // 여기는 arena 소유 슬라이스를 돌려주므로 스택 버퍼에 만든 뒤 복사한다(`i18n.format` 은 할당하지 않는다).
     var buf: [48]u8 = undefined;

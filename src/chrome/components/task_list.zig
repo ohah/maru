@@ -66,7 +66,7 @@ pub const Agent = enum {
         };
     }
 };
-pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, settled: bool, fold: u64, leftovers: bool, reopen: u64 };
+pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, settled: bool, fold: u64, leftovers: bool, reopen: u64, past_sessions };
 /// 줄 끝의 단추들. **칸이 따로다** — 같은 자리에서 ✓ 가 ✕ 로 바뀌면 치우려다 닫는다.
 pub const Buttons = struct {
     /// 확인하고 치우기.
@@ -123,6 +123,8 @@ pub const Line = union(enum) {
     leftover: Leftover,
     /// 목록이 비었을 때의 안내.
     hint: []const u8,
+    /// 맨 끝의 「이전 대화」 — 목록에 없는 대화를 찾는 입구.
+    past: struct { label: []const u8, key: []const u8 },
 };
 pub const Labels = struct {
     tasks: []const u8,
@@ -231,6 +233,7 @@ pub const Frame = struct {
                     .leftovers => |s| try b.leftovers(s.label, s.open, pad, p.width),
                     .leftover => |l| try b.leftover(l, pad, p.width),
                     .hint => |h| try b.hint(h, pad),
+                    .past => |x| try b.past(x.label, x.key, pad, p.width),
                 };
                 content += node.style.height.px;
                 try rows.append(a, node);
@@ -543,6 +546,21 @@ const Builder = struct {
             .semantics = .{ .role = .button, .label = try std.fmt.allocPrint(self.a, "{s}, {s}", .{ l.title, l.meta }), .focusable = true },
         }, cells);
     }
+    /// 「↺ 이전 대화 ⌘⇧H」 — 치운 작업과 같은 크기의 흐린 줄. 자주 누르는 것이 아니라 단추처럼 세우지 않는다.
+    fn past(self: *Builder, label: []const u8, key: []const u8, pad: f32, width: f32) !tree.UiNode {
+        const height = @round(self.row * 1.6);
+        const node_id = self.id();
+        const act = try self.action(node_id, .past_sessions);
+        const room = @max(width - pad * 2 - self.row, 0);
+        const key_w: f32 = if (key.len == 0) 0 else @min(@round(self.row * 2.3), room / 2);
+        const nodes = try self.a.alloc(tree.UiNode, 3);
+        nodes[0] = try self.text("↺", height, .{ .role = .metadata, .tone = .muted, .width = .{ .px = self.row } });
+        nodes[1] = try self.text(label, height, .{ .role = .metadata, .tone = .muted, .width = .{ .px = room - key_w } });
+        nodes[2] = try self.text(key, height, .{ .role = .metadata, .tone = .muted, .width = .{ .px = key_w } });
+        var style = fixed(height);
+        style.padding = .{ .left = pad, .right = pad };
+        return tree.card(.{ .id = node_id, .action = act, .cursor = .press, .direction = .row, .style = style, .paint = flat(false), .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .focusable = true } }, nodes);
+    }
     /// 작업 한 줄. 제목이 폭을 다 쓰게 끝 단추는 둘째 줄에 앉는다.
     ///
     ///   [표시] 제목 …………………………
@@ -724,9 +742,10 @@ test "task list UI: 줄은 작업을 열고 끝 단추는 치우며 머리와 �
         .{ .settled = .{ .label = "치운 작업 3", .open = false } },
         .{ .leftovers = .{ .label = "남은 폴더 1", .open = true } },
         .{ .leftover = .{ .key = 11, .agent = .codex, .title = "로그인", .meta = "maru · 파일 2개 바뀜" } },
+        .{ .past = .{ .label = "이전 대화", .key = "⌘⇧H" } },
     };
     try f.rebuild(sample(&lines));
-    for ([_]Intent{ .{ .mode = .workspaces }, .new_task, .{ .settle = 7 }, .{ .close = 9 }, .{ .restart = 9 }, .{ .settled = true }, .{ .leftovers = false }, .{ .reopen = 11 } }) |want| {
+    for ([_]Intent{ .{ .mode = .workspaces }, .new_task, .{ .settle = 7 }, .{ .close = 9 }, .{ .restart = 9 }, .{ .settled = true }, .{ .leftovers = false }, .{ .reopen = 11 }, .past_sessions }) |want| {
         const c = try center(&f, want);
         try std.testing.expectEqualDeep(want, f.hit(c.x, c.y).?.intent);
     }
@@ -743,8 +762,8 @@ test "task list UI: 줄은 작업을 열고 끝 단추는 치우며 머리와 �
     for (drawn.ops) |op| if (op == .text) {
         texts += 1;
     };
-    // 탭 2 · 새 작업 3 · 머리 2 · 첫 줄 6(표시·제목·기호·둘째 줄·단추·물은 말) · 둘째 줄 4(표시·기호 없음 · 다시 시작) · 치운 작업 2 · 남은 폴더 2 · 그 줄 3(제목·기호·둘째 줄).
-    try std.testing.expectEqual(@as(usize, 24), texts);
+    // 탭 2 · 새 작업 3 · 머리 2 · 첫 줄 6(표시·제목·기호·둘째 줄·단추·물은 말) · 둘째 줄 4(표시·기호 없음 · 다시 시작) · 치운 작업 2 · 남은 폴더 2 · 그 줄 3(제목·기호·둘째 줄) · 이전 대화 3.
+    try std.testing.expectEqual(@as(usize, 27), texts);
 }
 
 test "task list UI: 긴 제목은 낱말 사이에서 두 줄로 갈린다" {

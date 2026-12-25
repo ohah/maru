@@ -41,7 +41,6 @@ const preparePendingPasteTransfer = AppSession.preparePendingPasteTransfer;
 const StructuralCompositionReservation = AppSession.StructuralCompositionReservation;
 const RestoreAccountingSnapshot = AppSession.RestoreAccountingSnapshot;
 const WorkspaceSession = AppSession.WorkspaceSession;
-const agent_dock = app_session_mod.agent_dock;
 const config_mod = app_session_mod.config_mod;
 const dock_panel = app_session_mod.dock_panel;
 const pane_ops = @import("pane.zig");
@@ -426,14 +425,12 @@ pub fn takeWorkspaceRestoreDropped(self: *AppSession) u32 {
 }
 
 pub fn focusWorkspaceInput(self: *AppSession) void {
-    if (self.agent_session_archive_search_active and !@import("chrome_ime.zig").commitAll(self)) return;
     if (self.editor_search.focused != null and !app_session_mod.project_search_ops.blur(self)) return;
     dock_ops.cancelPendingDockFocus(self);
     // A terminal/body click takes the keyboard owner away from the archive list.  Without
     // releasing that ownership, Enter/PageUp/PageDown would keep driving an open dock while
     // the user was visibly typing in the workspace terminal.
-    agent_dock.releaseAgentSessionDockKeyFocus(self);
-    self.agent_session_dock_interaction.capture = null;
+    @import("dock.zig").releaseDockKeyFocus(self);
     self.focus_owner = .workspace;
     if (self.editorCaretBlinks()) self.resetCursorBlink();
     self.workspace_focus_pending = false;

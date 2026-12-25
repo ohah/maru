@@ -105,6 +105,8 @@ pub const Row = struct {
     title: []const u8,
     binding: []const u8, // 우측 정렬 키 표시("⌘T"); 미바인딩이면 ""
     selected: bool,
+    /// 고를 수 없는 설명 줄 — 흐리게 그린다.
+    muted: bool = false,
 };
 
 /// 키 처리(열려 있을 때만 호출 — host가 open 확인 후 디스패치). 모든 키를 소비하고 intent를 낸다(모달). query 변형
@@ -261,7 +263,7 @@ pub fn view(
         const row_y = y + @as(i32, @intCast((1 + i) * @as(usize, ch)));
         const title_runs = try arena.alloc(draw.Run, 1);
         title_runs[0] = .{ .text = row.title };
-        try out.append(arena, .{ .text = .{ .origin = .{ .x = x + @as(i32, @intCast(row_indent_cols * cw)), .y = row_y }, .runs = title_runs, .role = .surface_fg } });
+        try out.append(arena, .{ .text = .{ .origin = .{ .x = x + @as(i32, @intCast(row_indent_cols * cw)), .y = row_y }, .runs = title_runs, .role = if (row.muted) .muted_fg else .surface_fg } });
 
         if (row.binding.len > 0) {
             const bind_cols = overlay_input.displayCols(row.binding);

@@ -182,18 +182,11 @@ surface 격리·퇴역·없는 pane, 가득 찬 테이블의 선택과 퇴출을
   `python3 -m unittest discover -s tools/palette-ime -p 'test_*.py'`는 판정자의 의미/음성 대조이며
   실제 후보창 증거가 아니다. 산출물과 PNG는 저장소 밖에 둔다.
 
-- Session Dock 검색 입력: `mise exec -- zig build test-session-dock-search-input`.
-  `python3 tools/session-dock-ime/run.py --output <새 절대경로> --mode callbacks`는
-  private 소스 사본을 빌드해 실제 AppKit 검색 클릭·키 이벤트, 직접 marked/commit callback,
-  native caret 위치와 터미널 입력 복귀를 검증한다. `--mode live`는 실제 두벌식 HID와
-  한자 후보창 5개 및 독립 픽셀 판정까지 요구한다. callback 성공은 실제 OS 후보창 증거가 아니다.
-  이미 빌드한 관측 앱은 `--app <Maru.app/Contents/MacOS/maru-macos-app>`으로 재사용한다.
-  서명이 같은 staged bundle은 재실행 사이에 유지하며, 결과·화면은 저장소 밖에 둔다.
-  검색 문맥 범위/실패 원자성: `mise exec -- zig build test-inline-text-input test-session-dock-search-input`.
+- 「이전 대화」 창: `mise exec -- zig build test-past-sessions`(차례·거르기·입력 소유·폴더 고르기).
+  진짜 앱은 `python3 tools/test-past-sessions-app.py --app <maru-macos-app> --cli <maru> --output <새 절대경로>` —
+  격리 HOME 의 가짜 기록과 가짜 `claude`·`codex` 로 열기·거르기·이어 가기·지운 작업 폴더 되살리기를 재고 앱이 그린 화면을 남긴다.
+  검색 문맥 범위/실패 원자성: `mise exec -- zig build test-inline-text-input`.
   후보 관측 계약: `mise exec -- zig build test-session-host-cr6d-ime-candidate-evidence`.
-  검색 전용 candidate schema는 원본 callback 횟수와 query/preedit 전이를 검증하며 기존 terminal
-  candidate 판정자는 그대로 유지한다. live 모드는 후보창 5회 취소 뒤 실제 한자 선택도 확인한다.
-  독립 판정자 음성 대조: `python3 -m unittest discover -s tools/session-dock-ime -p 'test_*.py'`.
 
 ## Live Terminal Inspector
 
@@ -680,9 +673,7 @@ zig build test > /tmp/t.log 2>&1;  mise run test-verdict /tmp/t.log
 - macOS interactive shell live PTY Metal smoke 실행: `mise run macos-app-pty-interactive-metal-smoke` (`$MARU_INTERACTIVE_SHELL` 또는 `$SHELL -i`를 실제 AppKit/CAMetalLayer 창 경로에 태우고, AppKit synthetic `Cmd+B`에서 얻은 key event가 app host keybinding resolver를 통과해 marker command와 `exit`를 shell에 보내는지 확인한다. `zig-out/maru-macos-app-pty-interactive-metal-smoke/` 아래 raw/screen/snapshot/screenshot artifact를 남긴다. prompt/dotfile 영향을 받는 실제 shell을 visible renderer에 연결하지만, 아직 사용자가 계속 타이핑하는 제품 event loop는 아니다)
 - macOS live PTY Metal manual keyDown smoke 실행: `MARU_APP_PTY_METAL_KEYDOWN_SOURCE=manual MARU_APP_PTY_METAL_KEYDOWN_MS=15000 mise run macos-app-pty-metal-smoke` (Metal terminal window가 뜨면 사용자가 `Cmd+B`를 직접 누른다. 이 경로는 물리 키보드 -> 같은 Metal terminal window의 AppKit `keyDown:` -> Zig `terminal.KeyEvent` -> app host resolver -> PTY write -> Metal screenshot까지 확인하지만, 여전히 한 번의 smoke이고 지속 실행되는 제품 shell loop는 아니다)
 - macOS live PTY Metal smoke 계약 테스트: `mise run test-macos-app-pty-metal-smoke`
-- macOS agent-session archive AppKit smoke 실행: `mise run macos-agent-session-archive-smoke` (격리 HOME의 synthetic Codex/Claude JSONL로 실제 titlebar/dock/card pointer와 loading→ready, detail `resume`·`로그 보기`의 pointer/`⌘↵`·`⌘L`을 각각 새 AppKit process에서 확인한다. Codex resume은 절대 경로 fake `codex`의 `codex resume <id> --ask-for-approval <v> --sandbox <v> --model <m>` direct argv verdict만, Claude model scenario는 직속 transcript의 `message.model`과 fake `claude`의 `claude --resume <id> --permission-mode <v> --model <m>` verdict만 남긴다(두 fake provider 다 인자 수가 정확할 때만 verdict를 쓴다). reveal은 같은 external-open consumer의 allowlisted count만 남기며 실제 provider/Finder는 실행하지 않는다. `detail-stale` process는 loading paint 뒤 source를 atomic replace해 disabled stale detail을 확인하고, `reveal-recheck-pointer`는 ready 뒤 source를 replace해 external-open count=0과 `StaleArchiveSource` admission count=1을 확인한다. summary는 `zig-out/maru-agent-session-archive-smoke/<scenario>.summary.txt`에 남는다.)
-- Archive smoke의 HOME·번들·cwd·summary·캡처는 실행별 `/tmp/maru-agent-session-archive.*`에 놓고 부모 shell이 위 artifact 폴더로 반출한다. 실패 시 private 원본도 보존한다. `MARU_AGENT_SESSION_ARCHIVE_GUI=1 sh tools/test-macos-agent-session-archive.sh <절대 .app 실행 파일>`은 GUI launchd/LaunchServices 경로를 사용하며 화면 잠금 해제가 필요하다. 기본값은 직접 실행이다. 두 경로 모두 서명과 TCC 설정을 변경하지 않는다.
-- 캡처 오류 진단 회귀: `sh tools/test-macos-capture-diagnostics.sh`는 실제 공유 PPM writer의 RGB·stride와 open/header/pixels/close 실패를 검사한다. `python3 tools/test-macos-archive-harness.py`는 controlled child의 실패·timeout·캡처 오류·증거 반출·private 경로를 검사하며 실제 AppKit 검증을 대신하지 않는다. `python3 -m unittest discover -s tools/shared-restore-app -p 'test_gui_launch.py'`는 GUI 프로세스 소유권을 검사한다. 캡처 실패 로그는 최초 `stage`와 `errno`를 보존하고 기존 exit 1을 유지한다.
+- 캡처 오류 진단 회귀: `sh tools/test-macos-capture-diagnostics.sh`는 실제 공유 PPM writer의 RGB·stride와 open/header/pixels/close 실패를 검사한다.
 - 알림 클릭·상태 분리: `zig build test-notification-click-state` (15개. 발신 surface, 창·pane 이동·닫힌 대상, 훅/OSC 중복 억제, pane별 상태·알림과 backlog를 검증). `zig build test-notification-local-route` (22개. 실행별 epoch·숫자 파싱과 창 이동·원래 창 종료 뒤 현재 소유자 라우팅을 검증).
 - 커서·탭 전환 PTY 정착 회귀: `zig build test-cursor-pty-settlement` (12개. 실제 자식의 시작 문구와 줄바꿈을 기다리고, 지연된 시작 출력·백그라운드 에코 중 커서 위상·sync 전환·셀 픽셀 전송을 검사한다.)
 - macOS Swift/Zig app host ABI 계약 테스트: `mise run test-macos-app-host-abi` (Swift 제품 app host가 호출할 C ABI version, ownership capability, key/resize DTO layout을 Zig와 C header 양쪽에서 검증한다. aggregate에서는 process-global signal/seal/daemon namespace와 CoreText cache 행을 제외하고, 같은 명령이 실제 TTY exact 8 → external attach exact 1 → attach resolver exact 1 → generation event release exact 5 → CoreText import sentinel+cache reuse/eviction exact 2를 fresh process로 직렬 실행한다. CR6a-2 real-host launch 행은 `zig build test-session-host-cr6a2` 전용 artifact가 소유한다.)

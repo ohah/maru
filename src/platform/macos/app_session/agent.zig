@@ -3,10 +3,7 @@
 //!
 //! `app_session.zig`에서 목적별로 떼어낸 그룹이다(docs/app-session-decomposition.md §4.1 F14).
 //!
-//! **에이전트 세션 기록 도크는 여기가 아니다** — 그건 F1이 `agent_dock.zig`로 가져갔다. 이름이
-//! `agentSessionArchive*`인 열 개는 본문이 `agent_dock.agentSessionDockSmokeProbe(self)` 같은 위임
-//! 한 줄인 **F1의 ABI facade**라 제외했다(F8의 `scrollToCurrentMatch`와 같은 판단 — 남의 facade를
-//! 옮기면 원본에서 멀어진다).
+//! 지난 대화를 찾아 고르는 창은 `past_sessions.zig` 다 — 여기는 고른 대화를 새 터미널로 잇는 것까지다.
 //!
 //! 여기 있는 것은 **관측**이다. 에이전트가 무엇을 하고 있는지 주기적으로 읽어(`pollAgentKinds`·
 //! `pollAgentState`·`pollAgentTranscript`) 상태줄과 사이드바 행에 반영한다. 읽기 자체는 worker
@@ -32,7 +29,6 @@ const writeStatusLineCommand = AppSession.writeStatusLineCommand;
 const readStatusLineState = AppSession.readStatusLineState;
 const turnStateOf = AppSession.turnStateOf;
 const StatuslineLock = AppSession.StatuslineLock;
-const agent_dock = app_session_mod.agent_dock;
 const diag_gate = app_session_mod.diag_gate;
 const readFileAlloc = AppSession.readFileAlloc;
 const readFileState = AppSession.readFileState;
@@ -639,7 +635,10 @@ pub fn captureTurnSnapshot(self: *AppSession, surface_id: u64, facts: TurnFacts,
     if (title.len > 0) @memcpy(self.turn_snapshot_title[0..title.len], title);
 }
 
-/// provider 재개를 spawn 요청에 싣는 **조립과 그 저장소**. 세션 기록 도크의 재개(새 탭)와 재부팅 부활(RB2 —
+/// 시험이 이어 갈 때 진짜 provider 대신 띄울 실행 파일(절대 경로). 두지 않고 이어 가면 사용자 계정의 세션이 열린다.
+pub var test_provider_executable: ?[]const u8 = null;
+
+/// provider 재개를 spawn 요청에 싣는 **조립과 그 저장소**. 「이전 대화」의 재개(새 탭)와 재부팅 부활(RB2 —
 /// 원래 칸)이 이 하나를 쓴다 — 셸 래핑·ZDOTDIR·PATH 규칙이 두 자리에서 갈리지 않게.
 ///
 /// `req.args` 가 이 안의 버퍼를 가리키므로 **spawn 이 끝날 때까지 이 값이 제자리에 살아 있어야 한다**(지역
@@ -667,16 +666,13 @@ pub const AgentResumeLaunch = struct {
         // 규칙이 macOS 파일에만 살아, 다른 플랫폼이 재개를 붙일 때 조용히 빠진다.
         const args = agent_session_archive.resumeArgvFor(target, &self.argv_buf);
         self.argv = args;
-        // The isolated AppKit fixture supplies one absolute fake executable so it can prove the
-        // provider-native argv without starting a real account session or depending on the build
-        // runner's inherited PATH.  That seam stays a direct exec with no shell wrapper.
-        if (agent_dock.archiveSmokeFakeProviderExecutable(target.provider)) |fake_executable| {
-            req.command = fake_executable;
+        if (builtin.is_test) if (test_provider_executable) |fake| {
+            req.command = fake;
             req.args = args[1..];
             req.login = false;
             return;
-        }
-        // 제품 경로는 **사용자 로그인 셸을 거쳐** provider를 찾는다. 예전에는 `/usr/bin/env claude`를
+        };
+        // **사용자 로그인 셸을 거쳐** provider를 찾는다. 예전에는 `/usr/bin/env claude`를
         // 직접 exec했는데, 그러면 provider를 **부모 프로세스의 PATH에서만** 찾는다. 터미널에서 띄운
         // 앱은 셸 PATH를 상속해 우연히 동작했지만 Dock/Finder에서 띄운 앱은 실패했다 — GUI 앱이
         // 물려받는 PATH에는 `~/.local/bin`이나 버전 매니저 shim이 없다(실측: `launchctl getenv PATH`
@@ -730,10 +726,18 @@ pub fn resumeAgentSessionInNewTerm(self: *AppSession, record: *const agent_sessi
     }, &req);
     // cwd는 **명령 문자열에 넣지 않고** spawn 작업 디렉터리로만 전달한다 — 셸 메타문자가 명령으로
     // 재해석될 여지를 두지 않는다.
-    if (usableRestoreCwd(record.parsed.cwd)) |cwd| req.cwd = cwd;
+    if (usableRestoreCwd(@import("past_sessions.zig").startFolder(record))) |cwd| req.cwd = cwd;
     const term = try term_ops.createTerm(self, req, size, cfg.queue_capacity, provider_command, launch.argv[0]);
     errdefer term_ops.destroyTerm(self, term);
     try pane.terms.append(self.allocator, term);
+    // 작업 목록에 바로 서고, 꺼지면 「다시 시작」이 이 대화를 잇는다(에이전트가 뜨기 전과 끝난 뒤에는 프로세스로 알 수 없다).
+    term.task.launched = true;
+    term.task.worked = true;
+    term.task.setTitle(record.parsed.title); // Claude 가 제 제목을 내면 그것이 이긴다
+    term.task.provider = switch (record.parsed.provider) {
+        .claude => .claude,
+        .codex => .codex,
+    };
     self.focusTerm(pane.terms.items.len - 1);
 }
 
@@ -1086,10 +1090,9 @@ pub fn agentObserverIntervalTicks(self: *const AppSession) u32 {
 /// 호출된다. 커서 blink(updateCursorBlink)와 달리 스피너는 활성 surface의 출력과 무관한 애니메이션이라, 출력 게이트
 /// (`output>0`이면 resetCursorBlink, else updateCursorBlink)에 얹으면 안 된다 — 연속 출력(SSH firehose·바쁜 원격 TUI)이
 /// 매 tick 스피너 advance를 굶겨 **다른 탭의 running 에이전트 스피너가 멈추던** 버그의 근본 수정(§10.5 primary). 사이드바에
-/// **실제로 보이는** 카드 중 running 에이전트가 있거나 archive worker가 목록을 읽는 동안에만 위상을 진행하고 사이드바만 부분
-/// 투영(chrome_dirty)한다. archive spinner도 같은 wall-clock 위상을 재사용해 별도 tick/타이머를 만들지 않는다.
+/// **실제로 보이는** 카드 중 running 에이전트가 있을 때만 위상을 진행하고 사이드바만 부분 투영(chrome_dirty)한다.
 pub fn advanceAgentSpinner(self: *AppSession) void {
-    if (!anyAgentRunning(self) and !self.agent_session_archive_loading) {
+    if (!anyAgentRunning(self)) {
         self.agent_spin_last_ns = 0; // running 없음 — 무동작 + baseline 리셋(다음 running이 새 위상으로 시작)
         return;
     }

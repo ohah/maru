@@ -193,6 +193,7 @@ pub fn run(self: *AppSession, intent: c.Intent) void {
         .fold => |key| toggleFold(self, key),
         .changes => |key| task_merge.run(self, .changes, key),
         .finish => |key| task_merge.run(self, .finish, key),
+        .past_sessions => self.dispatchAppAction(.past_sessions),
         .restart => |key| if (openTask(self, key)) {
             self.task_list.restart = .{ .key = key, .at_ms = root.monotonicMs() };
         },
@@ -739,6 +740,7 @@ pub fn collect(self: *AppSession, collected: *std.ArrayList(AppSession.Collected
     var lines: std.ArrayList(c.Line) = .empty;
     const found = gather(self, a) catch return;
     if (shown == .tasks) buildLines(self, a, found, &lines) catch return;
+    if (shown == .tasks) appendPast(self, a, &lines) catch return;
     var waiting: usize = 0;
     for (found.items) |item| waiting += @intFromBool(item.need.answers());
     const tasks_label = if (waiting == 0) i18n.t(.task_list_tab) else std.fmt.allocPrint(a, "{s} ●", .{i18n.t(.task_list_tab)}) catch return; // 수를 적으면 작업이 그만큼인 줄 안다
@@ -790,6 +792,13 @@ pub fn collect(self: *AppSession, collected: *std.ArrayList(AppSession.Collected
             .colors = .{ .default_fg = self.appearance.theme.foreground },
         } });
     }
+}
+
+/// 목록 끝의 「이전 대화」 — 닫은 작업과 maru 밖의 대화는 이 목록에 없다.
+fn appendPast(self: *AppSession, a: std.mem.Allocator, out: *std.ArrayList(c.Line)) !void {
+    const key_buf = try a.create([command_catalog.max_chord_display_len]u8);
+    const chord = command_catalog.chordForAction(self.loaded_config.keyBindingResolver(), .past_sessions);
+    try out.append(a, .{ .past = .{ .label = i18n.t(.past_row), .key = if (chord) |ch| command_catalog.formatChord(ch, key_buf) else "" } });
 }
 
 fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *std.ArrayList(c.Line)) !void {

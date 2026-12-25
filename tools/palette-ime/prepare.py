@@ -25,8 +25,8 @@ def prepare(repo, snapshot):
     session.write_text(once(session.read_text(), '        debug_fixtures.maybeDebugOpenNativeEditor(self);',
                            '        debug_fixtures.maybeDebugOpenNativeEditor(self);\n        debug_fixtures.observePaletteIME(self);'))
     host = snapshot / 'src/platform/macos/MaruAppHost.swift'
-    text = once(host.read_text(), '    private func maybeRunAgentSessionArchiveSmoke() {',
-                '    private func maybeRunAgentSessionArchiveSmoke() {\n'
+    text = once(host.read_text(), '    private func maybeRunDividerSmoke() {',
+                '    private func maybeRunDividerSmoke() {\n'
                 '        if ProcessInfo.processInfo.environment["MARU_PALETTE_IME"] != nil { tickPaletteIME(); return }')
     text = once(text, '    func insertText(_ string: Any, replacementRange: NSRange) {\n        imeLog(',
                 '    func insertText(_ string: Any, replacementRange: NSRange) {\n'

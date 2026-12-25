@@ -78,7 +78,7 @@ test "CR5d-2 경계는 기존 Window 이동 뒤 fresh abandon commit 하나만 �
         },
     ));
 
-    const abandon = between(term, "pub fn abandonTermAt(", "/// Read-only fixture evidence") orelse
+    const abandon = between(term, "pub fn abandonTermAt(", "pub fn termBackend(") orelse
         return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(usize, 1), count(abandon, "destroyTermWithAbandonBackend("));
     try std.testing.expectEqual(@as(usize, 0), count(abandon, "closeAndDetach("));

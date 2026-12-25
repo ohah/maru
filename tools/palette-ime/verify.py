@@ -109,7 +109,7 @@ def validate(report, candidate):
             require(transition['closed'][key] == int(cancelled[key]), 'cancel report binding')
     # The carrier's existing checker owns its Han/韓 transition contract; use it
     # directly instead of growing a second version of that policy here.
-    path = Path(__file__).resolve().parents[1] / 'session-dock-ime/verify.py'
+    path = Path(__file__).with_name('candidate_transitions.py')
     spec = importlib.util.spec_from_file_location('search_candidate_verify', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

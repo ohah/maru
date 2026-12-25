@@ -107,7 +107,7 @@ pub fn now(self: *const AppSession) u64 {
     return @intCast(@max(0, @divTrunc(std.Io.Clock.awake.now(self.io).nanoseconds, std.time.ns_per_ms)));
 }
 pub fn scaleMilli(self: *const AppSession) u32 {
-    return @import("../../agent_dock.zig").agentSessionDockScaleMilli(self);
+    return @import("../../dock.zig").dockScaleMilli(self);
 }
 pub fn metrics(self: *const AppSession) component.types.Metrics {
     return component.types.Metrics.resolveForWidth(scaleMilli(self), self.editor_search.expanded, self.editor_search.replacing, dock.dockListTextWidthPx(self));
@@ -236,7 +236,6 @@ pub fn open(self: *AppSession) void {
     self.chrome_host.find.setInputFocused(false);
     @import("../../web.zig").cancelAddrEdit(self, false);
     @import("../../sidebar_ime.zig").setActive(self, false);
-    self.agent_session_archive_search_active = false;
     @import("../../scm_dock.zig").blurCommit(self);
     self.editor_search.ime_epoch +|= 1;
     self.editor_search.setFocused(0);
@@ -561,7 +560,6 @@ pub fn apply(self: *AppSession, intent: component.ids.Intent, generation: u64) v
             self.chrome_host.find.setInputFocused(false);
             @import("../../web.zig").cancelAddrEdit(self, false);
             @import("../../sidebar_ime.zig").setActive(self, false);
-            self.agent_session_archive_search_active = false;
             @import("../../scm_dock.zig").blurCommit(self);
             st.setFocused(index);
             st.fields[index].moveEnd(false);

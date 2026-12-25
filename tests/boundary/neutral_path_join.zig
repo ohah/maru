@@ -72,9 +72,9 @@ test "대조군: 스캐너가 실제로 소스를 읽고 있다" {
 
 // **아직 안 고친 자리를 원장으로 남긴다** — 목록에서 빠진 것과 "알면서 남긴 것" 이 구별돼야 한다.
 //
-// `agent_session_archive_backend.zig` 와 `agent_session_archive_scope_backend.zig` 가 같은 방식으로
-// `~/.claude/projects`·`~/.codex/sessions` 경로를 잇고, 그 값이 에이전트 도크의 목록으로 간다. 같은 결함
+// `agent_session_archive_backend.zig` 가 같은 방식으로
+// `~/.claude/projects`·`~/.codex/sessions` 경로를 잇고, 그 값이 이전 대화의 목록으로 간다. 같은 결함
 // 이지만 그 표면은 **W8.5b** 슬라이스 몫이라 여기서 건드리지 않았다(docs/plans/windows-platform.md).
-// 그 슬라이스가 오면 위 `neutral_bound_sources` 에 두 파일을 더하고 `joinNeutral` 로 바꾼다.
+// 그 슬라이스가 오면 위 `neutral_bound_sources` 에 그 파일을 더하고 `joinNeutral` 로 바꾼다.
 //
-// 이 주석이 곧 원장이다 — 지우려면 그 두 파일을 목록에 넣은 뒤에 지운다.
+// 이 주석이 곧 원장이다 — 지우려면 그 파일을 목록에 넣은 뒤에 지운다.

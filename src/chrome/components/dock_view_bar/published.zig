@@ -90,7 +90,7 @@ test "dock header publication shares grid slots actions and semantic generations
     try std.testing.expect(!f.current(m));
     f.publish(m);
     try std.testing.expect(f.generation > old);
-    m.rect.w = 193;
+    m.rect.w = @intCast(bar.slot_count * 4 * 8 + 33); // 칸은 다 들어가고 동작 둘은 못 들어가는 폭
     f.publish(m);
     try std.testing.expect(f.rect(actionId(0)) == null);
     try std.testing.expect(f.rect(slotId(0)) != null);

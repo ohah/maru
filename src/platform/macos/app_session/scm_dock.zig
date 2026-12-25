@@ -1,7 +1,7 @@
 //! 소스 컨트롤 도크의 **호스트 배선**(component ↔ AppSession).
 //!
 //! `session/scm_view.zig`의 행 모델을 component props로 투영하고, 만들어진 tree를 그리고, 포인터를
-//! 그 tree로 라우팅한다. Session Dock(`agent_dock.zig`)과 **같은 경로**를 쓴다 — 두 도크 뷰가 서로 다른
+//! 그 tree로 라우팅한다. 다른 도크 뷰와 **같은 경로**를 쓴다 — 두 도크 뷰가 서로 다른
 //! 배선을 가지면 같은 컬럼에서 뷰를 갈아 끼울 때 스크롤·호버·히트테스트 규칙이 갈린다.
 //!
 //! **여기서 행 높이를 다시 곱하지 않는다.** 기하의 단일 출처는 component의 `DockMetrics`이고, 이 파일은
@@ -29,7 +29,6 @@ const agent_ops = @import("agent.zig");
 const scroll_ops = @import("scroll.zig"); // 목록 스크롤 상한(스크롤바 기하의 max_offset)
 const term_ops = @import("term.zig"); // 명령 주입 대상(활성 터미널) 판정 — P6b
 const settings_ops = @import("settings.zig"); // 컨텍스트 메뉴 열고 닫기(브랜치 메뉴와 같은 장치)
-const agent_dock = @import("agent_dock.zig");
 const scm_view = app_session_mod.scm_view;
 const scm_row_capacity = app_session_mod.scm_row_capacity;
 const git_backend_mod = app_session_mod.git_backend_mod;
@@ -47,13 +46,13 @@ const scm_items = maru.scm_items;
 /// 도크가 그릴 **backing 스케일**. **Session Dock과 같은 값**을 쓴다 — 같은 컬럼의 두 뷰가 다른 축으로
 /// 커지면 뷰를 갈아 끼울 때 행 높이가 튄다(docs/editor-surface-dock.md §3.5).
 ///
-/// **`agentSessionDockUiZoomMilli`가 아니라 `agentSessionDockScaleMilli`다**(사용자 보고 2026-08-18).
+/// **`dockZoomMilli`가 아니라 `dockScaleMilli`다**(사용자 보고 2026-08-18).
 /// 앞의 것은 **UI zoom만**(폰트 비율)이고, `DockMetrics.resolve`·`typography`가 받는 것은 **backing
 /// 스케일 × zoom**이다(`ui/spacing.zig`: "resolves logical steps once at backing scale"). zoom만 주면
 /// Retina(backing 2000)에서 이 도크의 모든 치수가 **절반**이 되고, 글리프는 실제 장치 스케일로 래스터돼
 /// 글자가 뭉개져 보인다 — 1x 화면(캡처 하니스 포함)에서는 두 값이 같아 **증상이 아예 안 나타난다**.
 pub fn scmDockScaleMilli(self: *const AppSession) u32 {
-    return agent_dock.agentSessionDockScaleMilli(self);
+    return dock_ops.dockScaleMilli(self);
 }
 
 /// 스크롤 투영의 항목 열. 높이는 component가 정하고(`DockMetrics.itemHeight`) 이 구조체는 그 함수를
@@ -1377,7 +1376,7 @@ fn turnTime(arena: std.mem.Allocator, captured_s: i64, now_s: i64) []const u8 {
 /// 커밋 히스토리 탭이다: 몇 달 전 커밋에 `03-14 09:21` 은 오히려 읽기 어렵다.
 fn relativeTime(self: *AppSession, arena: std.mem.Allocator, delta_s: i64) []const u8 {
     _ = self;
-    // 문구는 `agent_dock`·`notification` 과 **같은 키를 쓴다** — 같은 개념을 세 파일이 각자 적으면
+    // 문구는 `past_sessions`·`notification` 과 **같은 키를 쓴다** — 같은 개념을 세 파일이 각자 적으면
     // 한쪽만 고쳐지는 드리프트가 생긴다(i18n 리터럴 게이트가 이 자리를 잡았다).
     // `i18n.format` 은 할당하지 않으므로 스택 버퍼에 만든 뒤 arena 로 복사한다.
     var buf: [48]u8 = undefined;
@@ -5638,8 +5637,7 @@ test "턴 요약: 캡처가 센 편집 수를 tree 의 수와 **나란히** 말�
 
 /// 도크가 **소스 컨트롤 뷰로 키를 들고 있을 때**의 PageUp/PageDown/Home/End.
 ///
-/// Session Dock(`agent_dock.handleAgentSessionDockScrollKey`)과 같은 규율이고, 다른 것은 상한의 출처뿐이다 —
-/// 여기서는 마지막 투영이 남긴 `scmScrollExtent`를 읽는다(세 탭의 목록 출처가 달라 그 자리가 유일한
+/// 상한은 마지막 투영이 남긴 `scmScrollExtent`를 읽는다(세 탭의 목록 출처가 달라 그 자리가 유일한
 /// 단일 출처다).
 ///
 /// **커밋 상자가 편집 중이어도 양보하지 않는다(적대적 검증 1회차 정정).** 처음엔 "Home/End 는 caret 의
@@ -5701,9 +5699,9 @@ test "소스 컨트롤 키보드 스크롤: 한 행을 남기고 · 끝으로 �
     session.dock.collapsed = false;
     session.dock.view = .source_control;
     try std.testing.expect(dock_ops.dockVisible(session));
-    session.agent_session_dock_key_focus = false;
+    session.dock_key_focus = false;
     try std.testing.expect(!handleScmDockScrollKey(session, .{ .key = .page_down, .modifiers = .{} }));
-    session.agent_session_dock_key_focus = true;
+    session.dock_key_focus = true;
     session.dock.view = .explorer;
     try std.testing.expect(!handleScmDockScrollKey(session, .{ .key = .page_down, .modifiers = .{} }));
     session.dock.view = .source_control;

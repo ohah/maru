@@ -1,7 +1,7 @@
 //! 도크(dock) 일반 — view 전환·레이아웃·크기, 도크 리스트 스크롤바, 포커스 큐, SCM 뷰 스크롤.
 //!
 //! `app_session.zig`에서 목적별로 떼어낸 그룹이다(docs/app-session-decomposition.md §4.1 F5).
-//! 도크 **안에 사는 내용물**은 이미 각자의 그룹으로 갔다 — 에이전트 세션 기록은 `agent_dock.zig`(F1),
+//! 도크 **안에 사는 내용물**은 이미 각자의 그룹으로 갔다 — 소스 컨트롤은 `scm_dock.zig`,
 //! 파일 탐색기·패널은 `file_panel.zig`(F2). 여기 남은 것은 그 내용물을 담는 **그릇**이다.
 //!
 //! 그래서 이 그룹은 작다(35개·484줄). 대신 pub화가 4개뿐이라 지금까지 중 비용 대비 효율이 가장 좋다.
@@ -35,7 +35,6 @@ const dock_view_bar = app_session_mod.dock_view_bar;
 const icons = app_session_mod.icons;
 const AgentSessionArchiveSmokeProbe = app_session_mod.AgentSessionArchiveSmokeProbe;
 const scm_dock_ops = @import("scm_dock.zig");
-const agent_dock = app_session_mod.agent_dock;
 const dock_list_scroll_ids = app_session_mod.dock_list_scroll_ids;
 const dock_list_scroll_max_entries = app_session_mod.dock_list_scroll_max_entries;
 const dock_list_scrollbar_width_px = app_session_mod.dock_list_scrollbar_width_px;
@@ -48,7 +47,6 @@ const file_panel_ops = @import("file_panel.zig");
 const project_search_ops = @import("editor/search/dock.zig");
 const outline_ops = @import("editor/outline.zig");
 const pane_ops = @import("pane.zig");
-const agent_dock_ops = @import("agent_dock.zig");
 
 pub fn appendDockSurfaceIds(self: *AppSession, out: []u64, start: usize) usize {
     var n = start;
@@ -472,36 +470,25 @@ pub fn dockListScrollbarGeometry(self: *const AppSession) ?chrome.ui.scroll_area
 /// 남겨 둔다.
 pub fn setDockView(self: *AppSession, view: dock_panel.View) void {
     if (self.dock.view == view) return;
-    if (self.agent_session_archive_search_active and !@import("chrome_ime.zig").commitAll(self)) return;
-    // `dock.size == 0`은 view별 자동 폭 sentinel이다. 따라서 explorer(180pt)와
-    // agent_sessions(640pt) 사이에서는 창 resize를 기다리지 않고 같은 event에서 모든 pane의
+    // `dock.size == 0`은 view별 자동 폭 sentinel이다. 따라서 자동 폭이 다른
+    // 두 뷰 사이에서는 창 resize를 기다리지 않고 같은 event에서 모든 pane의
     // grid와 Swift에 돌려주는 active rect를 갱신해야 한다. 수동 폭은 하나의 persisted state라
     // view 전환만으로 resize하지 않는다.
     const auto_right_width_changed = dockVisible(self) and self.dock.size == 0 and
         dock_layout.defaultRightPtForView(self.dock.view) != dock_layout.defaultRightPtForView(view);
-    if (self.dock.view == .agent_sessions and view != .agent_sessions) agent_dock.cancelAgentSessionArchive(self);
     // 소스 컨트롤을 떠나면 커밋 상자 편집을 뗀다. 남겨 두면 조합 중이던 글자가 확정되지 않은 채
     // 남아 다음에 돌아왔을 때 그대로 떠 있고(입력기는 이미 그 조합을 잊었다), 포커스 플래그도
-    // 클릭 없이 살아난다 — Session Dock 키 포커스를 같은 이유로 놓는 자리다.
+    // 클릭 없이 살아난다 — 도크 키 포커스를 같은 이유로 놓는 자리다.
     if (self.dock.view == .source_control and view != .source_control) scm_dock_ops.blurCommit(self);
     if (self.dock.view == .project_search and view != .project_search and !project_search_ops.leave(self)) return;
     self.dock.view = view;
     self.editor_outline.interaction = .{};
-    // The SessionDock's component-local keyboard/pointer focus is meaningful only while its
-    // tree is visible.  Returning later must not resurrect a stale PageUp/PageDown owner.
-    if (view != .agent_sessions) self.agent_session_dock_interaction = .{};
     // 뷰 전환은 어느 방향이든 도크 키보드 소유권을 놓는다. 들어올 때도 아직 누른 적이 없고,
     // 나갈 때 남겨 두면 다시 돌아왔을 때 클릭 없이 Enter를 가져간다.
-    agent_dock.releaseAgentSessionDockKeyFocus(self);
+    releaseDockKeyFocus(self);
     if (view != .explorer and file_panel_ops.fileTreeFocused(self)) file_panel_ops.restoreFileTreeFocus(self);
     // 뷰로 들어올 때 한 번 읽는다(§3.5의 갱신 시점 ①). 폴링하지 않는다.
     if (view == .source_control) git_ops.refreshGitStatus(self);
-    if (view == .agent_sessions) {
-        agent_dock.refreshAgentSessionArchiveScopeSnapshots(self);
-        self.agent_session_archive_project_scope_surface_id = term_ops.activeSurface(self).id;
-        agent_dock.requestAgentSessionArchiveScopeRoots(self, null);
-        agent_dock.refreshAgentSessionArchive(self, false);
-    }
     if (auto_right_width_changed) {
         for (self.tabs.items) |tab| pane_ops.resizeTabPanes(self, tab);
         pane_ops.recomputeActivePaneRect(self);
@@ -511,30 +498,47 @@ pub fn setDockView(self: *AppSession, view: dock_panel.View) void {
     self.workspaceChanged(.dock);
 }
 
-/// A cold app starts with its dock hidden.  The fixture must enter through the same titlebar
-/// control a user uses before it can click the session view switcher; returning this geometry
-/// does not open the dock or request a file picker.
-pub fn dockLauncherSmokeProbe(self: *const AppSession) AgentSessionArchiveSmokeProbe {
-    const rect = file_panel_ops.filePanelDockControlRect(self) orelse return .{};
-    return .{
-        .x_px = @floatFromInt(rect.x),
-        .y_px = @floatFromInt(rect.y),
-        .width_px = @floatFromInt(rect.w),
-        .height_px = @floatFromInt(rect.h),
-        .present = true,
-        .enabled = true,
-    };
+/// 도크 안 primary down은 키보드를 도크로 넘긴다. 행뿐 아니라 헤더·빈 여백도 포함한다 — 사용자가 도크를 눌렀다는
+/// 사실이 소유권이고, 그 frame에 어떤 action rect가 있었는지가 아니다. `/`·Enter·Page 처럼 터미널에도 뜻이 있는
+/// 키는 이 소유권이 있을 때만 도크가 갖는다.
+pub fn takeDockKeyFocus(self: *AppSession) void {
+    if (self.dock_key_focus) return;
+    self.dock_key_focus = true;
+    self.metal_dirty = true;
+}
+
+/// 도크의 keyboard 소유권을 놓는다(터미널 클릭·뷰 전환·접기) — 선택·스크롤 위치는 그대로다. `focus_owner`는 도크를
+/// 눌러도 `.workspace`에 머무르므로, 놓지 않으면 터미널로 돌아온 뒤에도 도크가 키를 가져간다.
+pub fn releaseDockKeyFocus(self: *AppSession) void {
+    if (!self.dock_key_focus) return;
+    self.dock_key_focus = false;
+    self.metal_dirty = true;
+}
+
+/// 도크 글자·행의 배율 — 화면 배율에 ⌘+/− 글자 크기 비율을 곱한다. 터미널의 글꼴·줄 간격·셀 크기는 넣지 않는다.
+/// 배치·글자·그리기·누르는 자리가 **같은 값**을 써야 보이는 것과 눌리는 것이 갈리지 않는다. 비율은 좁은 도크에서 누를 자리와
+/// 읽을 밀도를 지키도록 묶는다.
+pub fn dockScaleMilli(self: *const AppSession) u32 {
+    const backing = if (self.scale_milli == 0) @as(u32, 1000) else self.scale_milli;
+    const product = @as(u64, backing) * @as(u64, dockZoomMilli(self));
+    return @intCast(@min((product + 500) / 1000, @as(u64, std.math.maxInt(u32))));
+}
+
+pub const dock_zoom_min_milli: u32 = 750;
+pub const dock_zoom_max_milli: u32 = 1500;
+
+pub fn dockZoomMilli(self: *const AppSession) u32 {
+    const base = self.base_font_size;
+    const current = self.appearance.font.size;
+    if (!(base > 0) or !(current > 0)) return 1000;
+    const ratio = current / base;
+    if (!std.math.isFinite(ratio)) return 1000;
+    return @intFromFloat(std.math.clamp(@round(ratio * 1000.0), @as(f32, dock_zoom_min_milli), @as(f32, dock_zoom_max_milli)));
 }
 
 /// 진입 훅. 같은 뷰로 다시 들어와도 불린다.
 ///
-/// **가시성 가드가 필수다** — `setDockView`는 도크가 닫힌 상태에서도 불리므로(workspace restore 등),
-/// 가드가 없으면 보이지도 않는 도크 때문에 사용자 이력 전체를 스캔한다.
-///
-/// 스캔 요청은 **항상 `force = false`**로 한다. 취소된 세대의 재요청은 `agent_dock.updateAgentSessionArchive`가
-/// 단독으로 소유한다(그쪽만 `force = true`). 양쪽이 force를 쓰면 도크를 빠르게 여닫을 때
-/// `취소 → 재요청 → 취소`가 반복된다 — 취소 시 `agent_session_archive_completed_ns`가 갱신되지 않아
-/// TTL 가드도 걸리지 않기 때문이다.
+/// **가시성 가드가 필수다** — `setDockView`는 도크가 닫힌 상태에서도 불린다(workspace restore 등).
 pub fn onDockViewPresented(self: *AppSession, view: dock_panel.View) void {
     if (view == .project_search) project_search_ops.changed(self);
     if (view == .outline) {
@@ -546,8 +550,6 @@ pub fn onDockViewPresented(self: *AppSession, view: dock_panel.View) void {
     // 여기인 이유**는 그쪽이 «같은 뷰면 되돌아가기» 라, 창이 이미 탐색기인 채로 복원되면 안 서기
     // 때문이다. 왜 질의 자리가 아니라 진입 자리인지는 `ensureIgnoreBackend` 주석에 있다.
     if (view == .explorer and dockVisible(self)) git_ops.ensureIgnoreBackend(self);
-    if (!agent_dock.shouldRefreshArchiveOnPresent(dockVisible(self), view)) return;
-    agent_dock.refreshAgentSessionArchive(self, false);
 }
 
 /// 스크롤바가 정한 위치를 지금 보이는 목록에 적용한다. 각 뷰의 setter가 clamp·리페인트·fade 리셋을
@@ -584,7 +586,6 @@ pub fn dockListScroll(self: *AppSession) ?DockListScroll {
             .extent = scroll_ops.scmScrollExtent(self),
             .offset_px = scroll_ops.scmEffectiveScrollPx(self),
         },
-        // 에이전트 세션 도크는 자기 tree(`session_dock.build`)를 이미 갖고 있다.
         else => null,
     };
 }
@@ -592,10 +593,8 @@ pub fn dockListScroll(self: *AppSession) ?DockListScroll {
 /// 도크에서 **이 뷰를 보여 준다**. 도크를 여는 모든 경로가 여기를 지난다.
 ///
 /// `setDockView`(전환)와 `onDockViewPresented`(진입)를 나누는 이유: 전환 함수는 "같은 뷰면 no-op"이
-/// 맞지만, **진입은 같은 뷰여도 일어난다**. 둘을 한 함수에 두었더니 `dock.view`가 이미
-/// `agent_sessions`인 채로 도크를 열면 맨 앞 조기 반환에 걸려 아카이브 스캔 요청이 아예 나가지
-/// 않았다(도크를 떠날 때 `agent_dock.cancelAgentSessionArchive`가 진행 중 스캔을 취소하므로 닫았다 여는 흐름에서
-/// 특히 잘 드러난다 — 목록도 스피너도 없이 비어 있고 새로 고침을 눌러야 나타났다).
+/// 맞지만, **진입은 같은 뷰여도 일어난다**. 둘을 한 함수에 두면 `dock.view`가 이미 그 뷰인 채로 도크를 열 때 맨 앞
+/// 조기 반환에 걸려 진입 때 할 일이 빠진다.
 pub fn enterDockView(self: *AppSession, view: dock_panel.View) void {
     setDockView(self, view);
     if (self.dock.view != view) return;

@@ -425,27 +425,6 @@ pub fn abandonTermAt(
     }
 }
 
-/// Read-only fixture evidence that opening an inline archive disclosure did not replace the
-/// user's active terminal surface. A zero result means there is no initialized active
-/// surface, never an archive-detail sentinel.
-pub fn agentSessionArchiveSmokeActiveSurfaceId(self: *const AppSession) u64 {
-    if (!self.surface_initialized or self.tabs.items.len == 0) return 0;
-    return activeSurfaceConst(self).id;
-}
-
-/// Read-only fixture evidence for the same ownership boundary. The count covers every
-/// visible tab/pane Term, so a former archive-tab implementation would change it when the
-/// card was activated. Saturation keeps this observer total even for malformed fixtures.
-pub fn agentSessionArchiveSmokeTermCount(self: *const AppSession) u32 {
-    var count: u32 = 0;
-    for (self.tabs.items) |tab| {
-        for (tab.panes.items) |pane| {
-            count = std.math.add(u32, count, @intCast(pane.terms.items.len)) catch return std.math.maxInt(u32);
-        }
-    }
-    return count;
-}
-
 /// P2 seam(docs/persistent-session-host.md §13 P2): 이 창의 terminal runtime 계약 표면. GUI는 이 backend에
 /// opaque handle(`Term.rt.handle`)을 넘겨 spawn/attach/pump/close/terminate/observe를 수행하고 `*LivePtySession`을
 /// 직접 만지지 않는다. backend는 참조만 드는 값이라 매번 만들어도 무해하고, 반환된 vtable의 ctx는

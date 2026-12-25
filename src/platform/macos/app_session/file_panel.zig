@@ -78,7 +78,6 @@ const PendingRenameRemap = app_session_mod.PendingRenameRemap;
 const RestoredFileEntries = AppSession.RestoredFileEntries;
 const Tab = app_session_mod.Tab;
 const Term = app_session_mod.Term;
-const agent_dock = app_session_mod.agent_dock;
 const dock_layout = app_session_mod.dock_layout;
 const dock_panel = app_session_mod.dock_panel;
 const file_panel_bridge = app_session_mod.file_panel_bridge;
@@ -2912,15 +2911,11 @@ pub fn restoredPaneHasPath(self: *AppSession, pane: *Pane, path: []const u8) boo
 
 pub fn activateFilePanelDockControl(self: *AppSession) void {
     const action = filePanelDockControlAction(self) orelse return;
-    if (self.agent_session_archive_search_active and !@import("chrome_ime.zig").commitAll(self)) return;
     const old_presented = self.dock.presented;
     const old_collapsed = self.dock.collapsed;
-    // A collapsed right dock has no consumer for archive work.  Withdraw the current
-    // generation before changing geometry so reopening can request a fresh snapshot.
-    if (action == .collapse and self.dock.view == .agent_sessions) agent_dock.cancelAgentSessionArchive(self);
     // 열기/접기/펴기 어느 것도 도크 **내용**을 누른 게 아니다. 접었다 편 뒤 클릭 없이 Enter가
     // 도크로 가지 않도록 소유권을 놓는다(게이트의 `dock_ops.dockVisible`만으로는 재표시 때 되살아난다).
-    agent_dock.releaseAgentSessionDockKeyFocus(self);
+    dock_ops.releaseDockKeyFocus(self);
     switch (action) {
         .open => {
             self.dock.presented = true;

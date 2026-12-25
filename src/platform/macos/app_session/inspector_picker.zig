@@ -45,7 +45,6 @@ pub fn nodes(self: *AppSession, a: std.mem.Allocator) ![]const inspect.Node {
                 try append(a, &out, .file_tree, .{ .entries = self.file_tree_entries.items, .generation = self.file_tree_published_generation }, 0, 0);
             },
             .source_control => try append(a, &out, .scm, .{ .entries = self.scm_dock_entries.items, .generation = self.scm_dock_snapshot_generation }, @floatFromInt(content.x), @floatFromInt(content.y)),
-            .agent_sessions => try append(a, &out, .agent_sessions, .{ .entries = self.agent_session_dock_entries.items, .generation = self.agent_session_dock_snapshot_generation }, @floatFromInt(content.x), @floatFromInt(content.y)),
             else => {},
         }
     }

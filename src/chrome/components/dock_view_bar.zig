@@ -8,6 +8,7 @@
 //! (sub-pixel quad는 셀 배경에 먹혀 사라진다 — docs 기준: 셀 격자 위젯은 셀 정렬).
 
 const std = @import("std");
+const builtin = @import("builtin");
 pub const published = @import("dock_view_bar/published.zig");
 
 /// 도크 기하(`split_tree.Rect`)와 **같은 좌표 규약**(u32)이다. 레이어를 넘지 않으려고 타입을 재선언하되,
@@ -16,8 +17,9 @@ pub const Rect = struct { x: u32, y: u32, w: u32, h: u32 };
 
 /// v1 슬롯 수. 어떤 뷰가 몇 번째인지는 **호출자(session)가 안다** — chrome은 도메인 enum을 모르고 자리만 센다
 /// (레이어 경계: chrome 컴포넌트는 session을 import하지 않는다). 목업의 나머지 칸은 **그리지 않는다** —
-/// 누를 수 없는 아이콘을 띄우지 않는다(§3.5).
-pub const slot_count: usize = 5;
+/// 누를 수 없는 아이콘을 띄우지 않는다(§3.5). 세션 기록 화면은 Windows 도크에만 있어 그쪽이 한 칸 많다
+/// (macOS 는 「이전 대화」 창 — `dock_panel.View.forSlot` 과 짝).
+pub const slot_count: usize = if (builtin.os.tag == .windows) 5 else 4;
 
 /// 슬롯 하나의 **기준** 셀 수 — 칸 수를 고정하는 픽스처·테스트(`Grid.fixedCols`)가 쓴다(제품은 pt 토큰에서 환산한다). **아이콘이 2셀**(사이드바 에이전트 아이콘과
 /// 같은 `width=2` — 합성 아이콘은 슬롯 크기에 맞춰 스케일되므로 2칸이면 또렷하고 크다)이고 좌우 여백 1셀씩이라

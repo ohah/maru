@@ -39,7 +39,7 @@ uint32_t maru_macos_editor_url_drain(struct MaruAppHostSession *session, uint8_t
 /* v269: DevTools in its own window — maru_macos_devtools_windows / _page / _take_raise / _close and maru_macos_app_session_attach_devtools. */
 /* v270: MARU_WEB_KEY_ROUTE_TO_PAGE — keys the DevTools screen owns (zoom, find, open file …) skip the menu bar. */
 /* v271: maru_macos_app_set_assistive_technology — browser.engine = auto. */
-#define MARU_MACOS_APP_HOST_ABI_VERSION 271u
+#define MARU_MACOS_APP_HOST_ABI_VERSION 272u
 
 /* A request notification carries no borrowed state and may run on a connection thread.
    Register after start; enqueue work on the main queue, never call app operations inline. */
@@ -116,21 +116,6 @@ int maru_macos_app_session_chrome_ime_substring(struct MaruAppHostSession *sessi
 #define MARU_FILE_TREE_TRASH_OUTCOME_MOVED_VERIFIED 1u
 #define MARU_FILE_TREE_TRASH_OUTCOME_MOVED_UNVERIFIED 2u
 #define MARU_FILE_TREE_PATH_CAPACITY 4096u
-#define MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_DOCK_CARD 1u
-#define MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_RESUME 2u
-#define MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_REVEAL_LOG 3u
-#define MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_FOCUS_LIVE 4u
-#define MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_DOCK_AGENT_SESSIONS 5u
-#define MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_DOCK_LAUNCHER 6u
-#define MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_REFRESH 7u
-#define MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_EXPANDED_SCROLL_ANCHOR 8u
-#define MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_SCOPE_ROW 9u
-#define MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_SEARCH 10u
-#define MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_EXPANDED_CARD 11u
-/* v197: header sort toggle hit rect (AS6-b). state = display order 0 newest / 1 oldest. The
-   DOCK_CARD probe's state is the first visible card's snapshot array ordinal (its position in the
-   immutable record list) — not a source identity, title, path or action token. */
-#define MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_SORT_TOGGLE 12u
 
 /* browser.wait의 Zig protocol ↔ Swift polling 숫자 계약. app_host_abi.zig 테스트가 L2 상수와 정합을 고정한다. */
 #define MARU_BROWSER_WAIT_DEFAULT_TIMEOUT_MS 25000u
@@ -296,22 +281,6 @@ typedef struct MaruAppHostSessionConfig {
        완성한다. 일반 새 Window/quick/smoke는 0. v142. */
     uint32_t defer_initial_surface;
 } MaruAppHostSessionConfig;
-
-/* AS4-c fixture가 마지막으로 paint된 capability rectangle만 읽는 fixed-width snapshot.
-   present=0이면 나머지 필드는 사용하면 안 된다. 제목, 세션 ID, 경로, 원문, 실행 가능한
-   action token은 의도적으로 없다. 좌표는 MaruMetalTerminalView backing pixel 기준이다. */
-typedef struct MaruAppHostAgentSessionArchiveSmokeProbe {
-    uint64_t request_id;
-    /* read-only completed SessionDock tree generation; no source/action payload. v161. */
-    uint64_t generation;
-    float x_px;
-    float y_px;
-    float width_px;
-    float height_px;
-    uint32_t state;
-    uint32_t present;
-    uint32_t enabled;
-} MaruAppHostAgentSessionArchiveSmokeProbe;
 
 typedef struct MaruAppHostFrameSummary {
     uint32_t abi_version;
@@ -717,42 +686,8 @@ int32_t maru_macos_app_session_key_down(
     const MaruAppHostKeyEvent *event,
     MaruAppHostFrameSummary *out_summary
 );
-/* AS4-c fixture-only detail-worker gate.  The gate has no archive/action mutation
-   capability: it can only hold/release a worker before the no-follow source read,
-   and report whether that worker has reached the hold point.  v151. */
-int32_t maru_macos_app_session_set_agent_session_archive_detail_smoke_gate(
-    MaruAppHostSession *session,
-    uint32_t blocked
-);
-uint32_t maru_macos_app_session_agent_session_archive_detail_smoke_gate_reached(
-    const MaruAppHostSession *session
-);
-/* AS4 snapshot-replace fixture-only scan gate. It only blocks/releases a detached scan before
-   discovery; normal refresh input remains the sole path that submits the worker. v160. */
-int32_t maru_macos_app_session_set_agent_session_archive_smoke_gate(
-    MaruAppHostSession *session,
-    uint32_t blocked
-);
-uint32_t maru_macos_app_session_agent_session_archive_smoke_gate_reached(
-    const MaruAppHostSession *session
-);
-/* Read-only evidence for the stale-reveal fixture: this becomes 1 only when an ordinary detail
-   action reached the no-follow identity admission and was rejected as stale. v155. */
-uint32_t maru_macos_app_session_agent_session_archive_smoke_stale_reveal_count(
-    const MaruAppHostSession *session
-);
-/* Closed-fixture-only evidence that the currently open Claude archive detail retained a
-   non-empty parsed model. Returns a boolean only; model/session/path text is never exported. v156. */
-uint32_t maru_macos_app_session_agent_session_archive_smoke_claude_model_present(
-    const MaruAppHostSession *session
-);
-/* Closed-fixture-only ownership observers. They expose neither archive content nor mutation:
-   the AppKit archive smoke compares these values before card activation and while detail is
-   loading/ready to prove the disclosure did not create a Term or change active focus. v159. */
-uint64_t maru_macos_app_session_agent_session_archive_smoke_active_surface_id(
-    const MaruAppHostSession *session
-);
-uint32_t maru_macos_app_session_agent_session_archive_smoke_term_count(
+/* Read-only observer for the divider smoke: how many terminals this window holds. v159. */
+uint32_t maru_macos_app_session_smoke_term_count(
     const MaruAppHostSession *session
 );
 /* Closed-fixture-only observer for the C0 save-conflict AppKit smoke (docs/native-editor-document-
@@ -816,13 +751,6 @@ int32_t maru_macos_app_session_divider_smoke_probe(
     MaruAppHostDividerSmokeProbe *out_probe
 );
 
-/* target은 MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_* 중 하나여야 한다. 읽기 전용이며
-   paint/publish된 rect만 반환한다. v152. */
-int32_t maru_macos_app_session_agent_session_archive_smoke_probe(
-    const MaruAppHostSession *session,
-    uint32_t target,
-    MaruAppHostAgentSessionArchiveSmokeProbe *out_probe
-);
 int32_t maru_macos_app_session_resize(
     MaruAppHostSession *session,
     const MaruAppHostResizeEvent *event,

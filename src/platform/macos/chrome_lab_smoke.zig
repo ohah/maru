@@ -73,7 +73,7 @@ const cell_height_px: u32 = 16;
 /// [font-strategy.md](../../../docs/font-strategy.md) "Chrome 텍스트 face" 이고, 그 절은 도크도
 /// `font.family`(사용자 폰트)를 쓴다고 정한다(사용자 결정 2026-08-08 — 도크가 시스템 UI face 인데
 /// 옆 사이드바가 사용자 monospace 면 앱이 폰트 설정을 절반만 따르는 셈이다). 세 도크의 배선이 실제로
-/// 그렇다(`file_tree_dock`·`scm_dock`·`agent_dock` 이 모두 `self.appearance.font.family` 를 넘긴다).
+/// 그렇다(`file_tree_dock`·`scm_dock` 이 모두 `self.appearance.font.family` 를 넘긴다).
 ///
 /// **2026-08-24 까지 도크 시나리오만 빈 face(system UI, 비례)였다.** 그래서 커밋된 도크 골든이 전부
 /// 제품이 쓰지 않는 폰트로 찍혀 있었고, 라벨의 advance·말줄임·겹침 축을 **하나도 증언하지 못했다**.

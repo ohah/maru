@@ -8,7 +8,7 @@ const editor = @import("mod.zig");
 const symbols_client = @import("symbols.zig");
 const pane = @import("../pane.zig");
 const dock = @import("../dock.zig");
-const agent_dock = @import("../agent_dock.zig");
+const dock_ops = @import("../dock.zig");
 const chrome = maru.chrome;
 const component = chrome.components.outline;
 const model = maru.session.editor.outline;
@@ -141,7 +141,7 @@ fn rebuild(self: *AppSession) !void {
 }
 
 pub fn scaleMilli(self: *const AppSession) u32 {
-    return agent_dock.agentSessionDockScaleMilli(self);
+    return dock_ops.dockScaleMilli(self);
 }
 pub fn rowHeight(self: *const AppSession) u32 {
     return component.types.Metrics.resolve(scaleMilli(self)).row_h;
@@ -225,7 +225,7 @@ pub fn apply(self: *AppSession, intent: component.ids.Intent, generation: u64) v
         .navigate => |index| {
             if (index >= state.model.items.items.len) return;
             editor.navigateTo(self, .{ .offset = state.model.items.items[index].symbol.target }) catch return;
-            agent_dock.releaseAgentSessionDockKeyFocus(self);
+            dock_ops.releaseDockKeyFocus(self);
             refreshForFocus(self);
         },
         .toggle => |index| {

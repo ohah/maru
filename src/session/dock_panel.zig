@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const i18n = @import("../i18n.zig"); // 표시 문자열 단일 출처
 const split_tree = @import("split_tree.zig");
 
@@ -15,7 +16,7 @@ const split_tree = @import("split_tree.zig");
 /// | --- | --- |
 /// | `explorer` | `app_session/file_panel.zig` · `followActiveTerminalCwd` |
 /// | `source_control` | `app_session/git.zig` · `followActiveTerminalRepo` |
-/// | `agent_sessions` | `app_session/agent_dock.zig` · `refreshAgentSessionArchiveProjectScopeForFocus` |
+/// | `agent_sessions` | Windows 도크에만 있다(`main.zig`) — macOS 는 「이전 대화」 창이 그 일을 한다 |
 /// | `outline` | `app_session/editor/outline.zig` · `refreshForFocus` |
 ///
 /// 이 표를 판정자가 **exhaustive switch 로** 물고 있다(`app_session.zig` — 「도크 뷰는 전부 활성 pane 을
@@ -35,7 +36,7 @@ pub const View = enum {
     /// 는 이 enum 의 성질이고, chrome 은 session 을 import 할 수 없다. 호출자마다 `0 => .explorer`
     /// 를 적으면 뷰를 하나 더할 때 한 곳만 고쳐져 **바의 두 번째 칸이 다른 화면을 연다.**
     pub fn forSlot(index: usize) ?View {
-        return switch (index) {
+        return switch (if (has_sessions or index < order(.agent_sessions)) index else index + 1) {
             0 => .explorer,
             1 => .source_control,
             2 => .agent_sessions,
@@ -45,8 +46,16 @@ pub const View = enum {
         };
     }
 
+    /// 세션 기록 화면이 있는 도크인가. 없으면 그 칸을 건너뛴다(칸 수는 `dock_view_bar.slot_count`).
+    const has_sessions = builtin.os.tag == .windows;
+
     /// `forSlot` 의 역. 지금 뷰의 칸을 강조할 때 쓴다.
     pub fn slot(self: View) usize {
+        const at = self.order();
+        return if (has_sessions or at <= order(.agent_sessions)) at else at - 1;
+    }
+
+    fn order(self: View) usize {
         return switch (self) {
             .explorer => 0,
             .source_control => 1,
@@ -59,7 +68,7 @@ pub const View = enum {
     /// workspace 텍스트 → 뷰. 모르는 이름은 null이고 호출자가 기본값으로 clamp한다.
     pub fn parse(name: []const u8) ?View {
         inline for (@import("type_info_fields").enumFields(View)) |field| {
-            if (std.mem.eql(u8, name, field.name)) return @field(View, field.name);
+            if (std.mem.eql(u8, name, field.name)) return if (has_sessions or @field(View, field.name) != .agent_sessions) @field(View, field.name) else null;
         }
         return null;
     }
@@ -522,20 +531,17 @@ test "dock panel: restore rejects a persisted HTML editor mode" {
 }
 
 test "슬롯 순서: forSlot 과 slot 이 서로의 역이다" {
-    // **모든 뷰가 칸을 갖고, 칸마다 뷰가 하나다.** 뷰를 더하면 여기서 걸린다 — 그때 바의 칸 수
+    // **보이는 뷰가 모두 칸을 갖고, 칸마다 뷰가 하나다.** 뷰를 더하면 여기서 걸린다 — 그때 바의 칸 수
     // (`chrome.components.dock_view_bar.slot_count`)도 함께 봐야 한다.
-    for (std.enums.values(View)) |v| {
-        try std.testing.expectEqual(v, View.forSlot(v.slot()).?);
-    }
     var seen = @as([@import("type_info_fields").enumFields(View).len]bool, @splat(false));
-    var i: usize = 0;
-    while (i < seen.len) : (i += 1) {
-        const v = View.forSlot(i) orelse return error.TestUnexpectedResult;
+    var count: usize = 0;
+    while (View.forSlot(count)) |v| : (count += 1) {
         try std.testing.expect(!seen[@backingInt(v)]); // 두 칸이 같은 뷰를 가리키지 않는다
         seen[@backingInt(v)] = true;
+        try std.testing.expectEqual(count, v.slot());
     }
-    // 칸 수를 넘으면 없다.
-    try std.testing.expectEqual(@as(?View, null), View.forSlot(seen.len));
+    // 세션 기록은 Windows 도크에만 있다. 나머지는 하나도 빠지지 않는다.
+    for (std.enums.values(View)) |v| try std.testing.expectEqual(v != .agent_sessions or View.has_sessions, seen[@backingInt(v)]);
 }
 
 test "비교 기준마다 탭 라벨이 «다르다» — 같은 파일의 여럿을 탭에서 가른다" {

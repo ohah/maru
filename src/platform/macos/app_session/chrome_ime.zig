@@ -1,9 +1,9 @@
-//! Session Dock's editable input boundary. The neutral bounded projection owns ranges;
+//! Editable input boundary of the past-conversations picker. The neutral bounded projection owns ranges;
 //! this adapter alone publishes accepted commits to the canonical query/filter.
 const std = @import("std");
 const maru = @import("maru");
 const app = @import("../app_session.zig");
-const dock = @import("agent_dock.zig");
+const past_sessions = @import("past_sessions.zig");
 pub const Range = maru.inline_text_input.Range;
 const Context = maru.inline_text_input.Context;
 const trust_ime = @import("trust_picker_ime.zig");
@@ -87,9 +87,9 @@ pub fn projection(self: *app.AppSession) ?Projection {
 }
 
 fn fixedGeneration(self: *app.AppSession) ?u64 {
-    if (self.ime_terminal_target_id != null or self.inputFocus() != .agent_session_search) return null;
-    if (self.ime_search_owner) |owner| if (owner != self.agent_session_search_generation) return null;
-    const token = self.agent_session_search_generation;
+    if (self.ime_terminal_target_id != null or self.inputFocus() != .past_sessions) return null;
+    if (self.ime_search_owner) |owner| if (owner != self.past_sessions_ime_generation) return null;
+    const token = self.past_sessions_ime_generation;
     return if (token < (@as(u64, 1) << 50)) token else null;
 }
 
@@ -99,8 +99,8 @@ fn fixedProjection(self: *app.AppSession) ?*Context {
 }
 
 fn sync(self: *app.AppSession) ?*Context {
-    const field = &self.agent_session_archive_search;
-    const context = &self.agent_session_search_ime;
+    const field = &self.chrome_host.past_sessions.input;
+    const context = &self.past_sessions_ime;
     if (!context.matches(field.query.items, field.preedit.items)) {
         if (!context.reset(field.query.items, field.preedit.items)) return null;
     }
@@ -108,21 +108,21 @@ fn sync(self: *app.AppSession) ?*Context {
 }
 
 fn reserve(self: *app.AppSession) bool {
-    const field = &self.agent_session_archive_search;
+    const field = &self.chrome_host.past_sessions.input;
     field.query.ensureTotalCapacity(self.allocator, maru.inline_text_input.query_limit) catch return false;
     field.preedit.ensureTotalCapacity(self.allocator, maru.inline_text_input.marked_limit) catch return false;
     return true;
 }
 
 fn publishPreedit(self: *app.AppSession, context: *const Context) void {
-    const field = &self.agent_session_archive_search;
+    const field = &self.chrome_host.past_sessions.input;
     field.preedit.clearRetainingCapacity();
     field.preedit.appendSliceAssumeCapacity(context.preedit());
     self.metal_dirty = true;
 }
 
 fn publish(self: *app.AppSession, context: *Context) void {
-    const field = &self.agent_session_archive_search;
+    const field = &self.chrome_host.past_sessions.input;
     const length = context.committedLength();
     std.debug.assert(length <= maru.inline_text_input.query_limit);
     var bytes: [maru.inline_text_input.query_limit]u8 = undefined;
@@ -131,12 +131,7 @@ fn publish(self: *app.AppSession, context: *Context) void {
     field.query.clearRetainingCapacity();
     field.query.appendSliceAssumeCapacity(bytes[0..length]);
     context.accepted(field.query.items);
-    if (changed) {
-        dock.rebuildAgentSessionArchiveFilter(self);
-        dock.resetAgentSessionDockScroll(self);
-        self.agent_session_archive_selected = null;
-        dock.closeAgentSessionInlineDetail(self);
-    }
+    if (changed) past_sessions.recompute(self);
     self.metal_dirty = true;
 }
 
@@ -257,7 +252,7 @@ pub fn end(self: *app.AppSession, event: ?maru.terminal.KeyEvent) bool {
         return true;
     }
     if (self.ime_marked_changed) {
-        if (context.marked == null) _ = context.reset(self.agent_session_archive_search.query.items, "");
+        if (context.marked == null) _ = context.reset(self.chrome_host.past_sessions.input.query.items, "");
         return true;
     }
     if (event) |key| {

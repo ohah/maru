@@ -9,7 +9,7 @@
 //! `webKeyRoute`(F11이 이미 가져간 것의 허브 facade)도 제외했다.
 //!
 //! IME는 **터미널과 chrome 필드 둘 다**를 상대한다 — `imeSetPreedit`가 `addr_field`·
-//! `agent_session_archive_search`를 먼저 보고 없으면 터미널로 간다. 그래서 web(F11)이나 특정 표면
+//! `past_sessions`를 먼저 보고 없으면 터미널로 간다. 그래서 web(F11)이나 특정 표면
 //! 그룹이 아니라 입력 라우팅 그룹의 소유다.
 
 const std = @import("std");
@@ -23,7 +23,6 @@ const status_bar_ops = @import("status_bar.zig");
 const AppSession = app_session_mod.AppSession;
 const input_ops = app_session_mod.input_ops;
 const web_ops = app_session_mod.web_ops;
-const agent_dock = app_session_mod.agent_dock;
 const chrome_ime = @import("chrome_ime.zig");
 const scm_dock_ops = app_session_mod.scm_dock_ops;
 const placeholder_cell_height_px = app_session_mod.placeholder_cell_height_px;
@@ -334,7 +333,7 @@ pub fn imeSetPreedit(self: *AppSession, bytes: []const u8) void {
         .settings => self.chrome_host.settings.setSearchPreedit(bytes), // 세팅 검색줄 조합(고정 버퍼 — OverlayInput과 별개)
         .rename => self.rename_input.setPreedit(self.allocator, bytes) catch {},
         .sidebar_search => self.sidebar_search_input.setPreedit(self.allocator, bytes) catch {},
-        .agent_session_search => self.agent_session_archive_search.setPreedit(self.allocator, bytes) catch {},
+        .past_sessions => self.chrome_host.past_sessions.input.setPreedit(self.allocator, bytes) catch {},
         // **조합은 포커스를 따라간다**(§5.1 — "두 입력 사이 포커스 이동과 IME 조합이 각각 독립").
         // 검색어 칸에 고정하면 바꿀 문자열을 한글로 치는 동안 조합 글자가 **위 줄에 쌓인다**
         // (적대적 검증 2026-08-27이 계약 문장을 근거로 잡았다).
@@ -395,7 +394,7 @@ pub fn imeComposingActive(self: *AppSession) bool {
         .settings => self.chrome_host.settings.searchPreedit().len > 0,
         .rename => self.rename_input.preedit.items.len > 0,
         .sidebar_search => self.sidebar_search_input.preedit.items.len > 0,
-        .agent_session_search => self.agent_session_archive_search.preedit.items.len > 0,
+        .past_sessions => self.chrome_host.past_sessions.input.preedit.items.len > 0,
         .find => self.chrome_host.find.focused().preedit.items.len > 0,
         .palette => self.chrome_host.palette.input.preedit.items.len > 0,
         .symbol_picker => self.chrome_host.symbol_picker.input.preedit.items.len > 0,
@@ -594,23 +593,6 @@ pub fn imeEnd(self: *AppSession, event: ?terminal.KeyEvent) void {
     // OOM으로 누적이 잘렸으면 통째로 버린다 — 반쪽 문자열을 PTY에 보내지 않는다(#14).
     if (self.ime_insert_failed) return;
     if (chrome_ime.end(self, event)) return;
-    // AppKit commits plain printable keys through insertText, bypassing the ordinary
-    // key route. Preserve the dock-owned slash action only for this exact unmarked
-    // key transaction; IME text, paste and terminal-owned slashes remain text.
-    if (!composing and !self.ime_did_delete and
-        agent_dock.agentSessionDockOwnsKeys(self) and
-        std.mem.eql(u8, self.ime_inserted.items, "/"))
-    {
-        if (event) |ev| {
-            if (!ev.modifiers.command and !ev.modifiers.control and !ev.modifiers.option and switch (ev.key) {
-                .char => |cp| cp == '/',
-                else => false,
-            }) {
-                _ = self.handleKeyEvent(ev) catch return;
-                return;
-            }
-        }
-    }
     var decision = imeDecide(composing, self.ime_inserted.items, self.ime_marked_changed, self.ime_did_delete);
     if (decision == .ignore) {
         if (self.ime_terminal_target_id) |target_id| {
@@ -1409,7 +1391,7 @@ pub fn imeCursorRect(self: *AppSession) ImeCursorRect {
         .inspector => app_session_mod.inspector_ops.imeCaretRect(self),
         .settings => self.settings_search_caret,
         .sidebar_search => sidebar_ops.sidebarSearchCaretRect(self),
-        .agent_session_search => agent_dock.agentSessionDockSearchCaretRect(self),
+        .past_sessions => chrome.components.palette.caretRect(&self.chrome_host.past_sessions, props),
         .find => chrome.components.find.caretRect(&self.chrome_host.find, props),
         .palette => chrome.components.palette.caretRect(&self.chrome_host.palette, props),
         // 심볼 피커도 같은 컴포넌트라 같은 caret 계산을 쓴다(§7.5).

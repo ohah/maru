@@ -18,7 +18,7 @@ HOME_OVERRIDING_ENV = ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CACHE_HOME', 'XDG
 def identity(node):
     if node is None:
         return None
-    generation = node['generation'] if node['source'] in ('file_tree', 'scm', 'agent_sessions', 'pane_divider') else 0
+    generation = node['generation'] if node['source'] in ('file_tree', 'scm', 'pane_divider') else 0
     return node['source'], node['id'], generation
 
 
@@ -99,8 +99,8 @@ def run(app, output, number):
     root = Path(tempfile.mkdtemp(prefix='mit-', dir='/tmp'))
     for directory in ('home', 'work', 'cache', 'state', 'host', 'backups'):
         (root / directory).mkdir()
-    source = 'file_tree' if number <= 5 or number > 15 else 'scm' if number <= 10 else 'agent_sessions'
-    dock = {'file_tree': '1', 'scm': 'scm', 'agent_sessions': 'sessions'}[source]
+    source = 'file_tree' if number <= 5 or number > 15 else 'scm'
+    dock = {'file_tree': '1', 'scm': 'scm'}[source]
     work = root / 'work'
     (work / 'sample.txt').write_text('tree fixture\n')
     (work / 'folder').mkdir()
@@ -109,10 +109,6 @@ def run(app, output, number):
     subprocess.run(['git', '-C', str(work), 'add', '.'], check=True)
     subprocess.run(['git', '-C', str(work), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture'], check=True)
     (work / 'sample.txt').write_text('changed tree fixture\n')
-    archive = root / 'home/.codex/sessions/2026/10/21'
-    archive.mkdir(parents=True)
-    fixture = Path(__file__).resolve().parents[2] / 'tests/fixtures/agent-session-archive/codex-ready.jsonl'
-    (archive / 'rollout-tree.jsonl').write_text(fixture.read_text().replace('"cwd":"/tmp"', '"cwd":' + json.dumps(str(work))))
     (root / 'demo.sh').write_text(f'cd "{work}"\nexec /bin/sh -i\n')
     (root / 'config').write_text(f'session.keep-alive-after-quit=false\nworkspace.restore=false\nworkspace.root={work}\nshell.command=/bin/sh\nshell.args={root}/demo.sh\nui.language={"en" if number % 2 else "ko"}\n')
     placement = (number - 1) % 5

@@ -700,7 +700,7 @@ pub fn maybeDebugOpenSettings(self: *AppSession) void {
             // A manually sized dock is needed to expose every real header slot.
             if (std.mem.eql(u8, name, "header-wide")) self.dock.size = 360;
             // Exercise the real dock collectors, not synthetic inspection nodes.
-            dock_ops.openDockTo(self, if (std.mem.eql(u8, name, "scm")) .source_control else if (std.mem.eql(u8, name, "sessions")) .agent_sessions else .explorer);
+            dock_ops.openDockTo(self, if (std.mem.eql(u8, name, "scm")) .source_control else .explorer);
         }
         std.log.info("inspector capture opened={any}, ready={any}", .{ @import("inspector.zig").visible(self), self.surface_initialized });
         if (std.c.getenv("MARU_INSPECTOR_TAB")) |tab| {
@@ -1667,8 +1667,7 @@ pub fn applyForcedBranchMenu(self: *AppSession) void {
 /// 이 자리가 못 박는 유일한 순서다.**
 ///
 /// 바로 앞의 `applyForcedScmTab` 과의 상대 순서는 **옮기기 전 자리를 그대로 둔 것**일 뿐, 확인된 제약이
-/// 없다 — `selectScmTab` 은 `dock.view` 를 읽지 않고, `openDockTo` 는 `scm_tab` 을 읽지 않는다
-/// (`shouldRefreshArchiveOnPresent` 가 `.agent_sessions` 에서만 참이다). 둘이 스치는 자리는 하나다:
+/// 없다 — `selectScmTab` 은 `dock.view` 를 읽지 않고, `openDockTo` 는 `scm_tab` 을 읽지 않는다. 둘이 스치는 자리는 하나다:
 /// `selectScmTab` → `forgetScrollExtent` 가 재는 뷰포트 높이가 `dockGeometry` 를 거쳐 `dock.view` 와
 /// `presented` 를 본다. 그 값은 같은 프레임의 투영(`rememberScrollExtent`)이 덮으므로 화면에 남지 않는다.
 pub fn applyForcedScmView(self: *AppSession) void {

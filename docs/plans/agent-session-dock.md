@@ -1,5 +1,7 @@
 # 에이전트 세션 기록 도크 구현 계획
 
+> **2026-12-25**: macOS 는 이 도크 화면을 지우고 [「이전 대화」 창](../agent-session-list.md)으로 바꿨다. 남은 뜻은 Windows 도크와 중립 컴포넌트의 계약이고, macOS·AppKit 을 말하는 문장은 기록이다.
+
 Codex·Claude 세션 기록 도크(AS1~AS4)의 구현 계획·완료 이력이다. 계약의 단일 출처는 [에이전트 세션 기록 도크](../agent-session-list.md)다.
 
 ## 에이전트 세션 기록 도크 (AS1·AS2·ML1~3b 구현, AS3-a/AS3-b 제품 SessionDock 연결, AS3 잔여 gate·AS4-a 구현)

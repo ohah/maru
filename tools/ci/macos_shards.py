@@ -21,7 +21,6 @@ EXTRAS = (
     (0, "after", "ssh-pipe-cleanup", ("python3", "tools/test-ssh-pipe-cleanup.py")),
     (0, "after", "ssh-wait-retry", ("python3", "tools/test-ssh-wait-retry.py")),
     (1, "after", "capture-diagnostics", ("sh", "tools/test-macos-capture-diagnostics.sh")),
-    (1, "after", "archive-harness", ("python3", "tools/test-macos-archive-harness.py")),
     (1, "after", "shared-restore-oracles", ("python3", "-m", "unittest", "discover", "-s", "tools/shared-restore-app", "-p", "test_gui_launch.py")),
     (1, "after", "palette-ime-oracles", ("python3", "-m", "unittest", "discover", "-s", "tools/palette-ime", "-p", "test_*.py")),
     (1, "after", "address-ime-oracles", ("python3", "-m", "unittest", "discover", "-s", "tools/address-ime", "-p", "test_*.py")),

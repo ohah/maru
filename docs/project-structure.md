@@ -167,12 +167,12 @@ src/
 
     app_session/        app_session.zig에서 목적별로 떼어낸 그룹 구현(docs/plans/app-session-decomposition.md §4.1 F 시리즈).
                         find.zig(⌘F orchestration — E1. 스크롤백과 **편집기 문서** 둘 다 배선한다.
-                        어느 쪽을 검색할지는 활성 Term이 정하고, 편집기 쪽 일치 계산은 L2 session/editor/find.zig다), agent_dock.zig(에이전트 세션 기록 도크 —
-                        아카이브 스캔·필터·스크롤·인라인 상세, F1+F3 병합), file_panel.zig(파일 탐색기·파일
+                        어느 쪽을 검색할지는 활성 Term이 정하고, 편집기 쪽 일치 계산은 L2 session/editor/find.zig다), past_sessions.zig(「이전 대화」 창 —
+                        훑은 기록을 고르고 거르기, 지운 작업 폴더 되살리기), file_panel.zig(파일 탐색기·파일
                         패널 — 트리 mutation·패널 생명주기·dock entry, F2. tree↔panel이 순환하므로 한 파일이다), pane.zig(pane·split·divider —
                         분할/합치기·pane 포커스·드래그·divider 히트테스트·pane별 바/스크롤바, F4), dock.zig(도크 일반 —
                         view 전환·레이아웃·리스트 스크롤바·포커스 큐, F5. 도크 *안*의 내용물은 각자
-                        agent_dock/file_panel 소유다), tab.zig(탭 — 생성·닫기·전환·이동·고정·그룹·제목·표면
+                        scm_dock/file_panel 소유다), tab.zig(탭 — 생성·닫기·전환·이동·고정·그룹·제목·표면
                         집계, F6. `*Tab` 하나만 보는 순수 판정 10개를 함께 가진다), sidebar.zig(사이드바 — 행 모델
                         재구축·스크롤·드래그 프리뷰·카드 렌더·헤더, F7. 탭 그룹 마커·depth 수술은
                         여기가 아니라 tab.zig 소유다), scroll.zig(스크롤 — 휠·페이지 라우팅, 스크롤바 위젯의 썸
@@ -184,7 +184,7 @@ src/
                         IME 조합 수명, 커밋 텍스트, 키 힌트, 전역 핫키, F12), notification.zig(알림·벨 — OSC 9/777
                         수신과 방출, 이력·읽음 상태, 패널·배지, 벨 플래시, 원격 폴링, F13), agent.zig(에이전트 관측 —
                         상태·종류·트랜스크립트 폴링, 상태줄, 스피너, 사이드바 행, 세션 재개, F14.
-                        세션 기록 도크는 여기가 아니라 agent_dock.zig 소유다), git.zig(git·SCM — 저장소 탐지,
+                        지난 대화를 고르는 창은 여기가 아니라 past_sessions.zig 소유다), git.zig(git·SCM — 저장소 탐지,
                         브랜치·상태 갱신, SCM 뷰 행, diff term, F15), term.zig(term·surface — 생성/파괴·등록·
                         조회·포커스·종료, F16. `Term`/`Surface`가 거의 모든 도메인에 걸리므로 경계를 이름이 아니라
                         내용으로 잡았다), debug_fixtures.zig(`MARU_*` 환경변수 게이트로 사이드바 접힘·가짜 브랜치·

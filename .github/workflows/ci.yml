@@ -810,23 +810,6 @@ jobs:
       - name: checkpoint Quit 성공·취소 스모크
         if: ${{ !cancelled() }}
         run: mise run macos-session-host-c4-quit-cancel-smoke
-      # 격리 HOME 의 cold AppKit 프로세스 16개가 synthetic·redacted JSONL 만 읽는다 — 실제 provider
-      # 바이너리·계정·네트워크·사용자 이력에는 닿지 않는다(docs/plans/agent-session-list.md AS4-c).
-      # 판정은 fake provider 가 남긴 verdict 와 rect JSON 이고 summary 에 원문·세션 id·경로는 안 남는다.
-      - name: 에이전트 세션 기록 도크 스모크
-        id: agent_session_archive
-        if: ${{ !cancelled() }}
-        run: mise run macos-agent-session-archive-smoke
-      # 실패하면 **어느 시나리오가 어디서 멈췄는지**가 summary 에 있다(`..._stage` · `..._failure`).
-      # 캡처 PPM 도 함께 올린다 — 시각 계약이 깨진 경우 그림 없이는 원인을 못 가른다.
-      - name: Upload agent session archive smoke artifacts
-        if: ${{ !cancelled() && steps.agent_session_archive.outcome == 'failure' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: maru-agent-session-archive-smoke
-          path: zig-out/maru-agent-session-archive-smoke
-          if-no-files-found: warn
-          retention-days: 14
       # 사이드바 헤더·접힌 ◧·도크 토글 hover 판을 실제 앱으로 1x·2x 찍어 커밋된 골든과 비교한다(격리 HOME ·
       # 세션 host 루트 · 고정 셸). Chrome Lab 은 app_session 을 타지 않아 판의 자리 계산을 못 본다 — 2026-10-13 하루에
       # 이 판들의 결함 넷이 숫자 판정자를 지나 캡처로만 보였다(tests/golden/header_hover_visual.zig).

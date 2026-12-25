@@ -735,7 +735,7 @@ pub const inventory = [_]Proof{
     // count는 1 그대로다 — 주석 문자열만 달라졌다.
     // editor-surface.md 분할로 doc comment의 단일 출처 경로가 바뀌어 움직였다(§3 →
     // editor-surface-structure.md, §9 → plans/editor-surface.md). count는 1 그대로다 — 주석 문자열만 달라졌다.
-    .{ .path = "src/session/dock_panel.zig", .count = 1, .digest_hex = "d5c39f0f9acbf1679ce0851bc9c0e54f2af1f32fd5164a7e39787fae95d50bfb" },
+    .{ .path = "src/session/dock_panel.zig", .count = 2, .digest_hex = "10eccafc73dc333ea22cd6fbda94b1741de7f1dfa4ff230e83ba4e6c345a31b6" },
     // control-plane.md 분할로 모듈 주석의 단일 출처 경로가 바뀌어 움직였다(§4.1·§4.3 → control-plane-protocol.md,
     // §16 → control-plane-implementation.md). digest는 비-test 토큰 전체를 잠그므로 주석만 고쳐도 값이 바뀐다.
     // count는 1 그대로다 — `@field` 반사는 늘지도 줄지도 않았고 선언은 한 줄도 안 건드렸다.

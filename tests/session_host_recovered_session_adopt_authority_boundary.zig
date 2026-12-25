@@ -60,7 +60,7 @@ test "CR6b 경계는 projection을 직접 attach 권위로 쓰지 않고 fresh e
     try std.testing.expect(host_info_pos < runtime_get_pos);
     try std.testing.expect(runtime_get_pos < evidence_pos);
     try std.testing.expect(evidence_pos < orphan_publish_pos);
-    const notification_attach = between(app_session, "fn attachExistingRuntimeInNewTab(", "pub fn agentSessionArchiveSmokeActiveSurfaceId") orelse
+    const notification_attach = between(app_session, "fn attachExistingRuntimeInNewTab(", "pub fn smokeTermCount(") orelse
         return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(usize, 1), count(notification_attach, "tab_ops.newTab(self)"));
     try std.testing.expectEqual(@as(usize, 1), count(host_adapter, "pub fn callUntil("));

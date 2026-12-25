@@ -87,8 +87,6 @@ pub const file_tree_backend = @import("file_tree_backend.zig");
 const detached_worker_wait = @import("detached_worker_wait.zig");
 pub const file_tree_mutation_backend = @import("file_tree_mutation_backend.zig");
 pub const agent_session_archive_backend = @import("agent_session_archive_backend.zig");
-pub const agent_session_archive_detail_backend = @import("agent_session_archive_detail_backend.zig");
-const agent_session_archive_scope_backend = @import("agent_session_archive_scope_backend.zig");
 const chrome_metal_lowering = @import("chrome/metal_lowering.zig");
 pub const chrome_draw_lowering = @import("chrome/chrome_draw_lowering.zig");
 pub const chrome_system_text = @import("chrome/system_text.zig");
@@ -100,7 +98,6 @@ test {
     _ = @import("app_session/turn_store.zig"); // AT7: 턴 링 디스크 저장소의 판정자(배선 전에는 여기서만 분석된다)
     _ = @import("web_downloads.zig"); // W10a: 다운로드 이름·경로 규칙의 판정자(새 이름 없는 블록은 필터 묶음의 시험 수를 늘린다)
 }
-pub const agent_session_archive_view = maru.session.agent_session_archive_view;
 pub const metal_frame = renderer.metal_frame; // §8: metal_frame이 renderer로 이주 — maru.renderer barrel 경유(중립 frame DTO)
 const kitty_image_ids = renderer.kitty_image_ids; // 보이는 pane 여럿의 kitty id 를 겹치지 않는 u32 로(텍스처 캐시가 창 하나)
 const shell_integration = @import("shell_integration.zig");
@@ -119,7 +116,7 @@ pub const inspector_ops = @import("app_session/inspector.zig");
 const symbol_picker = @import("symbol_picker.zig");
 const reference_picker = @import("reference_picker.zig");
 const find_ops = @import("app_session/find.zig");
-pub const agent_dock = @import("app_session/agent_dock.zig");
+pub const past_sessions_ops = @import("app_session/past_sessions.zig");
 pub const scm_dock_ops = @import("app_session/scm_dock.zig");
 pub const file_tree_dock_ops = @import("app_session/file_tree_dock.zig"); // 파일 탐색기 트리 component 배선(FT1)
 pub const project_search_ops = @import("app_session/editor/search/dock.zig");
@@ -370,7 +367,7 @@ fn navButtonAt(x_px: f64, band_x: u32, cw: u32) ?NavButton {
 // v263: P0-3 maru_macos_control_tick (browser-control clock work — wake sleeping Chromium ops, expire, reap, prune — moved out of take_browser_op).
 // v264: browser.permission — maru_macos_app_session_take_osr_agent_allow (an agent-allowed permission request; Swift answers it through the same path as the sheet's Allow button).
 // v265: site permissions window — maru_macos_site_permissions_{refresh,generation,state,count,row,reset,text,footer}.
-pub const abi_version: u32 = 271;
+pub const abi_version: u32 = 272;
 // 166: CIM4b — MaruAppHostDividerSmokeProbe 끝에 탭 드래그 관측 8필드(tab_bar_present/tab_count/tab_first_x_px/
 // tab_slot_w_px/tab_bar_y_px/tab_drag_active/tab_visible_first_id/tab_model_first_id) 추가. 기존 필드 offset과
 // export 시그니처는 불변이지만 **레코드가 40바이트 커진다** — Swift는 이 구조체를 자기 스택에 잡고 Zig가 채우므로,
@@ -646,11 +643,6 @@ const max_clipboard_read_bytes: usize = 16 * 1000 * 1000;
 const background_image_id: u32 = 0xFFFF_FFFF;
 /// kitty 가 아닌 소비자가 텍스처 캐시에 쓰는 고정 id — 전역 id 매핑이 이 번호를 kitty 이미지에 주지 않는다.
 const kitty_reserved_ids = [_]u32{background_image_id};
-
-/// Archive scope owns only display filtering.  It never changes the scanner's
-/// candidate set, so changing scope/search is immediately reversible and does
-/// not put filesystem work on the render or key-input path.
-pub const AgentSessionArchiveScope = enum { workspace, project, all };
 
 // ── test 픽스처 ──────────────────────────────────────────────────────────────
 //
@@ -963,32 +955,6 @@ test "CR0b AppSession publication은 singleton claim 실패에서 created pool�
     try testCR0bSingletonClaimRollback();
 }
 
-test "archive scope admits only canonical cwd beneath the exact root boundary" {
-    const parsed = maru.session.agent_session_archive.Parsed{
-        .provider = .codex,
-        .session_id = @constCast("session"),
-        .title = @constCast("title"),
-        .summary = @constCast("summary"),
-        .cwd = @constCast("/workspace/project/src"),
-        .cwd_canonical = true,
-        .model = @constCast("model"),
-        .message_count = 1,
-        .verified_user = true,
-    };
-    const record = agent_session_archive_backend.Record{
-        .parsed = parsed,
-        .source_path = @constCast("/source.jsonl"),
-        .mtime_ns = 0,
-        .inode = 0,
-        .device = 0,
-    };
-    try std.testing.expect(agent_dock.agentSessionArchiveWithinRoot(record, "/workspace/project"));
-    try std.testing.expect(!agent_dock.agentSessionArchiveWithinRoot(record, "/workspace/project-old"));
-    var unresolved = record;
-    unresolved.parsed.cwd_canonical = false;
-    try std.testing.expect(!agent_dock.agentSessionArchiveWithinRoot(unresolved, "/workspace/project"));
-}
-
 // 방향 토글은 표시 계층에만 있다. 스캔 순서와 정렬 키는 건드리지 않으므로 `SortOrder`가 두 label과
 // 왕복 하나만 책임진다 — 이게 깨지면 버튼을 눌러도 같은 방향으로 되돌아온다.
 test "정렬 방향 토글은 두 상태를 왕복한다" {
@@ -999,165 +965,6 @@ test "정렬 방향 토글은 두 상태를 왕복한다" {
     // 주 검증(왕복)이 표시 언어 때문에 깨진다.
     try std.testing.expectEqualStrings(maru.i18n.t(.sd_sort_newest), SortOrder.newest_first.label());
     try std.testing.expectEqualStrings(maru.i18n.t(.sd_sort_oldest), SortOrder.oldest_first.label());
-}
-
-// 점진 발행은 빈 화면을 피하려는 것이므로, 보여 줄 목록이 이미 있으면 켜지 않는다. 특히 이전 스캔이
-// 부분만 받고 취소된 뒤 재진입하는 경우 — 여기서 점진 경로를 타면 화면의 목록이 첫 부분 발행(12개)으로
-// 덮여 **줄었다가 다시 차오른다**.
-test "점진 발행은 보여 줄 목록이 하나도 없을 때만 요청한다" {
-    try std.testing.expect(agent_dock.shouldRequestArchiveProgress(0));
-    try std.testing.expect(!agent_dock.shouldRequestArchiveProgress(1));
-    // 취소로 남은 부분 목록도 "보여 줄 목록"이다.
-    try std.testing.expect(!agent_dock.shouldRequestArchiveProgress(12));
-}
-
-test "archive snapshot replacement preserves selection only for the exact source identity" {
-    const base = maru.session.agent_session_archive.Parsed{
-        .provider = .codex,
-        .session_id = @constCast("selected"),
-        .title = @constCast("title"),
-        .summary = @constCast("summary"),
-        .cwd = @constCast("/workspace/project"),
-        .cwd_canonical = true,
-        .model = @constCast("model"),
-        .message_count = 1,
-        .verified_user = true,
-    };
-    const selected = agent_session_archive_backend.Record{
-        .parsed = base,
-        .source_path = @constCast("/archive/selected.jsonl"),
-        .mtime_ns = 0,
-        .inode = 7,
-        .device = 11,
-    };
-    var replacement = [_]agent_session_archive_backend.Record{
-        .{ .parsed = .{ .provider = .claude, .session_id = @constCast("other"), .title = @constCast("title"), .summary = @constCast("summary"), .cwd = @constCast("/workspace/project"), .cwd_canonical = true, .model = @constCast("model"), .message_count = 1, .verified_user = true }, .source_path = @constCast("/archive/other.jsonl"), .mtime_ns = 0, .inode = 8, .device = 11 },
-        selected,
-    };
-    try std.testing.expectEqual(@as(?usize, 1), agent_dock.archiveSnapshotSelectionIndex(&selected, &replacement));
-    replacement[1].inode = 9;
-    try std.testing.expect(agent_dock.archiveSnapshotSelectionIndex(&selected, &replacement) == null);
-}
-
-test "archive scroll identity rejects same path or mtime when the exact source identity changed" {
-    const record = agent_session_archive_backend.Record{
-        .parsed = .{ .provider = .claude, .session_id = @constCast("session-a"), .title = @constCast("title"), .summary = @constCast("summary"), .cwd = @constCast("/workspace/project"), .cwd_canonical = true, .model = @constCast("model"), .message_count = 1, .verified_user = true },
-        .source_path = @constCast("/archive/current.jsonl"),
-        .mtime_ns = 42,
-        .inode = 7,
-        .device = 11,
-    };
-    const identity = agent_dock.ArchiveScrollIdentity.fromRecord(&record);
-    try std.testing.expect(identity.eqlRecord(&record));
-    var changed = record;
-    changed.mtime_ns = 99;
-    try std.testing.expect(identity.eqlRecord(&changed));
-    changed.inode = 8;
-    try std.testing.expect(!identity.eqlRecord(&changed));
-    changed = record;
-    changed.parsed.session_id = @constCast("session-b");
-    try std.testing.expect(!identity.eqlRecord(&changed));
-}
-
-// 걸린 그룹은 host만 구할 수 있다 — 가상화 창 밖일 수 있어서다. 골든은 이 산술을 못 본다(Lab이
-// props를 손으로 채운다). 그래서 여기 단위 판정자를 둔다.
-test "sticky group is the last one at or above the offset, with the next one as its pusher" {
-    // group(20) card(50) card(50) group(20) card(50), gap 10 → tops = 0, 30, 90, 150, 180.
-    const entries = [_]agent_session_archive_view.Entry{
-        .{ .group = 0 }, .{ .card = 0 }, .{ .card = 1 }, .{ .group = 1 }, .{ .card = 2 },
-    };
-    const items = agent_dock.ArchiveScrollItems{ .entries = &entries, .group_h_px = 20, .card_h_px = 50, .gap_px = 10 };
-
-    // 첫 그룹에 닿기 전은 없다 — 첫 그룹의 top이 0이라 offset 0부터 이미 걸려 있다.
-    const at_top = agent_dock.archiveStickyGroupFor(items, 0).?;
-    try std.testing.expectEqual(@as(usize, 0), at_top.index);
-    try std.testing.expectEqual(@as(u32, 0), at_top.top_px);
-    try std.testing.expectEqual(@as(?u32, 150), at_top.next_top_px);
-
-    // 두 번째 그룹 직전까지는 여전히 첫 그룹이 걸려 있다.
-    const before_second = agent_dock.archiveStickyGroupFor(items, 149).?;
-    try std.testing.expectEqual(@as(usize, 0), before_second.index);
-
-    // top과 정확히 같은 offset부터 두 번째 그룹으로 넘어간다. 마지막이므로 밀어내는 것이 없다.
-    const second = agent_dock.archiveStickyGroupFor(items, 150).?;
-    try std.testing.expectEqual(@as(usize, 3), second.index);
-    try std.testing.expectEqual(@as(u32, 150), second.top_px);
-    try std.testing.expectEqual(@as(?u32, null), second.next_top_px);
-
-    // 그룹이 하나도 없으면 고정할 것이 없다.
-    const cards_only = [_]agent_session_archive_view.Entry{ .{ .card = 0 }, .{ .card = 1 } };
-    try std.testing.expect(agent_dock.archiveStickyGroupFor(.{ .entries = &cards_only, .group_h_px = 20, .card_h_px = 50, .gap_px = 10 }, 40) == null);
-
-    // 첫 항목이 카드면 그 위에는 그룹이 없다 — offset이 첫 그룹 top보다 작으면 null이다.
-    const card_first = [_]agent_session_archive_view.Entry{ .{ .card = 0 }, .{ .group = 0 }, .{ .card = 1 } };
-    const late = agent_dock.ArchiveScrollItems{ .entries = &card_first, .group_h_px = 20, .card_h_px = 50, .gap_px = 10 };
-    try std.testing.expect(agent_dock.archiveStickyGroupFor(late, 59) == null);
-    try std.testing.expectEqual(@as(usize, 1), agent_dock.archiveStickyGroupFor(late, 60).?.index);
-}
-
-test "archive scroll anchor restores only the exact materialized card after reorder" {
-    const records = [_]agent_session_archive_backend.Record{
-        .{ .parsed = .{ .provider = .codex, .session_id = @constCast("anchored"), .title = @constCast("title"), .summary = @constCast("summary"), .cwd = @constCast("/workspace/a"), .cwd_canonical = true, .model = @constCast("model"), .message_count = 1, .verified_user = true }, .source_path = @constCast("/archive/a.jsonl"), .mtime_ns = 1, .inode = 7, .device = 11 },
-        .{ .parsed = .{ .provider = .codex, .session_id = @constCast("other"), .title = @constCast("title"), .summary = @constCast("summary"), .cwd = @constCast("/workspace/b"), .cwd_canonical = true, .model = @constCast("model"), .message_count = 1, .verified_user = true }, .source_path = @constCast("/archive/b.jsonl"), .mtime_ns = 1, .inode = 8, .device = 11 },
-    };
-    const old_entries = [_]agent_session_archive_view.Entry{ .{ .group = 0 }, .{ .card = 0 }, .{ .card = 1 } };
-    const old_items = agent_dock.ArchiveScrollItems{ .entries = &old_entries, .group_h_px = 20, .card_h_px = 50, .gap_px = 10 };
-    const anchor = agent_dock.archiveScrollAnchorFor(&records, .{
-        .content_height_px = 140,
-        .max_offset_px = 80,
-        .offset_y_px = 45,
-        .first_index = 1,
-        .first_origin_y_px = -15,
-        .end_exclusive = 3,
-    }, old_items).?;
-    try std.testing.expectEqual(@as(u32, 15), anchor.intra_card_y_px);
-
-    // 그룹 헤더가 뷰포트 위쪽 경계를 차지하면 anchor가 없다. 헤더는 세션 신원을 대신할 수 없어
-    // 그것으로 복원하면 "어느 세션을 보고 있었는가"가 아니라 "어느 그룹 근처였는가"로 바뀐다.
-    try std.testing.expect(agent_dock.archiveScrollAnchorFor(&records, .{
-        .content_height_px = 140,
-        .max_offset_px = 80,
-        .offset_y_px = 5,
-        .first_index = 0,
-        .first_origin_y_px = -5,
-        .end_exclusive = 3,
-    }, old_items) == null);
-
-    // 경계에 정확히 맞닿은 카드(원점 0)는 유효한 anchor다 — 그 지점이 사용자가 보고 있던 곳이다.
-    // 변위가 0이라는 것이 "anchor가 없다"는 뜻은 아니다.
-    const flush = agent_dock.archiveScrollAnchorFor(&records, .{
-        .content_height_px = 140,
-        .max_offset_px = 80,
-        .offset_y_px = 30,
-        .first_index = 1,
-        .first_origin_y_px = 0,
-        .end_exclusive = 3,
-    }, old_items).?;
-    try std.testing.expectEqual(@as(u32, 0), flush.intra_card_y_px);
-
-    // 창의 **첫** 항목만 후보다. 두 번째 카드는 경계 아래에 있으므로, 첫 항목이 그룹 헤더라 건너뛰면
-    // anchor는 없다(위 케이스). 아래처럼 첫 항목이 카드면 그 카드가 잡히고 다음 카드는 무시된다.
-    const first_wins = agent_dock.archiveScrollAnchorFor(&records, .{
-        .content_height_px = 140,
-        .max_offset_px = 80,
-        .offset_y_px = 45,
-        .first_index = 1,
-        .first_origin_y_px = -15,
-        .end_exclusive = 3,
-    }, old_items).?;
-    try std.testing.expectEqual(@as(u32, 15), first_wins.intra_card_y_px);
-    try std.testing.expect(first_wins.identity.eqlRecord(&records[0]));
-
-    const reordered = [_]agent_session_archive_view.Entry{ .{ .group = 0 }, .{ .card = 1 }, .{ .card = 0 } };
-    try std.testing.expectEqual(@as(?u32, 105), agent_dock.archiveScrollAnchorOffsetFor(&records, anchor, .{ .entries = &reordered, .group_h_px = 20, .card_h_px = 50, .gap_px = 10 }, 300));
-    const collapsed = [_]agent_session_archive_view.Entry{.{ .group = 0 }};
-    try std.testing.expect(agent_dock.archiveScrollAnchorOffsetFor(&records, anchor, .{ .entries = &collapsed, .group_h_px = 20, .card_h_px = 50, .gap_px = 10 }, 300) == null);
-}
-
-test "archive scope refresh detects same-pane cwd changes but ignores repeated observations" {
-    try std.testing.expect(agent_dock.agentSessionArchiveObservedCwdChanged(null, "/workspace/a"));
-    try std.testing.expect(!agent_dock.agentSessionArchiveObservedCwdChanged("/workspace/a", "/workspace/a"));
-    try std.testing.expect(agent_dock.agentSessionArchiveObservedCwdChanged("/workspace/a", "/workspace/b"));
 }
 
 // 범위 칩(`현재 작업공간`·`현재 프로젝트`)의 cwd도 **소스 컨트롤·탐색기·사이드바와 같은 축**을 써야 한다.
@@ -1218,48 +1025,6 @@ test "창을 닫으면 그 창의 임시 index 파일이 사라진다 — 실제
     try std.Io.Dir.cwd().access(io, std.fs.path.dirname(path).?, .{});
 }
 
-test "아카이브 범위 칩: OSC 7이 없어도 커널 폴백으로 눌리는 칩이 된다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const a = std.testing.allocator;
-    const session = try initSmokeSessionSized(a);
-    defer a.destroy(session);
-    defer session.deinit();
-
-    const term = tab_ops.activeTab(session).activeTerm();
-    try std.testing.expectEqual(@as(usize, 0), term.rt.observation.cwd.items.len); // 전제: OSC 7 미수신
-
-    // 축이 답을 주는 환경인지 먼저 확인한다(권한 없음·죽은 pid면 판정할 것이 없다).
-    var buf: [std.fs.max_path_bytes]u8 = undefined;
-    const axis_cwd = git_ops.termCwd(session, term, &buf) orelse return error.SkipZigTest;
-
-    agent_dock.requestAgentSessionArchiveScopeRoots(session, null);
-
-    // 관측된 cwd가 축과 **같은 값**으로 선다. 예전에는 여기가 null이라 아래 루트들이 비워졌다.
-    const observed = session.agent_session_archive_scope_observed_cwd orelse return error.ScopeCwdMissing;
-    try std.testing.expectEqualStrings(axis_cwd, observed);
-    try std.testing.expect(session.agent_session_archive_project_scope_loading); // job이 나갔다
-
-    // backend가 canonicalize를 끝낼 때까지 결과만 소비한다(이 루프에 filesystem I/O는 없다).
-    var attempts: usize = 0;
-    while (session.agent_session_archive_workspace_root == null and attempts < 2_000) : (attempts += 1) {
-        agent_dock.updateAgentSessionArchiveProjectScope(session);
-        if (session.agent_session_archive_workspace_root == null)
-            std.Io.sleep(session.io, std.Io.Duration.fromMilliseconds(1), .awake) catch {};
-    }
-    try std.testing.expect(session.agent_session_archive_workspace_root != null);
-
-    // **렌더러가 실제로 읽는 값까지 본다.** 위 필드는 내부 상태이고, 칩이 눌리는지를 정하는 것은 published
-    // props의 `workspace_scope_enabled`다(`agentSessionDockProps`가 그 필드에서 파생한다). 둘 사이에 게이트가
-    // 하나라도 끼면 "루트는 섰는데 칩은 여전히 죽어 있는" 상태가 되므로 끝까지 확인한다.
-    const props = agent_dock.agentSessionDockProps(
-        session,
-        .{ .x = 0, .y = 0, .w = 400, .h = 600 },
-        .{ .content_height_px = 0, .max_offset_px = 0, .offset_y_px = 0, .first_index = 0, .first_origin_y_px = 0, .end_exclusive = 0 },
-        &.{},
-    );
-    try std.testing.expect(props.workspace_scope_enabled);
-}
-
 test "archive relative age uses the worker mtime without filesystem access" {
     // 기대값이 한국어 문장이다 — 재는 것은 **어느 시간 단위를 고르는가**이고 그것은 문장으로 봐야
     // 드러난다(키 비교는 보간 결과를 다시 만들어 동어반복이 된다). 언어를 고정한다.
@@ -1268,9 +1033,9 @@ test "archive relative age uses the worker mtime without filesystem access" {
     maru.i18n.setLang(.ko);
 
     var buf: [32]u8 = undefined;
-    try std.testing.expectEqualStrings("방금", agent_dock.formatAgentSessionArchiveRelativeAge(100, 200, &buf));
-    try std.testing.expectEqualStrings("5분 전", agent_dock.formatAgentSessionArchiveRelativeAge(5 * 60 * std.time.ns_per_s, 0, &buf));
-    try std.testing.expectEqualStrings("2시간 전", agent_dock.formatAgentSessionArchiveRelativeAge(2 * 60 * 60 * std.time.ns_per_s, 0, &buf));
+    try std.testing.expectEqualStrings("방금", past_sessions_ops.relativeAge(100, 200, &buf));
+    try std.testing.expectEqualStrings("5분 전", past_sessions_ops.relativeAge(5 * 60 * std.time.ns_per_s, 0, &buf));
+    try std.testing.expectEqualStrings("2시간 전", past_sessions_ops.relativeAge(2 * 60 * 60 * std.time.ns_per_s, 0, &buf));
 }
 
 // 세로 탭 사이드바의 기본 논리 폭(pt). backing 픽셀 폭은 scale을 곱해 구한다(refreshCellMetrics에서).
@@ -2105,52 +1870,6 @@ pub const CommandKind = enum(u32) {
     interactive_shell = 1,
     // quick은 같은 대화형 셸을 쓰지만 workspace manifest에 아직 저장하지 않으므로 lifecycle을 구분한다.
     quick_interactive_shell = 2,
-};
-
-/// AS4-c fixture가 실제로 paint되어 pointer 입력에 쓰이는 capability만 읽기 위해 쓰는
-/// 내부 target vocabulary다. provider source, 실행 가능한 action token, 세션 제목/ID/경로는 이
-/// 경계를 절대 통과하지 않는다. 예외 하나: `session_dock_card` 의 `state` 는 첫 카드의 **스냅샷 배열 서수**
-/// (record 목록에서의 자리)다 — 정렬 토글 fixture(AS6-b)가 표시 순서가 바뀌었는지 보는 증거이고, 그 값으로는
-/// 어떤 export 도 부를 수 없다(action 은 published action id + generation 으로만 풀린다).
-pub const AgentSessionArchiveSmokeProbeTarget = enum(u32) {
-    /// `state` = 첫 보이는 카드의 스냅샷 배열 서수(위 예외).
-    session_dock_card = 1,
-    archive_resume = 2,
-    archive_reveal_log = 3,
-    archive_focus_live = 4,
-    dock_agent_sessions = 5,
-    dock_launcher = 6,
-    archive_refresh = 7,
-    /// Fixture-only read-only raw rect for the already expanded card crossing the scroll clip.
-    /// It carries no source identity or action capability; AS3-c's AppKit E2E uses it only to
-    /// prove that an exact-card refresh anchor preserves the pre-existing intra-card pixel.
-    archive_expanded_scroll_anchor = 8,
-    /// Fixture-only fixed control rects; neither target carries source identity or capability.
-    archive_scope_row = 9,
-    archive_search = 10,
-    /// Fixture-only un-clipped root of the currently expanded identity-bound card.
-    archive_expanded_card = 11,
-    /// Fixture-only published hit rect of the header sort toggle (AS6-b). `state` is the current display
-    /// order (0 = newest first, 1 = oldest first) — a UI mode, not source identity or capability.
-    archive_sort_toggle = 12,
-};
-
-/// Published tree에서 나온 backing-pixel capability snapshot이다. `present=false`면 다른
-/// 필드가 stale일 수 있으므로 consumer는 읽지 않는다. host ABI는 이 타입을 즉시
-/// fixed-width record로 복사할 뿐, source-derived 값이나 action identity를 추가하지 않는다(`state` 의 뜻은
-/// target 마다 다르다 — `AgentSessionArchiveSmokeProbeTarget` 의 각 항목 주석).
-pub const AgentSessionArchiveSmokeProbe = struct {
-    request_id: u64 = 0,
-    /// Published SessionDock frame generation; only the scroll-anchor fixture compares this
-    /// opaque UI version across retained and replacement snapshots.
-    generation: u64 = 0,
-    x_px: f32 = 0,
-    y_px: f32 = 0,
-    width_px: f32 = 0,
-    height_px: f32 = 0,
-    state: u32 = 0,
-    present: bool = false,
-    enabled: bool = false,
 };
 
 pub const SessionConfig = extern struct {
@@ -3000,6 +2719,7 @@ fn modalInputRole(field: ChromeHostField) ModalInputRole {
         .reference_picker => .{ .routes_text = .reference_picker }, // §8.2l — 심볼 피커와 같은 컴포넌트·같은 역할
         .recovery_picker => .{ .routes_text = .recovery_picker },
         .trust_picker => .{ .routes_text = .trust_picker },
+        .past_sessions => .{ .routes_text = .past_sessions },
         .task_composer => .{ .routes_text = .task_composer },
         .settings => .{ .routes_text = .settings },
         .context_menu, .notifications => .blocks_without_text,
@@ -5060,13 +4780,13 @@ pub const AppSession = struct {
         pane_ops.activePane(self).activeTerm().rt.restored_existing = false;
         term_ops.finishInitialSurface(self);
     }
-    /// 본문 분리: app_session/term.zig(F16). ABI가 직접 부르므로 진입만 남긴다.
-    pub fn agentSessionArchiveSmokeActiveSurfaceId(self: *const AppSession) u64 {
-        return term_ops.agentSessionArchiveSmokeActiveSurfaceId(self);
-    }
-    /// 본문 분리: app_session/term.zig(F16). ABI가 직접 부르므로 진입만 남긴다.
-    pub fn agentSessionArchiveSmokeTermCount(self: *const AppSession) u32 {
-        return term_ops.agentSessionArchiveSmokeTermCount(self);
+    /// 이 창의 터미널 수 — divider 스모크의 read-only 관측.
+    pub fn smokeTermCount(self: *const AppSession) u32 {
+        var count: u32 = 0;
+        for (self.tabs.items) |tab| for (tab.panes.items) |pane| {
+            count += @intCast(pane.terms.items.len);
+        };
+        return count;
     }
 
     /// **저장 충돌 스모크의 read-only 관측**(C0 — §3.9d). 세 사실만 답한다: 활성이 편집기 문서인가 ·
@@ -7070,16 +6790,9 @@ pub const AppSession = struct {
         ino: u64 = 0,
     } = .{},
     file_tree_backend: file_tree_backend.Backend = undefined,
-    agent_session_archive_backend: agent_session_archive_backend.Backend = undefined,
-    agent_session_archive_detail_backend: agent_session_archive_detail_backend.Backend = undefined,
-    agent_session_archive_scope_backend: agent_session_archive_scope_backend.Backend = undefined,
-    agent_session_archive_initialized: bool = false,
-    agent_session_archive_records: std.ArrayList(agent_session_archive_backend.Record) = .empty,
-    agent_session_archive_filtered_indices: std.ArrayList(usize) = .empty,
-    agent_session_archive_projection: agent_session_archive_view.Projection = .{},
-    /// The completed component tree/action table that was actually painted in the latest
-    /// frame. Mouse events consume this snapshot rather than rebuilding archive geometry.
-    /// 소스 컨트롤 도크의 published hit tree·action 표. Session Dock과 같은 규율로 **마지막으로 온전히
+    /// 「이전 대화」 창(docs/agent-session-list.md).
+    past_sessions: past_sessions_ops.State = .{},
+    /// 소스 컨트롤 도크의 published hit tree·action 표. **마지막으로 온전히
     /// 그린 것**만 남는다(반쯤 만든 tree가 이전 스냅샷을 덮지 않는다).
     scm_dock_entries: std.ArrayList(chrome.ui.tree.RectEntry) = .empty,
     scm_dock_actions: std.ArrayList(chrome.components.scm_dock.ids.Entry) = .empty,
@@ -7123,11 +6836,6 @@ pub const AppSession = struct {
     /// 같은 사정). 여기서 필요한 것은 **같은지 여부**뿐이라 복사 대신 한 값으로 접어 든다.
     file_tree_press_identity: ?u64 = null,
     scm_dock_snapshot_generation: u64 = 1,
-    agent_session_dock_entries: std.ArrayList(chrome.ui.tree.RectEntry) = .empty,
-    agent_session_dock_actions: std.ArrayList(chrome.components.session_dock.ids.Entry) = .empty,
-    // B1 rich-text artifact. The detached CoreText worker owns only an immutable scalar DTO;
-    // this cache owns renderer-neutral records after the main actor resolves its font names.
-    agent_session_dock_rich_text_cache: ?MeasuredTextCache = null,
     /// 소스 컨트롤 도크의 measured 텍스트 캐시(같은 fingerprint면 CoreText를 다시 부르지 않는다).
     scm_dock_rich_text_cache: ?MeasuredTextCache = null,
     /// 탐색기 트리 행 라벨의 measured 셰이핑 캐시(FT1). 도크 뷰마다 따로 두는 이유는 SCM 캐시와 같다 —
@@ -7148,24 +6856,12 @@ pub const AppSession = struct {
     output_redraw_counts: [3]u64 = .{ 0, 0, 0 },
     /// pane 탭 제목의 measured 셰이핑 캐시(이관 3단계).
     pane_tab_title_text_cache: ?MeasuredTextCache = null,
-    agent_session_dock_interaction: chrome.ui.interaction.InteractionState = .{},
-    /// Session Dock가 키보드 owner인가(docs/agent-session-list.md의 `agent_session_list` focus).
-    /// **component-local `InteractionState.focused`로 대신할 수 없다**: 그건 published node id라
-    /// `agent_dock.invalidateAgentSessionDockFrame`이 selection/detail이 바뀔 때마다 통째로 지우고, 카드를 펼치면
-    /// action이 `item` → `card_header`로 옮겨가 `reconcile`도 지운다. 즉 카드를 클릭한 **바로 그 순간**
-    /// 소유권이 사라져, Enter/Page가 도크가 아니라 터미널로 가 버린다. 키보드 소유는 그 frame node가
-    /// 아니라 사용자의 마지막 focus 제스처에 묶인 session-level 사실이다.
-    agent_session_dock_key_focus: bool = false,
-    agent_session_dock_snapshot_generation: u64 = 1,
-    /// View-lifetime only canonical cwd keys. A missing/deleted/remote cwd uses
-    /// the empty unknown-location key and remains distinct from lexical paths.
-    agent_session_archive_collapsed_groups: std.ArrayList([]u8) = .empty,
-    /// Session Dock 검색은 query와 IME marked text를 분리한다. preedit는 paint만 하고,
-    /// commit 전에는 목록 projection을 바꾸지 않는다.
-    agent_session_archive_search: chrome.components.overlay_input.OverlayInput = .{},
-    agent_session_archive_search_active: bool = false,
-    agent_session_search_ime: maru.inline_text_input.Context = .{},
-    agent_session_search_generation: u64 = 1,
+    /// 도크가 키보드 owner인가 — 사용자가 도크 안을 눌러 넘겨준 상태다. component-local `InteractionState.focused`로 대신할 수
+    /// 없다: 그건 published node id라 목록이 다시 발행되면 지워지고, 그러면 누른 **바로 그 순간** 키가 터미널로 간다.
+    dock_key_focus: bool = false,
+    /// 「이전 대화」 입력기의 문맥과 신원(`chrome_ime.fixedGeneration`).
+    past_sessions_ime: maru.inline_text_input.Context = .{},
+    past_sessions_ime_generation: u64 = 1,
     palette_ime_owner: ?u64 = null,
     palette_ime_before: ?maru.inline_text_input_owned.OwnedContext = null,
     palette_ime_rejected: bool = false,
@@ -7175,55 +6871,6 @@ pub const AppSession = struct {
     ime_search_owner: ?u64 = null,
     ime_search_before: ?maru.inline_text_input.Context = null,
     ime_search_rejected: bool = false,
-    agent_session_archive_scope: AgentSessionArchiveScope = .all,
-    /// 목록 정렬 방향. 키는 늘 마지막 활동 시각이고 이 값은 **방향만** 정한다
-    /// (docs/agent-session-list.md §2.3). 앱 실행 중에만 유지하며 디스크에 쓰지 않는다.
-    agent_session_archive_sort: chrome.components.session_dock.types.SortOrder = .newest_first,
-    /// These are copied only when the archive dock opens or the user changes
-    /// scope.  Search and per-frame publication consume this snapshot without
-    /// looking at the file tree or filesystem again.
-    /// The active workspace tab's canonical active-Term CWD. This is a scope
-    /// snapshot, not the window-global explorer tree authority.
-    agent_session_archive_workspace_root: ?[]u8 = null,
-    agent_session_archive_project_root: ?[]u8 = null,
-    /// Last local CWD observed from the active pane.  It is intentionally the
-    /// reported (pre-canonical) value: comparing it on each tick detects `cd`
-    /// in the same pane without putting filesystem work on the main actor.
-    agent_session_archive_scope_observed_cwd: ?[]u8 = null,
-    agent_session_archive_scope_request_id: u64 = 0,
-    agent_session_archive_workspace_scope_requested: bool = false,
-    agent_session_archive_project_scope_requested: bool = false,
-    agent_session_archive_project_scope_loading: bool = false,
-    agent_session_archive_project_scope_surface_id: ?u64 = null,
-    /// A focus change during the one in-flight root walk replaces this owned
-    /// cwd.  The next worker result is never allowed to activate project scope
-    /// for the older terminal.
-    agent_session_archive_project_scope_pending_cwd: ?[]u8 = null,
-    agent_session_archive_loading: bool = false,
-    /// Monotonic dock-detail request identity. A result may arrive after the disclosure closes,
-    /// so the currently owned identity must authorize publication.
-    agent_session_archive_detail_request_id: u64 = 0,
-    /// A completed dock tree is the only render/input consumer of this DTO.
-    agent_session_inline_detail: ?agent_dock.InlineArchiveDetail = null,
-    /// Fixture-only evidence that an already-published detail action reached the stale source
-    /// admission check. It is never used to authorize, render, or recover an archive action.
-    agent_session_archive_smoke_stale_reveal_count: u32 = 0,
-    agent_session_archive_completed_ns: i128 = 0,
-    agent_session_archive_partial: bool = false,
-    /// Session Dock keeps the retained position in backing pixels so its paint and published
-    /// pointer tree agree even when the first card is only partly visible.
-    agent_session_archive_scroll: chrome.ui.scroll_area.State = .{},
-    /// Precise AppKit wheel input is fractional in points. This residue belongs only to the dock;
-    /// sharing terminal `wheel_accum` would make one surface steal another's first pixel.
-    /// Session Dock scrollbar를 잡고 있는 동안의 상태. `null`이면 잡고 있지 않다. 기하를 down 시점에
-    /// 고정하는 이유는 file explorer scrollbar와 같다 — 드래그 도중 thumb이 움직이는데 매 move마다
-    /// 새 기하로 다시 계산하면 손가락이 잡은 지점이 미끄러진다.
-    /// 스크롤바 드래그의 전 상태(잡은 지점·down 시점 기하·흡수한 좌표). 소비 지점은 tick 하나다.
-    agent_session_dock_scroll_drag: chrome.ui.scroll_area.Drag = .{},
-    /// move는 tick보다 훨씬 자주 온다. 좌표를 흡수만 하고 실제 offset 적용은 tick이 한 번 한다
-    /// (docs/chrome-interaction-migration.md §4.3 continuous drag 계약).
-    /// archive 행 선택은 레코드 index만 든다. refresh가 목록을 바꾸면 update 경로에서 범위를 재검증한다.
-    agent_session_archive_selected: ?usize = null,
     file_tree_mutation_backend: file_tree_mutation_backend.Backend = undefined,
     file_tree_initialized: bool = false,
     file_tree_rows: std.ArrayList(file_tree.Row) = .empty,
@@ -8387,15 +8034,8 @@ pub const AppSession = struct {
             self.file_tree_backend = try file_tree_backend.Backend.init(allocator, io);
             errdefer self.file_tree_backend.deinit();
             self.file_tree_mutation_backend = try file_tree_mutation_backend.Backend.init(allocator, io);
-            self.agent_session_archive_backend = try agent_session_archive_backend.Backend.init(allocator, io);
-            errdefer self.agent_session_archive_backend.deinit();
-            self.agent_session_archive_detail_backend = try agent_session_archive_detail_backend.Backend.init(allocator, io);
-            errdefer self.agent_session_archive_detail_backend.deinit();
-            self.agent_session_archive_scope_backend = try agent_session_archive_scope_backend.Backend.init(allocator, io);
-            errdefer self.agent_session_archive_scope_backend.deinit();
         }
         self.file_tree_initialized = true;
-        self.agent_session_archive_initialized = true;
         self.file_tree_reload_actions_len = 0;
 
         // 사용자 config(~/.config/maru/config 또는 $MARU_CONFIG)를 가장 먼저 로드한다 — PTY를 띄울 때
@@ -9100,69 +8740,6 @@ pub const AppSession = struct {
     pub const PaneDropDest = union(enum) { new_workspace, merge: usize };
 
     pub const TermLoc = struct { tab_index: usize, pane: *Pane, term_index: usize };
-
-    /// The AppKit archive smoke is allowed to coordinate a deterministic detail
-    /// read, but production configuration and normal input never arm this
-    /// backend-only gate.  Keeping this narrow seam on AppSession means Swift
-    /// cannot mutate archive detail state or invoke an action directly.
-    pub fn setAgentSessionArchiveDetailSmokeGate(self: *AppSession, blocked: bool) void {
-        if (!self.agent_session_archive_initialized) return;
-        self.agent_session_archive_detail_backend.setTestGate(blocked);
-    }
-
-    pub fn agentSessionArchiveDetailSmokeGateReached(self: *const AppSession) bool {
-        if (!self.agent_session_archive_initialized) return false;
-        return self.agent_session_archive_detail_backend.testGateReached();
-    }
-
-    /// The archive-scan gate is fixture-only synchronization. It never starts a refresh or
-    /// carries source data: the host must still click the normal published refresh capability.
-    pub fn setAgentSessionArchiveSmokeGate(self: *AppSession, blocked: bool) void {
-        if (!self.agent_session_archive_initialized) return;
-        self.agent_session_archive_backend.setTestGate(blocked);
-    }
-
-    pub fn agentSessionArchiveSmokeGateReached(self: *const AppSession) bool {
-        if (!self.agent_session_archive_initialized) return false;
-        return self.agent_session_archive_backend.testGateReached();
-    }
-
-    /// Read-only stale-action evidence for the closed AppKit fixture. A zero value is also the
-    /// normal product state; the counter is incremented only under the named smoke scenario.
-    pub fn agentSessionArchiveSmokeStaleRevealCount(self: *const AppSession) u32 {
-        return self.agent_session_archive_smoke_stale_reveal_count;
-    }
-
-    /// Closed-fixture evidence that the normal archive-detail path retained a parsed Claude
-    /// model. The host receives only a boolean: it cannot read model text, session ids, paths,
-    /// or mutate archive state.
-    pub fn agentSessionArchiveSmokeClaudeModelPresent(self: *const AppSession) bool {
-        const detail = self.agent_session_inline_detail orelse return false;
-        return detail.record.parsed.provider == .claude and detail.record.parsed.model.len > 0;
-    }
-
-    /// Smoke host가 정적 좌표를 추측하지 않게, 마지막으로 **성공적으로 paint/publish된**
-    /// action tree에서만 한 target의 rect를 돌려준다. 이 함수는 refresh, worker, selection,
-    /// action resolve를 호출하지 않는 read-only observer다.
-    pub fn agentSessionArchiveSmokeProbe(
-        self: *const AppSession,
-        target: AgentSessionArchiveSmokeProbeTarget,
-    ) AgentSessionArchiveSmokeProbe {
-        switch (target) {
-            .session_dock_card => return agent_dock.agentSessionDockSmokeProbe(self),
-            .archive_resume => return agent_dock.inlineDetailSmokeProbe(self, .resume_session),
-            .archive_reveal_log => return agent_dock.inlineDetailSmokeProbe(self, .reveal_log),
-            .archive_focus_live => return agent_dock.inlineDetailSmokeProbe(self, .focus_live),
-            .dock_agent_sessions => return agent_dock.agentSessionDockSwitcherSmokeProbe(self),
-            .dock_launcher => return dock_ops.dockLauncherSmokeProbe(self),
-            .archive_refresh => return agent_dock.agentSessionDockRefreshSmokeProbe(self),
-            .archive_expanded_scroll_anchor => return agent_dock.agentSessionDockExpandedAnchorSmokeProbe(self),
-            .archive_scope_row => return agent_dock.agentSessionDockNodeSmokeProbe(self, chrome.components.session_dock.build.NodeIds.scope_row),
-            .archive_search => return agent_dock.agentSessionDockNodeSmokeProbe(self, chrome.components.session_dock.build.NodeIds.search),
-            .archive_expanded_card => return agent_dock.agentSessionDockExpandedCardSmokeProbe(self),
-            .archive_sort_toggle => return agent_dock.agentSessionDockSortToggleSmokeProbe(self),
-        }
-    }
 
     /// §7 묘비를 **같은 pane 슬롯에서 제자리 교체**해 새 셸로 되살린다(⏎). `newTermInActivePane`을 쓰면 안 되는
     /// 이유: 그건 append라서 묘비가 좀비 탭으로 남고 사용자가 만든 탭 순서가 밀린다. 새 Term 생성이 **성공한 뒤에만**
@@ -10868,6 +10445,7 @@ pub const AppSession = struct {
         }
         editor_ops.recovery_ui.closed(self);
         if (self.chrome_host.trust_picker.open) editor_ops.trust_ui.closed(self);
+        if (self.chrome_host.past_sessions.open) past_sessions_ops.closed(self);
         if (self.chrome_host.task_composer.open) @import("app_session/task_composer.zig").closed(self);
         self.chrome_host.context_menu.hide();
         self.context_menu_target = null;
@@ -11783,6 +11361,7 @@ pub const AppSession = struct {
             .view_page_source => _ = web_ops.osrViewActiveSource(self), // Chromium 탭의 문서 소스를 앞 탭으로(WebKit·터미널이면 무동작)
             .print_page => _ = web_ops.osrPrintActive(self), // Chromium 탭 인쇄(WebKit·터미널이면 무동작)
             .new_task => if (!self.tabsBlocked()) @import("app_session/task_composer.zig").open(self),
+            .past_sessions => if (!self.tabsBlocked()) past_sessions_ops.open(self),
             .next_waiting_task => @import("app_session/task_list.zig").focusNextWaiting(self),
             .toggle_task_list => @import("app_session/task_list.zig").toggle(self),
             .show_task_changes => @import("app_session/task_merge.zig").showActive(self),
@@ -13552,6 +13131,10 @@ pub const AppSession = struct {
             .trust_picker_query_changed => editor_ops.trust_ui.recompute(self),
             .trust_picker_selection_changed => {},
             .trust_picker_accept => editor_ops.trust_ui.accept(self),
+            .past_sessions_close => past_sessions_ops.closed(self),
+            .past_sessions_query_changed => past_sessions_ops.recompute(self),
+            .past_sessions_selection_changed => {},
+            .past_sessions_accept => past_sessions_ops.accept(self),
             .reference_picker_query_changed => editor_ops.references_client.recompute(self),
             .reference_picker_selection_changed => {}, // 창 갱신은 렌더 직전 follow 가 값 비교로 잡는다
             .reference_picker_accept => editor_ops.references_client.accept(self), // 닫고 나서 간다
@@ -13869,17 +13452,8 @@ pub const AppSession = struct {
     fn setFontSize(self: *AppSession, size: f32) void {
         const clamped = std.math.clamp(size, font_size_min, font_size_max);
         if (clamped == self.appearance.font.size) return; // 경계에서 더 눌러도 변화 없으면 재작업 스킵
-        // SessionDockUiZoom changes every projected card height. Preserve the exact visible card
-        // identity before changing the resolved metric so Cmd+/− never turns a stable session
-        // position into an unrelated numeric backing-pixel offset. No card/closed detail falls
-        // back to the existing bounded offset policy.
-        const preserve_visible_dock_scroll = self.dock_initialized and self.dock.view == .agent_sessions and dock_ops.dockVisible(self);
-        const dock_scroll_anchor = if (preserve_visible_dock_scroll) agent_dock.captureAgentSessionDockScrollAnchor(self) else null;
-        const dock_scroll_fallback_offset_px = self.agent_session_archive_scroll.offset_y_px;
         self.appearance.font.size = clamped;
         self.applyMetricsPipeline();
-        if (preserve_visible_dock_scroll)
-            agent_dock.restoreAgentSessionDockScrollAnchor(self, dock_scroll_anchor, dock_scroll_fallback_offset_px);
     }
 
     /// appearance.font(크기·family·line-height·letter-spacing)·window_padding이 바뀐 뒤 cell 메트릭과 그것에서
@@ -13919,7 +13493,6 @@ pub const AppSession = struct {
     /// 호출부가 자기 슬롯을 기억할 필요가 없다.
     fn clearMeasuredTextCaches(self: *AppSession) void {
         MeasuredTextCache.clear(&self.task_list.text_cache, self.allocator);
-        MeasuredTextCache.clear(&self.agent_session_dock_rich_text_cache, self.allocator);
         MeasuredTextCache.clear(&self.scm_dock_rich_text_cache, self.allocator);
         MeasuredTextCache.clear(&self.file_tree_rich_text_cache, self.allocator);
         MeasuredTextCache.clear(&self.sidebar_search_text_cache, self.allocator);
@@ -14235,71 +13808,6 @@ pub const AppSession = struct {
         // 판정하므로 여기서는 뷰를 다시 가르지 않는다.
         if (scm_dock_ops.handleScmDockScrollKey(self, event)) {
             return input_ops.keyConsumedByApp(self);
-        }
-        // Session Dock keyboard focus remains with the dock while an inline detail is expanded.
-        // Page keys therefore keep reaching the visible scroll owner.
-        if (dock_ops.dockVisible(self) and self.dock.view == .agent_sessions) {
-            if (agent_dock.handleAgentSessionArchiveSearchKey(self, event)) {
-                return input_ops.keyConsumedByApp(self);
-            }
-            if (agent_dock.handleAgentSessionDockScrollKey(self, event)) {
-                return input_ops.keyConsumedByApp(self);
-            }
-            // `/`도 Enter·Page와 같은 게이트를 쓴다. 도크가 보인다는 이유만으로 잡으면 터미널에서 친
-            // 경로(`/usr/local/...`)·정규식·vi 검색의 첫 글자가 셸이 아니라 도크 검색을 열고 사라진다.
-            // 수식키 없는 글자는 전부 터미널 입력이므로, 도크가 실제로 키보드를 갖고 있을 때만 가로챈다.
-            if (agent_dock.agentSessionDockOwnsKeys(self) and
-                !event.modifiers.command and !event.modifiers.control and !event.modifiers.option and switch (event.key) {
-                .char => |codepoint| codepoint == '/',
-                else => false,
-            }) {
-                _ = agent_dock.focusAgentSessionDockSearch(self);
-                self.metal_dirty = true;
-                return input_ops.keyConsumedByApp(self);
-            }
-            // ⌘ 조합은 위 focus 게이트를 일부러 쓰지 않는다. 수식키 없는 키(Enter·`/`·Esc·Page)는 터미널로
-            // 갈 **입력**이라 도크가 focus 없이 가로채면 타이핑이 사라지지만, ⌘ chord는 어느 경우에도 PTY
-            // 바이트가 아니라 앱 명령이다. 대신 **소비는 실행의 결과여야 한다**: chord 모양만 맞고 published
-            // ready expansion이 없으면(`agent_dock.agentSessionDockShortcutIntent`가 null) 아무 일도 안 하면서 키만
-            // 삼키게 되고, 그러면 아래 keybind resolver에 도달하지 못해 메뉴 항목이 없는 액션 바인딩과
-            // 터미널 매크로(`keybind = Cmd+L = text:…`)가 조용히 죽는다. 그래서 실행했을 때만 소비한다.
-            // (메뉴 항목이 있는 액션은 애초에 AppKit keyEquivalent가 먼저 가져가 여기 오지 않는다.)
-            const dock_shortcut: ?chrome.components.session_dock.ids.Intent = if (event.modifiers.command and event.key == .enter)
-                .resume_session
-            else if (event.modifiers.command and switch (event.key) {
-                .char => |codepoint| codepoint == 'l' or codepoint == 'L',
-                else => false,
-            }) .reveal_log else null;
-            if (dock_shortcut) |wanted| {
-                if (agent_dock.agentSessionDockShortcutIntent(self, wanted)) |intent| {
-                    agent_dock.applyAgentSessionDockIntent(self, intent);
-                    self.metal_dirty = true;
-                    return input_ops.keyConsumedByApp(self);
-                }
-            }
-            // Escape도 같은 게이트다. 카드를 펼쳐 둔 채 터미널로 돌아가면 vim의 Esc가 셸이 아니라 도크
-            // expansion을 닫고 사라진다 — Enter만큼이나 치명적인 터미널 키다.
-            if (agent_dock.agentSessionDockOwnsKeys(self) and
-                event.key == .escape and !event.modifiers.command and !event.modifiers.control and !event.modifiers.option and !event.modifiers.shift and
-                self.agent_session_inline_detail != null)
-            {
-                agent_dock.closeAgentSessionInlineDetail(self);
-                return input_ops.keyConsumedByApp(self);
-            }
-        }
-        // One plain activation toggles the selected dock card.  The provider remains inert
-        // until the later explicit dock-local action has been published as ready.
-        // 게이트는 스크롤 키와 같은 `agent_dock.agentSessionDockOwnsKeys`다. 도크가 보인다는 이유만으로 잡으면,
-        // 카드를 한 번 눌러 selection이 남은 뒤 터미널로 돌아와 친 Enter가 셸에 가지 않고 그 카드를
-        // 다시 접었다 폈다 한다(사용자 보고: "세션 기록 탭이 열려 있으면 Enter가 도크 동작을 한다").
-        if (agent_dock.agentSessionDockOwnsKeys(self) and event.key == .enter and
-            !event.modifiers.command and !event.modifiers.control and !event.modifiers.option and !event.modifiers.shift)
-        {
-            if (self.agent_session_archive_selected) |selected| if (selected < self.agent_session_archive_records.items.len) {
-                agent_dock.applyAgentSessionDockIntent(self, .{ .select_card = @intCast(selected) });
-                self.metal_dirty = true;
-                return input_ops.keyConsumedByApp(self);
-            };
         }
         // project tree focus는 terminal byte stream과 완전히 분리한다. 사용자 app binding이 최우선이고 explicit
         // unbind/terminal macro는 소비만 하며, 둘 다 없을 때만 표준 tree key를 실행한다.
@@ -14647,7 +14155,7 @@ pub const AppSession = struct {
     /// 자동 닫힘 타이머가 없어 아무 입력으로나 닫지 않으면 토스트 동안 입력이 영구히 막히기 때문이다.
     pub fn anyOverlayOpen(self: *const AppSession) bool {
         const h = &self.chrome_host;
-        return h.confirm.open or h.notice.open or h.context_menu.open or h.notifications.open or (h.find.open and h.find.input_focused) or h.palette.open or h.symbol_picker.open or h.reference_picker.open or h.recovery_picker.open or h.trust_picker.open or h.task_composer.open or h.settings.open;
+        return h.confirm.open or h.notice.open or h.context_menu.open or h.notifications.open or (h.find.open and h.find.input_focused) or h.palette.open or h.symbol_picker.open or h.reference_picker.open or h.recovery_picker.open or h.trust_picker.open or h.past_sessions.open or h.task_composer.open or h.settings.open;
     }
 
     /// 오버레이 frame 을 **그려야** 하는가. `anyOverlayOpen` 과 갈리는 이유는 **패시브 표면**이다 —
@@ -14773,23 +14281,13 @@ pub const AppSession = struct {
         self.response_notices_flushed += 1;
     }
 
-    /// 도크 검색이 키/IME를 받는 상태인가. `inputFocus`·`terminalOwnsInput`·caret rect가 **같은 게이트**를 쓰도록
-    /// 하는 단일 출처다. 플래그만 보면 도크를 닫거나 다른 뷰로 바꾼 뒤에도 참이 되어, 키를 못 받는 화면이
-    /// first responder를 요구한다.
-    pub fn agentSessionSearchOwnsInput(self: *const AppSession) bool {
-        return self.agent_session_archive_search_active and dock_ops.dockVisible(self) and self.dock.view == .agent_sessions;
-    }
-
     /// 커밋 메시지 상자가 키/IME를 받는 상태인가. `inputFocus`·`terminalOwnsInput`·caret rect가 **같은
-    /// 게이트**를 쓰게 하는 단일 출처다(Session Dock 검색과 같은 규율) — 플래그만 보면 도크를 닫거나
+    /// 게이트**를 쓰게 하는 단일 출처다 — 플래그만 보면 도크를 닫거나
     /// 다른 뷰로 바꾼 뒤에도 참이 되어, 키를 못 받는 화면이 first responder를 요구한다.
-    /// **도크가 키보드를 들고 있는가.** 필드 이름은 Session Dock 시절 것이지만 소유자는 도크 하나이고
-    /// 뷰만 갈아 끼운다(`DockView`) — 그래서 탐색기·소스 컨트롤도 같은 값을 본다. 뷰별 판정(어느 뷰가
+    /// **도크가 키보드를 들고 있는가.** 소유자는 도크 하나이고 뷰만 갈아 끼운다 — 뷰별 판정(어느 뷰가
     /// 지금 그려졌나)은 각 핸들러가 따로 하고, 이 값은 "터미널이 아니라 도크가 키의 주인"만 답한다.
-    /// 이름을 `dock_key_focus`로 바꾸는 것이 정직하지만, 지금 그 필드를 여러 세션이 함께 만지고 있어
-    /// rename diff를 미룬다(후속).
     pub fn dockKeyFocus(self: *const AppSession) bool {
-        return self.agent_session_dock_key_focus;
+        return self.dock_key_focus;
     }
 
     pub fn scmCommitOwnsInput(self: *const AppSession) bool {
@@ -14836,7 +14334,7 @@ pub const AppSession = struct {
     /// 활성. focus-sync 불변식(reconcileWebFocus)의 **override 단일 출처**로 쓴다: 이 값이면 웹뷰가 아니라 터미널 뷰가
     /// firstResponder여야 (그 키/IME가 Zig 경로). 옛 override(anyOverlayOpen or addr_edit만)는 rename·사이드바 검색을
     /// 빠뜨려 web pane 활성 중 그 편집이 웹뷰로 새고(리뷰 [0]), notice까지 세어 토스트가 편집 키를 뺏었다(리뷰 [3]).
-    /// Session Dock 검색도 같은 이유로 여기 있어야 한다 — `InputFocus`에만 넣으면 Zig는 키를 도크로 라우팅하는데
+    /// 도크의 입력칸도 같은 이유로 여기 있어야 한다 — `InputFocus`에만 넣으면 Zig는 키를 도크로 라우팅하는데
     /// reconcileWebFocus는 override 없이 활성 web term의 WKWebView를 firstResponder로 되돌린다(매 tick self-heal).
     pub fn terminalOwnsInput(self: *const AppSession) bool {
         // **파일 본문 우클릭 메뉴는 예외다**(docs/file-panel-kinds.md §2.6). 그 메뉴가 뜨는 동안 firstResponder를 터미널로
@@ -14845,7 +14343,7 @@ pub const AppSession = struct {
         // 텍스트 노드가 아닌 것을 덮어 버려 접었다(§2.6). 그래서 그리게 두는 대신 **포커스를 안 뺏는다.**
         if (settings_ops.fileContentMenuHoldsWebFocus(self)) return false;
         return self.anyModalOverlayOpen() or self.addr_edit != null or self.rename != null or
-            self.sidebar_search_active or self.agentSessionSearchOwnsInput() or
+            self.sidebar_search_active or
             inspector_ops.ownsInput(self) or project_search_ops.ownsInput(self) or self.scmCommitOwnsInput() or
             file_panel_ops.fileTreeFocused(self) or dock_ops.pendingDockEntryOwnsInput(self);
     }
@@ -14941,10 +14439,6 @@ pub const AppSession = struct {
             self.last_motion_cell = null;
             return;
         }
-        // `hoverCursor` normally drives this same transition, but the event stream also reaches
-        // this entry point when the terminal has DECSET 1003 enabled. Keep the component state
-        // correct in that case without making agent-session hover depend on PTY tracking mode.
-        _ = agent_dock.agentSessionDockPointer(self, .move, x_px, y_px);
         const active = term_ops.activeSurface(self);
         // 비-1003이면 dedup도 비운다 — 다음 1003 진입의 첫 셀이 stale last_motion_cell로 막히지 않게.
         // **host-backed면 관측 모드가 SSOT**다: placeholder core는 항상 `.none`이라 예전 코드는 여기서 항상 빠져
@@ -15395,6 +14889,12 @@ pub const AppSession = struct {
             }
             return;
         }
+        if (self.chrome_host.past_sessions.open) {
+            if (kind == 1 and button == 0) {
+                if (!scroll_ops.beginOverlayScrollbarGesture(self, x_px, y_px)) past_sessions_ops.click(self, x_px, y_px);
+            }
+            return;
+        }
         if (self.chrome_host.task_composer.open) {
             @import("app_session/task_composer.zig").mouse(self, kind, x_px, y_px, button, mods);
             return;
@@ -15511,25 +15011,8 @@ pub const AppSession = struct {
                 return; // 누름이 시작된 도크가 이동 이벤트도 소비한다.
             }
         }
-        if (dock_ops.dockVisible(self) and self.dock.view == .agent_sessions and button == 0 and (kind == 2 or kind == 3) and
-            self.pointerGestureIs(.none) and !pane_ops.dividerCaptureActive(self) and !self.mouse_drag_selecting)
-        {
-            // **down과 같은 rect를 본다(`dg.dock`).** 예전에는 여기만 `tree_content`(도크에서 view_bar를
-            // 뺀 본문)를 봐서, down은 도크 전체가 먹고 up은 view_bar 위에서 새는 **비대칭**이 있었다.
-            // 그 결과 도크 상단 아이콘 줄의 빈 자리를 클릭하면 up이 터미널에 도달해 텍스트 선택·PTY
-            // 마우스 이벤트가 시작됐다(사용자 제보 2026-08-17 — "도크의 클릭 이벤트가 안 되는 영역을
-            // 누르면 터미널 블록 이벤트가 잡힌다"). 도크 안에서 시작한 클릭은 **끝까지 도크 것**이다.
-            //
-            // view_bar 좌표가 컴포넌트로 들어가도 안전하다 — published tree의 어느 rect에도 걸리지 않아
-            // intent가 null 이고, 이 분기는 "소비했다"만 남긴다. 바 자체의 동작은 down 경로가 소유한다.
-            const content = dock_ops.dockGeometry(self).dock;
-            const captured = self.agent_session_dock_interaction.capture != null;
-            if (captured or layout_math.pointInRect(x_px, y_px, content)) {
-                const phase: chrome.ui.interaction.UiPointerPhase = if (kind == 2) .move else .up;
-                if (agent_dock.agentSessionDockPointer(self, phase, x_px, y_px)) |intent| agent_dock.applyAgentSessionDockIntent(self, intent);
-                return;
-            }
-        }
+        // **up 은 down 과 같은 rect(`.dock`)를 본다.** 본문만 보면 down 은 도크 전체가 먹고 up 은 아이콘 줄 위에서 새어, 빈 자리를
+        // 눌렀을 때 터미널에 텍스트 선택이 시작된다(사용자 제보 2026-08-17). 도크 안에서 시작한 클릭은 끝까지 도크 것이다.
         // 탐색기도 같은 규칙을 쓴다(FT2). **여는 것은 up 이다** — down 에서 열면 누른 뒤 끌어서 떼도
         // 그 행이 열린다. `dispatch` 가 capture 를 들고 같은 노드에서 뗐을 때만 intent 를 낸다.
         if (dock_ops.dockVisible(self) and self.dock.view == .explorer and button == 0 and (kind == 2 or kind == 3) and
@@ -15739,7 +15222,7 @@ pub const AppSession = struct {
                 // 신호다(ScrollArea 계약 §4.5). ⚠️ 아래 소스 컨트롤 분기는 `return` 하므로 이 줄을 그
                 // 뒤에 두면 **소스 컨트롤에서는 영영 실행되지 않는다** — 실제로 그렇게 넣었다가 제품에서
                 // 키가 하나도 안 먹는 것을 사용자가 잡았다(2026-08-30). 판정자는 아래 포인터 테스트다.
-                if (layout_math.pointInRect(x_px, y_px, dg.dock)) agent_dock.takeAgentSessionDockKeyFocus(self);
+                if (layout_math.pointInRect(x_px, y_px, dg.dock)) dock_ops.takeDockKeyFocus(self);
                 if (self.dock.view == .outline and layout_math.pointInRect(x_px, y_px, dg.dock)) {
                     if (button == 0) {
                         if (dock_ops.beginDockListScrollbarGesture(self, x_px, y_px)) return;
@@ -15763,18 +15246,6 @@ pub const AppSession = struct {
                     // 편집을 떼는 것은 **위 클릭-어웨이 한 곳**이 한다(도크 밖 클릭까지 같은 규칙이어야
                     // 한다 — 여기서만 보면 터미널을 눌러도 상자가 키를 계속 받는다).
                     _ = scm_dock_ops.scmDockPointer(self, .down, x_px, y_px);
-                    return;
-                }
-                if (self.dock.view == .agent_sessions and layout_math.pointInRect(x_px, y_px, dg.dock)) {
-                    // 도크를 눌렀다 = 키보드도 도크로. 아래 dispatch가 세우는 component-local focus는
-                    // 같은 클릭이 일으키는 snapshot 무효화에 곧바로 지워지므로 소유권 신호가 못 된다.
-                    agent_dock.takeAgentSessionDockKeyFocus(self);
-                    // Primary down only arms the completed component tree. The matching up below
-                    // is the one place that resolves and applies an archive intent, so a drag or
-                    // a snapshot replacement cannot open a session merely because the pointer
-                    // first touched a card. This is limited to the dock rect, so an expanded
-                    // inline detail never changes the active terminal pane's input routing.
-                    _ = agent_dock.agentSessionDockPointer(self, .down, x_px, y_px);
                     return;
                 }
                 if (self.dock.view == .explorer) {
@@ -15805,8 +15276,7 @@ pub const AppSession = struct {
             // AppKit responder 변화가 없을 수 있으므로 mouse policy도 같은 FocusOwner를 직접 갱신해야 한다.
             // 도크 카드 클릭은 `focus_owner`를 바꾸지 않으므로(계속 `.workspace`) 아래 조건만으로는
             // Session Dock의 component-local keyboard focus가 안 풀린다 — 그것부터 무조건 놓는다.
-            if (self.agent_session_archive_search_active and !@import("app_session/chrome_ime.zig").commitAll(self)) return;
-            agent_dock.releaseAgentSessionDockKeyFocus(self);
+            dock_ops.releaseDockKeyFocus(self);
             if (self.focus_owner != .workspace or self.pending_dock_focus != null) workspace_ops.focusWorkspaceInput(self);
         }
         // 사이드바 우측 경계 down → 폭 조절 드래그 시작(사이드바 슬롯/터미널보다 먼저 — 경계는 둘 사이 밴드). 접힘이면
@@ -16472,7 +15942,7 @@ pub const AppSession = struct {
         // 텍스트 blink(SGR 5): config text.blink가 켜졌고 보이는 뷰포트에 blink 셀이 있을 때만 위상 진행. viewport_has_blink는
         // need_blink_scan(idle + blink_text)일 때만 스냅샷이 실제 스캔한 값이라, blink_text off면 false로 접혀 안전.
         const text_blinks = self.appearance.blink_text and snap.viewport_has_blink;
-        const overlay_open = self.chrome_host.find.open or self.chrome_host.palette.open or self.chrome_host.symbol_picker.open or self.chrome_host.reference_picker.open or self.chrome_host.recovery_picker.open or self.chrome_host.trust_picker.open or self.chrome_host.task_composer.open;
+        const overlay_open = self.chrome_host.find.open or self.chrome_host.palette.open or self.chrome_host.symbol_picker.open or self.chrome_host.reference_picker.open or self.chrome_host.recovery_picker.open or self.chrome_host.trust_picker.open or self.chrome_host.past_sessions.open or self.chrome_host.task_composer.open;
         // 인라인 rename 편집 caret도 깜빡인다 — 사이드바/탭/라벨 셀 스트림의 '|' 글자라(터미널 커서처럼 suffix-trim
         // 으로 못 숨김) text-blink와 같이 full rebuild가 필요하다(renameEditText가 blink_visible로 '|'↔공백 토글).
         const rename_active = self.rename != null;
@@ -16485,15 +15955,6 @@ pub const AppSession = struct {
         // 틱 전체 grid가 CoreText 재셰이프된다(idle 못 듦). (접힘은 toggleSidebarCollapsed가 search_active를 끄지만 방어적으로 포함.)
         const sidebar_search = self.sidebar_search_active and !self.sidebar_collapsed and
             self.cell_width_px > 0 and self.sidebar_width_px / self.cell_width_px >= 10;
-        // 세션 도크 검색 caret도 같은 부류다(도크 view가 `search_cursor_visible`=blink_visible로 '|'를 켜고 끈다).
-        // 사이드바 검색만 게이트에 있어 **도크 caret은 안 깜빡였다** — 위상은 돌지만 dirty가 안 서 재투영이 없고,
-        // 무관한 이벤트(마우스 이동·셸 출력)가 오는 순간 그때 위상으로 툭 바뀌었다. 더 나쁜 건 아래 early-return이라,
-        // `cursor.blink=false`면 blink_visible이 true로 굳어 도크 caret이 **영구 표시**됐다(터미널 커서 설정이
-        // 도크 caret을 좌우). 도크가 보이고 검색이 활성일 때만 — 안 보이면 재투영 낭비다.
-        // 게이트는 **`agentSessionSearchOwnsInput` 단일 출처**를 쓴다 — 그 함수의 계약이 "caret rect·inputFocus·
-        // terminalOwnsInput이 같은 게이트를 쓴다"이고, caret **blink**도 정확히 그 caret의 일부다. 조건을 여기
-        // 복제하면(플래그 + dockVisible + view) 셋 중 하나만 바뀌어도 blink만 조용히 어긋난다.
-        const dock_search = self.agentSessionSearchOwnsInput();
         // 커밋 메시지 상자 caret도 같은 부류다. **게이트를 빠뜨리면 위상은 도는데 dirty가 안 서
         // 재투영이 없어 안 깜빡이고**, 아래 early-return 때문에 `cursor.blink=false`에서는 아예 굳는다
         // (도크 검색 caret이 정확히 그렇게 새 있었다). 게이트는 `scmCommitOwnsInput` 단일 출처를
@@ -16508,7 +15969,7 @@ pub const AppSession = struct {
         // IME 조합 중에는 커서를 **고정**한다(깜빡이면 커서가 덮은 조합 글자가 깜빡 사라짐). 터미널은 cursor_blinks가
         // Surface preedit로 이미 막지만, 오버레이/rename/검색도 imeComposingActive 단일 출처로 함께 막는다.
         // 스피너는 이 조건에서 제외한다(advanceAgentSpinner가 별도로 진행) — 커서/텍스트/rename/검색 caret blink만 본다.
-        if ((!cursor_blinks and !overlay_open and !text_blinks and !rename_active and !sidebar_search and !dock_search and !scm_commit and !editor_caret) or input_ops.imeComposingActive(self)) {
+        if ((!cursor_blinks and !overlay_open and !text_blinks and !rename_active and !sidebar_search and !scm_commit and !editor_caret) or input_ops.imeComposingActive(self)) {
             self.resetCursorBlink(); // 깜빡일 게 없거나 조합 중 — 보이는 위상 고정
             return;
         }
@@ -16558,7 +16019,7 @@ pub const AppSession = struct {
             // 텍스트 blink·rename caret·검색 caret은 blink_visible로 **하드 토글**되는 별도 glyph 셀이라 full rebuild가 필요하다
             // (커서 suffix 페이드로 못 숨김). 이들은 페이드 없이 위상 경계에서 즉각 on/off한다. 에이전트 스피너는 자기 위상(약
             // 133ms)에서 따로 dirty하므로 여기엔 안 넣는다(옛 펄스 폐기 후 500ms 재투영은 byte-identical 낭비, #3).
-            if (text_blinks or rename_active or sidebar_search or dock_search or scm_commit or editor_caret) self.metal_dirty = true;
+            if (text_blinks or rename_active or sidebar_search or scm_commit or editor_caret) self.metal_dirty = true;
         }
         // 반주기 안 위치(ms) — 아래 페이드 램프의 위상 입력. baseline을 위에서 전진시켰으므로 항상 [0, interval_ms).
         const into_ms: u32 = @intCast(@divFloor(now_ns - self.blink_phase_ns, std.time.ns_per_ms));
@@ -16592,7 +16053,7 @@ pub const AppSession = struct {
     /// notice는 텍스트 입력 대상이 아니지만(dismiss만) IME가
     /// 뒤(터미널/find)로 새지 않게 **최우선**으로 잡아 무시한다. 모든 IME 연산(preedit set·조합 판정·caret)이 이걸로
     /// 분기해, 라우팅이 콜백마다 흩어져 일부를 누락하던 단일-출처 위반을 없앤다.
-    pub const InputFocus = enum { inspector, terminal, file_tree, dock_pending, confirm, notice, settings, rename, sidebar_search, agent_session_search, find, palette, symbol_picker, reference_picker, recovery_picker, trust_picker, task_composer, addr_edit, scm_commit, project_search };
+    pub const InputFocus = enum { inspector, terminal, file_tree, dock_pending, confirm, notice, settings, rename, sidebar_search, past_sessions, find, palette, symbol_picker, reference_picker, recovery_picker, trust_picker, task_composer, addr_edit, scm_commit, project_search };
     pub fn inputFocus(self: *const AppSession) InputFocus {
         if (self.chrome_host.confirm.open) return .confirm; // 닫기 확인 — 파괴적 동작 게이트라 최우선(notice와 동형: IME 비대상)
         if (self.chrome_host.notice.open) return .notice; // 최우선 모달 — 텍스트/IME를 받지 않고 무시(뒤로 안 샘)
@@ -16607,11 +16068,11 @@ pub const AppSession = struct {
         if (self.chrome_host.symbol_picker.open) return .symbol_picker;
         if (self.chrome_host.recovery_picker.open) return .recovery_picker;
         if (self.chrome_host.trust_picker.open) return .trust_picker;
+        if (self.chrome_host.past_sessions.open) return .past_sessions;
         if (self.chrome_host.task_composer.open) return .task_composer;
         if (self.chrome_host.reference_picker.open) return .reference_picker; // §8.2l
         if (self.rename != null) return .rename; // 인라인 rename(find/palette와 배타적 — startRename이 닫음)
         if (self.sidebar_search_active) return .sidebar_search; // 사이드바 검색바(상주 — 활성이면 키/IME를 받는다)
-        if (self.agentSessionSearchOwnsInput()) return .agent_session_search;
         // Phase 7e-2b 수정: browser 주소창 편집이 활성이면 확정 텍스트/조합이 터미널로 새지 않고 주소창 편집으로 간다
         // (평문 타이핑이 IME→routeCommittedText 경로라 handleKeyEvent 인터셉트만으론 안 잡혔던 버그). 모달·rename·find·
         // palette·sidebar_search가 없을 때만(그것들이 열리면 addr_edit보다 우선 — 위 조기 반환). routeCommittedText가
@@ -16668,7 +16129,7 @@ pub const AppSession = struct {
             .settings => return @import("app_session/settings_ime.zig").commitAll(self),
             .rename => return @import("app_session/field_ime.zig").commitAll(self, .rename),
             .sidebar_search => return @import("app_session/sidebar_ime.zig").commitAll(self),
-            .agent_session_search => return @import("app_session/chrome_ime.zig").commitAll(self),
+            .past_sessions => return @import("app_session/chrome_ime.zig").commitAll(self),
             .addr_edit => return @import("app_session/field_ime.zig").commitAll(self, .address),
             .project_search => return project_search_ops.commitPreedit(self),
             .scm_commit => return @import("app_session/scm_commit_ime.zig").commitAll(self),
@@ -18858,9 +18319,7 @@ pub const AppSession = struct {
         }
         if (dock_ops.dockVisible(self)) {
             const dg = dock_ops.dockGeometry(self);
-            // Do this before the view-bar return as well: moving from a card to a scope/view
-            // selector is a leave transition for the SessionDock tree, not a frozen hover.
-            if (self.dock.view == .agent_sessions) _ = agent_dock.agentSessionDockPointer(self, .move, x_px, y_px);
+            // view-bar return보다 앞이다 — 행에서 뷰 바로 옮겨 가는 것도 그 목록을 떠나는 것이라, 호버가 얼지 않게 한다.
             if (self.dock.view == .source_control) _ = scm_dock_ops.scmDockPointer(self, .move, x_px, y_px);
             if (self.dock.view == .outline) outline_ops.pointer(self, .move, x_px, y_px);
             if (self.dock.view == .project_search) project_search_ops.pointer(self, .move, x_px, y_px);
@@ -18878,16 +18337,6 @@ pub const AppSession = struct {
             dock_ops.setHoveredDockAction(self, null);
             if (self.dock.view == .outline and layout_math.pointInRect(x_px, y_px, dg.tree_content)) {
                 return if (self.editor_outline.interaction.hovered != null) .link else .default;
-            }
-            // SessionDock hover is owned by the same published tree that mouse down/up uses.
-            // The dispatch above already clears a stale card highlight for tree-outside points;
-            // this branch only selects the cursor response without a second archive row hit-test.
-            if (self.dock.view == .agent_sessions) {
-                if (layout_math.pointInRect(x_px, y_px, dg.tree_content)) {
-                    tab_ops.setHoveredTab(self, null);
-                    self.clearHoverUrlAnchor();
-                    return if (self.agent_session_dock_interaction.hovered != null) .link else .default;
-                }
             }
             // 소스 컨트롤은 자기 tree로 판정한다. 탐색기 행 판정(`fileTreeRowAt`)을 그대로 쓰면 이 뷰에는
             // 그런 행이 없어 **도크 전체가 화살표**가 된다(사용자 지적 2026-08-17).
@@ -19880,15 +19329,6 @@ pub const AppSession = struct {
         // Swift가 콜백마다 backing 픽셀을 보내므로, 같은 size+scale 중복은 카운트에 넣지 않는다.
         // scale_milli를 [250,8000]로 막아 손상된 값에서도 곱이 비정상으로 커지지 않게 한다.
         const next_scale = std.math.clamp(scale_milli, 250, 8000);
-        // Capture before scale/cell metrics change: the anchor's intra-card offset belongs to the
-        // old backing-pixel geometry.  Hidden views retain their numeric state untouched, because
-        // a zero-sized hidden dock is not a viewport against which it may be clamped.
-        const resize_agent_session_dock = dock_ops.dockVisible(self) and self.dock.view == .agent_sessions;
-        const prior_agent_session_scroll_offset = self.agent_session_archive_scroll.offset_y_px;
-        const prior_agent_session_scroll_anchor = if (resize_agent_session_dock)
-            agent_dock.captureAgentSessionDockScrollAnchor(self)
-        else
-            null;
         const scale_changed = next_scale != self.scale_milli;
         // backing scale이 바뀌면(다른 DPI 디스플레이로 이동 등) cell 메트릭을 분수 scale로 먼저
         // 다시 뽑는다. grid 계산이 placeholder가 아니라 실제 cell 크기를 쓰도록 순서가 중요하다.
@@ -19953,12 +19393,6 @@ pub const AppSession = struct {
         pane_ops.recomputeActivePaneRect(self); // backing/grid가 바뀌었으니 활성 panel rect(좌표 origin)도 갱신
         self.last_resize_size = size;
         file_panel_ops.refreshDockListScrollbar(self);
-        if (resize_agent_session_dock) {
-            // The published rect tree still describes pre-resize geometry until the next paint.
-            // Drop a pressed action now so a delayed mouse-up cannot resolve through that tree.
-            self.agent_session_dock_interaction.capture = null;
-            agent_dock.restoreAgentSessionDockScrollAnchor(self, prior_agent_session_scroll_anchor, prior_agent_session_scroll_offset);
-        }
         // grid가 reflow됐으므로 다음 tick이 Metal frame을 재투영하게 dirty로 표시한다.
         self.metal_dirty = true;
         self.writeSummaryFromState();
@@ -20109,7 +19543,7 @@ pub const AppSession = struct {
                     if (term.surfaceId() != key) continue;
                     label = notificationLocation(&loc_buf, tab, term);
                     if (term.agent_last_output_ms != 0) {
-                        age = agent_dock.formatAgentSessionArchiveRelativeAge(
+                        age = past_sessions_ops.relativeAge(
                             @as(i128, now_ms) * std.time.ns_per_ms,
                             @as(i96, @intCast(term.agent_last_output_ms)) * std.time.ns_per_ms,
                             &age_buf,
@@ -21027,9 +20461,6 @@ pub const AppSession = struct {
         scroll_ops.applyPendingScrollbarScroll(self);
         // 편집기 **가로** 막대는 드래그 상태 타입이 달라(축이 뒤집혔다) 소비도 따로 돈다.
         scroll_ops.applyPendingEditorHScroll(self);
-        // Session Dock scrollbar도 같은 규율이다 — 도크의 drag는 chrome interaction tree가 소유하지만
-        // 소비 지점은 동일하게 tick 하나다.
-        agent_dock.applyAgentSessionDockScrollDrag(self);
         // §4.4: 드래그가 살아 있는 동안 다른 경로가 tab 집합을 바꾸면(⌘T·단축키 close·원격 관측의 Term 소멸)
         // provisional 배열을 새 집합에 재봉합하지 않고 폐기한다. 폐기하지 않으면 transaction이 영구히 무효라
         // 나머지 드래그가 조용한 무동작이 되고 floating 고스트만 커서를 따라다닌다.
@@ -21088,12 +20519,9 @@ pub const AppSession = struct {
         self.drainUploadResults(); // 완료된 드롭 업로드의 원격 경로를 paste 큐로(백그라운드 스레드 → 메인)
         self.drainUpdateCheck(); // 인앱 새 버전 안내: 백그라운드 체크 결과를 알림으로(백그라운드 스레드 → 메인)
         file_panel_ops.ageFilePanelSelfWriteLatches(self);
-        agent_dock.updateAgentSessionArchive(self); // 로컬 Codex/Claude history worker 결과만 main thread 상태로 교체
-        agent_dock.updateAgentSessionArchiveDetail(self); // inline detail worker 결과만 drain; open/read/parse는 worker 전용
-        agent_dock.refreshAgentSessionArchiveProjectScopeForFocus(self); // active-surface id 비교만; root I/O는 worker
+        past_sessions_ops.pump(self); // 「이전 대화」 — 훑은 결과만 받는다(파일 읽기는 작업 스레드)
         outline_ops.refreshForFocus(self);
         project_search_ops.refreshForFocus(self);
-        agent_dock.updateAgentSessionArchiveProjectScope(self); // scope root worker result만 적용; tick의 filesystem I/O는 0
         file_panel_ops.updateFileTree(self) catch {}; // FP7: background scan 결과만 적용 + 다음 요청 제출(FS I/O는 worker 전용)
         file_panel_ops.updateFileTreeMutations(self); // mutation completion memory queue only; at most one result per frame // path-pinned rename recreation is bounded to one visible WebView per frame
         git_ops.drainGitStatus(self); // 완료된 git 읽기를 싣는다 + 활성 터미널이 옮겨 갔는지 확인(저주기 cwd 조회)
@@ -22493,7 +21921,6 @@ pub const AppSession = struct {
                     const dg = dock_ops.dockGeometry(self);
                     if (dg.tree.w > 0 and self.cell_width_px > 0 and self.cell_height_px > 0) {
                         const tree_cols: u16 = @intCast(@min(dg.tree.w / self.cell_width_px, @as(u32, std.math.maxInt(u16))));
-                        const tree_content_cols: u16 = @intCast(@min(dg.tree_content.w / self.cell_width_px, @as(u32, std.math.maxInt(u16))));
                         const draw_window = file_panel_ops.fileTreeDrawWindow(self);
                         // 소스 컨트롤·에이전트 세션은 아직 행 단위 스크롤이라 **온전히 보이는 행 수**를
                         // 쓴다. 탐색기의 창(`draw_window.count`)은 부분 행을 포함하므로 여기 섞으면 그
@@ -22552,9 +21979,6 @@ pub const AppSession = struct {
                                     } });
                                 } else |_| {}
                             }
-                        }
-                        if (self.dock.view == .agent_sessions and tree_content_cols > 0 and visible_rows > 0) {
-                            agent_dock.collectAgentSessionDock(self, &collected, pane_frame_builder, tabbar_colors);
                         }
                         if (self.dock.view == .project_search) project_search_ops.collect(self, &collected, pane_frame_builder, tabbar_colors);
                         if (self.dock.view == .outline) outline_ops.collect(self, &collected, pane_frame_builder, tabbar_colors);
@@ -23289,7 +22713,6 @@ pub const AppSession = struct {
         self.setHoveredCollapsedToggle(false);
         scroll_ops.setScrollbarHovered(self, false);
         self.clearHoverUrlAnchor();
-        _ = agent_dock.agentSessionDockPointer(self, .move, -1, -1);
     }
 
     /// pane 탭 바 호버 영역 — none(바 밖), tabs(탭/‹›/+/pane 포커스 = 클릭), grip(좌측 grip+라벨 = 드래그 손잡이).
@@ -23945,16 +23368,6 @@ pub const AppSession = struct {
         return out;
     }
 
-    /// The only adapter from a platform pointer lifecycle to the published SessionDock tree.
-    /// It has no archive side effects: an intent can emerge only from `UiPointerPhase.up`, after
-    /// the generic interaction state has verified the captured action against this exact tree.
-    pub const AgentSessionDockPointerDispatch = struct {
-        intent: ?chrome.components.session_dock.ids.Intent,
-        visual_changed: bool,
-        /// scrollbar thumb/track이 선언한 drag의 lifecycle. click intent와 배타적이라 둘 다 실어 보낸다.
-        drag: ?chrome.ui.interaction.DragEvent = null,
-    };
-
     /// A probe coordinate is only useful if the regular pointer dispatcher can hit it. The
     /// published tree's effective clip is therefore intersected here rather than returning an
     /// offscreen portion of a virtualized/partially scrolled action rect.
@@ -24521,6 +23934,11 @@ pub const AppSession = struct {
             const rows = try editor_ops.trust_ui.rows(self, arena);
             try self.chrome_host.collectTrustPickerDraws(rows, props, &tokens, arena, &draws);
         }
+        if (self.chrome_host.past_sessions.open) {
+            followListSelection(self.chrome_host.past_sessions.selected, self.past_sessions.shown.items.len, @max(self.cell_height_px, 1), &self.past_sessions.scroll, &self.past_sessions.followed);
+            const rows = try past_sessions_ops.rows(self, arena);
+            try self.chrome_host.collectPastSessionsDraws(rows, props, &tokens, arena, &draws);
+        }
         if (self.chrome_host.task_composer.open) {
             if (try @import("app_session/task_composer.zig").frame(self, arena)) |frame| try self.chrome_host.collectTaskComposerDraws(frame, props, arena, &draws);
         }
@@ -24828,9 +24246,6 @@ pub const AppSession = struct {
         if (self.file_tree_initialized) {
             detached_worker_wait.quiet(&self.file_tree_backend, self.io);
             detached_worker_wait.quiet(&self.file_tree_mutation_backend, self.io);
-            if (self.agent_session_archive_initialized) {
-                detached_worker_wait.quiet(&self.agent_session_archive_scope_backend, self.io);
-            }
         }
         if (self.git_backend) |*backend| detached_worker_wait.quiet(backend, self.io);
     }
@@ -25022,16 +24437,8 @@ pub const AppSession = struct {
         self.ime_inserted.deinit(self.allocator);
 
         if (self.file_tree_initialized) {
-            if (self.agent_session_archive_initialized) {
-                self.agent_session_archive_scope_backend.deinit();
-                self.agent_session_archive_detail_backend.deinit();
-                if (self.agent_session_inline_detail) |*detail| detail.deinit(self.allocator);
-                self.agent_session_inline_detail = null;
-                self.agent_session_archive_backend.deinit();
-                for (self.agent_session_archive_records.items) |*record| record.deinit(self.allocator);
-                self.agent_session_archive_records.deinit(self.allocator);
-                self.agent_session_archive_filtered_indices.deinit(self.allocator);
-                self.agent_session_archive_projection.deinit(self.allocator);
+            {
+                self.past_sessions.deinit(self.allocator);
                 scm_dock_ops.clearScmWriteError(self); // 실패 사유 문자열은 세션 allocator 소유다
                 scm_dock_ops.clearScmPending(self); // 낙관 경로도 세션 allocator 소유다
                 scm_dock_ops.dropTrustWrite(self); // 미룬 쓰기의 경로·메시지도
@@ -25043,20 +24450,6 @@ pub const AppSession = struct {
                 self.editor_outline.deinit(self.allocator);
                 self.editor_search.deinit(self.allocator);
                 self.file_tree_actions.deinit(self.allocator);
-                self.agent_session_dock_entries.deinit(self.allocator);
-                self.agent_session_dock_actions.deinit(self.allocator);
-                for (self.agent_session_archive_collapsed_groups.items) |key| self.allocator.free(key);
-                self.agent_session_archive_collapsed_groups.deinit(self.allocator);
-                self.agent_session_archive_search.deinit(self.allocator);
-                if (self.agent_session_archive_workspace_root) |path| self.allocator.free(path);
-                self.agent_session_archive_workspace_root = null;
-                if (self.agent_session_archive_project_root) |path| self.allocator.free(path);
-                self.agent_session_archive_project_root = null;
-                if (self.agent_session_archive_scope_observed_cwd) |path| self.allocator.free(path);
-                self.agent_session_archive_scope_observed_cwd = null;
-                if (self.agent_session_archive_project_scope_pending_cwd) |path| self.allocator.free(path);
-                self.agent_session_archive_project_scope_pending_cwd = null;
-                self.agent_session_archive_initialized = false;
             }
             if (self.pending_rename_remap) |*plan| plan.deinit(self.allocator);
             self.pending_rename_remap = null;
@@ -45440,13 +44833,9 @@ test "RB2-9 재부팅 증명 복원만 이어간다 — 수를 세어 알리고,
     var zbuf: [std.fs.max_path_bytes]u8 = undefined;
     var claude_env = try Rb2EnvGuard.set("CLAUDE_CONFIG_DIR", try std.fmt.bufPrintSentinel(&zbuf, "{s}/claude", .{root}, 0));
     defer claude_env.restore();
-    // 진짜 `claude` 를 띄우면 테스트가 계정 세션을 연다 — 도크 스모크의 가짜 provider 자리를 `/usr/bin/true` 로 둔다.
-    var smoke_env = try Rb2EnvGuard.set("MARU_AGENT_SESSION_ARCHIVE_SMOKE", "1");
-    defer smoke_env.restore();
-    var scenario_env = try Rb2EnvGuard.set("MARU_AGENT_SESSION_ARCHIVE_SMOKE_SCENARIO", "claude-resume-pointer");
-    defer scenario_env.restore();
-    var fake_env = try Rb2EnvGuard.set("MARU_AGENT_SESSION_ARCHIVE_SMOKE_FAKE_CLAUDE", "/usr/bin/true");
-    defer fake_env.restore();
+    // 진짜 `claude` 를 띄우면 테스트가 계정 세션을 연다.
+    agent_ops.test_provider_executable = "/usr/bin/true";
+    defer agent_ops.test_provider_executable = null;
 
     // keep-alive 를 끈 경우도 잰다 — 계약은 「keep-alive 와 무관한 한 규칙」이다(docs/workspace-restore.md
     // 「재부팅 뒤 부활(RB)」). in-process 로 만든 칸은 host identity 가 없어도 `agent-resume` 이 있으면 이어간다.
@@ -49963,11 +49352,12 @@ test "보이는 패널 안쪽 가장자리를 눌러도 우클릭 메뉴·심볼
         .{ (px0 + px1) / 2, py0 - pad + 1 },
         .{ (px0 + px1) / 2, py1 + pad - 1 },
     };
-    const Picker = enum { symbol, trust, recovery };
-    inline for (.{ Picker.symbol, Picker.trust, Picker.recovery }) |which| {
+    const Picker = enum { symbol, trust, recovery, past };
+    inline for (.{ Picker.symbol, Picker.trust, Picker.recovery, Picker.past }) |which| {
         const st = switch (which) {
             .symbol => &session.chrome_host.symbol_picker,
             .trust => &session.chrome_host.trust_picker,
+            .past => &session.chrome_host.past_sessions,
             .recovery => &session.chrome_host.recovery_picker,
         };
         st.open = true;
@@ -54110,7 +53500,7 @@ test "runtime font size: ⌘+/−/0 cell 메트릭·grid 재계산 + 하한·상
     try std.testing.expectEqual(font_size_max, session.appearance.font.size);
 }
 
-test "Session Dock Cmd zoom grows and shrinks one resolved layout/text/scroll scale" {
+test "도크 확대: ⌘+/− 가 도크의 글자·행 배율 하나를 함께 키우고 줄인다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const session = try allocator.create(AppSession);
@@ -54125,72 +53515,25 @@ test "Session Dock Cmd zoom grows and shrinks one resolved layout/text/scroll sc
     defer session.deinit();
     _ = try session.resize(1000, 700, 1000);
 
-    const base_scale = agent_dock.agentSessionDockScaleMilli(session);
-    const base_card_h_px = agent_dock.agentSessionDockScrollItems(session).card_h_px;
-    try std.testing.expectEqual(@as(u32, 1000), agent_dock.agentSessionDockUiZoomMilli(session));
+    const base_scale = dock_ops.dockScaleMilli(session);
+    try std.testing.expectEqual(@as(u32, 1000), dock_ops.dockZoomMilli(session));
     try std.testing.expectEqual(@as(u32, 1000), base_scale);
 
     session.dispatchAppAction(.{ .increase_font_size = font_size_step });
-    const larger_scale = agent_dock.agentSessionDockScaleMilli(session);
-    const larger_card_h_px = agent_dock.agentSessionDockScrollItems(session).card_h_px;
+    const larger_scale = dock_ops.dockScaleMilli(session);
     try std.testing.expect(larger_scale > base_scale);
-    try std.testing.expect(larger_card_h_px > base_card_h_px);
 
     session.dispatchAppAction(.reset_font_size);
     session.dispatchAppAction(.{ .decrease_font_size = font_size_step });
-    const smaller_scale = agent_dock.agentSessionDockScaleMilli(session);
-    const smaller_card_h_px = agent_dock.agentSessionDockScrollItems(session).card_h_px;
+    const smaller_scale = dock_ops.dockScaleMilli(session);
     try std.testing.expect(smaller_scale < base_scale);
-    try std.testing.expect(smaller_card_h_px < base_card_h_px);
 
     session.setFontSize(font_size_min);
-    try std.testing.expectEqual(agent_dock.session_dock_ui_zoom_min_milli, agent_dock.agentSessionDockUiZoomMilli(session));
+    try std.testing.expectEqual(dock_ops.dock_zoom_min_milli, dock_ops.dockZoomMilli(session));
     session.setFontSize(font_size_max);
-    try std.testing.expectEqual(agent_dock.session_dock_ui_zoom_max_milli, agent_dock.agentSessionDockUiZoomMilli(session));
+    try std.testing.expectEqual(dock_ops.dock_zoom_max_milli, dock_ops.dockZoomMilli(session));
     session.dispatchAppAction(.reset_font_size);
-    try std.testing.expectEqual(@as(u32, 1000), agent_dock.agentSessionDockUiZoomMilli(session));
-}
-
-test "Session Dock search owns committed text and IME preedit instead of leaking to the terminal" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(std.Io.Threaded.global_single_threaded.io(), allocator, .{
-        .abi_version = abi_version,
-        .cols = 40,
-        .rows = 10,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    _ = try session.resize(1000, 700, 1000);
-
-    // Keep this input-routing test synchronous: archive scanning owns a detached worker and is
-    // separately covered by the AppKit fixture.  The visible dock is enough to establish the
-    // exact `InputFocus.agent_session_search` owner.
-    session.dock.presented = true;
-    session.dock.collapsed = false;
-    session.agent_session_archive_initialized = false;
-    dock_ops.setDockView(session, .agent_sessions);
-    session.agent_session_archive_initialized = true;
-    session.agent_session_archive_search_active = true;
-    try std.testing.expectEqual(AppSession.InputFocus.agent_session_search, session.inputFocus());
-
-    const before_terminal_input = session.total_terminal_input_events;
-    input_ops.routeCommittedText(session, "codex");
-    try std.testing.expectEqualStrings("codex", session.agent_session_archive_search.query.items);
-    try std.testing.expectEqual(before_terminal_input, session.total_terminal_input_events);
-
-    // Marked text is visible immediately but must not filter until composition commits.
-    input_ops.imeMarked(session, "한");
-    try std.testing.expectEqualStrings("한", session.agent_session_archive_search.preedit.items);
-    try std.testing.expectEqualStrings("codex", session.agent_session_archive_search.query.items);
-    try std.testing.expect(input_ops.imeComposingActive(session));
-    session.commitComposition();
-    try std.testing.expectEqualStrings("codex한", session.agent_session_archive_search.query.items);
-    try std.testing.expectEqual(@as(usize, 0), session.agent_session_archive_search.preedit.items.len);
-    try std.testing.expectEqual(before_terminal_input, session.total_terminal_input_events);
+    try std.testing.expectEqual(@as(u32, 1000), dock_ops.dockZoomMilli(session));
 }
 
 // reapplyLoadedConfig(세팅 GUI 라이브 재적용 — 커서 깜빡임 토글 등)가 런타임 ⌘+/− 줌을 날리지 않는지(버그 회귀
@@ -64764,51 +64107,6 @@ fn initSmokeSessionSized(allocator: std.mem.Allocator) !*AppSession {
     return session;
 }
 
-test "automatic agent sessions dock width reflows the live pane without persisting a view width" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initSmokeSessionSized(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-    _ = try session.resize(1600, 900, 1000);
-
-    // The titlebar launcher additionally opens a native file-picker in an empty workspace; set
-    // the already-initialized shared dock directly so this test isolates the layout contract.
-    session.dock.presented = true;
-    session.dock.collapsed = false;
-    session.dock.size = 0;
-    session.dock.view = .explorer;
-    for (session.tabs.items) |tab| pane_ops.resizeTabPanes(session, tab);
-    pane_ops.recomputeActivePaneRect(session);
-    const explorer_dock = dock_ops.dockGeometry(session);
-    const explorer_pane = session.active_pane_rect;
-
-    // This is a synchronous geometry test.  The real archive scanner is covered by its
-    // own isolated AppKit fixture; starting its detached worker here would make this test
-    // depend on a filesystem job that outlives the layout assertion and test allocator.
-    session.agent_session_archive_initialized = false;
-    dock_ops.setDockView(session, .agent_sessions);
-    session.agent_session_archive_initialized = true;
-    const archive_dock = dock_ops.dockGeometry(session);
-    const archive_pane = session.active_pane_rect;
-    try std.testing.expectEqual(@as(u32, 0), session.dock.size); // view width must not leak into persistence
-    try std.testing.expectEqual(dock_layout.default_agent_sessions_right_pt, archive_dock.dock.w);
-    try std.testing.expectEqual(dock_layout.default_right_pt, explorer_dock.dock.w);
-    try std.testing.expect(archive_pane.w < explorer_pane.w);
-    try std.testing.expectEqual(
-        layout_math.gridFromRectPx(session.cell_width_px, session.cell_height_px, archive_pane.w, archive_pane.h),
-        term_ops.activeSurface(session).core.size,
-    );
-
-    dock_ops.setDockView(session, .explorer);
-    try std.testing.expectEqual(@as(u32, 0), session.dock.size);
-    try std.testing.expectEqual(explorer_pane.w, session.active_pane_rect.w);
-    try std.testing.expectEqual(
-        layout_math.gridFromRectPx(session.cell_width_px, session.cell_height_px, session.active_pane_rect.w, session.active_pane_rect.h),
-        term_ops.activeSurface(session).core.size,
-    );
-}
-
 // ── 3) 단일 term: 좌표·id·generation·kind·focused·membership + 없는 cwd/agent 생략(§2·§3) ──
 test "collector: 단일 term 세션 — 좌표·id·focused·membership·terminal 메타" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
@@ -71285,28 +70583,6 @@ test "settings keybind stale unbind 정리: unbind한 chord를 다시 바인딩�
         reserved = true;
     };
     try std.testing.expect(reserved);
-}
-
-// 도크를 열면 아카이브 스캔이 요청되는가. 예전에는 `setDockView` 하나가 "전환"과 "진입"을 겸해서,
-// `dock.view`가 이미 `agent_sessions`인 채로 도크를 열면 맨 앞 조기 반환(`if (self.dock.view == view) return`)에
-// 걸려 스캔 요청이 아예 나가지 않았다 — 목록도 스피너도 없이 비었고 새로 고침을 눌러야 나타났다.
-// 도크를 떠날 때 진행 중 스캔이 취소되므로(agent_dock.cancelAgentSessionArchive) 닫았다 여는 흐름에서 특히 잘 드러났다.
-//
-// 실제 스캔은 사용자 홈 전체를 읽는 워커라 단위 테스트에서 돌릴 수 없다. 그래서 진입 판정을 순수 함수로
-// 분리해 그 규칙을 고정하고, 호출 경로는 `enterDockView` 하나로 모았다.
-test "도크 진입 판정: 보이는 도크의 agent_sessions에서만 아카이브 스캔을 요청한다" {
-    // 보이고 + agent_sessions → 요청.
-    try std.testing.expect(agent_dock.shouldRefreshArchiveOnPresent(true, .agent_sessions));
-    // 같은 뷰로 다시 들어와도 판정은 같다. "전환이 없었다"는 이유로 스캔을 건너뛰면 안 된다 — 이 회귀가
-    // 첫 진입에 목록이 비어 있던 원인이다.
-    try std.testing.expect(agent_dock.shouldRefreshArchiveOnPresent(true, .agent_sessions));
-    // 도크가 안 보이면 요청하지 않는다. setDockView는 workspace restore처럼 도크가 닫힌 상태에서도
-    // 불리므로, 이 가드가 없으면 보이지도 않는 도크가 사용자 이력 전체를 스캔한다.
-    try std.testing.expect(!agent_dock.shouldRefreshArchiveOnPresent(false, .agent_sessions));
-    // 다른 뷰는 아카이브와 무관하다.
-    try std.testing.expect(!agent_dock.shouldRefreshArchiveOnPresent(true, .explorer));
-    try std.testing.expect(!agent_dock.shouldRefreshArchiveOnPresent(true, .source_control));
-    try std.testing.expect(!agent_dock.shouldRefreshArchiveOnPresent(false, .explorer));
 }
 
 test "settings 검색 필터: 쿼리로 keybind/schema 행 필터 + 필터 후 인덱스가 올바른 액션에 매핑 (CS-4-4 검색)" {
@@ -82410,7 +81686,7 @@ test "도크 포인터: 도크 위의 더블·트리플 클릭은 터미널 선�
     session.mouse(1, @floatFromInt(launcher.x + 1), @floatFromInt(launcher.y + 1), 0, 0);
     try std.testing.expect(dock_ops.dockVisible(session));
     _ = session.takeFilePanelPickRequest();
-    dock_ops.setDockView(session, .agent_sessions);
+    dock_ops.setDockView(session, .source_control);
 
     const dg = dock_ops.dockGeometry(session);
     if (dg.view_bar.h == 0) return error.SkipZigTest; // 도크가 낮아 바가 접힌 형상은 이 계약의 대상이 아니다
@@ -82440,7 +81716,7 @@ test "도크 포인터: 도크 위의 더블·트리플 클릭은 터미널 선�
 
     // 같은 좌표라도 **터미널 본문**에서는 더블클릭이 정상 동작한다(게이트가 기능을 죽인 게 아니라 영역으로 가른다).
     const body = pane_ops.paneTermRect(session, session.active_pane_rect);
-    session.mouse(4, @floatFromInt(body.x + body.w / 4), @floatFromInt(body.y + body.h / 2), 0, 0);
+    session.mouse(4, @floatFromInt(body.x + session.cell_width_px * 2), @floatFromInt(body.y + body.h / 2), 0, 0);
     try std.testing.expect(surface.core.selection_anchor != null);
 }
 
@@ -83943,13 +83219,10 @@ test "도크 뷰는 전부 활성 pane 을 따라간다 — 새 뷰는 여기서
                 .call_mod = "    ",
                 .call_fn = "followActiveTerminalRepo(self);",
             },
-            // scope root 스냅샷이 활성 surface 를 따라간다.
-            .agent_sessions => .{
-                .file = "src/platform/macos/app_session/agent_dock.zig",
-                .follow = "pub fn refreshAgentSessionArchiveProjectScopeForFocus(self: *AppSession) void {",
-                .call_file = "src/platform/macos/app_session.zig",
-                .call_mod = "agent_dock.",
-                .call_fn = "refreshAgentSessionArchiveProjectScopeForFocus(self);",
+            // Windows 도크에만 있다 — macOS 는 「이전 대화」 창이 그 일을 하고, 창은 연 순간의 프로젝트를 쓴다.
+            .agent_sessions => {
+                seen += 1;
+                continue;
             },
             .project_search => .{
                 .file = "src/platform/macos/app_session/editor/search/dock.zig",
@@ -83999,7 +83272,7 @@ test "도크 뷰는 전부 활성 pane 을 따라간다 — 새 뷰는 여기서
     try std.testing.expectEqual(@import("type_info_fields").enumFields(View).len, seen);
     try std.testing.expect(seen >= 4);
 
-    // **넷이 같은 자리에서 돈다**(적대적 검증 3회차). `runFramePreHousekeeping` 이 매 프레임 넷을 굴리므로,
+    // **뷰들이 같은 자리에서 돈다**(적대적 검증 3회차). `runFramePreHousekeeping` 이 매 프레임 모두 굴리므로,
     // 도크를 접은 채 pane 을 옮겼다가 다시 열어도 **다음 프레임에 스스로 낫는다** — 뷰 진입 갱신이 없는
     // `explorer` 가 뒤처지지 않는 근거가 그것이다.
     //
@@ -84017,11 +83290,10 @@ test "도크 뷰는 전부 활성 pane 을 따라간다 — 새 뷰는 여기서
             return error.HousekeepingMissing;
         const end = std.mem.indexOfPos(u8, app_src, at, "\n    }\n") orelse app_src.len;
         const body = app_src[at..end];
-        // 넷 중 둘은 이 파일에서 직접, 둘은 각자 모듈의 pump 함수 안에서 불린다.
+        // 일부는 이 파일에서 직접, 나머지는 각자 모듈의 pump 함수 안에서 불린다.
         for ([_][]const u8{
             "updateFileTree", //     → followActiveTerminalCwd
             "drainGitStatus", //     → followActiveTerminalRepo
-            "ProjectScopeForFocus", //  agent_sessions
             "refreshForFocus", //       outline · project_search
         }) |needle_frag| {
             try std.testing.expect(std.mem.indexOf(u8, body, needle_frag) != null);
@@ -85935,7 +85207,7 @@ test "히스토리 탭: 커밋을 펼치면 그 커밋이 바꾼 파일이 아�
 test "소스 컨트롤 도크는 **backing 스케일**로 그린다(Retina에서 절반이 되지 않게)" {
     // 사용자 보고 2026-08-18: Retina에서 이 도크만 글자가 뭉개지고 줄이 얇았다. 원인은 스케일 함수를
     // 잘못 고른 것 — `DockMetrics`가 받는 값은 **backing × zoom**인데 zoom만 줬다(1x 화면에서는 두
-    // 값이 같아 캡처로도 안 잡혔다). 에이전트 도크는 처음부터 같은 값을 쓰고 있었다.
+    // 값이 같아 캡처로도 안 잡혔다). 다른 도크 뷰와 같은 값을 써야 한다.
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const session = try initSmokeSessionSized(allocator);
@@ -85944,7 +85216,7 @@ test "소스 컨트롤 도크는 **backing 스케일**로 그린다(Retina에서
 
     session.scale_milli = 2000; // Retina
     try std.testing.expectEqual(
-        agent_dock.agentSessionDockScaleMilli(session),
+        dock_ops.dockScaleMilli(session),
         scm_dock_ops.scmDockScaleMilli(session),
     );
     // 그 값이 실제로 치수를 두 배로 만든다(1x와 같은 수가 나오면 그게 이 결함이다).
@@ -89002,77 +88274,6 @@ test "파일 본문 메뉴는 웹뷰 포커스를 뺏지 않는다(다른 모달
     try std.testing.expect(!session.terminalOwnsInput()); // 메뉴가 닫혔고 다른 것도 없다
 }
 
-test "SessionDock published tree dispatches hover/down/up once and rejects a reconciled stale up" {
-    const entries = [_]chrome.ui.tree.RectEntry{.{
-        .id = 0x5344_1000,
-        .parent_index = null,
-        .kind = .card,
-        .rect = .{ .x = 10, .y = 20, .width = 80, .height = 40 },
-        .effective_clip = .{ .x = 10, .y = 20, .width = 80, .height = 40 },
-        .action = .{ .id = 6 },
-        .visual = .{ .card = .{ .variant = .surface, .paint = .{} } },
-    }};
-    const actions = [_]chrome.components.session_dock.ids.Entry{.{
-        .action_id = 6,
-        .snapshot_generation = 9,
-        .intent = .{ .select_card = 42 },
-    }};
-    var state = chrome.ui.interaction.InteractionState{};
-
-    const hover = agent_dock.dispatchAgentSessionDockPointer(&state, &entries, &actions, 9, .{
-        .phase = .move,
-        .x_px = 20,
-        .y_px = 30,
-        .timestamp_ns = 1,
-    }).?;
-    try std.testing.expect(hover.intent == null);
-    try std.testing.expect(hover.visual_changed);
-    try std.testing.expectEqual(@as(?chrome.ui.tree.UiId, entries[0].id), state.hovered);
-
-    const down = agent_dock.dispatchAgentSessionDockPointer(&state, &entries, &actions, 9, .{
-        .phase = .down,
-        .x_px = 20,
-        .y_px = 30,
-        .timestamp_ns = 2,
-    }).?;
-    try std.testing.expect(down.intent == null); // press alone never opens an inline disclosure
-    try std.testing.expect(state.capture != null);
-
-    // Capture deliberately owns the matching up even outside the card, while the same published
-    // action table still maps it to the original archive identity.
-    const up = agent_dock.dispatchAgentSessionDockPointer(&state, &entries, &actions, 9, .{
-        .phase = .up,
-        .x_px = 900,
-        .y_px = 900,
-        .timestamp_ns = 3,
-    }).?;
-    try std.testing.expectEqual(@as(?chrome.components.session_dock.ids.Intent, .{ .select_card = 42 }), up.intent);
-    try std.testing.expect(state.capture == null);
-
-    _ = agent_dock.dispatchAgentSessionDockPointer(&state, &entries, &actions, 9, .{
-        .phase = .down,
-        .x_px = 20,
-        .y_px = 30,
-        .timestamp_ns = 4,
-    }).?;
-    _ = try chrome.ui.interaction.reconcile(&state, .{ .entries = &entries }, .{ .entries = &entries });
-    const stale_up = agent_dock.dispatchAgentSessionDockPointer(&state, &entries, &actions, 9, .{
-        .phase = .up,
-        .x_px = 20,
-        .y_px = 30,
-        .timestamp_ns = 5,
-    }).?;
-    try std.testing.expect(stale_up.intent == null);
-
-    const changed_actions = [_]chrome.components.session_dock.ids.Entry{.{
-        .action_id = 6,
-        .snapshot_generation = 9,
-        .intent = .{ .select_card = 99 },
-    }};
-    try std.testing.expect(agent_dock.agentSessionDockFrameEql(&entries, &actions, &entries, &actions));
-    try std.testing.expect(!agent_dock.agentSessionDockFrameEql(&entries, &actions, &entries, &changed_actions));
-}
-
 test "archive smoke probe returns only the pointer-hittable clipped capability rect" {
     const entry = chrome.ui.tree.RectEntry{
         .id = 1,
@@ -89090,25 +88291,18 @@ test "archive smoke probe returns only the pointer-hittable clipped capability r
     try std.testing.expect(AppSession.smokeProbeVisibleRect(hidden) == null);
 }
 
-// ── 진행 중 pointer gesture vs 에이전트 세션 도크 분기 ──────────────────────────────────────────
+// ── 진행 중 pointer gesture vs 도크 분기 ──────────────────────────────────────────
 // `mouse()`의 도크 분기는 rect 판정만으로 move/up을 소비하고 return한다. 그 분기가 모든
 // `pointerGestureIs(...)` 분기보다 위에 있어, 도크가 열린 채로 divider·탭·pane·사이드바 카드·
 // 스크롤바를 끌다 포인터가 도크 content 위로 들어가면 그 gesture가 이벤트를 잃었다(끌던 것이 멈추고,
-// up도 도크가 먹어 owner가 armed로 남았다). 아래 5개는 다섯 gesture 각각에서 "도크 위를 지나도
+// up도 도크가 먹어 owner가 armed로 남았다). 아래 넷은 네 gesture 각각에서 "도크 위를 지나도
 // 소유권이 유지되고 up이 owner를 푼다"를 고정한다 — 옛 동작이면 전부 red다.
 // 단일 출처: docs/chrome-interaction-migration.md §2.
 
-/// 아카이브 worker를 띄우지 않고 오른쪽 에이전트 세션 도크만 연다(레이아웃/라우팅 격리 —
-/// `automatic agent sessions dock width` 테스트와 같은 규율).
-fn openAgentSessionsDockForRouting(session: *AppSession) void {
-    session.dock.presented = true;
-    session.dock.collapsed = false;
+/// 오른쪽 도크를 소스 컨트롤로 연다(레이아웃/라우팅만 본다).
+fn openDockForRouting(session: *AppSession) void {
     session.dock.size = 0;
-    session.agent_session_archive_initialized = false;
-    dock_ops.setDockView(session, .agent_sessions);
-    session.agent_session_archive_initialized = true;
-    for (session.tabs.items) |tab| pane_ops.resizeTabPanes(session, tab);
-    pane_ops.recomputeActivePaneRect(session);
+    dock_ops.openDockTo(session, .source_control);
 }
 
 fn initDockedRoutingSession(allocator: std.mem.Allocator) !*AppSession {
@@ -89124,7 +88318,7 @@ fn initDockedRoutingSession(allocator: std.mem.Allocator) !*AppSession {
     errdefer session.deinit();
     session.window_padding_px = .{};
     _ = try session.resize(1600, 900, 1000);
-    openAgentSessionsDockForRouting(session);
+    openDockForRouting(session);
     return session;
 }
 
@@ -89345,7 +88539,7 @@ test "라이브 divider 드래그는 도크 위를 지나도 ratio를 계속 추
     _ = try session.tick();
     try std.testing.expect(split.ratio != ratio_outside);
     try std.testing.expect(pane_ops.dividerCaptureActive(session));
-    try std.testing.expect(session.agent_session_dock_interaction.capture == null);
+    try std.testing.expect(session.scm_dock_interaction.capture == null);
 
     session.mouse(3, dock_center.x, dock_center.y, 0, 0);
     try std.testing.expect(!pane_ops.dividerCaptureActive(session));
@@ -89375,7 +88569,7 @@ test "라이브 Term 탭 드래그는 도크 위를 지나도 좌표를 계속 �
     session.mouse(2, dock_center.x, dock_center.y, 0, 0);
     try std.testing.expect(session.pointerGestureIs(.terminal_tab));
     try std.testing.expectEqual(dock_center.x, session.pointer_gesture_owner.terminal_tab.x);
-    try std.testing.expect(session.agent_session_dock_interaction.capture == null);
+    try std.testing.expect(session.scm_dock_interaction.capture == null);
 
     session.mouse(3, dock_center.x, dock_center.y, 0, 0);
     try std.testing.expect(!session.pointerGestureIs(.terminal_tab));
@@ -89404,733 +88598,10 @@ test "라이브 pane 드래그는 도크 위를 지나도 좌표를 계속 받�
     try std.testing.expect(session.pointerGestureIs(.pane));
     try std.testing.expectEqual(dock_center.x, session.pointer_gesture_owner.pane.x);
     try std.testing.expectEqual(dock_center.y, session.pointer_gesture_owner.pane.y);
-    try std.testing.expect(session.agent_session_dock_interaction.capture == null);
+    try std.testing.expect(session.scm_dock_interaction.capture == null);
 
     session.mouse(3, dock_center.x, dock_center.y, 0, 0);
     try std.testing.expect(!session.pointerGestureIs(.pane));
-    _ = try session.tick();
-}
-
-/// 픽스처 그룹 한 건. `entries`에 `.group`만 넣고 이 배열을 비워 두면 `agent_dock.buildAgentSessionDockItems`가
-/// 그 항목을 건너뛰어 스크롤 좌표(그룹을 예약)와 발행 tree(그리지 않음)의 index가 어긋난다. 제품
-/// 경로는 둘을 같은 재투영에서 함께 만들지만, 테스트가 한쪽만 채우면 없는 결함을 만들어 낸다.
-fn appendFixtureArchiveGroup(session: *AppSession, allocator: std.mem.Allocator, count: usize) !void {
-    const key = try allocator.dupe(u8, "/workspace/fixture");
-    errdefer allocator.free(key);
-    try session.agent_session_archive_projection.groups.append(allocator, .{
-        .key = key,
-        .label = key,
-        .count = count,
-        .collapsed = false,
-    });
-}
-
-/// 픽스처 archive record 한 건 — 문자열은 session이 소유(deinit이 해제)한다.
-fn appendFixtureArchiveRecord(session: *AppSession, allocator: std.mem.Allocator) !void {
-    try appendFixtureArchiveRecordN(session, allocator, 0);
-}
-
-/// 서로 다른 신원의 픽스처 record. 도크의 펼침은 `{provider, session_id, device, inode}` 신원으로
-/// 매칭되므로, 같은 record를 두 항목이 가리키면 발행 tree가 **둘 다** 펼쳐 그린다. 실제 재투영은
-/// record 하나를 한 번만 내보내니, 신원을 index로 갈라 두어야 테스트가 없는 상태를 만들지 않는다.
-fn appendFixtureArchiveRecordN(session: *AppSession, allocator: std.mem.Allocator, index: usize) !void {
-    try session.agent_session_archive_records.append(allocator, .{
-        .parsed = .{
-            .provider = .claude,
-            .session_id = try std.fmt.allocPrint(allocator, "fixture-session-{d}", .{index}),
-            .title = try allocator.dupe(u8, "fixture"),
-            .summary = try allocator.dupe(u8, "summary"),
-            .cwd = try allocator.dupe(u8, "/tmp"),
-            .cwd_canonical = true,
-            .model = try allocator.dupe(u8, "claude-fixture"),
-            .message_count = 1,
-            .verified_user = true,
-        },
-        .source_path = try std.fmt.allocPrint(allocator, "/tmp/maru-archive-fixture-{d}-does-not-exist.jsonl", .{index}),
-        .mtime_ns = 0,
-        .inode = 1 + index,
-        .device = 1,
-    });
-}
-
-// 도크 휠 경로에는 판정자가 하나도 없었다. 방향을 뒤집어도, 포인터가 터미널 위인데 도크가 먹어도,
-// 분수 residue를 소비하고도 안 빼서 같은 픽셀을 반복해도 전체 스위트가 초록이었다(이름에 "wheel"이
-// 든 기존 테스트는 파일 트리 것이다). §2가 residue를 ScrollArea 소유로 적었으므로 SV1c가 이 코드를
-// 옮기는데, 판정자 없이 옮기면 옮기다 깨져도 아무도 모른다.
-fn dockWheelFixture(allocator: std.mem.Allocator) !*AppSession {
-    const session = try initDockedRoutingSession(allocator);
-    errdefer allocator.destroy(session);
-    errdefer session.deinit();
-    const card_count = 20;
-    for (0..card_count) |index| try appendFixtureArchiveRecordN(session, allocator, index);
-    try appendFixtureArchiveGroup(session, allocator, card_count);
-    try session.agent_session_archive_projection.entries.append(allocator, .{ .group = 0 });
-    for (0..card_count) |index| try session.agent_session_archive_projection.entries.append(allocator, .{ .card = index });
-    return session;
-}
-
-// 정렬 토글(AS6-b)은 표시 목록을 뒤집고, projection 이 그 순서로 그룹을 다시 만든다(그룹 순서 = 처음 나타난 순서).
-// 그래서 ⑴ 그룹 안 순서가 뒤집히고 ⑵ 가장 오래된 기록의 그룹이 맨 앞에 온다. AppKit `sort-toggle-pointer` 는 실제
-// pointer 왕복을 보지만 그 픽스처는 그룹이 하나라 이 둘을 못 본다(적대적 검증 1·4회차) — 여기서 그룹 둘로 잰다.
-// 섞인 경우(a, b, a)도 함께 둔다: 그때는 그룹 순서가 거꾸로가 아니라 «가장 오래된 기록의 그룹이 앞» 이다.
-test "정렬 토글은 그룹 안 순서를 뒤집고 가장 오래된 기록의 그룹을 앞에 두며, 다시 토글하면 돌아온다 (AS6-b)" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const Shape = struct {
-        const Want = union(enum) { group: []const u8, card: usize };
-        fn expect(sess: *AppSession, want: []const Want) !void {
-            const entries = sess.agent_session_archive_projection.entries.items;
-            try std.testing.expectEqual(want.len, entries.len);
-            for (want, entries) |w, e| switch (w) {
-                .group => |key| try std.testing.expectEqualStrings(key, sess.agent_session_archive_projection.groups.items[e.group].key),
-                .card => |record| try std.testing.expectEqual(record, e.card),
-            };
-        }
-    };
-    // record 는 최신순으로 온다. cwds[i] 가 record i 의 그룹이다.
-    for ([_][]const []const u8{ &.{ "/work/a", "/work/a", "/work/b" }, &.{ "/work/a", "/work/b", "/work/a" } }, 0..) |cwds, case| {
-        const session = try initDockedRoutingSession(allocator);
-        defer allocator.destroy(session);
-        defer session.deinit();
-        for (cwds, 0..) |cwd, index| {
-            try appendFixtureArchiveRecordN(session, allocator, index);
-            const parsed = &session.agent_session_archive_records.items[index].parsed;
-            const owned = try allocator.dupe(u8, cwd); // 새 것을 먼저 잡고 옛 것을 푼다 — 실패해도 이중 해제가 없다
-            allocator.free(parsed.cwd);
-            parsed.cwd = owned;
-        }
-        agent_dock.rebuildAgentSessionArchiveFilter(session);
-        const newest: []const Shape.Want = if (case == 0)
-            &.{ .{ .group = "/work/a" }, .{ .card = 0 }, .{ .card = 1 }, .{ .group = "/work/b" }, .{ .card = 2 } }
-        else
-            &.{ .{ .group = "/work/a" }, .{ .card = 0 }, .{ .card = 2 }, .{ .group = "/work/b" }, .{ .card = 1 } };
-        try Shape.expect(session, newest);
-
-        agent_dock.toggleAgentSessionArchiveSort(session);
-        try std.testing.expectEqual(chrome.components.session_dock.types.SortOrder.oldest_first, session.agent_session_archive_sort);
-        // 가장 오래된 기록(2)의 그룹이 맨 앞, 그룹 안은 뒤집혔다. 그룹 안만 뒤집거나 표시를 안 뒤집으면 여기서 갈린다.
-        if (case == 0) {
-            try Shape.expect(session, &.{ .{ .group = "/work/b" }, .{ .card = 2 }, .{ .group = "/work/a" }, .{ .card = 1 }, .{ .card = 0 } });
-        } else {
-            try Shape.expect(session, &.{ .{ .group = "/work/a" }, .{ .card = 2 }, .{ .card = 0 }, .{ .group = "/work/b" }, .{ .card = 1 } });
-        }
-
-        agent_dock.toggleAgentSessionArchiveSort(session);
-        try Shape.expect(session, newest);
-    }
-}
-
-// 정렬 토글(AS6-b)의 나머지 약속 둘: ⑴ 목록 순서가 통째로 바뀌므로 보던 자리를 복원하지 않고 **맨 위로** 보낸다
-// (`toggleAgentSessionArchiveSort` 주석), ⑵ 뒤집는 것은 **표시 층**뿐이다 — 스캔 결과(`agent_session_archive_records`,
-// 최신순)는 그대로다. 둘 다 이 판정자 전에는 아무도 안 봤다(적대적 검증 3회차). 맨 위로 보내는 것이 «원래 0 이라서»
-// 통과하지 않게, 넘치는 목록에서 실제로 내려간 뒤 누른다.
-test "정렬 토글은 맨 위로 스크롤하고, 스캔 결과의 순서는 건드리지 않는다 (AS6-b)" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-    const count = 40;
-    for (0..count) |index| try appendFixtureArchiveRecordN(session, allocator, index);
-    agent_dock.rebuildAgentSessionArchiveFilter(session);
-    const max_offset = agent_dock.agentSessionDockScrollProjection(session).max_offset_px;
-    try std.testing.expect(max_offset > 0); // 전제 — 넘치지 않으면 「맨 위로」를 못 잰다
-    agent_dock.setAgentSessionDockScrollOffset(session, max_offset / 2);
-    try std.testing.expect(session.agent_session_archive_scroll.offset_y_px > 0);
-
-    agent_dock.toggleAgentSessionArchiveSort(session);
-    try std.testing.expectEqual(@as(u32, 0), session.agent_session_archive_scroll.offset_y_px);
-    for (session.agent_session_archive_records.items, 0..) |record, index| {
-        var want_buf: [32]u8 = undefined;
-        const want = try std.fmt.bufPrint(&want_buf, "fixture-session-{d}", .{index});
-        try std.testing.expectEqualStrings(want, record.parsed.session_id);
-    }
-    try std.testing.expectEqual(@as(usize, count - 1), session.agent_session_archive_filtered_indices.items[0]); // 표시는 뒤집혔다
-}
-
-/// 실제 발행 경로로 도크 tree를 publish해 스크롤바 기하가 생기게 한다. 기존 드래그 테스트는
-/// `agent_session_dock_scroll_drag`를 직접 세팅해 `agent_dock.beginAgentSessionDockScrollDrag`를 건너뛰었고,
-/// 그래서 down 시점의 계약(track 안인가·thumb인가·잡은 지점·점프 뒤 기하)이 전부 무판정이었다.
-fn publishDockFrameForDrag(session: *AppSession, allocator: std.mem.Allocator) !void {
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const projection = agent_dock.agentSessionDockScrollProjection(session);
-    const items = try agent_dock.buildAgentSessionDockItems(session, arena, projection);
-    const sizes = chrome.components.session_dock.build.bufferSizes(items);
-    const content = dock_ops.dockGeometry(session).tree_content;
-    const frame = try chrome.components.session_dock.build.build(agent_dock.agentSessionDockProps(session, content, projection, items), .{
-        .nodes = try arena.alloc(chrome.ui.tree.UiNode, sizes.nodes),
-        .entries = try arena.alloc(chrome.ui.tree.RectEntry, sizes.entries),
-        .layout_items = try arena.alloc(chrome.ui.layout.Item, sizes.layout_items),
-        .flex_scratch = try arena.alloc(chrome.ui.layout.FlexScratch, sizes.flex_scratch),
-        .child_rects = try arena.alloc(chrome.ui.layout.UiRect, sizes.child_rects),
-        .actions = try arena.alloc(chrome.components.session_dock.ids.Entry, sizes.actions),
-    });
-    agent_dock.publishAgentSessionDockFrame(session, frame, session.agent_session_dock_snapshot_generation);
-}
-
-test "스크롤바 down은 track 안에서만, thumb을 잡은 지점을 유지한 채 시작한다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try dockWheelFixture(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-
-    try publishDockFrameForDrag(session, allocator);
-    const bar = agent_dock.agentSessionDockScrollbarGeometry(session) orelse return error.TestUnexpectedResult;
-    try std.testing.expect(bar.max_offset_px > 0);
-    try std.testing.expect(bar.thumb_h < bar.track_h);
-
-    // ① track **밖** down은 드래그가 아니다. 이 판정이 없으면 gutter 바깥 클릭이 스크롤로 샌다.
-    agent_dock.beginAgentSessionDockScrollDrag(session, @as(f64, bar.track_x) - 20, @as(f64, bar.track_y) + 10);
-    try std.testing.expect(!session.agent_session_dock_scroll_drag.active);
-
-    // ② thumb 위 down은 **잡기**다 — 점프가 아니다. 목록이 그 자리에서 움직이면 안 되고, 잡은
-    //    지점(grab_dy)이 유지돼야 thumb이 커서로 튀지 않는다.
-    //    thumb **중앙**을 누르면 잡기와 점프가 같은 답을 내므로(중앙에 중앙을 놓는 것) 구분이 안 된다.
-    //    가장자리를 눌러야 둘이 갈린다 — 잡기는 grab_dy가 거의 0이고 목록이 그대로지만, 점프면
-    //    grab_dy가 thumb 절반이고 목록이 그 지점으로 옮겨간다.
-    const before = session.agent_session_archive_scroll.offset_y_px;
-    const grab_y = @as(f64, bar.thumb_y) + 1;
-    agent_dock.beginAgentSessionDockScrollDrag(session, @as(f64, bar.track_x) + 1, grab_y);
-    try std.testing.expect(session.agent_session_dock_scroll_drag.active);
-    const thumb_drag = session.agent_session_dock_scroll_drag;
-    try std.testing.expectEqual(before, session.agent_session_archive_scroll.offset_y_px);
-    try std.testing.expectApproxEqAbs(@as(f32, 1), thumb_drag.grab_dy, 0.01);
-    try std.testing.expect(thumb_drag.grab_dy < bar.thumb_h / 4);
-    agent_dock.endAgentSessionDockScrollDrag(session);
-
-    // ③ thumb **바깥** track down은 그 자리로 점프하고, 이어지는 드래그는 옮긴 뒤의 기하를 쓴다.
-    //    옛 기하를 그대로 들면 손을 떼지 않고 끌기 시작하는 순간 thumb이 한 번 튄다.
-    const far_y = @as(f64, bar.track_y) + @as(f64, bar.track_h) - 2;
-    agent_dock.beginAgentSessionDockScrollDrag(session, @as(f64, bar.track_x) + 1, far_y);
-    try std.testing.expect(session.agent_session_dock_scroll_drag.active);
-    const track_drag = session.agent_session_dock_scroll_drag;
-    try std.testing.expect(session.agent_session_archive_scroll.offset_y_px > before);
-    const expected = bar.withOffset(session.agent_session_archive_scroll.offset_y_px);
-    try std.testing.expectApproxEqAbs(expected.thumb_y, track_drag.geometry.thumb_y, 0.01);
-    // 점프한 경우 thumb 중앙을 잡은 것으로 둔다 — 그래야 이어지는 이동이 커서를 그대로 따라간다.
-    try std.testing.expectApproxEqAbs(bar.thumb_h / 2, track_drag.grab_dy, 0.01);
-    agent_dock.endAgentSessionDockScrollDrag(session);
-}
-
-test "도크 키보드 스크롤은 한 항목을 남기고, 끝으로 가고, 휠 잔여를 비운다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try dockWheelFixture(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-
-    // 도크가 키보드를 가져야 이 키들이 도크 것이 된다(터미널에서 친 Page/Home이 새면 안 된다).
-    session.agent_session_dock_key_focus = true;
-    try std.testing.expect(agent_dock.agentSessionDockOwnsKeys(session));
-
-    const projection = agent_dock.agentSessionDockScrollProjection(session);
-    const viewport = agent_dock.agentSessionDockContentViewportHeightPx(session);
-    const card_h = agent_dock.agentSessionDockScrollItems(session).card_h_px;
-    try std.testing.expect(projection.max_offset_px > 0);
-    try std.testing.expect(viewport > card_h);
-
-    // PageDown은 **카드 하나를 화면에 남긴다** — 한 화면을 통째로 넘기면 읽던 맥락이 끊긴다.
-    try std.testing.expect(agent_dock.handleAgentSessionDockScrollKey(session, .{ .key = .page_down, .modifiers = .{} }));
-    try std.testing.expectEqual(viewport - card_h, session.agent_session_archive_scroll.offset_y_px);
-
-    // End는 정확히 상한이다(그 너머는 빈 공간이라 갈 곳이 없다).
-    try std.testing.expect(agent_dock.handleAgentSessionDockScrollKey(session, .{ .key = .end, .modifiers = .{} }));
-    try std.testing.expectEqual(projection.max_offset_px, session.agent_session_archive_scroll.offset_y_px);
-
-    // Home은 맨 위. PageUp도 같은 걸음으로 되돌아온다.
-    try std.testing.expect(agent_dock.handleAgentSessionDockScrollKey(session, .{ .key = .home, .modifiers = .{} }));
-    try std.testing.expectEqual(@as(u32, 0), session.agent_session_archive_scroll.offset_y_px);
-
-    // 키가 위치를 확정했으므로 휠 잔여는 버린다 — 남기면 다음 휠 틱이 옛 방향에서 시작한다.
-    session.agent_session_archive_scroll.wheel_residue_px = 3;
-    try std.testing.expect(agent_dock.handleAgentSessionDockScrollKey(session, .{ .key = .page_down, .modifiers = .{} }));
-    try std.testing.expectEqual(@as(f64, 0), session.agent_session_archive_scroll.wheel_residue_px);
-
-    // 도크가 키보드를 놓으면 같은 키가 더 이상 도크 것이 아니다.
-    session.agent_session_dock_key_focus = false;
-    try std.testing.expect(!agent_dock.handleAgentSessionDockScrollKey(session, .{ .key = .home, .modifiers = .{} }));
-}
-
-test "재투영은 스냅샷 세대를 올려 진행 중인 스크롤바 드래그를 놓게 한다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try dockWheelFixture(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-
-    // 이 세대가 carry 판정의 **유일한** 근거다. 목록이 새로 스캔돼 길이 자체가 달라졌는데 세대가
-    // 그대로면, 진행 중인 드래그가 없어진 목록 기준으로 계속 스크롤한다. 그 판정을 generation
-    // 비교 하나에 위임했으므로 "재투영은 세대를 올린다"가 지켜져야 나머지가 성립한다.
-    const before = session.agent_session_dock_snapshot_generation;
-    agent_dock.rebuildAgentSessionArchiveProjection(session);
-    try std.testing.expect(session.agent_session_dock_snapshot_generation != before);
-
-    // 0은 "세대를 쓰지 않는 소비자"라는 뜻이라 wrap 시에도 건너뛴다 — 안 그러면 그 프레임만
-    // 세대 검사가 통째로 꺼진다.
-    session.agent_session_dock_snapshot_generation = std.math.maxInt(u64);
-    agent_dock.rebuildAgentSessionArchiveProjection(session);
-    try std.testing.expect(session.agent_session_dock_snapshot_generation != 0);
-}
-
-test "스크롤바 드래그는 자기 payload만 먹고 놓기 직전 좌표를 잃지 않는다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try dockWheelFixture(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-
-    try publishDockFrameForDrag(session, allocator);
-    const bar = agent_dock.agentSessionDockScrollbarGeometry(session) orelse return error.TestUnexpectedResult;
-    const payload = chrome.components.session_dock.build.scroll_drag_payload;
-
-    agent_dock.beginAgentSessionDockScrollDrag(session, @as(f64, bar.track_x) + 1, @as(f64, bar.thumb_y) + 1);
-    try std.testing.expect(session.agent_session_dock_scroll_drag.active);
-    const start = session.agent_session_archive_scroll.offset_y_px;
-
-    // ① 다른 제스처(탭 드래그 등)의 좌표를 스크롤로 먹으면 안 된다.
-    agent_dock.absorbAgentSessionDockScrollDrag(session, .{ .moved = .{
-        .payload = payload +% 1,
-        .x_px = @as(f64, bar.track_x),
-        .y_px = @as(f64, bar.track_y) + @as(f64, bar.track_h),
-    } });
-    agent_dock.applyAgentSessionDockScrollDrag(session);
-    try std.testing.expectEqual(start, session.agent_session_archive_scroll.offset_y_px);
-
-    // ② 자기 payload는 흡수하되 **적용은 tick이 한다**. move만으로 움직이면 한 프레임에 같은 일을
-    //    여러 번 하게 된다.
-    const bottom_y = @as(f64, bar.track_y) + @as(f64, bar.track_h) - 1;
-    agent_dock.absorbAgentSessionDockScrollDrag(session, .{ .moved = .{ .payload = payload, .x_px = @as(f64, bar.track_x), .y_px = bottom_y } });
-    try std.testing.expectEqual(start, session.agent_session_archive_scroll.offset_y_px);
-    agent_dock.applyAgentSessionDockScrollDrag(session);
-    const after_move = session.agent_session_archive_scroll.offset_y_px;
-    try std.testing.expect(after_move > start);
-
-    // ③ 같은 좌표를 다시 흡수해도 값이 그대로면 아무 일도 하지 않는다(track 끝에 닿은 채 미는 동안).
-    session.agent_session_archive_scroll.wheel_residue_px = 7;
-    agent_dock.absorbAgentSessionDockScrollDrag(session, .{ .moved = .{ .payload = payload, .x_px = @as(f64, bar.track_x), .y_px = bottom_y } });
-    agent_dock.applyAgentSessionDockScrollDrag(session);
-    try std.testing.expectEqual(after_move, session.agent_session_archive_scroll.offset_y_px);
-    // 위치가 안 바뀌었으므로 다른 상태도 건드리지 않았다.
-    try std.testing.expectEqual(@as(f64, 7), session.agent_session_archive_scroll.wheel_residue_px);
-
-    // ④ 위치가 **실제로 바뀌면** 휠 잔여는 버린다. 잔여는 그 위치로 가는 도중의 상태라, 다른 입구가
-    //    위치를 확정한 뒤에는 의미가 없다(남기면 다음 휠 틱이 엉뚱한 곳에서 시작한다).
-    session.agent_session_archive_scroll.wheel_residue_px = 5;
-    const up_y = @as(f64, bar.track_y) + 1;
-    agent_dock.absorbAgentSessionDockScrollDrag(session, .{ .dropped = .{ .payload = payload, .x_px = @as(f64, bar.track_x), .y_px = up_y } });
-    try std.testing.expect(session.agent_session_archive_scroll.offset_y_px < after_move);
-    try std.testing.expectEqual(@as(f64, 0), session.agent_session_archive_scroll.wheel_residue_px);
-    // drop이 드래그를 끝낸다.
-    try std.testing.expect(!session.agent_session_dock_scroll_drag.active);
-}
-
-test "도크 휠은 포인터가 도크 위일 때만, 목록 방향으로, 상한 안에서 움직인다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try dockWheelFixture(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-
-    const content = dock_ops.dockGeometry(session).tree_content;
-    const inside_x: f64 = @floatFromInt(content.x + content.w / 2);
-    const inside_y: f64 = @floatFromInt(content.y + content.h / 2);
-    const max_offset = agent_dock.agentSessionDockScrollProjection(session).max_offset_px;
-    try std.testing.expect(max_offset > 0);
-
-    // ① 아래로 굴리면 목록이 아래로 간다. 부호가 뒤집히면 맨 위에서 아무 일도 일어나지 않는다.
-    scroll_ops.scrollWheel(session, -3, 0, false, inside_x, inside_y);
-    const after_down = session.agent_session_archive_scroll.offset_y_px;
-    try std.testing.expect(after_down > 0);
-
-    // ② 포인터가 도크 밖이면 도크는 움직이지 않는다. 이 판정이 빠지면 터미널 위에서 굴려도 도크가 먹는다.
-    //
-    // 잔여가 **실제로 남아 있는 상태**에서 나가야 그것이 지워지는지 볼 수 있다. non-precise 델타는
-    // 카드 높이 단위라 잔여를 남기지 않으므로, precise 틱으로 1픽셀 미만을 먼저 쌓는다.
-    scroll_ops.scrollWheel(session, -0.3, 0, true, inside_x, inside_y);
-    try std.testing.expect(session.agent_session_archive_scroll.wheel_residue_px != 0);
-    const before_outside = session.agent_session_archive_scroll.offset_y_px;
-
-    const outside_x: f64 = @floatFromInt(content.x / 2);
-    scroll_ops.scrollWheel(session, -3, 0, false, outside_x, inside_y);
-    try std.testing.expectEqual(before_outside, session.agent_session_archive_scroll.offset_y_px);
-    // 도크를 떠났으므로 분수 잔여도 남기지 않는다 — 남기면 다시 들어왔을 때 첫 틱이 엉뚱하게 튄다.
-    try std.testing.expectEqual(@as(f64, 0), session.agent_session_archive_scroll.wheel_residue_px);
-
-    // ③ 위로 되돌리면 원래 자리로 돌아온다(②에서 쌓은 1픽셀 미만은 offset을 안 움직였다).
-    try std.testing.expectEqual(after_down, before_outside);
-    scroll_ops.scrollWheel(session, 3, 0, false, inside_x, inside_y);
-    try std.testing.expectEqual(@as(u32, 0), session.agent_session_archive_scroll.offset_y_px);
-
-    // ④ 끝까지 굴려도 상한을 넘지 않는다.
-    for (0..200) |_| scroll_ops.scrollWheel(session, -10, 0, false, inside_x, inside_y);
-    try std.testing.expectEqual(max_offset, session.agent_session_archive_scroll.offset_y_px);
-}
-
-test "도크 휠의 분수 잔여는 한 번만 소비되고 방향이 바뀌면 버려진다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try dockWheelFixture(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-
-    const content = dock_ops.dockGeometry(session).tree_content;
-    const inside_x: f64 = @floatFromInt(content.x + content.w / 2);
-    const inside_y: f64 = @floatFromInt(content.y + content.h / 2);
-
-    // precise(트랙패드) 델타는 1픽셀보다 작을 수 있다. 정수 픽셀이 찰 때까지는 움직이지 않고
-    // 잔여로만 쌓인다 — 그러지 않으면 미세한 손가락 움직임이 한 픽셀씩 튄다.
-    scroll_ops.scrollWheel(session, -0.6, 0, true, inside_x, inside_y);
-    try std.testing.expectEqual(@as(u32, 0), session.agent_session_archive_scroll.offset_y_px);
-    try std.testing.expect(session.agent_session_archive_scroll.wheel_residue_px != 0);
-
-    // 두 번째로 1픽셀을 넘긴다(0.6 + 0.6 = 1.2).
-    scroll_ops.scrollWheel(session, -0.6, 0, true, inside_x, inside_y);
-    const moved = session.agent_session_archive_scroll.offset_y_px;
-    // 두 번 합쳐 1픽셀을 넘겼으니 이제 움직인다.
-    try std.testing.expect(moved > 0);
-    // **소비한 정수부는 잔여에서 빠져야 한다.** 안 빼면 같은 픽셀을 계속 다시 쓰면서 가속한다.
-    try std.testing.expect(@abs(session.agent_session_archive_scroll.wheel_residue_px) < 1);
-
-    // 방향을 뒤집으면 이전 방향의 잔여를 버린다 — 남겨 두면 첫 반대 틱이 상쇄돼 굼뜨게 느껴진다.
-    scroll_ops.scrollWheel(session, 0.1, 0, true, inside_x, inside_y);
-    try std.testing.expect(session.agent_session_archive_scroll.wheel_residue_px > 0);
-}
-
-// 스크롤 좌표계를 `chrome/ui/scroll_area.zig`로 옮긴 뒤, 그 모듈은 촘촘한데 **도크가 그 모듈에 넘기는
-// 값**에는 판정자가 거의 없다는 것이 변이 검증에서 드러났다. `agent_dock.ArchiveScrollItems`의 다섯 가지를 하나씩
-// 틀리게 만들어도(펼침 예약 없음, gap 0, 항목 수 -1, 펼침 index null, 카드 높이에 펼침 높이) 전체
-// 스위트가 초록이었다. 모듈이 옳아도 입력이 틀리면 결과는 같이 틀린다.
-test "도크가 스크롤 모듈에 넘기는 항목 높이·간격·개수가 도크 metrics와 일치한다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-
-    const m = chrome.components.session_dock.types.DockMetrics.resolve(agent_dock.agentSessionDockScaleMilli(session));
-    try appendFixtureArchiveGroup(session, allocator, 3);
-    try session.agent_session_archive_projection.entries.append(allocator, .{ .group = 0 });
-    for (0..3) |index| try session.agent_session_archive_projection.entries.append(allocator, .{ .card = index });
-
-    const items = agent_dock.agentSessionDockScrollItems(session);
-    // 높이는 도크가 그리는 것과 같은 값이어야 한다. 카드 높이에 펼침 detail이 섞이면 스크롤 좌표가
-    // 실제 그림보다 길어져, 목록 끝에서 빈 공간이 남는다.
-    try std.testing.expectEqual(m.card_h, items.card_h_px);
-    try std.testing.expectEqual(m.group_h, items.group_h_px);
-    try std.testing.expectEqual(m.item_gap, items.gap_px);
-    // 그룹 헤더와 카드는 높이가 다르다 — 같아지면 §3의 walk가 의미를 잃는다.
-    try std.testing.expect(items.group_h_px != items.card_h_px);
-    try std.testing.expectEqual(m.group_h, items.heightPx(0));
-    try std.testing.expectEqual(m.card_h, items.heightPx(1));
-
-    // 창을 정하는 extent가 항목을 하나라도 빠뜨리면 마지막 카드가 아예 안 그려진다.
-    const extent = items.extent(400);
-    try std.testing.expectEqual(session.agent_session_archive_projection.entries.items.len, extent.count);
-    try std.testing.expectEqual(@as(u32, 400), extent.viewport_h_px);
-    // 도크는 카드 사이를 여백이 아니라 divider로 구분하므로 gap이 0이다. 이 값을 `m.item_gap`과
-    // 비교하면 양쪽이 0이라 아무것도 판정하지 못한다(실제로 gap을 0으로 바꾸는 변이가 그 단언을
-    // 통과했다). 그래서 0임을 직접 못박고, gap 산술 자체는 `scroll_area`의 단위 테스트가 본다.
-    try std.testing.expectEqual(@as(u32, 0), extent.gap_px);
-
-    // 전체 content 높이는 항목 높이의 합이다(gap이 0이므로 사이 여백이 더해지지 않는다).
-    const projection = agent_dock.agentSessionDockScrollProjection(session);
-    try std.testing.expectEqual(m.group_h + m.card_h * 3, projection.content_height_px);
-}
-
-/// 스크롤 좌표가 예약한 높이와 **컴포넌트가 실제로 그린 rect**를 대조한다. 앞의 테스트는 host가
-/// metrics에서 값을 옳게 옮겼는지만 보는데, 그것만으로는 두 출처가 같은 답을 낸다는 보장이 없다 —
-/// 스크롤이 카드 하나를 72px로 예약해도 발행 tree가 80px로 그리면 목록 끝에서 어긋난다.
-const DockTreeItemRect = struct { y: f32, height: u32 };
-
-fn dockTreeItemRects(
-    session: *AppSession,
-    allocator: std.mem.Allocator,
-    projection: chrome.ui.scroll_area.Projection,
-    out: *std.ArrayList(DockTreeItemRect),
-) !void {
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const dock_items = try agent_dock.buildAgentSessionDockItems(session, arena, projection);
-    const sizes = chrome.components.session_dock.build.bufferSizes(dock_items);
-    const content = dock_ops.dockGeometry(session).tree_content;
-    // **제품이 쓰는 그 함수**로 props를 만든다. 여기서 리터럴을 다시 쓰면 host의 구성이 틀려도
-    // 테스트는 자기 복제본만 보게 된다.
-    const frame = try chrome.components.session_dock.build.build(agent_dock.agentSessionDockProps(session, content, projection, dock_items), .{
-        .nodes = try arena.alloc(chrome.ui.tree.UiNode, sizes.nodes),
-        .entries = try arena.alloc(chrome.ui.tree.RectEntry, sizes.entries),
-        .layout_items = try arena.alloc(chrome.ui.layout.Item, sizes.layout_items),
-        .flex_scratch = try arena.alloc(chrome.ui.layout.FlexScratch, sizes.flex_scratch),
-        .child_rects = try arena.alloc(chrome.ui.layout.UiRect, sizes.child_rects),
-        .actions = try arena.alloc(chrome.components.session_dock.ids.Entry, sizes.actions),
-    });
-
-    // scroll-area의 published rect를 기준으로 삼는다. 도크 위치가 바뀌어도 상대 좌표는 계약이다.
-    const content_index = frame.tree.find(chrome.components.session_dock.build.NodeIds.content) orelse
-        return error.TestUnexpectedResult;
-    const content_y = frame.tree.entries[content_index].rect.y;
-
-    // host는 스크롤 영역 높이를 `content.h - fixedChromeHeight()`로 **예측**하고 build는 flex로 **실제**
-    // 값을 만든다. 같은 수의 출처가 둘이라 갈릴 수 있는데, 갈리면 창 계산과 clip 경계가 어긋난다.
-    // docs/scroll-area.md §4.2가 SV1c에서 이 예측식을 없애겠다고 한 자리이므로, 없앤 뒤에도 같은 값인지
-    // 이 단언이 지킨다(예측식이 되살아나도 여기서 갈라진다).
-    try std.testing.expectEqual(
-        agent_dock.agentSessionDockContentViewportHeightPx(session),
-        @as(u32, @intFromFloat(@round(frame.tree.entries[content_index].rect.height))),
-    );
-
-    // thumb 길이는 "보이는 비율"이다. host가 스크롤바에 넘기는 목록 전체 높이가 틀리면 이 비율만
-    // 어긋나고 카드 rect는 멀쩡하므로, 항목 대조만으로는 잡히지 않는다(실제로 그 변이가 통과했다).
-    if (frame.tree.find(chrome.components.session_dock.build.NodeIds.scroll_thumb)) |thumb_index| {
-        const track_index = frame.tree.find(chrome.components.session_dock.build.NodeIds.scroll_track).?;
-        const track_h = frame.tree.entries[track_index].rect.height;
-        const thumb_h = frame.tree.entries[thumb_index].rect.height;
-        const visible_ratio = track_h / @as(f32, @floatFromInt(projection.content_height_px));
-        // 최소 두께에 걸리지 않는 목록에서만 비율이 그대로 드러난다.
-        if (thumb_h > @as(f32, @floatFromInt(agent_dock.agentSessionDockScrollbarMinThumbPx(session))))
-            try std.testing.expectApproxEqAbs(visible_ratio, thumb_h / track_h, 0.01);
-    }
-
-    out.clearRetainingCapacity();
-    for (0..dock_items.len) |index| {
-        const node_id = chrome.components.session_dock.build.NodeIds.item(index);
-        const entry_index = frame.tree.find(node_id) orelse return error.TestUnexpectedResult;
-        const rect = frame.tree.entries[entry_index].rect;
-        try out.append(allocator, .{
-            .y = rect.y - content_y,
-            .height = @intFromFloat(@round(rect.height)),
-        });
-    }
-}
-
-test "스크롤이 예약한 높이가 발행 tree의 카드 rect와 정확히 같다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-
-    // 스크롤이 성립해야 "부분적으로 보이는 첫 항목"을 만들 수 있다. 어떤 도크 높이에서도 넘치도록
-    // 넉넉히 넣는다.
-    const card_count = 20;
-    for (0..card_count) |index| try appendFixtureArchiveRecordN(session, allocator, index);
-    try appendFixtureArchiveGroup(session, allocator, card_count);
-    try session.agent_session_archive_projection.entries.append(allocator, .{ .group = 0 });
-    for (0..card_count) |index| try session.agent_session_archive_projection.entries.append(allocator, .{ .card = index });
-
-    var rects: std.ArrayList(DockTreeItemRect) = .empty;
-    defer rects.deinit(allocator);
-
-    // 맨 위에서는 첫 항목이 scroll-area 꼭대기에 정확히 붙는다.
-    try expectDockTreeMatchesScroll(session, allocator, &rects);
-    try std.testing.expectEqual(@as(f32, 0), rects.items[0].y);
-
-    // 목록을 반쯤 스크롤해 첫 항목이 **잘린** 상태를 만든다. 이때 그 항목은 음수 y에서 시작해야
-    // 한다 — 0이면 부분적으로 보여야 할 카드가 통째로 위에 붙어, 스크롤해도 첫 줄이 안 잘린다.
-    const half = agent_dock.agentSessionDockScrollProjection(session).max_offset_px / 2;
-    try std.testing.expect(half > 0);
-    _ = session.agent_session_archive_scroll.setOffsetPx(@intCast(half), std.math.maxInt(u32));
-    {
-        const projection = agent_dock.agentSessionDockScrollProjection(session);
-        try std.testing.expect(projection.first_origin_y_px < 0);
-        try expectDockTreeMatchesScroll(session, allocator, &rects);
-        try std.testing.expectEqual(@as(f32, @floatFromInt(projection.first_origin_y_px)), rects.items[0].y);
-    }
-    session.agent_session_archive_scroll.reset();
-
-    // 펼침도 같은 대조를 통과해야 한다. 예약과 그림이 갈리는 것이 사용자가 보고한 "펼침메뉴 누르면
-    // 뒤로 보인다"의 정확한 형태다(예약은 카드 높이인데 그림은 detail+action까지 차지한다).
-    try agent_dock.openAgentSessionInlineDetail(session, &session.agent_session_archive_records.items[0]);
-    session.agent_session_archive_selected = 0;
-    {
-        const items = agent_dock.agentSessionDockScrollItems(session);
-        try std.testing.expect(items.expanded_index != null);
-        try expectDockTreeMatchesScroll(session, allocator, &rects);
-        // 펼친 항목은 실제로 다른 항목보다 크다 — 전부 같은 높이면 위 비교가 통과해도 무의미하다.
-        const expanded_offset = items.expanded_index.? - agent_dock.agentSessionDockScrollProjection(session).first_index;
-        for (rects.items, 0..) |rect, offset| {
-            if (offset == expanded_offset) continue;
-            try std.testing.expect(rect.height < rects.items[expanded_offset].height);
-        }
-    }
-}
-
-/// 스크롤 좌표계가 예약한 것과 발행 tree가 그린 것을 항목마다 대조한다. 높이뿐 아니라 **시작 y**도
-/// 본다 — 높이만 보면 첫 항목의 음수 원점(부분적으로 보이는 카드)이 사라져도 통과한다.
-fn expectDockTreeMatchesScroll(
-    session: *AppSession,
-    allocator: std.mem.Allocator,
-    rects: *std.ArrayList(DockTreeItemRect),
-) !void {
-    const projection = agent_dock.agentSessionDockScrollProjection(session);
-    const items = agent_dock.agentSessionDockScrollItems(session);
-    try dockTreeItemRects(session, allocator, projection, rects);
-    try std.testing.expect(rects.items.len > 0);
-
-    var expected_y: f32 = @floatFromInt(projection.first_origin_y_px);
-    for (rects.items, 0..) |rect, offset| {
-        const reserved = items.heightPx(projection.first_index + offset);
-        try std.testing.expectEqual(reserved, rect.height);
-        // 예약 높이를 누적한 자리에 그 항목이 실제로 놓여야 한다. 하나라도 어긋나면 그 아래 전부가
-        // 밀린다 — 카드가 겹치거나 목록 끝에 빈 띠가 생기는 것이 그 결과다.
-        try std.testing.expectEqual(expected_y, rect.y);
-        expected_y += @floatFromInt(reserved + items.gap_px);
-    }
-}
-
-test "펼친 카드는 스크롤 좌표에서도 펼친 높이를 예약한다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-
-    try appendFixtureArchiveRecordN(session, allocator, 0);
-    try appendFixtureArchiveRecordN(session, allocator, 1);
-    try session.agent_session_archive_projection.entries.append(allocator, .{ .card = 0 });
-    try session.agent_session_archive_projection.entries.append(allocator, .{ .card = 1 });
-
-    const collapsed = agent_dock.agentSessionDockScrollProjection(session).content_height_px;
-    try std.testing.expect(agent_dock.agentSessionDockScrollItems(session).expanded_index == null);
-
-    // 펼침을 열면 그 항목만 detail+action 높이를 더 쓴다. 이 예약이 빠지면 아래 카드들이 펼친 카드
-    // 위로 겹쳐 그려진다 — 사용자가 "펼침메뉴 누르면 뒤로 보인다"고 보고했던 바로 그 상태다.
-    try agent_dock.openAgentSessionInlineDetail(session, &session.agent_session_archive_records.items[0]);
-    const items = agent_dock.agentSessionDockScrollItems(session);
-    try std.testing.expectEqual(@as(?usize, 0), items.expanded_index);
-
-    const m = chrome.components.session_dock.types.DockMetrics.resolve(agent_dock.agentSessionDockScaleMilli(session));
-    const reserved = m.card_h + m.expanded_detail_h + m.expanded_actions_h;
-    try std.testing.expectEqual(reserved, items.heightPx(0));
-    // 다른 record를 가리키는 두 번째 항목은 펼쳐지지 않았다(펼침은 하나다).
-    try std.testing.expectEqual(m.card_h, items.heightPx(1));
-    try std.testing.expectEqual(collapsed + reserved - m.card_h, agent_dock.agentSessionDockScrollProjection(session).content_height_px);
-}
-
-// 사용자 보고 회귀: "Agent 세션 기록 탭이 열려 있으면 Enter가 오른쪽 도크 동작을 할 때가 있다".
-// 카드를 한 번 누르면 selection이 남는데, Enter 활성화 게이트가 "도크가 보이는가"만 봐서 그 뒤로는
-// 터미널에서 친 Enter가 셸로 가지 않고 그 카드를 계속 접었다 폈다 했다. 터미널에서 왜 중요한가:
-// Enter는 명령 실행 그 자체라, 삼켜지면 사용자는 아무 반응 없는 프롬프트를 보게 된다.
-test "도크 키보드 포커스가 없으면 Enter가 세션 카드가 아니라 터미널로 간다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-
-    try appendFixtureArchiveRecord(session, allocator);
-    session.agent_session_archive_selected = 0;
-    // 카드 클릭이 없었으므로 도크는 키보드를 갖고 있지 않다.
-    try std.testing.expect(!agent_dock.agentSessionDockOwnsKeys(session));
-
-    _ = try session.handleKeyEvent(.{ .key = .enter, .modifiers = .{} });
-    try std.testing.expect(session.agent_session_inline_detail == null); // 도크가 Enter를 가져가지 않았다
-    // 같은 게이트를 쓰는 `/`도 이때는 터미널 입력이다(경로·정규식 타이핑이 도크 검색으로 사라지지 않는다).
-    _ = try session.handleKeyEvent(.{ .key = .{ .char = '/' }, .modifiers = .{} });
-    try std.testing.expect(!session.agent_session_archive_search_active);
-
-    // 대조군: **제품 경로**로 도크 안을 누르면 같은 Enter가 카드를 연다(게이트가 vacuous하지 않다).
-    const dock_center = dockContentCenter(session);
-    session.mouse(1, dock_center.x, dock_center.y, 0, 0);
-    session.mouse(3, dock_center.x, dock_center.y, 0, 0);
-    try std.testing.expect(agent_dock.agentSessionDockOwnsKeys(session));
-    _ = try session.handleKeyEvent(.{ .key = .enter, .modifiers = .{} });
-    try std.testing.expect(session.agent_session_inline_detail != null);
-
-    // 회귀 가드: 카드를 여는 그 순간 `agent_dock.invalidateAgentSessionDockFrame`이 component-local focus를
-    // 지운다. 소유권을 그 node id로 판정하면 여기서 도크가 키보드를 잃어 Enter로 다시 접을 수 없다.
-    try std.testing.expect(session.agent_session_dock_interaction.focused == null);
-    try std.testing.expect(agent_dock.agentSessionDockOwnsKeys(session));
-    _ = try session.handleKeyEvent(.{ .key = .enter, .modifiers = .{} });
-    try std.testing.expect(session.agent_session_inline_detail == null); // 같은 카드 Enter = 닫기
-
-    // 소유권이 있으면 `/`도 제품 경로대로 도크 검색을 연다.
-    _ = try session.handleKeyEvent(.{ .key = .{ .char = '/' }, .modifiers = .{} });
-    try std.testing.expect(session.agent_session_archive_search_active);
-
-    // 검색이 활성이면 그쪽이 먼저다 — 같은 소유권에서도 카드 활성화 게이트는 닫힌다.
-    try std.testing.expect(!agent_dock.agentSessionDockOwnsKeys(session));
-    for ("ab") |c| _ = try session.handleKeyEvent(.{ .key = .{ .char = c }, .modifiers = .{} });
-    try std.testing.expectEqualStrings("ab", session.agent_session_archive_search.query.items);
-
-    // 터미널 본문 클릭은 도크의 keyboard 소유권을 놓는다. `focus_owner`는 도크를 눌러도
-    // `.workspace` 그대로라, 이 해제가 없으면 위 게이트가 계속 참으로 남는다.
-    const term_rect = session.active_pane_rect;
-    session.mouse(1, @floatFromInt(term_rect.x + term_rect.w / 2), @floatFromInt(term_rect.y + term_rect.h / 2), 0, 0);
-    try std.testing.expect(!agent_dock.agentSessionDockOwnsKeys(session));
-    // 도크 검색도 함께 blur된다(사이드바 `blurSidebarSearch`와 같은 규율 — 검색어는 보존). 이게 없으면
-    // `agent_dock.handleAgentSessionArchiveSearchKey`가 터미널로 돌아온 뒤의 모든 키를 계속 삼킨다.
-    try std.testing.expect(!session.agent_session_archive_search_active);
-    try std.testing.expectEqualStrings("ab", session.agent_session_archive_search.query.items);
-    for ("cd") |c| _ = try session.handleKeyEvent(.{ .key = .{ .char = c }, .modifiers = .{} });
-    try std.testing.expectEqualStrings("ab", session.agent_session_archive_search.query.items); // 터미널로 갔다
-
-    // Escape도 같은 게이트다: 카드를 펼쳐 둔 채 터미널에 있으면 vim의 Esc가 도크로 새면 안 된다.
-    // 검색어가 남으면 그때 selection이 지워졌으므로(숨은 identity를 선택된 채 두지 않는다) 다시 세운다.
-    session.agent_session_archive_search.clear();
-    agent_dock.rebuildAgentSessionArchiveFilter(session);
-    session.agent_session_archive_selected = 0;
-    session.mouse(1, dock_center.x, dock_center.y, 0, 0);
-    _ = try session.handleKeyEvent(.{ .key = .enter, .modifiers = .{} });
-    try std.testing.expect(session.agent_session_inline_detail != null);
-    session.mouse(1, @floatFromInt(term_rect.x + term_rect.w / 2), @floatFromInt(term_rect.y + term_rect.h / 2), 0, 0);
-    _ = try session.handleKeyEvent(.{ .key = .escape, .modifiers = .{} });
-    try std.testing.expect(session.agent_session_inline_detail != null); // Esc는 터미널 것
-    // 대조군: 도크가 키보드를 가지면 같은 Esc가 expansion을 닫는다.
-    session.mouse(1, dock_center.x, dock_center.y, 0, 0);
-    _ = try session.handleKeyEvent(.{ .key = .escape, .modifiers = .{} });
-    try std.testing.expect(session.agent_session_inline_detail == null);
-
-    // 뷰를 떠났다 돌아와도 클릭 없이는 소유권이 되살아나지 않는다.
-    session.mouse(1, dock_center.x, dock_center.y, 0, 0);
-    try std.testing.expect(agent_dock.agentSessionDockOwnsKeys(session));
-    dock_ops.setDockView(session, .explorer);
-    dock_ops.setDockView(session, .agent_sessions);
-    try std.testing.expect(!agent_dock.agentSessionDockOwnsKeys(session));
-    _ = try session.tick();
-}
-
-// 적대적 검증 회귀: `⌘↵`/`⌘L`은 chord 모양만 맞으면 published ready expansion이 없어도 키를 삼켰다.
-// AppKit 메뉴 keyEquivalent가 있는 액션은 애초에 여기 오지 않지만(그건 메뉴가 먼저 실행), 메뉴 항목이
-// 없는 액션 바인딩과 터미널 매크로(`keybind = Cmd+L = text:…`)는 이 블록에서 죽었다. 소비는 실행의
-// 결과여야 한다 — 실행할 게 없으면 keybind resolver로 흘려보낸다.
-test "도크 ⌘ 단축키는 실제로 실행할 때만 키를 소비한다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try initDockedRoutingSession(allocator);
-    defer allocator.destroy(session);
-    defer session.deinit();
-
-    // 사용자 keybind 주입: 도크 단축키와 같은 chord에 앱 액션을 묶는다(빈 resolver였다면 Cmd는 ignored).
-    var user_binds = [_]config_mod.AppBinding{
-        .{ .chord = try config_mod.KeyChord.parse("Cmd+L"), .action = .new_term },
-    };
-    session.loaded_config.keybindings = &user_binds;
-
-    // 펼친 카드가 없다 = 도크가 실행할 것이 없다 → 사용자 바인딩이 살아 있어야 한다.
-    try std.testing.expect(session.agent_session_inline_detail == null);
-    const before = pane_ops.activePane(session).terms.items.len;
-    _ = try session.handleKeyEvent(.{ .key = .{ .char = 'l' }, .modifiers = .{ .command = true } });
-    try std.testing.expectEqual(before + 1, pane_ops.activePane(session).terms.items.len);
-
-    // 대조군: ready expansion이 있으면 도크가 먼저 가져간다(문서화된 `⌘L` = 로그 보기). 이때는 사용자
-    // 바인딩이 실행되지 않아야 한다 — 게이트가 vacuous하지 않다는 뜻이다.
-    try appendFixtureArchiveRecord(session, allocator);
-    session.agent_session_archive_selected = 0;
-    const dock_center = dockContentCenter(session);
-    session.mouse(1, dock_center.x, dock_center.y, 0, 0);
-    _ = try session.handleKeyEvent(.{ .key = .enter, .modifiers = .{} });
-    try std.testing.expect(session.agent_session_inline_detail != null);
-    // loading 상태는 아직 ready가 아니므로 이 시점의 ⌘L도 여전히 사용자 바인딩으로 흘러야 한다.
-    try std.testing.expect(session.agent_session_inline_detail.?.state != .ready);
-    const before_loading = pane_ops.activePane(session).terms.items.len;
-    _ = try session.handleKeyEvent(.{ .key = .{ .char = 'l' }, .modifiers = .{ .command = true } });
-    try std.testing.expectEqual(before_loading + 1, pane_ops.activePane(session).terms.items.len);
     _ = try session.tick();
 }
 
@@ -90155,230 +88626,10 @@ test "라이브 사이드바 카드 드래그는 도크 위를 지나도 소유�
     session.mouse(2, dock_center.x, dock_center.y, 0, 0);
     try std.testing.expect(session.pointerGestureIs(.sidebar_tab));
     try std.testing.expectEqual(origin, session.pointer_gesture_owner.sidebar_tab.index);
-    try std.testing.expect(session.agent_session_dock_interaction.capture == null);
+    try std.testing.expect(session.scm_dock_interaction.capture == null);
 
     session.mouse(3, dock_center.x, dock_center.y, 0, 0);
     try std.testing.expect(!session.pointerGestureIs(.sidebar_tab));
-    _ = try session.tick();
-}
-
-// Session Dock 검색은 사이드바 검색과 같은 성격의 chrome 텍스트 입력이다. `InputFocus`에만 넣고
-// `terminalOwnsInput`에서 빠지면 Zig는 키를 도크로 라우팅하는데 `reconcileWebFocus`는 override 없이
-// 활성 web term의 WKWebView를 firstResponder로 되돌려(매 renderTick self-heal) 검색 키가 웹뷰로 샌다.
-// 두 검색이 같은 답을 내는지 대칭으로 고정하고, 게이트(도크 가시성·뷰 종류)도 함께 검증한다.
-test "Session Dock 검색은 사이드바 검색과 같은 입력 소유 판정을 낸다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(std.Io.Threaded.global_single_threaded.io(), allocator, .{
-        .abi_version = abi_version,
-        .cols = 20,
-        .rows = 5,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-    session.window_padding_px = .{};
-    _ = try session.resize(1600, 900, 1000);
-
-    session.dock.presented = true;
-    session.dock.collapsed = false;
-    session.agent_session_archive_initialized = false;
-    dock_ops.setDockView(session, .agent_sessions);
-    session.agent_session_archive_initialized = true;
-    try std.testing.expect(dock_ops.dockVisible(session));
-    try std.testing.expect(!session.terminalOwnsInput());
-    try std.testing.expectEqual(AppSession.InputFocus.terminal, session.inputFocus());
-
-    // 도크가 키보드를 갖기 전의 `/`는 터미널 입력이다 — 도크 검색을 열지 않는다(경로·정규식 타이핑 보호).
-    const terminal_before_slash = session.total_terminal_input_bytes;
-    input_ops.imeBegin(session);
-    input_ops.imeMarked(session, ""); // insert_with_range fallback clears the marked buffer.
-    input_ops.imeInsert(session, "/");
-    input_ops.imeEnd(session, .{ .key = .{ .char = '/' }, .modifiers = .{} });
-    try std.testing.expectEqual(terminal_before_slash + 1, session.total_terminal_input_bytes);
-    try std.testing.expect(!session.agent_session_archive_search_active);
-    try std.testing.expect(!session.terminalOwnsInput());
-
-    // 제품에서는 도크 안 primary down이 이 소유권을 준다(`agent_dock.takeAgentSessionDockKeyFocus`). 이 테스트는
-    // 입력 소유 판정만 보므로 그 결과 상태만 세우고 같은 `/` 제품 키 경로로 검색을 연다.
-    session.agent_session_dock_key_focus = true;
-    // Callback-only commits, multi-character text, different physical keys, modifiers,
-    // and a composing transaction must not be reinterpreted as the dock shortcut.
-    for ([_]struct { bytes: []const u8, event: ?terminal.KeyEvent, composing: bool = false }{
-        .{ .bytes = "/", .event = null },
-        .{ .bytes = "/tmp", .event = .{ .key = .{ .char = '/' }, .modifiers = .{} } },
-        .{ .bytes = "/", .event = .{ .key = .{ .char = 'z' }, .modifiers = .{} } },
-        .{ .bytes = "/", .event = .{ .key = .{ .char = '/' }, .modifiers = .{ .option = true } } },
-        .{ .bytes = "/", .event = .{ .key = .{ .char = '/' }, .modifiers = .{} }, .composing = true },
-    }) |case| {
-        const before = session.total_terminal_input_bytes;
-        input_ops.imeBegin(session);
-        if (case.composing) input_ops.imeMarked(session, "한");
-        input_ops.imeMarked(session, "");
-        input_ops.imeInsert(session, case.bytes);
-        input_ops.imeEnd(session, case.event);
-        try std.testing.expect(!session.agent_session_archive_search_active);
-        try std.testing.expectEqual(before + case.bytes.len, session.total_terminal_input_bytes);
-    }
-    input_ops.imeBegin(session);
-    input_ops.imeMarked(session, "");
-    input_ops.imeInsert(session, "/");
-    const before_slash = session.total_terminal_input_bytes;
-    input_ops.imeEnd(session, .{ .key = .{ .char = '/' }, .modifiers = .{} });
-    try std.testing.expectEqual(before_slash, session.total_terminal_input_bytes);
-    try std.testing.expect(session.agent_session_archive_search_active);
-    try std.testing.expect(session.terminalOwnsInput());
-    try std.testing.expectEqual(AppSession.InputFocus.agent_session_search, session.inputFocus());
-
-    // Candidate anchors must stay inside the published search box with balanced top/bottom
-    // gaps. This catches the missing-parentheses regression even when text ownership is right.
-    const prior_scale = session.scale_milli;
-    defer session.scale_milli = prior_scale;
-    for ([_]u32{ 1000, 2000 }) |scale| {
-        session.scale_milli = scale;
-        for ([_]f32{ 48, 49, 96, 97 }) |height| {
-            session.agent_session_dock_entries.clearRetainingCapacity();
-            try session.agent_session_dock_entries.append(allocator, .{
-                .id = chrome.components.session_dock.build.NodeIds.search,
-                .parent_index = null,
-                .kind = .button,
-                .rect = .{ .x = 20, .y = 100, .width = 600, .height = height },
-                .effective_clip = null,
-                .action = null,
-            });
-            const rect = agent_dock.agentSessionDockSearchCaretRect(session) orelse return error.MissingSearchCaret;
-            const content = dock_ops.dockGeometry(session).tree_content;
-            const top_gap = rect.y - @as(i32, @intCast(content.y)) - 100;
-            const bottom_gap = @as(i32, @intFromFloat(height)) - top_gap - @as(i32, @intCast(rect.h));
-            try std.testing.expect(top_gap >= 0 and bottom_gap >= 0);
-            try std.testing.expect(@abs(top_gap - bottom_gap) <= 1);
-        }
-    }
-    session.scale_milli = prior_scale;
-    session.agent_session_dock_entries.clearRetainingCapacity();
-
-    // Native text context exposes a queued commit before imeEnd, and reconversion replaces
-    // the old syllable instead of appending a second one. Invalid later callbacks roll back
-    // the entire key, and an old activation cannot steal a new search's query.
-    const search_ime = @import("app_session/chrome_ime.zig");
-    const input_before_context = session.total_terminal_input_bytes;
-    input_ops.imeBegin(session);
-    try std.testing.expect(search_ime.marked(session, "한", .{ .location = 1, .length = 0 }, null));
-    try std.testing.expectEqualStrings("", session.agent_session_archive_search.query.items);
-    try std.testing.expectEqualStrings("한", search_ime.projection(session).?.text());
-    try std.testing.expect(search_ime.insert(session, "한", null));
-    try std.testing.expectEqualStrings("", session.agent_session_archive_search.query.items);
-    try std.testing.expectEqual(@as(u64, 1), search_ime.projection(session).?.selectedRange().?.location);
-    input_ops.imeEnd(session, null);
-    try std.testing.expectEqualStrings("한", session.agent_session_archive_search.query.items);
-    const filtered_before_preview = session.agent_session_archive_filtered_indices.items.len;
-    input_ops.imeBegin(session);
-    try std.testing.expect(search_ime.insert(session, "한", .{ .location = 0, .length = 1 }));
-    try std.testing.expect(search_ime.marked(session, "韓", .{ .location = 1, .length = 0 }, .{ .location = 0, .length = 1 }));
-    input_ops.imeEnd(session, null);
-    try std.testing.expectEqualStrings("한", session.agent_session_archive_search.query.items);
-    try std.testing.expectEqualStrings("韓", session.agent_session_archive_search.preedit.items);
-    try std.testing.expectEqual(filtered_before_preview, session.agent_session_archive_filtered_indices.items.len);
-    try std.testing.expect(search_ime.insert(session, "韓", .{ .location = 0, .length = 1 }));
-    try std.testing.expectEqualStrings("韓", session.agent_session_archive_search.query.items);
-    try std.testing.expect(search_ime.insert(session, "😀", .{ .location = 0, .length = 1 }));
-    input_ops.imeBegin(session);
-    try std.testing.expect(search_ime.insert(session, "x", null));
-    try std.testing.expect(search_ime.insert(session, "invalid", .{ .location = 1, .length = 0 }));
-    input_ops.imeEnd(session, .{ .key = .{ .char = 'x' }, .modifiers = .{} });
-    try std.testing.expectEqualStrings("😀", session.agent_session_archive_search.query.items);
-    try std.testing.expectEqualStrings("😀", search_ime.projection(session).?.text());
-    const old_generation = search_ime.generation(session).?;
-    input_ops.imeBegin(session);
-    try std.testing.expect(agent_dock.blurAgentSessionDockSearch(session));
-    try std.testing.expect(agent_dock.focusAgentSessionDockSearch(session));
-    try std.testing.expect(old_generation != session.agent_session_search_generation);
-    try std.testing.expect(search_ime.insert(session, "stale", null));
-    input_ops.imeEnd(session, null);
-    try std.testing.expectEqualStrings("😀", session.agent_session_archive_search.query.items);
-    try std.testing.expectEqual(input_before_context, session.total_terminal_input_bytes);
-
-    // The very first reserve may fail. It cannot erase the old query, release the owner,
-    // publish half a composition, or replay this key into the terminal.
-    session.agent_session_archive_search.query.deinit(allocator);
-    session.agent_session_archive_search.preedit.deinit(allocator);
-    session.agent_session_archive_search = .{};
-    try session.agent_session_archive_search.query.appendSlice(allocator, "keep");
-    session.agent_session_search_ime.valid = false;
-    var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0, .resize_fail_index = 0 });
-    session.allocator = failing.allocator();
-    input_ops.imeBegin(session);
-    _ = search_ime.insert(session, "new", null);
-    input_ops.imeEnd(session, .{ .key = .{ .char = 'n' }, .modifiers = .{} });
-    session.allocator = allocator;
-    try std.testing.expectEqualStrings("keep", session.agent_session_archive_search.query.items);
-    try std.testing.expect(session.agentSessionSearchOwnsInput());
-    try std.testing.expectEqual(input_before_context, session.total_terminal_input_bytes);
-    // A failed departure must preserve the visible owner and preedit, for both a
-    // view change and dock collapse. Restoring allocation admits the same operation.
-    try session.agent_session_archive_search.preedit.appendSlice(allocator, "한");
-    session.agent_session_search_ime.valid = false;
-    const dock_initialized_before = session.dock_initialized;
-    session.dock_initialized = true;
-    failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0, .resize_fail_index = 0 });
-    session.allocator = failing.allocator();
-    workspace_ops.focusWorkspaceInput(session);
-    dock_ops.setDockView(session, .explorer);
-    file_panel_ops.activateFilePanelDockControl(session);
-    session.allocator = allocator;
-    try std.testing.expectEqual(dock_panel.View.agent_sessions, session.dock.view);
-    try std.testing.expect(!session.dock.collapsed);
-    try std.testing.expect(session.agentSessionSearchOwnsInput());
-    try std.testing.expectEqualStrings("keep", session.agent_session_archive_search.query.items);
-    try std.testing.expectEqualStrings("한", session.agent_session_archive_search.preedit.items);
-    file_panel_ops.activateFilePanelDockControl(session);
-    try std.testing.expect(session.dock.collapsed);
-    try std.testing.expect(!session.agent_session_archive_search_active);
-    try std.testing.expectEqualStrings("keep한", session.agent_session_archive_search.query.items);
-    try std.testing.expectEqualStrings("", session.agent_session_archive_search.preedit.items);
-    session.dock.collapsed = false;
-    session.dock_initialized = dock_initialized_before;
-    try std.testing.expect(agent_dock.focusAgentSessionDockSearch(session));
-    session.agent_session_archive_search.clear();
-    session.agent_session_search_ime.valid = false;
-
-    // 타이핑도 같은 경로로 들어가고, override는 유지된다.
-    for ("maru") |c| _ = try session.handleKeyEvent(.{ .key = .{ .char = c }, .modifiers = .{} });
-    try std.testing.expect(session.terminalOwnsInput());
-
-    // Escape로 닫으면 override도 함께 풀린다.
-    _ = try session.handleKeyEvent(.{ .key = .escape, .modifiers = .{} });
-    try std.testing.expect(!session.agent_session_archive_search_active);
-    try std.testing.expect(!session.terminalOwnsInput());
-    try std.testing.expectEqual(AppSession.InputFocus.terminal, session.inputFocus());
-
-    // 사이드바 검색과 대칭.
-    session.sidebar_search_active = true;
-    try std.testing.expect(session.terminalOwnsInput());
-    try std.testing.expectEqual(AppSession.InputFocus.sidebar_search, session.inputFocus());
-    session.sidebar_search_active = false;
-    try std.testing.expect(!session.terminalOwnsInput());
-
-    // 게이트: 플래그가 남아 있어도 도크가 안 보이거나 다른 뷰면 입력을 요구하지 않는다. 이 방어는
-    // 아래 blur가 플래그를 실제로 지우게 된 뒤에도 유지한다(두 겹 — 상태와 게이트).
-    session.agent_session_archive_search_active = true;
-    session.dock.collapsed = true;
-    try std.testing.expect(!dock_ops.dockVisible(session));
-    try std.testing.expect(!session.terminalOwnsInput());
-    try std.testing.expectEqual(AppSession.InputFocus.terminal, session.inputFocus());
-
-    session.dock.collapsed = false;
-    dock_ops.setDockView(session, .explorer);
-    try std.testing.expect(!session.terminalOwnsInput());
-    // view 전환은 도크 검색을 blur한다 — 돌아왔을 때 클릭 없이 키를 삼키지 않게(사이드바와 같은 규율).
-    try std.testing.expect(!session.agent_session_archive_search_active);
-
-    dock_ops.setDockView(session, .agent_sessions);
-    try std.testing.expect(!session.terminalOwnsInput());
-    session.agent_session_archive_search_active = true;
-    try std.testing.expect(session.terminalOwnsInput());
     _ = try session.tick();
 }
 
@@ -90411,7 +88662,7 @@ fn expectedTerminalResponder(focus: AppSession.InputFocus) bool {
         .settings,
         .rename,
         .sidebar_search,
-        .agent_session_search,
+        .past_sessions,
         .find,
         .palette,
         // 심볼 피커도 텍스트를 받는 모달이라 터미널이 first responder 를 내줘야 한다(§7.5).
@@ -90462,13 +88713,8 @@ fn activateSoleFocus(session: *AppSession, focus: AppSession.InputFocus) bool {
             scm_dock_ops.focusCommitRepo(session, "/repo");
         },
         .file_tree => session.focus_owner = .{ .file_tree = .{ .restore_surface = null } },
-        .agent_session_search => {
-            session.dock.presented = true;
-            session.dock.collapsed = false;
-            session.agent_session_archive_initialized = false;
-            dock_ops.setDockView(session, .agent_sessions);
-            session.agent_session_archive_initialized = true;
-            session.agent_session_archive_search_active = true;
+        .past_sessions => {
+            session.chrome_host.past_sessions.open = true;
         },
         // pending dock focus는 live entry + async epoch가 맞아야 참이 된다(`pendingDockEntryOwnsInput`).
         // 그 조합은 파일 패널 fixture가 소유하므로 여기서는 만들지 않는다 — 기대표에는 남아 있어
@@ -90634,165 +88880,6 @@ test "chrome_host 오버레이는 역할대로 입력 소유 두 축에 반영�
     }
 }
 
-// 이 테스트가 증명하는 것: Session Dock 스크롤바 드래그의 **소비 지점이 tick**이고, 그 한 번이
-// coalescing된 마지막 좌표만 적용한다.
-//
-// 왜 중요한가 — pointer move는 tick보다 훨씬 자주 온다. 매 move마다 offset을 적용하면 한 프레임
-// 안에서 같은 재투영을 여러 번 하고, 반대로 tick에서 소비하지 않으면 손을 뗄 때까지 목록이 안 움직여
-// "놓아야 스크롤되는" 스크롤바가 된다(파일 탐색기에서 실제로 겪은 회귀 — 9ec9520e).
-test "세션 도크 스크롤바 드래그는 move 수가 아니라 tick 수만큼 스크롤한다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(std.Io.Threaded.global_single_threaded.io(), allocator, .{
-        .abi_version = abi_version,
-        .cols = 20,
-        .rows = 5,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-
-    // 스크롤할 것이 있어야 스크롤바가 성립한다. 카드 서른 장이면 어떤 도크 높이에서도 넘친다.
-    for (0..30) |index| {
-        try session.agent_session_archive_projection.entries.append(allocator, .{ .card = index });
-    }
-    const projection = agent_dock.agentSessionDockScrollProjection(session);
-    try std.testing.expect(projection.max_offset_px > 0);
-
-    // down 시점의 기하를 직접 만든다. 실제 경로에서는 published tree에서 되읽지만, 이 테스트가 고정하려는
-    // 것은 그 기하가 아니라 **소비 지점**이다.
-    const geometry = chrome.ui.scroll_area.ScrollbarGeometry{
-        .track_x = 100,
-        .track_y = 0,
-        .track_w = 16,
-        .track_h = 400,
-        .hit_x = 100,
-        .hit_w = 16,
-        .thumb_y = 0,
-        .thumb_h = 40,
-        .max_offset_px = projection.max_offset_px,
-    };
-    session.agent_session_dock_scroll_drag = .{ .grab_dy = 0, .geometry = geometry, .active = true };
-
-    // 한 프레임 안에서 move 다섯 번.
-    var step: f64 = 1;
-    while (step <= 5) : (step += 1) session.agent_session_dock_scroll_drag.absorb(100, step * 20);
-
-    // tick 전에는 아직 아무것도 적용되지 않았다 — move가 직접 스크롤을 옮기면 이 단언이 깨진다.
-    try std.testing.expectEqual(@as(u32, 0), session.agent_session_archive_scroll.offset_y_px);
-
-    agent_dock.applyAgentSessionDockScrollDrag(session);
-    const after_first_tick = session.agent_session_archive_scroll.offset_y_px;
-    // 마지막 좌표(y=100) 하나만 적용된다.
-    try std.testing.expectEqual(geometry.offsetForPointer(100, 0), after_first_tick);
-    try std.testing.expect(after_first_tick > 0);
-
-    // 남은 좌표가 없으면 다음 tick은 아무 일도 하지 않는다(같은 값을 다시 적용하지 않는다).
-    agent_dock.applyAgentSessionDockScrollDrag(session);
-    try std.testing.expectEqual(after_first_tick, session.agent_session_archive_scroll.offset_y_px);
-
-    // 트랙 끝에 닿은 채 계속 밀어도 clamp 결과가 같으면 effect가 반복되지 않는다.
-    session.agent_session_dock_scroll_drag.absorb(100, 100_000);
-    agent_dock.applyAgentSessionDockScrollDrag(session);
-    const at_end = session.agent_session_archive_scroll.offset_y_px;
-    try std.testing.expectEqual(projection.max_offset_px, at_end);
-    session.agent_session_dock_scroll_drag.absorb(100, 200_000);
-    agent_dock.applyAgentSessionDockScrollDrag(session);
-    try std.testing.expectEqual(at_end, session.agent_session_archive_scroll.offset_y_px);
-
-    // 드래그가 끝나면 남은 좌표가 다음 드래그로 새지 않는다.
-    session.agent_session_dock_scroll_drag.absorb(100, 7);
-    agent_dock.endAgentSessionDockScrollDrag(session);
-    try std.testing.expect(!session.agent_session_dock_scroll_drag.active);
-    agent_dock.applyAgentSessionDockScrollDrag(session);
-    try std.testing.expectEqual(at_end, session.agent_session_archive_scroll.offset_y_px);
-}
-
-// 이 테스트가 증명하는 것: 스크롤바 thumb을 끄는 동안 도크 tree가 매 프레임 새로 발행돼도 capture가
-// 살아남고, 반대로 archive snapshot이 교체되면 끊긴다.
-//
-// 왜 중요한가 — thumb을 끌면 thumb rect가 바뀌므로 tree는 **반드시** 매 프레임 새로 발행된다. 도크의
-// 기본 `reconcile`은 tree 교체에서 언제나 capture를 취소하므로(그것이 click의 안전한 기본값이다),
-// 그 경로 위에서는 드래그가 첫 move에 죽어 "눌러도 끌리지 않는" 스크롤바가 된다(사용자 보고).
-test "세션 도크 스크롤바 드래그는 매 프레임 tree 재발행을 견딘다" {
-    if (builtin.os.tag != .macos) return error.SkipZigTest;
-    const allocator = std.testing.allocator;
-    const session = try allocator.create(AppSession);
-    defer allocator.destroy(session);
-    try session.init(std.Io.Threaded.global_single_threaded.io(), allocator, .{
-        .abi_version = abi_version,
-        .cols = 20,
-        .rows = 5,
-        .queue_capacity = 16,
-        .command_kind = @backingInt(CommandKind.controlled_smoke),
-    });
-    defer session.deinit();
-
-    const dock_build = chrome.components.session_dock.build;
-    const Ids = chrome.components.session_dock.ids;
-
-    // thumb 하나만 있는 최소 tree. 이 테스트가 고정하려는 것은 carry 판정이지 도크 layout이 아니다.
-    const thumb_action_id: u64 = 1;
-    var actions: [1]Ids.Entry = undefined;
-    var table = Ids.Table.init(&actions);
-    const published_action = try table.append(7, .scroll_thumb, true);
-
-    const thumbEntry = struct {
-        fn make(action: chrome.ui.tree.UiAction, y: f32) chrome.ui.tree.RectEntry {
-            return .{
-                .id = dock_build.NodeIds.scroll_thumb,
-                .parent_index = null,
-                .kind = .card,
-                .rect = .{ .x = 100, .y = y, .width = 16, .height = 40 },
-                .effective_clip = null,
-                .action = action,
-                .drag = .{ .payload = dock_build.scroll_drag_payload, .axis = .vertical, .threshold_px = 0 },
-                .visual = .{ .card = .{ .variant = .surface, .paint = .{} } },
-            };
-        }
-    }.make;
-    _ = thumb_action_id;
-
-    var first = [_]chrome.ui.tree.RectEntry{thumbEntry(published_action, 0)};
-    agent_dock.publishAgentSessionDockFrame(session, .{ .tree = .{ .entries = &first }, .actions = table.slice() }, 7);
-    try std.testing.expectEqual(@as(usize, 1), session.agent_session_dock_entries.items.len);
-
-    // thumb을 누른 상태를 만든다(실제 경로에서는 pointer down이 세운다).
-    session.agent_session_dock_interaction.capture = .{
-        .id = dock_build.NodeIds.scroll_thumb,
-        .action_id = published_action.id,
-        .drag = .{
-            .payload = dock_build.scroll_drag_payload,
-            .axis = .vertical,
-            .threshold_px = 0,
-            .origin_x_px = 100,
-            .origin_y_px = 10,
-            .last_x_px = 100,
-            .last_y_px = 10,
-            .started = true,
-        },
-    };
-
-    // 끌면 thumb이 내려간다 = 새 tree. 같은 generation이면 capture가 살아남아야 한다.
-    var moved = [_]chrome.ui.tree.RectEntry{thumbEntry(published_action, 120)};
-    agent_dock.publishAgentSessionDockFrame(session, .{ .tree = .{ .entries = &moved }, .actions = table.slice() }, 7);
-    try std.testing.expect(session.agent_session_dock_interaction.capture != null);
-    try std.testing.expectEqual(@as(f32, 120), session.agent_session_dock_entries.items[0].rect.y);
-
-    // archive snapshot이 교체되면(generation 변경) 목록 길이 자체가 달라지므로 이어갈 근거가 없다.
-    // 이때는 capture를 끊고 host의 drag 상태도 함께 정리해야 다음 down이 grab 지점을 새로 잡는다.
-    session.agent_session_dock_scroll_drag = .{
-        .grab_dy = 10,
-        .geometry = .{ .track_x = 100, .track_y = 0, .track_w = 16, .track_h = 400, .hit_x = 100, .hit_w = 16, .thumb_y = 120, .thumb_h = 40, .max_offset_px = 500 },
-    };
-    var replaced = [_]chrome.ui.tree.RectEntry{thumbEntry(published_action, 200)};
-    agent_dock.publishAgentSessionDockFrame(session, .{ .tree = .{ .entries = &replaced }, .actions = table.slice() }, 8);
-    try std.testing.expect(session.agent_session_dock_interaction.capture == null);
-    try std.testing.expect(!session.agent_session_dock_scroll_drag.active);
-}
-
 // 이 테스트가 증명하는 것 셋: (1) 도크 view bar의 높이와 그 아래 content 시작선이 **도크 뷰와 무관**하고,
 // (2) 그 높이가 **terminal pane 탭 바와 정확히 같으며**(두 바는 같은 y에서 시작하므로 이것이 곧 "아래
 // 경계선이 한 줄로 맞는다"이다 — 사용자 보고), (3) 두 값 어느 것도 **terminal 폰트를 따라가지 않는다**.
@@ -90821,7 +88908,7 @@ test "도크 view bar는 뷰·터미널 폰트와 무관하고 터미널 탭 바
 
     session.dock.view = .explorer;
     const explorer = dock_ops.dockGeometry(session);
-    session.dock.view = .agent_sessions;
+    session.dock.view = .source_control;
     const agent = dock_ops.dockGeometry(session);
 
     // (1) 뷰 전환은 아이콘 줄도 그 아래 본문 시작선도 한 픽셀 움직이지 않는다.
@@ -90846,7 +88933,7 @@ test "도크 view bar는 뷰·터미널 폰트와 무관하고 터미널 탭 바
     try std.testing.expect(session.cell_height_px != cell_before); // 폰트가 실제로 바뀌었다
     session.dock.view = .explorer;
     const zoomed_explorer = dock_ops.dockGeometry(session);
-    session.dock.view = .agent_sessions;
+    session.dock.view = .source_control;
     const zoomed_agent = dock_ops.dockGeometry(session);
     try std.testing.expectEqual(explorer.view_bar.h, zoomed_explorer.view_bar.h);
     try std.testing.expectEqual(explorer.view_bar.y, zoomed_explorer.view_bar.y); // 시작선도 그대로
@@ -93927,6 +92014,7 @@ test "OVF1 오버레이 프레임이 그리는 출처마다 관문(overlayFrameN
         .{ .call = "collectSymbolPickerDraws(", .count = 1, .gates = &.{"symbol_picker.open"} },
         .{ .call = "collectRecoveryPickerDraws(", .count = 1, .gates = &.{"recovery_picker.open"} },
         .{ .call = "collectTrustPickerDraws(", .count = 1, .gates = &.{"trust_picker.open"} },
+        .{ .call = "collectPastSessionsDraws(", .count = 1, .gates = &.{"past_sessions.open"} },
         .{ .call = "collectTaskComposerDraws(", .count = 1, .gates = &.{"task_composer.open"} },
         .{ .call = "collectReferencePickerDraws(", .count = 1, .gates = &.{"reference_picker.open"} },
         .{ .call = "collectContextMenuDraws(", .count = 1, .gates = &.{"context_menu.open"} },
@@ -94123,6 +92211,15 @@ test "OVF4 관문을 지나는 오버레이를 하나씩 연다 — 다른 오�
         }.f, .close = struct {
             fn f(s: *AppSession) void {
                 s.chrome_host.trust_picker.hide();
+            }
+        }.f },
+        .{ .name = "past_sessions", .open = struct {
+            fn f(s: *AppSession) void {
+                s.chrome_host.past_sessions.show();
+            }
+        }.f, .close = struct {
+            fn f(s: *AppSession) void {
+                s.chrome_host.past_sessions.hide();
             }
         }.f },
         .{ .name = "task_composer", .open = struct {
@@ -97863,7 +95960,7 @@ test "sidebar search IME host native token has independent namespace" {
     const token = native.generation(self).?;
     try std.testing.expect(token > (@as(u64, 1) << 57));
     try std.testing.expect(token < (@as(u64, 1) << 58));
-    self.agent_session_search_generation = @as(u64, 1) << 57;
+    self.past_sessions_ime_generation = @as(u64, 1) << 57;
     try std.testing.expectEqualStrings("a😀z", f.query.items);
 }
 

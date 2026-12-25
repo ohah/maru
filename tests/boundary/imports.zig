@@ -8017,11 +8017,10 @@ test "fork 한 자식은 마감 없이 기다리지 않는다" {
 test "스크롤 목록 host 는 글자 뷰포트를 컴포넌트에서 받아 넘긴다" {
     const allocator = std.testing.allocator;
 
-    // 스크롤 목록을 그리는 도크 셋. 각자 자기 컴포넌트의 헬퍼를 부르고, 그 값을 수집 함수에 넘긴다.
+    // 스크롤 목록을 그리는 도크 둘. 각자 자기 컴포넌트의 헬퍼를 부르고, 그 값을 수집 함수에 넘긴다.
     const docks = [_][]const u8{
         "src/platform/macos/app_session/scm_dock.zig",
         "src/platform/macos/app_session/file_tree_dock.zig",
-        "src/platform/macos/app_session/agent_dock.zig",
     };
     for (docks) |path| {
         const source = try readZigFileZ(allocator, path);

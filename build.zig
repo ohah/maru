@@ -1525,7 +1525,6 @@ pub fn build(b: *std.Build) void {
         macos_app_host_swift_check_cmd.addFileArg(b.path("src/platform/macos/MermaidHelperProcess.swift"));
         macos_app_host_swift_check_cmd.addFileArg(b.path("src/platform/macos/MermaidProductTick.swift"));
         macos_app_host_swift_check_cmd.addFileArg(b.path("src/platform/macos/MaruAppSchemeHandler.swift"));
-        macos_app_host_swift_check_cmd.addFileArg(b.path("src/platform/macos/AgentSessionArchiveSmokeDriver.swift"));
         macos_app_host_swift_check_cmd.addFileArg(b.path("src/platform/macos/EditorSaveConflictSmokeDriver.swift"));
         macos_app_host_swift_check_cmd.addFileArg(b.path("src/platform/macos/EditorIMESmokeDriver.swift"));
         macos_app_host_swift_check_cmd.addFileArg(b.path("src/platform/macos/SessionHostInputSourcePolicy.swift"));
@@ -2342,16 +2341,16 @@ pub fn build(b: *std.Build) void {
     ssh_failure_carrier.setCwd(b.path("."));
     b.step("test-ssh-reconnect-failure-process", "Product CLI refusal and SIGINT during backoff with owned fault injector").dependOn(&ssh_failure_carrier.step);
 
-    const dock_search_input_tests = addProjectTest(b, .{
+    const past_sessions_tests = addProjectTest(b, .{
         .root_module = macos_app_host_abi_tests.root_module,
-        .filters = &.{"Session Dock 검색은"},
+        .filters = &.{"past conversations"},
     });
-    const run_dock_search_input = b.addRunArtifact(dock_search_input_tests);
-    run_dock_search_input.setEnvironmentVariable("MARU_TEST_KEEP_ONLY_PREFIX", "app_session.test.Session Dock 검색은");
-    run_dock_search_input.addArg("--maru-expect-tests=6");
-    run_dock_search_input.addArg("--maru-expect-passed=1");
-    run_dock_search_input.setCwd(b.path("."));
-    b.step("test-session-dock-search-input", "Run Session Dock search ownership and candidate caret containment judges").dependOn(&run_dock_search_input.step);
+    const run_past_sessions = b.addRunArtifact(past_sessions_tests);
+    run_past_sessions.setEnvironmentVariable("MARU_TEST_KEEP_ONLY_PREFIX", "app_session.past_sessions.test.past conversations");
+    run_past_sessions.addArg("--maru-expect-tests=9");
+    run_past_sessions.addArg("--maru-expect-passed=4");
+    run_past_sessions.setCwd(b.path("."));
+    b.step("test-past-sessions", "Run past-conversations picker ordering, search, input ownership and folder revival judges").dependOn(&run_past_sessions.step);
     const palette_ime_tests = addProjectTest(b, .{
         .root_module = macos_app_host_abi_tests.root_module,
         .filters = &.{"command palette"},
@@ -3100,7 +3099,6 @@ pub fn build(b: *std.Build) void {
         macos_app_compile.addFileArg(b.path("src/platform/macos/MermaidHelperProcess.swift"));
         macos_app_compile.addFileArg(b.path("src/platform/macos/MermaidProductTick.swift"));
         macos_app_compile.addFileArg(b.path("src/platform/macos/MaruAppSchemeHandler.swift"));
-        macos_app_compile.addFileArg(b.path("src/platform/macos/AgentSessionArchiveSmokeDriver.swift"));
         macos_app_compile.addFileArg(b.path("src/platform/macos/EditorSaveConflictSmokeDriver.swift"));
         macos_app_compile.addFileArg(b.path("src/platform/macos/EditorIMESmokeDriver.swift"));
         macos_app_compile.addFileArg(b.path("src/platform/macos/SessionHostInputSourcePolicy.swift"));
@@ -4987,26 +4985,6 @@ pub fn build(b: *std.Build) void {
         macos_app_html_smoke_assert.setCwd(b.path("."));
         macos_app_html_smoke_assert.step.dependOn(&macos_app_html_smoke.step);
         macos_app_smoke_step.dependOn(&macos_app_html_smoke_assert.step);
-
-        // AS4-c: isolated synthetic HOME and real AppKit pointer/key action lifecycle. The
-        // runner starts one cold process per source/action, executes a fixture-only `codex` by
-        // absolute path, and intercepts the regular external-open consumer before Finder opens.
-        const macos_agent_session_archive_smoke_step = b.step(
-            "macos-agent-session-archive-smoke",
-            "Run the visible AppKit Codex archive-detail fixture",
-        );
-        const macos_agent_session_archive_smoke = b.addSystemCommand(&.{
-            "sh",
-            "tools/test-macos-agent-session-archive.sh",
-            "./zig-out/Maru.app/Contents/MacOS/maru-macos-app",
-        });
-        macos_agent_session_archive_smoke.setCwd(b.path("."));
-        // The fixture launches AppKit processes and rewrites isolated HOME/capture artifacts.
-        // Declaring no side effects lets `zig build` reuse an old successful step, silently
-        // leaving stale screenshots and summary assertions after the smoke driver changes.
-        macos_agent_session_archive_smoke.has_side_effects = true;
-        if (!reuse_app_bundle) macos_agent_session_archive_smoke.step.dependOn(&macos_app_bundle.step);
-        macos_agent_session_archive_smoke_step.dependOn(&macos_agent_session_archive_smoke.step);
 
         // 사이드바 헤더·접힌 ◧·도크 토글 hover 판을 실제 앱으로 1x·2x 찍는다 — `test-header-hover-visual-golden` 이 비교한다.
         // Chrome Lab 은 app_session 을 타지 않아 판의 자리 계산을 못 본다(tests/golden/header_hover_visual.zig 머리말).

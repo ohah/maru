@@ -63,6 +63,10 @@ pub const HostAction = union(enum) {
     trust_picker_accept,
     trust_picker_query_changed,
     trust_picker_selection_changed,
+    past_sessions_close,
+    past_sessions_accept,
+    past_sessions_query_changed,
+    past_sessions_selection_changed,
     context_menu_accept, // 우클릭 메뉴 항목 선택 — platform이 selected→대상 액션(rename) 해석·실행
     context_menu_close,
     context_menu_selection_changed,
@@ -116,6 +120,8 @@ pub const ChromeHost = struct {
     recovery_picker: palette.State = .{},
     /// 신뢰한 저장소 목록(계획 WT4) — 같은 컴포넌트, State 는 각자.
     trust_picker: palette.State = .{},
+    /// 「이전 대화」 — 같은 컴포넌트, State 는 각자.
+    past_sessions: palette.State = .{},
     /// 「새 작업」 입력창 — 여러 줄 글 칸이라 팔레트가 아니라 제 컴포넌트다.
     task_composer: task_composer.State = .{},
     context_menu: context_menu.State = .{},
@@ -150,6 +156,7 @@ pub const ChromeHost = struct {
         self.reference_picker.deinit(allocator);
         self.recovery_picker.deinit(allocator);
         self.trust_picker.deinit(allocator);
+        self.past_sessions.deinit(allocator);
         self.task_composer.deinit(allocator);
     }
 
@@ -243,6 +250,19 @@ pub const ChromeHost = struct {
     ) !void {
         var ops: std.ArrayList(draw.Op) = .empty;
         try palette.view(&self.trust_picker, rows, p, tk, arena, &ops);
+        if (ops.items.len > 0) try out.append(arena, .{ .layer = palette.layer, .ops = ops.items });
+    }
+
+    pub fn collectPastSessionsDraws(
+        self: *ChromeHost,
+        rows: []const palette.Row,
+        p: props.ChromeProps,
+        tk: *const tokens.Tokens,
+        arena: std.mem.Allocator,
+        out: *std.ArrayList(draw.ChromeDraw),
+    ) !void {
+        var ops: std.ArrayList(draw.Op) = .empty;
+        try palette.view(&self.past_sessions, rows, p, tk, arena, &ops);
         if (ops.items.len > 0) try out.append(arena, .{ .layer = palette.layer, .ops = ops.items });
     }
 
@@ -393,7 +413,7 @@ pub const ChromeHost = struct {
     /// 단일 출처 — 모달이 열렸으면 거기 타이핑 중이라 Cmd-홀드 힌트는 무의미하고, 동시 오버레이 frame도 피한다.
     pub fn anyModalOpen(self: *const ChromeHost) bool {
         return self.confirm.open or self.notice.open or self.context_menu.open or
-            self.notifications.open or (self.find.open and self.find.input_focused) or self.palette.open or self.recovery_picker.open or self.trust_picker.open or self.task_composer.open or self.settings.open;
+            self.notifications.open or (self.find.open and self.find.input_focused) or self.palette.open or self.recovery_picker.open or self.trust_picker.open or self.past_sessions.open or self.task_composer.open or self.settings.open;
     }
 
     /// 단축키 힌트 배지 draws. platform이 요소 레이아웃에서 badges(요소 rect + chord)를 빌드해 부른다(palette의 row
@@ -482,6 +502,14 @@ pub const ChromeHost = struct {
                         .accept => .trust_picker_accept,
                         .query_changed => .trust_picker_query_changed,
                         .selection_changed => .trust_picker_selection_changed,
+                    };
+                }
+                if (self.past_sessions.open) {
+                    return switch (palette.handle(allocator, k, &self.past_sessions)) {
+                        .close => .past_sessions_close,
+                        .accept => .past_sessions_accept,
+                        .query_changed => .past_sessions_query_changed,
+                        .selection_changed => .past_sessions_selection_changed,
                     };
                 }
                 // 「새 작업」의 키는 접은 줄의 배치를 알아야 해서 platform 이 먼저 받는다. 여기까지 오면 뒤로 새지 않게 먹기만 한다.

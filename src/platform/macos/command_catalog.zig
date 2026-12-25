@@ -196,6 +196,7 @@ pub const entries = [_]Entry{
     .{ .action = .toggle_devtools, .key = "toggle_devtools", .title = "Developer Tools", .search_ko = "개발자 도구 검사" },
     // 작업 목록(docs/task-list.md) — ⌘⇧N · ⌘⇧U · ⌘⇧L.
     .{ .action = .new_task, .key = "new_task", .title = "New Task…", .search_ko = "새 작업 에이전트" },
+    .{ .action = .past_sessions, .key = "past_sessions", .title = "Past Conversations…", .search_ko = "이전 대화 이어가기 세션 기록 에이전트" },
     .{ .action = .next_waiting_task, .key = "next_waiting_task", .title = "Next Task Waiting for You", .search_ko = "다음 답할 작업" },
     .{ .action = .toggle_task_list, .key = "toggle_task_list", .title = "Toggle Task List", .search_ko = "작업 목록 워크스페이스 전환" },
     .{ .action = .show_task_changes, .key = "show_task_changes", .title = "Show Task Changes", .search_ko = "작업 변경 보기 합치기" },

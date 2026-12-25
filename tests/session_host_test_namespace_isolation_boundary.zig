@@ -160,8 +160,6 @@ test "macOS product smoke children bind workspace and session registry to one fi
     defer allocator.free(build);
     const instance_lease = try readSource(allocator, "tools/test-macos-app-instance-lease.sh");
     defer allocator.free(instance_lease);
-    const archive = try readSource(allocator, "tools/test-macos-agent-session-archive.sh");
-    defer allocator.free(archive);
     const browser = try readSource(allocator, "tools/test-macos-browser-bounded-smoke.sh");
     defer allocator.free(browser);
 
@@ -228,15 +226,11 @@ test "macOS product smoke children bind workspace and session registry to one fi
 
     try std.testing.expect(std.mem.indexOf(u8, instance_lease, "mktemp -d \"/tmp/maru-app-instance-lease.XXXXXX\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, instance_lease, "MARU_SESSION_HOST_ROOT=\"$session_root\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, archive, "mktemp -d \"/tmp/maru-agent-session-archive.XXXXXX\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, archive, "MARU_SESSION_HOST_ROOT=\"$session_root\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, browser, "mktemp -d \"/tmp/maru-browser-bounded-smoke.XXXXXX\"") != null);
     try std.testing.expect(std.mem.indexOf(u8, browser, "MARU_SESSION_HOST_ROOT=\"$test_root/session-host-root\"") != null);
     // HOME-derived workspace paths can be long; they must never double as a Unix socket root.
-    for ([_][]const u8{ instance_lease, archive }) |script| {
-        try std.testing.expect(std.mem.indexOf(u8, script, "MARU_SESSION_HOST_ROOT=\"$home\"") == null);
-        try std.testing.expect(std.mem.indexOf(u8, script, "MARU_SESSION_HOST_ROOT=\"$test_home\"") == null);
-    }
+    try std.testing.expect(std.mem.indexOf(u8, instance_lease, "MARU_SESSION_HOST_ROOT=\"$home\"") == null);
+    try std.testing.expect(std.mem.indexOf(u8, instance_lease, "MARU_SESSION_HOST_ROOT=\"$test_home\"") == null);
 }
 
 // 격리 HOME 을 줘도 HOME 보다 먼저 읽히는 변수(에이전트 훅 자리·XDG·`MARU_CONFIG`)를 물려받으면 시험 앱이 **빌드를 부른
@@ -291,10 +285,10 @@ test "product smoke children drop env that overrides the isolated HOME" {
     // 파일 목록을 고정한다(표지를 지운 파일이 검사에서 빠지지 않게). 셸은 `unset ` 으로 시작하는 한 줄에 여덟 이름이 다
     // 낱말로 있어야 하고, Python 은 그 튜플을 정의하고(여덟 이름) 실제로 걸러 쓰는(`in HOME_OVERRIDING_ENV`) 자리가 있어야 한다.
     for ([_][]const u8{
-        "tools/test-macos-web-osr-smoke.sh",         "tools/test-macos-web-cdp-smoke.sh",
-        "tools/test-macos-web-osr-tester.sh",        "tools/test-macos-control-self-origin-smoke.sh",
-        "tools/test-macos-app-instance-lease.sh",    "tools/test-macos-agent-session-archive.sh",
-        "tools/test-macos-browser-bounded-smoke.sh", "tools/header-hover/capture.sh",
+        "tools/test-macos-web-osr-smoke.sh",      "tools/test-macos-web-cdp-smoke.sh",
+        "tools/test-macos-web-osr-tester.sh",     "tools/test-macos-control-self-origin-smoke.sh",
+        "tools/test-macos-app-instance-lease.sh", "tools/test-macos-browser-bounded-smoke.sh",
+        "tools/header-hover/capture.sh",
     }) |path| {
         const script = try readSource(allocator, path);
         defer allocator.free(script);
@@ -311,12 +305,17 @@ test "product smoke children drop env that overrides the isolated HOME" {
         }
     }
     for ([_][]const u8{
-        "tools/palette-ime/run.py",                 "tools/session-dock-ime/run.py",
-        "tools/inspector-app/run.py",               "tools/shared-restore-app/run.py",
-        "tools/test-workspace-read-failure-app.py", "tools/inspector-picker-app/run.py",
-        "tools/inspector-tree-app/run.py",          "tools/remote-restart-app/run.py",
-        "tools/test-agent-hub-lifecycle-app.py",    "tools/test-agent-hub-persistence-app.py",
-        "tools/test-agent-hub-native-app.py",       "tools/test-automation-native-app.py",
+        "tools/palette-ime/run.py",
+        "tools/inspector-app/run.py",
+        "tools/shared-restore-app/run.py",
+        "tools/test-workspace-read-failure-app.py",
+        "tools/inspector-picker-app/run.py",
+        "tools/inspector-tree-app/run.py",
+        "tools/remote-restart-app/run.py",
+        "tools/test-agent-hub-lifecycle-app.py",
+        "tools/test-agent-hub-persistence-app.py",
+        "tools/test-agent-hub-native-app.py",
+        "tools/test-automation-native-app.py",
     }) |path| {
         const script = try readSource(allocator, path);
         defer allocator.free(script);

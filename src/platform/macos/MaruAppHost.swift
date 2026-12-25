@@ -18,16 +18,14 @@ import UniformTypeIdentifiers // NSOpenPanel.allowedContentTypes = [.png] (배�
 import UserNotifications
 import WebKit // Phase 4c: 빈 WKWebView를 pane 본문에 부착(터미널<웹뷰<오버레이 z-order). 콘텐츠·브리지·보안은 Phase 5.
 
-/// CI는 실제 `NSScreen.backingScaleFactor`를 고를 수 없으므로, 캡처 fixture 둘만 동일한
-/// drawable·resize·pointer projection scale을 주입한다. 일반 제품 경로와 다른 scenario는 반드시
-/// 물리 window scale을 그대로 쓴다.
+/// CI는 실제 `NSScreen.backingScaleFactor`를 고를 수 없으므로, 캡처만 동일한
+/// drawable·resize·pointer projection scale을 주입한다. 일반 제품 경로는 반드시 물리 window scale을 그대로 쓴다.
 ///
-/// - 에이전트 세션 아카이브 smoke 의 `font-scale-rects` scenario(`MARU_AGENT_SESSION_ARCHIVE_SMOKE_RENDER_SCALE_MILLI`).
 /// - **헤드리스 스크린샷**(`MARU_SCREENSHOT` + `MARU_SCREENSHOT_RENDER_SCALE_MILLI`). Retina 가 없는 화면(1x 외장 모니터·CI)
 ///   에서도 2x 화면을 찍으려고 둔다 — 2x 에서만 드러나는 기하 결함(도크 토글 hover 판 2px, #4410)을 판정자로만 볼 수
 ///   있었다. drawable 이 2x 로 잡히므로 PPM 도 2x 로 나온다.
 ///
-/// 이름은 처음 쓴 자리(아카이브 smoke)를 따른다 — `tools/*/driver.swift.inc` 드라이버들도 같은 이름을 부른다.
+/// 이름은 처음 쓴 자리(지금은 없는 아카이브 smoke)를 따른다 — `tools/*/driver.swift.inc` 드라이버들도 같은 이름을 부른다.
 ///
 /// **매 tick·매 휠 이벤트가 부른다** — env 로 정해지는 주입값은 프로세스에서 한 번만 읽는다(`injectedRenderScale`,
 /// `screenshotDelayArmed` 와 같은 관례). 물리 배율만 호출마다 읽는다(창이 화면을 옮기면 바뀐다).
@@ -40,11 +38,7 @@ private func archiveSmokeRenderScale(_ window: NSWindow?) -> CGFloat {
 private let injectedRenderScale: CGFloat? = {
     let environment = ProcessInfo.processInfo.environment
     let raw: String?
-    if environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE"] == "1",
-       environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_SCENARIO"] == "font-scale-rects"
-    {
-        raw = environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_RENDER_SCALE_MILLI"]
-    } else if let shot = environment["MARU_SCREENSHOT"], !shot.isEmpty {
+    if let shot = environment["MARU_SCREENSHOT"], !shot.isEmpty {
         raw = environment["MARU_SCREENSHOT_RENDER_SCALE_MILLI"]
     } else {
         raw = nil
@@ -1105,23 +1099,6 @@ final class MaruMetalTerminalView: NSView, @preconcurrency NSTextInputClient {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         controller?.applySystemAppearanceToAllSessions()
-    }
-}
-
-/// 화면 크기에 **제약받지 않는** fixture 전용 창.
-///
-/// AppKit 은 기본으로 창을 화면 안으로 줄인다(`constrainFrameRect`). 그래서 아카이브 fixture 가 요청하는
-/// 1920×1200 pt 가 **러너 화면이 작으면 조용히 잘리고**, 판정 결과가 「그 기계의 화면 크기」에 달리게 된다.
-/// 실측(2026-09-15, PR #3743): 로컬 Mac Studio 는 터미널 135열로 열려 통과했는데 GitHub macOS 러너는 38열로
-/// 잘려 확장 detail 이 설 자리가 없어 `timeout_observeLoading` 으로 죽었다 — 같은 코드, 다른 화면, 다른 답이다.
-///
-/// 제약을 빼면 창이 화면 밖으로 나갈 수 있지만 **이 fixture 에는 무해하다**: 판정과 캡처는 Metal 레이어에서
-/// 읽으며 창이 눈에 보이는지와 무관하고, fixture 는 스스로 끝나고 종료한다. 제품 창은 이 클래스를 쓰지 않으므로
-/// 사용자 창의 "타이틀바를 화면에 남긴다" 규칙(`clampFrameToVisibleScreens`)은 그대로다.
-@MainActor
-final class MaruUnconstrainedFixtureWindow: NSWindow {
-    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
-        return frameRect
     }
 }
 
@@ -4708,12 +4685,6 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     private var devtoolsWindows: [UInt64: TerminalSurface] = [:]
     private var inspectorCapturePaths: [UInt64: String] = [:]
     private weak var inspectorTestInputWindow: NSWindow?
-    /// 아카이브 fixture 창이 **실제로 연** content 크기(pt, "WxH"). 빈 문자열이면 fixture 가 아니거나
-    /// 드라이버가 한 번도 안 돌았다는 뜻이다.
-    private var agentSessionArchiveSmokeContentSize: String = ""
-    /// 아카이브 fixture 의 휠이 **실제로 떨어진** 창 좌표("XxY"). 빈 문자열이면 이 시나리오가 스크롤을
-    /// 안 한다는 뜻이다. 좌표가 기계마다 달라지던 결함을 값으로 드러낸다(`dispatchArchiveSmokePreciseScroll`).
-    private var agentSessionArchiveSmokeScrollPoint: String = ""
     // restore 중 어느 saved Window라도 apply하지 못했으면 이번 실행의 default/fallback 창으로 마지막 완전
     // checkpoint를 덮지 않는다. 사용자가 새로 저장할 명시 UX가 생기기 전에는 데이터 보존을 우선한다.
     private var workspaceRestoreIncomplete = false
@@ -5308,39 +5279,6 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     /// workspace의 `active-window` 마커(M3e — 다음 실행이 그 창을 다시 focus)는 그 값으로 정해진다. 미리 붙잡아
     /// 두지 않으면 종료할 때마다 활성 창 정보가 사라져 복원이 항상 첫 창을 고른다.
     private weak var terminationKeyWindow: NSWindow?
-    /// AS4-c uses its own explicit env gate so the ordinary PTY/file-panel smoke never gains
-    /// fixture worker controls or synthetic archive input.
-    private var agentSessionArchiveSmokeDriver: AgentSessionArchiveSmokeDriver?
-    // These counters are only a host-side receipt for the fixture's normal one-shot consumer.
-    // They never cross the Zig ABI and deliberately contain no source path or provider payload.
-    private var agentSessionArchiveSmokeRevealAllowedCount: UInt32 = 0
-    private var agentSessionArchiveSmokeRevealRejectedCount: UInt32 = 0
-    private var agentSessionArchiveSmokeStaleRevealCount: UInt32 = 0
-    private var agentSessionArchiveSmokeClaudeModelPresent: UInt32 = 0
-    private var agentSessionArchiveSmokeTerminalInvariant = false
-    private var agentSessionArchiveSmokeScrollDispatched = false
-    private var agentSessionArchiveSmokeAnchorBeforePresent = false
-    private var agentSessionArchiveSmokeAnchorAfterPresent = false
-    private var agentSessionArchiveSmokeAnchorRawTopPreserved = false
-    private var agentSessionArchiveSmokeAnchorSnapshotReordered = false
-    private var agentSessionArchiveSmokeAnchorNewGenerationPublished = false
-    private var agentSessionArchiveSmokeSortRoundTrip = false
-    private var agentSessionArchiveSmokeCaptureList = false
-    private var agentSessionArchiveSmokeCaptureLoading = false
-    private var agentSessionArchiveSmokeCaptureReady = false
-    private var agentSessionArchiveSmokeCaptureStale = false
-    private var agentSessionArchiveSmokeCaptureScrollAnchorBefore = false
-    private var agentSessionArchiveSmokeCaptureScrollAnchorAfter = false
-    private var agentSessionArchiveSmokeCaptureListArtifact = ""
-    private var agentSessionArchiveSmokeCaptureLoadingArtifact = ""
-    private var agentSessionArchiveSmokeCaptureReadyArtifact = ""
-    private var agentSessionArchiveSmokeCaptureStaleArtifact = ""
-    private var agentSessionArchiveSmokeCaptureScrollAnchorBeforeArtifact = ""
-    private var agentSessionArchiveSmokeCaptureScrollAnchorAfterArtifact = ""
-    private var isAgentSessionArchiveSmokeMode: Bool {
-        smokeMode && ProcessInfo.processInfo.environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE"] == "1"
-    }
-
     /// C0 저장 충돌 E2E(docs/native-editor-document-model.md §3.9d). `⌘S`를 **진짜 키 이벤트**로
     /// 보낸다 — Zig 디스패치를 직접 부르면 정작 검증 대상인 `keyDown` chord 우회를 건너뛴다.
     /// 아카이브 fixture와 같은 이유로 자기 env 게이트를 따로 둔다: 일반 PTY smoke가 이 문서 열기와
@@ -5880,9 +5818,9 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
 
         // 첫 tick(startAppSession 안)이 cell 메트릭을 캐시했으니, 창 크기에 맞춰 cols/rows를
         // 한 번 맞춘다(80×24 기본에서 실제 창 grid로). 일반 smoke는 자체 scripted resize를 쓰지만,
-        // archive fixture는 첫 published pointer rect가 실제 view backing 좌표여야 하므로 같은 제품 resize를
+        // 편집기 fixture는 첫 published pointer rect가 실제 view backing 좌표여야 하므로 같은 제품 resize를
         // 명시적으로 한 번 통과시킨다.
-        if !smokeMode || isAgentSessionArchiveSmokeMode || isEditorSaveConflictSmokeMode || isEditorIMESmokeMode {
+        if !smokeMode || isEditorSaveConflictSmokeMode || isEditorIMESmokeMode {
             resizeAppSessionFromWindow()
         }
         if !smokeMode {
@@ -5893,16 +5831,6 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             observeAssistiveTechnology()
         }
 
-        // The first frame can already expose the cold dock launcher.  Install the fixture driver
-        // before starting the loop so it cannot miss that frame and wait for a later redraw.
-        if isAgentSessionArchiveSmokeMode {
-            guard let scenario = AgentSessionArchiveSmokeDriver.Scenario() else {
-                exitCode = 1
-                DispatchQueue.main.async { NSApp.terminate(nil) }
-                return
-            }
-            agentSessionArchiveSmokeDriver = AgentSessionArchiveSmokeDriver(scenario: scenario)
-        }
         // N1 훅(`MARU_NATIVE_EDITOR`)이 첫 프레임에 이미 문서를 열 수 있으니 루프 전에 설치한다 —
         // 늦게 붙으면 「열리기 전 dirty」 검사가 그 프레임을 못 본다.
         if isEditorIMESmokeMode {
@@ -5965,7 +5893,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
 
         // 이 모드에 dev 입력(`a\n`)이 가면 활성 pane이 편집기라 **그 글자가 문서에 들어간다** — 우리가
         // 넣은 표식과 남의 입력을 못 가르게 되고, controlled PTY가 먼저 끝나 앱이 스모크 중간에 죽는다.
-        if smokeMode && !isAgentSessionArchiveSmokeMode && !isEditorSaveConflictSmokeMode && !isEditorIMESmokeMode && !recoverySmoke && ProcessInfo.processInfo.environment["MARU_APP_INSTANCE_LEASE_SMOKE_HOLD"] != "1" {
+        if smokeMode && !isEditorSaveConflictSmokeMode && !isEditorIMESmokeMode && !recoverySmoke && ProcessInfo.processInfo.environment["MARU_APP_INSTANCE_LEASE_SMOKE_HOLD"] != "1" {
             if filePanelHookEnabled {
                 // FP11f cold helper/WKWebView Mermaid와 iframe→read→render→edit→save가 끝나기 전에 controlled
                 // PTY가 `a\n`을 받아 종료하지 않게 입력을 늦춘다. 일반 smoke는 기존 즉시 입력 동작을 유지한다.
@@ -6591,15 +6519,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
                   w >= 200, h >= 200, w <= 8000, h <= 8000 else { return nil }
             return NSSize(width: w, height: h)
         }()
-        let initialContentSize = isAgentSessionArchiveSmokeMode
-            ? NSSize(width: 1920, height: 1200)
-            : (ftWindowOverride ?? NSSize(width: 960, height: 600))
-        // fixture 는 화면 제약을 받지 않는 창을 쓴다 — 위 1920×1200 이 러너 화면에 따라 잘리면
-        // 판정이 기계마다 달라진다(`MaruUnconstrainedFixtureWindow` 주석의 실측).
-        let windowClass: NSWindow.Type = isAgentSessionArchiveSmokeMode
-            ? MaruUnconstrainedFixtureWindow.self
-            : NSWindow.self
-        let window = windowClass.init(
+        let initialContentSize = ftWindowOverride ?? NSSize(width: 960, height: 600)
+        let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: initialContentSize),
             styleMask: [.titled, .closable, .resizable, .miniaturizable],
             backing: .buffered,
@@ -7379,9 +7300,9 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         // 제거 → zsh 첫 프롬프트 PROMPT_EOL_MARK % 잔상 방지). 창이 아직 레이아웃 전이면 (0,0,0)이라 Zig가 cols/rows로
         // 폴백한다(smoke는 자체 scripted resize라 0으로 두고 80×24 유지). cols/rows는 0 폴백 시 winsize·grid 단일 출처.
         // Ordinary controlled smoke intentionally starts at 80×24 and scripts its own resize.  The
-        // archive fixture instead needs the real Metal view geometry before its first published
-        // probe: a zero backing size has no clickable titlebar launcher or dock view slot.
-        let m = (smokeMode && !isAgentSessionArchiveSmokeMode && !isEditorSaveConflictSmokeMode && !isEditorIMESmokeMode)
+        // editor fixtures instead need the real Metal view geometry before their first published
+        // probe: a zero backing size has nothing to click.
+        let m = (smokeMode && !isEditorSaveConflictSmokeMode && !isEditorIMESmokeMode)
             ? (widthPx: UInt32(0), heightPx: UInt32(0), scaleMilli: UInt32(0))
             : spawnMetricsForCurrentWindow()
         var config = MaruAppHostSessionConfig(
@@ -8246,7 +8167,6 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         // 닫을 창 처리(마지막 창이면 앱 종료 — 그 경우 아래 quick tick은 건너뛴다).
         for entry in toClose { closeWindowOrQuit(entry.surface, faulted: entry.faulted, sessionEnded: !entry.faulted) } // 셸이 끝나 닫는다(W10e) = fault 가 아니다
         tickWindowsEndNs = Self.mainTickNowNs()
-        maybeRunAgentSessionArchiveSmoke()
         maybeRunEditorSaveConflictSmoke()
         maybeRunEditorIMESmoke()
         maybeRunDividerSmoke()
@@ -13926,18 +13846,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         }
         if len > 0, len <= fileTreePathBuf.count {
             let path = String(decoding: fileTreePathBuf[0 ..< len], as: UTF8.self)
-            if isAgentSessionArchiveSmokeMode {
-                // Fixture reveal must run the exact same one-shot ABI consumer, but it must not
-                // open Finder or expose a local path.  The build harness passes the one synthetic
-                // path only as a private allowlist comparison; summary stores counts, never it.
-                if path == ProcessInfo.processInfo.environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_REVEAL_PATH"] {
-                    agentSessionArchiveSmokeRevealAllowedCount &+= 1
-                } else {
-                    agentSessionArchiveSmokeRevealRejectedCount &+= 1
-                }
-            } else {
-                NSWorkspace.shared.open(URL(fileURLWithPath: path))
-            }
+            NSWorkspace.shared.open(URL(fileURLWithPath: path))
         }
         if !surface.fileTreeTrashInFlight {
             var requestId: UInt64 = 0
@@ -14187,6 +14096,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         file.addItem(nativeMenuItem("New Window", #selector(newTerminalWindow(_:)), key: "n", target: self))
         file.addItem(.separator())
         file.addItem(catalogMenuItem("new_task", catalog)) // 작업 목록: 새 작업(⌘⇧N)
+        file.addItem(catalogMenuItem("past_sessions", catalog)) // 이전 대화(⌘⇧H)
         file.addItem(catalogMenuItem("new_term", catalog))
         file.addItem(catalogMenuItem("new_tab", catalog))
         file.addItem(catalogMenuItem("new_web_tab", catalog)) // 4e-5: 활성 pane에 브라우저 Term(발견성 — 기본 키바인딩 없음)
@@ -14840,7 +14750,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             }
             dividerSmokeStage = .split
         case .split:
-            dividerSmokeTermCount = maru_macos_app_session_agent_session_archive_smoke_term_count(session)
+            dividerSmokeTermCount = maru_macos_app_session_smoke_term_count(session)
             guard let current = probe() else { return }
             dividerSmokeProbeStatusOK = true
             // 시작 직후 첫 ⌘D는 surface가 아직 입력을 받을 준비 전이라 삼켜질 수 있다. divider가
@@ -16589,443 +16499,6 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         return true
     }
 
-    private func maybeRunAgentSessionArchiveSmoke() {
-        guard let driver = agentSessionArchiveSmokeDriver, let surface = primary,
-              let session = surface.appSession, let view = surface.view, let window = surface.window else { return }
-        withSurface(surface) {
-            driver.tick(
-                probe: { target in
-                    var out = MaruAppHostAgentSessionArchiveSmokeProbe()
-                    let status = maru_macos_app_session_agent_session_archive_smoke_probe(session, target, &out)
-                    return status == Self.statusOK ? out : nil
-                },
-                sessionInvariant: {
-                    let activeSurfaceId = maru_macos_app_session_agent_session_archive_smoke_active_surface_id(session)
-                    let termCount = maru_macos_app_session_agent_session_archive_smoke_term_count(session)
-                    guard activeSurfaceId != 0, termCount != 0 else { return nil }
-                    return .init(activeSurfaceId: activeSurfaceId, termCount: termCount)
-                },
-                setGate: { blocked in
-                    maru_macos_app_session_set_agent_session_archive_detail_smoke_gate(session, blocked ? 1 : 0) == Self.statusOK
-                },
-                gateReached: {
-                    maru_macos_app_session_agent_session_archive_detail_smoke_gate_reached(session) != 0
-                },
-                setScanGate: { blocked in
-                    maru_macos_app_session_set_agent_session_archive_smoke_gate(session, blocked ? 1 : 0) == Self.statusOK
-                },
-                scanGateReached: {
-                    maru_macos_app_session_agent_session_archive_smoke_gate_reached(session) != 0
-                },
-                click: { probe in
-                    self.dispatchArchiveSmokeClick(probe, in: view, window: window)
-                },
-                pointerDown: { probe in
-                    self.dispatchArchiveSmokePointerDown(probe, in: view, window: window)
-                },
-                pointerUp: { probe in
-                    self.dispatchArchiveSmokePointerUp(probe, in: view, window: window)
-                },
-                preciseScroll: { probe in
-                    self.dispatchArchiveSmokePreciseScroll(probe, in: view, window: window)
-                },
-                shortcut: { shortcut in
-                    self.dispatchArchiveSmokeShortcut(shortcut, in: view, window: window)
-                },
-                fakeResumeVerdict: {
-                    self.archiveSmokeFakeResumeVerdict()
-                },
-                revealAllowedCount: {
-                    self.agentSessionArchiveSmokeRevealAllowedCount
-                },
-                revealRejectedCount: {
-                    self.agentSessionArchiveSmokeRevealRejectedCount
-                },
-                staleRevealCount: {
-                    let count = maru_macos_app_session_agent_session_archive_smoke_stale_reveal_count(session)
-                    self.agentSessionArchiveSmokeStaleRevealCount = count
-                    return count
-                },
-                claudeModelMetadataPresent: {
-                    let present = maru_macos_app_session_agent_session_archive_smoke_claude_model_present(session) != 0
-                    self.agentSessionArchiveSmokeClaudeModelPresent = present ? 1 : 0
-                    return present
-                },
-                replaceRevealSource: {
-                    self.replaceArchiveSmokeRevealSource()
-                },
-                reorderArchiveSnapshot: {
-                    self.reorderArchiveSmokeSnapshot()
-                },
-                captureGeometry: {
-                    self.writeArchiveSmokeFontScaleGeometry(session: session, window: window)
-                },
-                capture: { state in
-                    self.captureAgentSessionArchiveSmokeFrame(state, in: surface)
-                }
-            )
-            // Mouse down/up has just traversed the regular product handler, after the outer
-            // frame tick. Render once through that same host path so a following read-only probe
-            // observes the newly published loading/ready tree instead of an idle old frame.
-            if driver.takePaintRequest() {
-                _ = self.renderTick()
-            }
-        }
-        // **창이 살아 있는 지금** 실제 크기를 적어 둔다. summary 는 창을 정리한 뒤에 쓰이므로 그때
-        // 물으면 늘 빈 값이다(실측: 15개 시나리오 전부 빈 문자열이었다). 요청값이 아니라 결과를 남기는
-        // 것이 요점이다 — AppKit 이 화면에 맞춰 줄이면 판정이 기계마다 달라지는데, 크기가 없으면
-        // "왜 여기서 멈췄나" 를 계수기로 역추적해야 한다(PR #3743 에서 `surface_cols` 135↔38 대조로 겨우 찾았다).
-        let archiveContentSize = window.contentLayoutRect.size
-        agentSessionArchiveSmokeContentSize = "\(Int(archiveContentSize.width.rounded()))x\(Int(archiveContentSize.height.rounded()))"
-        agentSessionArchiveSmokeTerminalInvariant = driver.terminalInvariantSatisfied
-        agentSessionArchiveSmokeScrollDispatched = driver.scrollDispatched
-        agentSessionArchiveSmokeAnchorBeforePresent = driver.anchorBeforePresent
-        agentSessionArchiveSmokeAnchorAfterPresent = driver.anchorAfterPresent
-        agentSessionArchiveSmokeAnchorRawTopPreserved = driver.anchorRawTopPreserved
-        agentSessionArchiveSmokeAnchorSnapshotReordered = driver.anchorSnapshotReordered
-        agentSessionArchiveSmokeAnchorNewGenerationPublished = driver.anchorNewGenerationPublished
-        agentSessionArchiveSmokeSortRoundTrip = driver.sortRoundTrip
-        guard driver.finished else { return }
-        agentSessionArchiveSmokeDriver = driver
-        smokeTimer?.invalidate()
-        smokeTimer = nil
-        if driver.stage != .succeeded { exitCode = 1 }
-        DispatchQueue.main.async { NSApp.terminate(nil) }
-    }
-
-    /// Serializes only the already-published SessionDock border/action geometry for the four-way
-    /// terminal-font × render-scale fixture. This is a closed observer, never a second layout or
-    /// an input path: every rect originates in the same UiRectTree painted by the normal frame.
-    private func writeArchiveSmokeFontScaleGeometry(session: OpaquePointer, window: NSWindow) -> Bool {
-        guard isAgentSessionArchiveSmokeMode,
-              ProcessInfo.processInfo.environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_SCENARIO"] == "font-scale-rects",
-              let rawRoot = ProcessInfo.processInfo.environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_ARTIFACT_DIR"],
-              let rawScale = ProcessInfo.processInfo.environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_RENDER_SCALE_MILLI"],
-              let renderScaleMilli = UInt32(rawScale), renderScaleMilli == 1_000 || renderScaleMilli == 2_000
-        else { return false }
-
-        let root = URL(fileURLWithPath: rawRoot).standardizedFileURL
-        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL
-        guard root == home.deletingLastPathComponent(),
-              root.lastPathComponent == "maru-agent-session-archive-smoke",
-              root.deletingLastPathComponent().lastPathComponent == "zig-out"
-        else { return false }
-        let path = root.appendingPathComponent("font-scale-rects.geometry.json").standardizedFileURL
-        guard path.deletingLastPathComponent() == root, !FileManager.default.fileExists(atPath: path.path) else { return false }
-
-        let targets: [(String, UInt32)] = [
-            ("header", MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_REFRESH),
-            ("scope_row", MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_SCOPE_ROW),
-            ("search", MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_SEARCH),
-            ("first_card", MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_DOCK_CARD),
-            ("expanded_card", MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_EXPANDED_CARD),
-            ("resume", MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_RESUME),
-            ("reveal", MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_REVEAL_LOG),
-            ("sort_toggle", MARU_AGENT_SESSION_ARCHIVE_SMOKE_TARGET_SORT_TOGGLE),
-        ]
-        var generation: UInt64?
-        var rects: [String: Any] = [:]
-        for (name, target) in targets {
-            var probe = MaruAppHostAgentSessionArchiveSmokeProbe()
-            guard maru_macos_app_session_agent_session_archive_smoke_probe(session, target, &probe) == Self.statusOK,
-                  probe.present != 0, probe.width_px > 0, probe.height_px > 0, probe.generation != 0
-            else { return false }
-            if let generation {
-                guard generation == probe.generation else { return false }
-            } else {
-                generation = probe.generation
-            }
-            let raw: [String: Double] = [
-                "x": Double(probe.x_px), "y": Double(probe.y_px),
-                "width": Double(probe.width_px), "height": Double(probe.height_px),
-            ]
-            let factor = 1_000.0 / Double(renderScaleMilli)
-            let logical = raw.mapValues { $0 * factor }
-            rects[name] = ["raw_px": raw, "logical": logical, "enabled": probe.enabled != 0]
-        }
-        let actualWindowScaleMilli = UInt32((window.backingScaleFactor * 1_000).rounded())
-        let document: [String: Any] = [
-            "schema": "maru.agent-session.font-scale-rects.v1",
-            "render_scale_milli": renderScaleMilli,
-            "actual_window_scale_milli": actualWindowScaleMilli,
-            "snapshot_generation": generation ?? 0,
-            "rects": rects,
-        ]
-        guard JSONSerialization.isValidJSONObject(document) else { return false }
-        do {
-            try JSONSerialization.data(withJSONObject: document, options: [.prettyPrinted, .sortedKeys]).write(to: path, options: .atomic)
-            return true
-        } catch {
-            return false
-        }
-    }
-
-    /// AS4-c의 one-shot Metal readback sink. The driver reaches this only after a read-only probe
-    /// has observed an already-published list/loading/ready/stale frame. This method neither changes
-    /// Zig archive state nor replays an input; it asks the current renderer to copy the next
-    /// ordinary redraw of that same frame into the isolated fixture root.
-    private func captureAgentSessionArchiveSmokeFrame(
-        _ state: AgentSessionArchiveSmokeDriver.CaptureState,
-        in surface: TerminalSurface
-    ) -> Bool {
-        guard isAgentSessionArchiveSmokeMode,
-              let scenario = agentSessionArchiveSmokeDriver?.scenarioName,
-              let rawRoot = ProcessInfo.processInfo.environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_ARTIFACT_DIR"],
-              !rawRoot.isEmpty,
-              let renderer = surface.metalRenderer
-        else { return false }
-
-        let root = URL(fileURLWithPath: rawRoot).standardizedFileURL
-        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL
-        let expectedRoot = home.deletingLastPathComponent()
-        // The shell fixture owns `.../maru-agent-session-archive-smoke/home`; accepting only its
-        // direct parent prevents a test-only environment value from becoming an arbitrary-write
-        // path. The nested capture directory must already be made by the shell harness.
-        guard root == expectedRoot,
-              root.lastPathComponent == "maru-agent-session-archive-smoke",
-              root.deletingLastPathComponent().lastPathComponent == "zig-out"
-        else { return false }
-
-        let stateName: String = switch state {
-        case .list: "list"
-        case .loading: "loading"
-        case .ready: "ready"
-        case .stale: "stale"
-        case .scrollAnchorBefore: "scroll-anchor-before"
-        case .scrollAnchorAfter: "scroll-anchor-after"
-        }
-        let captureDir = root.appendingPathComponent("captures", isDirectory: true)
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: captureDir.path, isDirectory: &isDirectory), isDirectory.boolValue else { return false }
-        let path = captureDir.appendingPathComponent("\(scenario)-\(stateName).ppm").standardizedFileURL
-        guard path.deletingLastPathComponent() == captureDir,
-              !FileManager.default.fileExists(atPath: path.path),
-              maru_metal_renderer_request_test_capture(renderer, path.path)
-        else { return false }
-
-        withSurface(surface) {
-            // `drawMetalFrame` otherwise skips an unchanged generation. This is still the normal
-            // frame construction and renderer call; only the fixture-only copy request differs.
-            metalNeedsRedraw = true
-            _ = renderTick()
-        }
-        guard FileManager.default.fileExists(atPath: path.path) else { return false }
-        let artifact = "captures/\(scenario)-\(stateName).ppm"
-        switch state {
-        case .list:
-            agentSessionArchiveSmokeCaptureList = true
-            agentSessionArchiveSmokeCaptureListArtifact = artifact
-        case .loading:
-            agentSessionArchiveSmokeCaptureLoading = true
-            agentSessionArchiveSmokeCaptureLoadingArtifact = artifact
-        case .ready:
-            agentSessionArchiveSmokeCaptureReady = true
-            agentSessionArchiveSmokeCaptureReadyArtifact = artifact
-        case .stale:
-            agentSessionArchiveSmokeCaptureStale = true
-            agentSessionArchiveSmokeCaptureStaleArtifact = artifact
-        case .scrollAnchorBefore:
-            agentSessionArchiveSmokeCaptureScrollAnchorBefore = true
-            agentSessionArchiveSmokeCaptureScrollAnchorBeforeArtifact = artifact
-        case .scrollAnchorAfter:
-            agentSessionArchiveSmokeCaptureScrollAnchorAfter = true
-            agentSessionArchiveSmokeCaptureScrollAnchorAfterArtifact = artifact
-        }
-        return true
-    }
-
-    /// Converts an already-published backing-pixel rect to an AppKit window point and sends the
-    /// full NSView pointer lifecycle. `handleMouse` performs the usual y/scale conversion back to
-    /// Zig, making this exercise precisely the product event route.
-    private func dispatchArchiveSmokeClick(
-        _ probe: MaruAppHostAgentSessionArchiveSmokeProbe,
-        in view: MaruMetalTerminalView,
-        window: NSWindow
-    ) -> Bool {
-        dispatchArchiveSmokePointerDown(probe, in: view, window: window) &&
-        dispatchArchiveSmokePointerUp(probe, in: view, window: window)
-    }
-
-    /// The snapshot-replace fixture deliberately separates the ordinary mouse lifecycle. The
-    /// probe is copied from a published tree before replacement; this method still routes its
-    /// down through the same view handler that a user click uses.
-    private func dispatchArchiveSmokePointerDown(
-        _ probe: MaruAppHostAgentSessionArchiveSmokeProbe,
-        in view: MaruMetalTerminalView,
-        window: NSWindow
-    ) -> Bool {
-        guard probe.present != 0, probe.enabled != 0, probe.width_px > 0, probe.height_px > 0 else { return false }
-        let scale = archiveSmokeRenderScale(window)
-        guard scale > 0 else { return false }
-        let backingX = CGFloat(probe.x_px + probe.width_px / 2)
-        let backingY = CGFloat(probe.y_px + probe.height_px / 2)
-        let local = NSPoint(x: backingX / scale, y: view.bounds.height - (backingY / scale))
-        let location = view.convert(local, to: nil)
-        let timestamp = ProcessInfo.processInfo.systemUptime
-        guard let down = NSEvent.mouseEvent(
-            with: .leftMouseDown,
-            location: location,
-            modifierFlags: [],
-            timestamp: timestamp,
-            windowNumber: window.windowNumber,
-            context: nil,
-            eventNumber: 0,
-            clickCount: 1,
-            pressure: 1
-        ) else { return false }
-        view.mouseDown(with: down)
-        return true
-    }
-
-    /// Completes an already-started fixture pointer lifecycle at the same backing coordinate.
-    /// It intentionally does not re-probe: a fresh capability here would hide the stale-up race
-    /// instead of exercising the product's capture reconciliation.
-    private func dispatchArchiveSmokePointerUp(
-        _ probe: MaruAppHostAgentSessionArchiveSmokeProbe,
-        in view: MaruMetalTerminalView,
-        window: NSWindow
-    ) -> Bool {
-        guard probe.present != 0, probe.enabled != 0, probe.width_px > 0, probe.height_px > 0 else { return false }
-        let scale = archiveSmokeRenderScale(window)
-        guard scale > 0 else { return false }
-        let backingX = CGFloat(probe.x_px + probe.width_px / 2)
-        let backingY = CGFloat(probe.y_px + probe.height_px / 2)
-        let local = NSPoint(x: backingX / scale, y: view.bounds.height - (backingY / scale))
-        let location = view.convert(local, to: nil)
-        let timestamp = ProcessInfo.processInfo.systemUptime
-        guard let up = NSEvent.mouseEvent(
-            with: .leftMouseUp,
-            location: location,
-            modifierFlags: [],
-            timestamp: timestamp + 0.001,
-            windowNumber: window.windowNumber,
-            context: nil,
-            eventNumber: 0,
-            clickCount: 1,
-            pressure: 0
-        ) else { return false }
-        view.mouseUp(with: up)
-        return true
-    }
-
-    /// Sends a precise scroll event through the exact `NSView.scrollWheel → handleScroll → Zig`
-    /// route. The event is intentionally created at a published card coordinate rather than
-    /// calling the controller directly, so AppKit's point/backing conversion remains part of
-    /// the AS3-c product gate.
-    private func dispatchArchiveSmokePreciseScroll(
-        _ probe: MaruAppHostAgentSessionArchiveSmokeProbe,
-        in view: MaruMetalTerminalView,
-        window: NSWindow
-    ) -> Bool {
-        guard probe.present != 0, probe.width_px > 0, probe.height_px > 0 else { return false }
-        let scale = archiveSmokeRenderScale(window)
-        guard scale > 0 else { return false }
-        let backingX = CGFloat(probe.x_px + probe.width_px / 2)
-        let backingY = CGFloat(probe.y_px + probe.height_px / 2)
-        let local = NSPoint(x: backingX / scale, y: view.bounds.height - (backingY / scale))
-        let location = view.convert(local, to: nil)
-        // 합성 규칙(전역 좌표 뒤집기와 그 왕복 단언)은 `makeFixturePreciseScrollEvent` 가 소유한다.
-        guard let nsEvent = makeFixturePreciseScrollEvent(windowPoint: location, deltaY: -96) else { return false }
-        agentSessionArchiveSmokeScrollPoint = "\(Int(location.x.rounded()))x\(Int(location.y.rounded()))"
-        view.scrollWheel(with: nsEvent)
-        return true
-    }
-
-    /// Uses the same `MaruMetalTerminalView.keyDown` route as a physical shortcut.  The driver
-    /// chooses only documented shortcuts; Zig still resolves every event through the normal
-    /// keybinding path. Archive actions remain generation-bound, and the font cases prove the
-    /// physical Cmd zoom route without a test-only AppSession mutation.
-    private func dispatchArchiveSmokeShortcut(
-        _ shortcut: AgentSessionArchiveSmokeDriver.Shortcut,
-        in view: MaruMetalTerminalView,
-        window: NSWindow
-    ) -> Bool {
-        let input: (characters: String, keyCode: UInt16) = switch shortcut {
-        case .resume: ("\r", 36)
-        case .reveal: ("l", 37)
-        case .increaseFont: ("=", 24)
-        case .decreaseFont: ("-", 27)
-        }
-        guard let event = NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [.command],
-            timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: input.characters,
-            charactersIgnoringModifiers: input.characters,
-            isARepeat: false,
-            keyCode: input.keyCode
-        ) else { return false }
-        view.keyDown(with: event)
-        return true
-    }
-
-    /// Fixture-only provider executables write a constant verdict only after seeing the expected
-    /// direct argv. The host reads only that boolean, so no provider id or user content enters the
-    /// smoke summary or Swift state.
-    private func archiveSmokeFakeResumeVerdict() -> Bool {
-        guard isAgentSessionArchiveSmokeMode else { return false }
-        let marker = ProcessInfo.processInfo.environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_MARKER"]
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".maru-agent-session-archive-marker").path
-        guard let value = try? String(contentsOfFile: marker, encoding: .utf8) else { return false }
-        switch ProcessInfo.processInfo.environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_SCENARIO"] {
-        case "resume-pointer", "resume-keyboard":
-            return value == "codex-resume-direct-argv\n"
-        case "claude-resume-pointer":
-            return value == "claude-resume-direct-argv\n"
-        default:
-            return false
-        }
-    }
-
-    /// Replaces only the synthetic source for the stale-reveal scenario. This is deliberately
-    /// narrower than a generic smoke filesystem API: both paths must remain in the isolated
-    /// HOME's same directory, and a normal app run never satisfies the scenario gate. `rename`
-    /// is atomic on this one fixture volume, so the published `(device,inode)` is now stale.
-    private func replaceArchiveSmokeRevealSource() -> Bool {
-        guard isAgentSessionArchiveSmokeMode,
-              let scenario = ProcessInfo.processInfo.environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_SCENARIO"],
-              scenario == "reveal-recheck-pointer" || scenario == "detail-stale" || scenario == "snapshot-replace-pointer",
-              let source = ProcessInfo.processInfo.environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_REVEAL_PATH"],
-              let replacement = ProcessInfo.processInfo.environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_REPLACEMENT_PATH"]
-        else { return false }
-        let sourceURL = URL(fileURLWithPath: source).standardizedFileURL
-        let replacementURL = URL(fileURLWithPath: replacement).standardizedFileURL
-        let homeURL = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL
-        guard sourceURL.path != replacementURL.path,
-              sourceURL.deletingLastPathComponent() == replacementURL.deletingLastPathComponent(),
-              sourceURL.path.hasPrefix(homeURL.path + "/"),
-              replacementURL.path.hasPrefix(homeURL.path + "/")
-        else { return false }
-        return Darwin.rename(replacementURL.path, sourceURL.path) == 0
-    }
-
-    /// The scroll-anchor fixture reorders a *different* synthetic archive record without
-    /// replacing either file. The expanded detail therefore retains its exact device/inode
-    /// identity; only the next completed projection changes order. This remains a closed smoke
-    /// seam: no caller-provided path is accepted and normal app runs cannot enter this branch.
-    private func reorderArchiveSmokeSnapshot() -> Bool {
-        guard isAgentSessionArchiveSmokeMode,
-              ProcessInfo.processInfo.environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_SCENARIO"] == "expanded-scroll-anchor",
-              let raw = ProcessInfo.processInfo.environment["MARU_AGENT_SESSION_ARCHIVE_SMOKE_REORDER_PATH"]
-        else { return false }
-        let candidate = URL(fileURLWithPath: raw).standardizedFileURL
-        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL
-        guard candidate.path.hasPrefix(home.path + "/"),
-              candidate.deletingLastPathComponent() == home.appendingPathComponent(".codex/sessions/2026/08/03", isDirectory: true),
-              candidate.lastPathComponent == "rollout-fixture-scroll-anchor.jsonl",
-              FileManager.default.fileExists(atPath: candidate.path)
-        else { return false }
-        do {
-            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: 60)], ofItemAtPath: candidate.path)
-            return true
-        } catch {
-            return false
-        }
-    }
-
     private func sendKeyEvent(_ event: MaruAppHostKeyEvent) {
         guard let appSession else {
             return
@@ -18322,9 +17795,6 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         let glyphUvReady = latestFrameSummary.glyph_uv_ready != 0
         let glyphRasterReady = latestFrameSummary.glyph_raster_ready != 0
         let frameEnded = latestFrameSummary.ended != 0
-        let archiveSmokeStage = agentSessionArchiveSmokeDriver?.stage.rawValue ?? (isAgentSessionArchiveSmokeMode ? "not_started" : "disabled")
-        let archiveSmokeFailure = agentSessionArchiveSmokeDriver?.failure ?? ""
-        let archiveSmokeScenario = agentSessionArchiveSmokeDriver?.scenarioName ?? (isAgentSessionArchiveSmokeMode ? "invalid" : "disabled")
         // `disabled`(모드 아님)와 `not_started`(모드인데 한 걸음도 못 갔다)를 가른다 — 게이트가
         // 「이 스모크가 실제로 돌았나」를 이 한 줄로 판정하므로 둘이 같은 값이면 안 돈 것도 통과한다.
         let editorSaveSmokeStage = editorSaveConflictSmokeDriver?.stage.rawValue
@@ -18469,40 +17939,10 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         session_host_input_smoke_manual_return_observed=\(sessionHostManualReturnObserved)
         session_host_input_smoke_callback_has_marked_text=\(sessionHostCallbackHasMarkedText.map { String($0) } ?? "unobserved")
         session_host_input_smoke_callback_has_input_context=\(sessionHostCallbackHasInputContext.map { String($0) } ?? "unobserved")
-        agent_session_archive_smoke_stage=\(archiveSmokeStage)
-        agent_session_archive_smoke_failure=\(archiveSmokeFailure)
-        agent_session_archive_smoke_content_size=\(agentSessionArchiveSmokeContentSize)
-        agent_session_archive_smoke_scroll_point=\(agentSessionArchiveSmokeScrollPoint)
-        agent_session_archive_smoke_scenario=\(archiveSmokeScenario)
         editor_save_conflict_smoke_stage=\(editorSaveSmokeStage)
         editor_save_conflict_smoke_failure=\(editorSaveSmokeFailure)
         editor_save_conflict_smoke_scenario=\(editorSaveSmokeScenario)
         editor_save_conflict_smoke_pending_at_quit=\(editorSaveConflictSmokeDriver?.pendingAtQuitRequest ?? false)
-        agent_session_archive_smoke_fake_resume_verdict=\(archiveSmokeFakeResumeVerdict())
-        agent_session_archive_smoke_reveal_allowed_count=\(agentSessionArchiveSmokeRevealAllowedCount)
-        agent_session_archive_smoke_reveal_rejected_count=\(agentSessionArchiveSmokeRevealRejectedCount)
-        agent_session_archive_smoke_stale_reveal_count=\(agentSessionArchiveSmokeStaleRevealCount)
-        agent_session_archive_smoke_claude_model_present=\(agentSessionArchiveSmokeClaudeModelPresent)
-        agent_session_archive_smoke_terminal_invariant=\(agentSessionArchiveSmokeTerminalInvariant)
-        agent_session_archive_smoke_scroll_dispatched=\(agentSessionArchiveSmokeScrollDispatched)
-        agent_session_archive_smoke_anchor_before_present=\(agentSessionArchiveSmokeAnchorBeforePresent)
-        agent_session_archive_smoke_anchor_after_present=\(agentSessionArchiveSmokeAnchorAfterPresent)
-        agent_session_archive_smoke_anchor_raw_top_preserved=\(agentSessionArchiveSmokeAnchorRawTopPreserved)
-        agent_session_archive_smoke_anchor_snapshot_reordered=\(agentSessionArchiveSmokeAnchorSnapshotReordered)
-        agent_session_archive_smoke_anchor_new_generation_published=\(agentSessionArchiveSmokeAnchorNewGenerationPublished)
-        agent_session_archive_smoke_sort_round_trip=\(agentSessionArchiveSmokeSortRoundTrip)
-        agent_session_archive_smoke_capture_list=\(agentSessionArchiveSmokeCaptureList)
-        agent_session_archive_smoke_capture_loading=\(agentSessionArchiveSmokeCaptureLoading)
-        agent_session_archive_smoke_capture_ready=\(agentSessionArchiveSmokeCaptureReady)
-        agent_session_archive_smoke_capture_stale=\(agentSessionArchiveSmokeCaptureStale)
-        agent_session_archive_smoke_capture_scroll_anchor_before=\(agentSessionArchiveSmokeCaptureScrollAnchorBefore)
-        agent_session_archive_smoke_capture_scroll_anchor_after=\(agentSessionArchiveSmokeCaptureScrollAnchorAfter)
-        agent_session_archive_smoke_capture_list_artifact=\(agentSessionArchiveSmokeCaptureListArtifact)
-        agent_session_archive_smoke_capture_loading_artifact=\(agentSessionArchiveSmokeCaptureLoadingArtifact)
-        agent_session_archive_smoke_capture_ready_artifact=\(agentSessionArchiveSmokeCaptureReadyArtifact)
-        agent_session_archive_smoke_capture_stale_artifact=\(agentSessionArchiveSmokeCaptureStaleArtifact)
-        agent_session_archive_smoke_capture_scroll_anchor_before_artifact=\(agentSessionArchiveSmokeCaptureScrollAnchorBeforeArtifact)
-        agent_session_archive_smoke_capture_scroll_anchor_after_artifact=\(agentSessionArchiveSmokeCaptureScrollAnchorAfterArtifact)
         mermaid_pending_replies=\(mermaidReplyDelivery.count)
         mermaid_product_tick_calls=\(mermaidProductTick.tickCalls)
         mermaid_product_work_ticks=\(mermaidProductTick.workTicks)

@@ -63558,6 +63558,12 @@ test "agent hub native task list shows the tasks of every window and calls the o
     there.dismissMessageOverlays();
     there.raise_requested = false;
 
+    // 뒤늦은 알림(폴더를 남겼다)은 보고 있는 창에 뜬다. 앱이 뒤에 있으면 작업이 있던 창이다.
+    try std.testing.expect(task_launch_ops.noticeWindow(there, there) == here);
+    here.window_focused = false;
+    try std.testing.expect(task_launch_ops.noticeWindow(here, there) == there);
+    here.window_focused = true;
+
     // 저쪽에서 바뀌면 이쪽도 다시 그린다. 저 창이 닫히면 줄도 사라진다.
     task_list.pump(here);
     here.metal_dirty = false;

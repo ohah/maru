@@ -345,7 +345,7 @@ fn advance(self: *AppSession, item: *Cleanup) bool {
             const edited = std.mem.trimEnd(u8, result.outcome.exited.stdout, "\n");
             if (edited.len > 0) {
                 const first = edited[0 .. std.mem.indexOfScalar(u8, edited, '\n') orelse edited.len];
-                home(self, item).showResponseNotice(.task_folder_kept_edited, &.{ .{ .s = std.fs.path.basename(item.folder) }, .{ .s = first } });
+                noticeWindow(self, item.origin).showResponseNotice(.task_folder_kept_edited, &.{ .{ .s = std.fs.path.basename(item.folder) }, .{ .s = first } });
                 return true;
             }
             // 확인하는 사이에 누가 이 폴더를 다시 열었을 수 있다.
@@ -437,15 +437,20 @@ fn quitting() bool {
     return false;
 }
 
-/// 알림을 보일 창 — 닫은 창이 남아 있으면 그 창.
-fn home(self: *AppSession, item: *const Cleanup) *AppSession {
-    for (root.liveWindows()) |window| if (window == item.origin) return window;
-    return self;
+/// 알림을 보일 창 — 지금 보고 있는 창. 다른 창의 목록에서도 닫을 수 있어, 작업이 있던 창은 뒤에 숨어 있을 수 있다. 앱이 뒤에 있으면 그 작업이
+/// 있던 창이고, 그 창도 닫혔으면 부른 창이다.
+pub fn noticeWindow(self: *AppSession, origin: *const AppSession) *AppSession {
+    var found = self;
+    for (root.liveWindows()) |window| {
+        if (window.window_focused and !window.is_quick and !window.devtools_window) return window;
+        if (window == origin) found = window;
+    }
+    return found;
 }
 
 fn notify(self: *AppSession, item: *const Cleanup, key: maru.i18n.Key) void {
     // 몇 초 늦게 오는 알림이다 — 그 사이 사용자가 연 입력창·확인창을 닫지 않는다.
-    home(self, item).showResponseNotice(key, &.{.{ .s = std.fs.path.basename(item.folder) }});
+    noticeWindow(self, item.origin).showResponseNotice(key, &.{.{ .s = std.fs.path.basename(item.folder) }});
 }
 
 // ── 파일 ──

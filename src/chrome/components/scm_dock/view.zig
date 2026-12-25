@@ -90,7 +90,7 @@ pub fn drawBufferSizes(props: types.Props, entry_count: usize) struct { ops: usi
     var text_ops: usize = 13;
     var quad_extra: usize = 0;
     var bytes: usize = 0;
-    for (build.tab_order) |tab| bytes += tabTitle(tab).len + count_digits + 3; // ` (N)`
+    for (build.tab_order) |tab| bytes += tabTitle(tab).len + count_digits + 3; // ` N`
     bytes += count_digits * 2 + 4; // 요약 `+N -N`
     // 브랜치 줄 — 이름·아이콘 + `↑ N`/`↓ N` 둘(화살표 3바이트 + 공백 + 자릿수).
     bytes += props.branch.len + icon_bytes * 2 + (count_digits + 5) * 2 + unpushed_dot.len;
@@ -558,9 +558,9 @@ const caret_width_px: u32 = 2;
 /// 탭 제목. 그룹 제목과 같은 이유로 **컴포넌트가 소유한다**.
 fn tabTitle(tab: types.Tab) []const u8 {
     return switch (tab) {
-        .changes => i18n.t(.scm_changes),
+        .changes => i18n.t(.scm_tab_changes),
         .history => i18n.t(.scm_history),
-        .agent => i18n.t(.common_role_assistant),
+        .agent => i18n.t(.scm_tab_agent),
     };
 }
 
@@ -663,10 +663,10 @@ const Writer = struct {
 
         // 개수는 `변경 사항` 탭 이름 옆에만 붙는다 — 나머지 둘은 셀 것이 다르다(커밋·턴은 목록이 스스로
         // 길이를 말한다). **활성 탭인지와는 무관하다**: 이 수는 작업트리 사실이라 히스토리를 보는 동안에도
-        // 참이고, 활성일 때만 채우면 다른 탭에서 `(0)`이 되어 화면이 "바뀐 것이 없다"고 거짓말한다.
+        // 참이고, 활성일 때만 채우면 다른 탭에서 `0`이 되어 화면이 "바뀐 것이 없다"고 거짓말한다.
         var buf: [48]u8 = undefined;
         const label: []const u8 = if (tab == .changes)
-            std.fmt.bufPrint(&buf, "{s} ({d})", .{ tabTitle(tab), self.props.changed_file_count }) catch tabTitle(tab)
+            std.fmt.bufPrint(&buf, "{s} {d}", .{ tabTitle(tab), self.props.changed_file_count }) catch tabTitle(tab)
         else
             tabTitle(tab);
 
@@ -2839,9 +2839,9 @@ test "탭 줄은 세 탭을 전부 그리고 활성만 강조한다" {
     var storage: TestStorage = .{};
     const draws = try renderFixture(&storage, .{}, &.{});
 
-    const changes = findText(draws, i18n.t(.scm_changes)) orelse return error.MissingChangesTab;
+    const changes = findText(draws, i18n.t(.scm_tab_changes)) orelse return error.MissingChangesTab;
     const history = findExactText(draws, i18n.t(.scm_history)) orelse return error.MissingHistoryTab;
-    const agent = findExactText(draws, i18n.t(.common_role_assistant)) orelse return error.MissingAgentTab;
+    const agent = findExactText(draws, i18n.t(.scm_tab_agent)) orelse return error.MissingAgentTab;
 
     // 활성은 색과 **굵기** 둘 다로 구별한다 — 색만으로 구별하지 않는다는 규율(§3.5.2)이 여기도 간다.
     try testing.expectEqual(tokens.ColorRole.surface_fg, changes.role);
@@ -2859,7 +2859,7 @@ test "탭 줄은 세 탭을 전부 그리고 활성만 강조한다" {
 }
 
 test "활성 탭 이름에만 전체 파일 수가 붙는다" {
-    // 기대 문자열이 **탭 이름 + 개수** 조합("변경 사항 (42)")이라 언어에 묶인다. 이 테스트가 재는 것은
+    // 기대 문자열이 **탭 이름 + 개수** 조합("변경 42")이라 언어에 묶인다. 이 테스트가 재는 것은
     // "개수가 활성 탭에만 붙는가"이므로 언어를 고정해 한 벌만 본다.
     const lang_before = i18n.lang();
     defer i18n.setLang(lang_before);
@@ -2883,7 +2883,7 @@ test "활성 탭 이름에만 전체 파일 수가 붙는다" {
     });
     const draws = try viewBudgeted(&storage, props, frame, .{});
 
-    try testing.expect(findExactText(draws, "변경 사항 (42)") != null);
+    try testing.expect(findExactText(draws, "변경 42") != null);
     // 나머지 두 탭은 아직 셀 것이 없다(P4·P5) — 개수를 붙이지 않는다.
     try testing.expect(findExactText(draws, i18n.t(.scm_history)) != null);
 }
@@ -2909,9 +2909,9 @@ test "탭은 줄을 3등분해 나눠 갖고 개수가 커져도 경계가 그�
 
     // 라벨은 자기 칸 **안**에 있고, 뒤 탭은 각자 칸 안에서 시작한다.
     const slot: i32 = @intFromFloat(width / 3);
-    const changes = findText(small, i18n.t(.scm_changes)) orelse return error.MissingChangesTab;
+    const changes = findText(small, i18n.t(.scm_tab_changes)) orelse return error.MissingChangesTab;
     const history = findExactText(small, i18n.t(.scm_history)) orelse return error.MissingHistoryTab;
-    const agent = findExactText(small, i18n.t(.common_role_assistant)) orelse return error.MissingAgentTab;
+    const agent = findExactText(small, i18n.t(.scm_tab_agent)) orelse return error.MissingAgentTab;
     try testing.expect(changes.origin.x >= 0 and changes.origin.x < slot);
     try testing.expect(history.origin.x >= slot and history.origin.x < slot * 2);
     try testing.expect(agent.origin.x >= slot * 2);

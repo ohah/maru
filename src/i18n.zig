@@ -1136,6 +1136,9 @@ const Table = struct {
     scm_terminal_busy: [:0]const u8,
     scm_changes: [:0]const u8,
     scm_history: [:0]const u8,
+    /// 도크 탭의 짧은 이름 — 기본 폭 180pt 에 셋이 나란히 들어가야 한다.
+    scm_tab_changes: [:0]const u8,
+    scm_tab_agent: [:0]const u8,
     scm_staged: [:0]const u8,
 
     // ── session 레이어 (I3d) ──
@@ -2806,6 +2809,8 @@ const en: Table = .{
     .scm_terminal_busy = "That terminal is running something — wait for the prompt",
     .scm_changes = "Changes",
     .scm_history = "History",
+    .scm_tab_changes = "Changes",
+    .scm_tab_agent = "AI",
     .scm_staged = "Staged changes",
     .task_folder_add_failed = "Could not create the task folder, so the agent was not started.",
     .task_folder_kept_changes = "Kept the task folder because it still has changes: {0}",
@@ -4217,7 +4222,9 @@ const ko: Table = .{
     .scm_terminal_busy = "그 터미널에서 명령이 돌고 있습니다 — 프롬프트를 기다리세요",
     .scm_no_terminal = "명령을 넣을 터미널이 없습니다",
     .scm_changes = "변경 사항",
-    .scm_history = "히스토리",
+    .scm_history = "기록",
+    .scm_tab_changes = "변경",
+    .scm_tab_agent = "AI",
     .scm_staged = "스테이지된 변경",
     .task_folder_add_failed = "작업 폴더를 만들지 못해 AI 를 띄우지 않았습니다.",
     .task_folder_kept_changes = "변경이 남아 있어 작업 폴더를 지우지 않았습니다: {0}",

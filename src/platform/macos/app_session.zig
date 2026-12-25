@@ -97951,6 +97951,11 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
     try taskLaunchTickUntil(session, session, Dock.ready);
     const items = task_merge_ops.dockItems(session, arena.allocator());
     try std.testing.expect(items[0] == .turn and items[0].turn.expanded);
+    // 도크는 지금 작업만 세운다 — 주 저장소로 가면 거기에는 작업 폴더가 딸려 서지 않는다.
+    scm_dock_ops.invalidateRepoList(session);
+    const listed = scm_dock_ops.repoEntries(session).entries;
+    try std.testing.expectEqual(@as(usize, 1), listed.len);
+    try std.testing.expect(std.mem.endsWith(u8, listed[0].path, "my repo.tasks/fix-it-now") and !listed[0].primary);
     try std.testing.expectEqualStrings("a.txt", items[1].commit_file.name);
     try std.testing.expectEqualStrings("main", scm_dock_ops.scmBaseRefFor(session, session.git_repo.?)); // 원격이 없어도 기준이 있다
     scm_dock_ops.applyScmDockIntent(session, .{ .open_turn_file = 0 });
@@ -97981,6 +97986,19 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
     try std.testing.expectEqualStrings("one\n2\nthree\n", shown.diff_modified);
     scm_dock_ops.applyScmDockIntent(session, .{ .select_turn = 0 }); // 접는다
     try std.testing.expectEqual(@as(usize, 1), task_merge_ops.dockItems(session, arena.allocator()).len);
+
+    const Main = struct {
+        fn read(s: *AppSession) bool {
+            const repo = s.git_repo orelse return false;
+            return std.mem.endsWith(u8, repo, "/my repo") and s.git_inflight == 0 and s.git_result != null and s.git_result.?.worktrees.len > 0;
+        }
+    };
+    try std.testing.expect(tab_ops.switchTab(session, std.mem.indexOfScalar(*Tab, session.tabs.items, home).?));
+    try taskLaunchTickUntil(session, session, Main.read);
+    scm_dock_ops.invalidateRepoList(session);
+    const alone = scm_dock_ops.repoEntries(session).entries;
+    try std.testing.expectEqual(@as(usize, 1), alone.len);
+    try std.testing.expect(alone[0].primary);
 
     // 합치기 — 지금 상태를 새로 살핀 뒤, 저장 안 한 파일 수를 머리에 달고 연다. AI 가 꺼졌고 원격도 없으니 고를 일은 하나다.
     try std.testing.expect(task_list.openTask(session, key));

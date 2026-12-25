@@ -4918,7 +4918,8 @@ fn collectRepoEntriesUncached(self: *AppSession, store: *RepoEntryStore) maru.se
         const worktrees = worktreesFor(self, root, &store.worktrees);
         repos[count] = .{
             .root = root,
-            .worktrees = worktrees,
+            // 작업 폴더에서는 **그 작업만** 세운다 — 주 저장소와 다른 작업은 작업 목록에서 간다.
+            .worktrees = if (worktrees.len > 0 and isTaskOf(worktrees[0], root)) &.{} else worktrees,
             // **주 워크트리는 git이 첫 줄로 말한다**(`worktree list --porcelain`). 우리가 선 자리로
             // 판정하면 워크트리에 선 터미널에서 신원이 뒤집힌다.
             .main = if (worktrees.len > 0) worktrees[0] else "",
@@ -4926,6 +4927,11 @@ fn collectRepoEntriesUncached(self: *AppSession, store: *RepoEntryStore) maru.se
         count += 1;
     }
     return maru.session.scm_repos.collect(repos[0..count], &store.entries);
+}
+
+/// 「새 작업」이 이 주 저장소 옆에 만든 폴더인가.
+fn isTaskOf(main: []const u8, path: []const u8) bool {
+    return std.mem.eql(u8, maru.session.task_launch.repoForFolder(path) orelse return false, main);
 }
 
 /// 그 저장소의 워크트리 경로들. **지금 결과에 실려 온 것만** 편다 — 다른 저장소의 목록을 그 저장소의
@@ -4943,6 +4949,8 @@ fn worktreesFor(self: *AppSession, root: []const u8, out: [][]const u8) []const 
         // **사라진 워크트리는 세우지 않는다.** git이 `prunable`로 말해 준다 — 그 줄을 그리면 커밋 상자가
         // 달린 빈 줄이 되고, 읽기는 실패만 되풀이한다(제품 캡처 2026-08-17에서 실제로 그랬다).
         if (item.prunable) continue;
+        // 「새 작업」이 만든 폴더는 작업 목록이 보인다. 여기에도 세우면 작업 수만큼 커밋 상자가 늘고 git 도 그만큼 돈다.
+        if (used > 0 and isTaskOf(out[0], item.path)) continue;
         out[used] = item.path;
         used += 1;
     }

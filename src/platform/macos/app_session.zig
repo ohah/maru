@@ -6840,6 +6840,7 @@ pub const AppSession = struct {
     sidebar_rows: std.ArrayList(chrome.components.sidebar.Row) = .empty,
     sidebar_header_publication: chrome.components.sidebar.header.Frame = .{},
     task_list: @import("app_session/task_list.zig").State = .{},
+    task_merge: @import("app_session/task_merge.zig").State = .{},
     /// Stable live pointer, converted to an ordinary workspace index only at capture.
     agent_hub_return_workspace: ?*Tab = null,
     sidebar_publication: chrome.components.sidebar.published.Frame = .{},
@@ -11848,6 +11849,7 @@ pub const AppSession = struct {
             .new_task => if (!self.tabsBlocked()) @import("app_session/task_composer.zig").open(self),
             .next_waiting_task => @import("app_session/task_list.zig").focusNextWaiting(self),
             .toggle_task_list => @import("app_session/task_list.zig").toggle(self),
+            .show_task_changes => @import("app_session/task_merge.zig").showActive(self),
             .toggle_devtools => _ = web_ops.osrToggleDevtools(self), // Chromium 탭의 DevTools(WebKit·터미널이면 무동작)
             .install_cli => self.installCli(), // maru CLI를 PATH에 symlink(결과 notice)
             // Find 토글(⌘F). 열려 있으면 닫고, 아니면 연다(상태머신은 FindState). **여는 UI는 하나이고, 질의가
@@ -12703,6 +12705,7 @@ pub const AppSession = struct {
                 .commit => entry.diff_commit_oid,
                 // 턴 범위는 **왼쪽 tree**를 여기로 보내고, 오른쪽 tree는 아래 인자가 따로 든다(P5).
                 .turn_range => entry.diff_commit_oid,
+                .task => entry.diff_commit_oid, // 작업이 갈라진 커밋
                 // 나머지 기준은 왼쪽이 rev가 아니라 index·HEAD·작업트리라 이 자리를 안 쓴다.
                 else => "",
             },
@@ -21619,6 +21622,7 @@ pub const AppSession = struct {
         @import("control_agent_hub.zig").pump(self);
         @import("app_session/task_launch.zig").pump(self);
         @import("app_session/task_list.zig").pump(self);
+        @import("app_session/task_merge.zig").pump(self);
         inspector_ops.poll(self);
         advanceHostnameFrame(); // 이 프레임의 hostname 은 한 번만 조회한다(`localHostname` 의 근거)
         // macOS 제품 실행은 실제 CoreText shaper/rasterizer로 frame을 만든다(fake backend
@@ -25123,6 +25127,7 @@ pub const AppSession = struct {
 
     pub fn deinit(self: *AppSession) void {
         self.task_list.deinit(self.allocator);
+        self.task_merge.deinit(self.allocator);
         @import("control_agent_hub.zig").closing(self);
         @import("app_session/editor/parse/client.zig").releaseWindow(self);
         // 일반 창 닫기는 main queue에서 회수한다. 확정 Quit/fixture 종료는 allocator보다 먼저 정산한다.
@@ -107825,6 +107830,154 @@ test "task launch: 두 작업이 다른 폴더를 얻고, 닫으면 변경이 �
     try std.testing.expect(fx.exists("my repo/.git/refs/heads/task/fix-it-now-2"));
     try std.testing.expect(session.chrome_host.notice.open);
     try std.testing.expect(std.mem.indexOf(u8, session.chrome_host.notice.message, "fix-it-now-2") != null);
+}
+
+// ── task merge
+const task_merge_ops = @import("app_session/task_merge.zig");
+
+test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋해 합친 뒤 닫으면 폴더와 브랜치가 정리된다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const task_list = @import("app_session/task_list.zig");
+    var fx: TaskLaunchFixture = undefined;
+    try fx.init(a);
+    defer fx.deinit();
+    try fx.git(&.{ "init", "-q" });
+    try fx.git(&.{ "config", "user.name", "t" });
+    try fx.git(&.{ "config", "user.email", "t@example.invalid" });
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo/a.txt", .data = "one\ntwo\n" });
+    try fx.git(&.{ "add", "a.txt" });
+    try fx.git(&.{ "commit", "-q", "-m", "first" });
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    session.loaded_config.config.shell.command = fx.shellPath();
+    const settle_ms = task_launch_ops.settle_ms;
+    task_launch_ops.settle_ms = 100;
+    defer task_launch_ops.settle_ms = settle_ms;
+    _ = try session.resize(1400, 900, 1000);
+    task_list.setMode(session, .tasks);
+    var at_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const home = try taskLaunchShellAt(session, try fx.path(&at_buf, "my repo"));
+    try task_launch_ops.start(session, .{ .prompt = "Fix it, now!", .provider = .claude, .place = .worktree });
+    const tab = tab_ops.activeTab(session);
+    const term = tab.activePane().activeTerm();
+    const key = term.surface.id;
+    term.task.ran = true; // 가짜 AI 는 뜨자마자 끝난다
+
+    const Wait = struct {
+        session: *AppSession,
+        key: u64,
+        fn quiet(ctx: @This()) bool {
+            return !task_merge_ops.busy(ctx.session);
+        }
+        fn folder(ctx: @This()) bool {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            return task_launch_ops.taskFolder(ctx.session, term_ops.termBySurfaceId(ctx.session, ctx.key).?, &buf) != null;
+        }
+        fn offered(ctx: @This()) bool {
+            return task_merge_ops.offers(ctx.session, ctx.key).len == 2 and at(ctx, .{ .finish = ctx.key }) != null;
+        }
+        fn menu(ctx: @This()) bool {
+            return ctx.session.chrome_host.context_menu.open;
+        }
+        fn merged(ctx: @This()) bool {
+            return ctx.session.task_merge.finishing == null and !task_merge_ops.busy(ctx.session);
+        }
+        fn at(ctx: @This(), want: chrome.components.task_list.Intent) ?struct { x: f64, y: f64 } {
+            const frame = if (ctx.session.task_list.frame) |*value| value else return null;
+            for (frame.actions) |entry| if (std.meta.eql(entry.intent, want)) {
+                const r = frame.tree.entries[frame.tree.find(entry.id).?].rect;
+                return .{ .x = r.x + r.width / 2, .y = r.y + r.height / 2 };
+            };
+            return null;
+        }
+    };
+    const wait: Wait = .{ .session = session, .key = key };
+    try taskLaunchTickUntil(session, wait, Wait.folder);
+    task_merge_ops.touch(session, key);
+    try taskLaunchTickUntil(session, wait, Wait.quiet);
+    // 바뀐 것이 없으면 아무것도 보이지 않는다.
+    try std.testing.expectEqual(@as(usize, 0), task_merge_ops.offers(session, key).len);
+    try std.testing.expect(wait.at(.{ .changes = key }) == null);
+
+    // 고친 것과 새 파일이 함께 세어진다. 열면 「변경」 도크의 맨 위에 그 파일들이 서고, 누르면 갈라진 자리와 견준다.
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo.tasks/fix-it-now/a.txt", .data = "one\n2\nthree\n" });
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo.tasks/fix-it-now/new.txt", .data = "new\n" });
+    try std.testing.expect(task_list.openTask(session, key));
+    session.metal_dirty = true;
+    try taskLaunchTickUntil(session, wait, Wait.offered);
+    const survey = for (session.task_merge.entries.items) |entry| {
+        if (entry.key == key) break entry.survey.?;
+    } else unreachable;
+    try std.testing.expectEqualStrings("main", survey.base);
+    try std.testing.expectEqual([4]u64{ 2, 3, 1, 2 }, [4]u64{ survey.files, survey.added, survey.removed, survey.loose });
+    // 다른 것을 보고 있어도 누르면 그 작업으로 간다.
+    try std.testing.expect(tab_ops.switchTab(session, std.mem.indexOfScalar(*Tab, session.tabs.items, home).?));
+    _ = try session.tick();
+    const changes = wait.at(.{ .changes = key }).?;
+    session.mouse(1, changes.x, changes.y, 0, 0);
+    try std.testing.expect(tab_ops.activeTab(session) == tab);
+    try std.testing.expect(dock_ops.dockVisible(session) and session.dock.view == .source_control);
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const Dock = struct {
+        fn ready(s: *AppSession) bool {
+            var scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer scratch.deinit();
+            return s.git_result != null and s.git_inflight == 0 and task_merge_ops.dockItems(s, scratch.allocator()).len == 3;
+        }
+        fn compared(s: *AppSession) bool {
+            const entry = pane_ops.activePane(s).activeTerm().file_entry orelse return false;
+            return entry.diff_ready;
+        }
+    };
+    try taskLaunchTickUntil(session, session, Dock.ready);
+    const items = task_merge_ops.dockItems(session, arena.allocator());
+    try std.testing.expect(items[0] == .turn and items[0].turn.expanded);
+    try std.testing.expectEqualStrings("a.txt", items[1].commit_file.name);
+    try std.testing.expectEqualStrings("main", scm_dock_ops.scmBaseRefFor(session, session.git_repo.?)); // 원격이 없어도 기준이 있다
+    scm_dock_ops.applyScmDockIntent(session, .{ .open_turn_file = 0 });
+    const shown = pane_ops.activePane(session).activeTerm().file_entry.?;
+    try std.testing.expectEqual(dock_panel.DiffBase.task, shown.diff_base);
+    try taskLaunchTickUntil(session, session, Dock.compared);
+    try std.testing.expectEqualStrings("one\ntwo\n", shown.diff_original);
+    try std.testing.expectEqualStrings("one\n2\nthree\n", shown.diff_modified);
+    scm_dock_ops.applyScmDockIntent(session, .{ .select_turn = 0 }); // 접는다
+    try std.testing.expectEqual(@as(usize, 1), task_merge_ops.dockItems(session, arena.allocator()).len);
+
+    // 합치기 — 지금 상태를 새로 살핀 뒤, 저장 안 한 파일 수를 머리에 달고 연다. AI 가 꺼졌고 원격도 없으니 고를 일은 하나다.
+    try std.testing.expect(task_list.openTask(session, key));
+    try taskLaunchTickUntil(session, wait, Wait.offered);
+    try std.testing.expect(tab_ops.switchTab(session, std.mem.indexOfScalar(*Tab, session.tabs.items, home).?));
+    _ = try session.tick();
+    const finish = wait.at(.{ .finish = key }).?;
+    session.mouse(1, finish.x, finish.y, 0, 0);
+    try std.testing.expectEqual(@as(usize, 0), task_merge_ops.offers(session, key).len); // 살피는 동안에는 누를 것이 없다
+    try taskLaunchTickUntil(session, wait, Wait.menu);
+    const menu = session.task_merge.menu.?;
+    try std.testing.expectEqual(@as(usize, 1), menu.count);
+    try std.testing.expectEqual(maru.session.task_merge.Choice.merge, menu.choices[0]);
+    try std.testing.expect(menu.headers == 1 and session.chrome_host.context_menu.selected == 1);
+    try std.testing.expect(!fx.exists("my repo/new.txt"));
+    settings_ops.acceptContextMenu(session);
+    try std.testing.expect(!session.chrome_host.context_menu.open and session.task_merge.finishing != null);
+    try taskLaunchTickUntil(session, wait, Wait.merged);
+    errdefer std.debug.print("notice: {s}\n", .{session.chrome_host.notice.message});
+    try std.testing.expect(fx.exists("my repo/new.txt"));
+    try std.testing.expect(term.task.settled and session.chrome_host.notice.open);
+    try std.testing.expectEqual(@as(usize, 0), task_merge_ops.offers(session, key).len);
+
+    // 닫으면 폴더도 브랜치도 사라진다 — 합쳤으므로 `branch -d` 가 통한다.
+    session.chrome_host.notice.dismiss();
+    session.executeClose(.{ .tab_index = std.mem.indexOfScalar(*Tab, session.tabs.items, tab).? });
+    try taskLaunchTickUntil(session, {}, struct {
+        fn check(_: void) bool {
+            return task_launch_ops.pendingCleanups() == 0;
+        }
+    }.check);
+    try std.testing.expect(!fx.exists("my repo.tasks/fix-it-now") and !fx.exists("my repo/.git/refs/heads/task/fix-it-now"));
 }
 
 test "agent hub native dedicated view shows the pane bar and its buttons follow the workspace keys" {

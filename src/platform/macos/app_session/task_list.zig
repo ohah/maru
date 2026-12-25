@@ -13,6 +13,7 @@ const settings_ops = @import("settings.zig");
 const term_ops = @import("term.zig");
 const command_catalog = @import("../command_catalog.zig");
 const sidebar_ops = @import("sidebar.zig");
+const task_merge = @import("task_merge.zig");
 const board = maru.session.task_board;
 const c = maru.chrome.components.task_list;
 const i18n = maru.i18n;
@@ -33,6 +34,8 @@ pub const State = struct {
     hovered_task: ?u64 = null,
     /// 지금 보이는 차례(⌘1–9 와 앞뒤 작업으로 가기가 쓴다).
     order: std.ArrayList(u64) = .empty,
+    /// 우클릭 메뉴에 지금 떠 있는 항목들이 할 일(null = 이름 바꾸기). 줄이 밑에서 바뀌어도 고른 말 그대로 한다.
+    menu: [6]?c.Intent = @splat(null),
     show_settled: bool = false,
     /// 포인터가 목록 위에 있는 동안의 「답 필요」 묶음 — 누르려던 줄이 도망가지 않게 붙든다. null = 붙들지 않음.
     held: ?u8 = null,
@@ -128,7 +131,7 @@ pub fn hover(self: *AppSession, x: f64, y: f64) void {
     const found_hit = hitAt(self, x, y);
     const id: ?u64 = if (found_hit) |h| h.id else null;
     state.hovered_task = if (found_hit) |h| switch (h.intent) {
-        .open, .settle, .close, .restart => |key| key,
+        .open, .settle, .close, .restart, .changes, .finish => |key| key,
         else => null,
     } else null;
     if (state.hovered != id) {
@@ -183,6 +186,8 @@ pub fn run(self: *AppSession, intent: c.Intent) void {
         .close => |key| if (findTerm(self, key)) |found| agent_ops.closeAgentRow(self, found.tab, found.pane, found.index),
         .settled => |show| self.task_list.show_settled = show,
         .fold => |key| toggleFold(self, key),
+        .changes => |key| task_merge.run(self, .changes, key),
+        .finish => |key| task_merge.run(self, .finish, key),
         .restart => |key| if (openTask(self, key)) {
             self.task_list.restart = .{ .key = key, .at_ms = root.monotonicMs() };
         },
@@ -230,6 +235,7 @@ fn findTerm(self: *AppSession, key: u64) ?Found {
 pub fn openTask(self: *AppSession, key: u64) bool {
     if (!self.activateSurfaceById(key)) return false;
     if (findTerm(self, key)) |found| found.term.task.unread = false;
+    task_merge.touch(self, key);
     self.metal_dirty = true;
     return true;
 }
@@ -278,6 +284,26 @@ pub fn refreshRenameAnchor(self: *AppSession, key: u64) bool {
     self.chrome_host.rename_box.show(@intFromFloat(r.x), @intFromFloat(r.y), @intFromFloat(r.height));
     return true;
 }
+/// 우클릭 메뉴의 항목. 바뀐 것이 있는 작업이면 결과 띠가 하는 두 일도 넣는다.
+pub fn menuItems(self: *AppSession, key: u64, out: [][]const u8) usize {
+    var n: usize = 0;
+    const put = struct {
+        fn f(s: *AppSession, labels: [][]const u8, at: *usize, label: i18n.Key, intent: ?c.Intent) void {
+            labels[at.*] = i18n.t(label);
+            s.task_list.menu[at.*] = intent;
+            at.* += 1;
+        }
+    }.f;
+    put(self, out, &n, .task_list_rename, null);
+    if (task_merge.offers(self, key).len > 0) {
+        put(self, out, &n, .task_merge_changes, .{ .changes = key });
+        put(self, out, &n, .task_merge_finish, .{ .finish = key });
+    }
+    put(self, out, &n, .task_list_settle, .{ .settle = key });
+    put(self, out, &n, .task_list_close, .{ .close = key });
+    return n;
+}
+
 pub fn renameSeed(self: *AppSession, key: u64) ?[]const u8 {
     const found = findTerm(self, key) orelse return null;
     const title = titleOf(self, self.tabs.items[found.tab], found.term);
@@ -562,6 +588,13 @@ fn titleOf(self: *AppSession, tab: *root.Tab, term: *Term) []const u8 {
         .none => i18n.t(.task_list_starting),
     };
 }
+/// 이 작업만의 제목 — 커밋 글과 PR 제목이 된다. 아직 이름이 없으면(어느 AI 인지만 안다) null.
+pub fn ownTitle(self: *AppSession, key: u64) ?[]const u8 {
+    const found = findTerm(self, key) orelse return null;
+    const title = titleOf(self, self.tabs.items[found.tab], found.term);
+    for ([_][]const u8{ "Claude Code", "Codex", i18n.t(.task_list_starting) }) |plain| if (std.mem.eql(u8, title, plain)) return null;
+    return title;
+}
 /// Claude 의 창 제목은 「✳ 요약」이거나 점자 스피너 + 요약이다 — 앞의 기호를 걷는다.
 fn stripTitleMark(title: []const u8) []const u8 {
     var rest = std.mem.trim(u8, title, " ");
@@ -721,7 +754,7 @@ pub fn collect(self: *AppSession, collected: *std.ArrayList(AppSession.Collected
         .nav_height = @max(navHeight(self), 1),
         .row_height = rowHeight(self),
         .scale_milli = self.scale_milli,
-        .labels = .{ .tasks = tasks_label, .workspaces = i18n.t(.hub_workspaces), .new_task = i18n.t(.task_list_new), .new_task_key = new_key, .settle = i18n.t(.task_list_settle), .close = i18n.t(.task_list_close), .restart = i18n.t(.task_list_restart), .resume_ = i18n.t(.task_list_resume) },
+        .labels = .{ .tasks = tasks_label, .workspaces = i18n.t(.hub_workspaces), .new_task = i18n.t(.task_list_new), .new_task_key = new_key, .settle = i18n.t(.task_list_settle), .close = i18n.t(.task_list_close), .restart = i18n.t(.task_list_restart), .resume_ = i18n.t(.task_list_resume), .changes = i18n.t(.task_merge_changes), .finish = i18n.t(.task_merge_finish) },
         .lines = lines.items,
         .waiting = waiting > 0,
         .scroll_offset = state.scroll,
@@ -788,6 +821,7 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
         } else {
             try state.order.append(self.allocator, found.items[i].key);
             try out.append(a, .{ .task = try taskLine(self, a, found.items[i], found.terms[i], in_answers) });
+            if (!found.items[i].settled) if (try task_merge.line(self, a, found.items[i].key, activeKey(self) == found.items[i].key)) |result| try out.append(a, result);
         },
     };
     if (found.items.len > 0) return;
@@ -808,7 +842,7 @@ pub fn controls(self: *AppSession, allocator: std.mem.Allocator) !std.json.Value
         const rect = maru.chrome.ui.layout.intersectRect(entry.rect, entry.effective_clip orelse entry.rect);
         if (rect.width <= 0 or rect.height <= 0) continue;
         const surface: ?u64 = switch (action.intent) {
-            .open, .settle, .close, .restart => |key| key,
+            .open, .settle, .close, .restart, .changes, .finish => |key| key,
             else => null,
         };
         // 줄 전체가 누르는 자리이고 끝에 단추가 앉으므로, 줄은 왼쪽을 겨눈다.

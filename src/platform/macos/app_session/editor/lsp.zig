@@ -420,6 +420,12 @@ pub fn toolEnvironment(self: *AppSession, root: []const u8) ?tool_env.View {
     return tool_env.rootView(root, repoEnvironmentEnabled(self));
 }
 
+/// 저장소와 관계없는 사용자의 셸 환경 — 작업 합치기가 훅·서명 도구·`gh` 에 준다. 아직 담는 중이면 `null` 이고 담기를 시작한다.
+pub fn userEnvironment(self: *AppSession) ?tool_env.View {
+    if (!ensureToolEnvironment(self)) return null;
+    return .{ .envp = tool_env.envp() orelse return null, .path = tool_env.path() };
+}
+
 /// 사용자 셸 환경을 담기 시작하고(처음이면 — 제외 목록을 먼저 이 창의 설정으로 정한다, 계획 WT5b-1) 다 담았나. 언어 서버의 gate 와
 /// 외부 포매터(§8.2t)가 **이 하나**를 지난다 — 두 벌이면 한쪽만 순서가 낡는다(LSPE17 이 자리를 센다).
 fn ensureToolEnvironment(self: *AppSession) bool {

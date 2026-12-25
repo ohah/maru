@@ -340,7 +340,8 @@ fn projectTab(self: *AppSession, arena: std.mem.Allocator) ?Projection {
 
     // 저장소마다 **커밋 줄 둘**(입력·버튼)과 **빈 안내 한 줄**이 더 붙을 수 있다 — 접힌 저장소는
     // 그것도 없다(②b).
-    const items = arena.alloc(component.types.Item, total_rows + notice_rows + repos.entries.len * 4) catch return null;
+    const task_items = @import("task_merge.zig").dockItems(self, arena); // 작업 폴더면 갈라진 뒤 바뀐 것 전부가 맨 위다
+    const items = arena.alloc(component.types.Item, total_rows + notice_rows + repos.entries.len * 4 + task_items.len) catch return null;
     var n: usize = 0;
     // **신뢰 전이면 맨 위에 그 사실을 한 줄로**(계획 workspace-trust WT6b-2a) — 도크가 저장소 필터·submodule·partial clone 을 보지
     // 않으므로 목록이 사실과 다를 수 있다(가짜 수정·빠진 submodule 행·빈 증감). 신뢰할 수 있으면 눌러서 신뢰 시트를 연다.
@@ -356,6 +357,8 @@ fn projectTab(self: *AppSession, arena: std.mem.Allocator) ?Projection {
             n += 1;
         }
     }
+    @memcpy(items[n..][0..task_items.len], task_items);
+    n += task_items.len;
     var model_start: usize = 0;
     var model_end: usize = 0;
     for (repos.entries, 0..) |entry, repo_index| {
@@ -1214,7 +1217,7 @@ fn projectHistory(self: *AppSession, arena: std.mem.Allocator) ?Projection {
 
 /// `--name-status`의 상태 문자를 화면 색 종류로. 목록 파일 행과 **같은 표**를 쓴다 — 같은 글자가
 /// 두 탭에서 다른 색이면 사용자가 그 색을 못 믿는다.
-fn commitFileStatus(letter: u8) component.types.StatusKind {
+pub fn commitFileStatus(letter: u8) component.types.StatusKind {
     return switch (letter) {
         'A', 'C' => .added,
         'D' => .deleted,
@@ -2149,6 +2152,7 @@ pub fn applyScmDockIntent(self: *AppSession, intent: component.ids.Intent) void 
         .open_commit_file => |index| openCommitFileDiff(self, index),
         // 턴 줄도 **고르기이자 펼치기**다(커밋 줄과 같은 규율).
         .select_turn => |index| {
+            if (self.scm_tab == .changes) return @import("task_merge.zig").toggleDock(self); // 작업 폴더의 맨 위 묶음
             // **진행 중 줄은 변경 사항 탭으로 보낸다**(적대적 검증). 그 줄은 오른쪽이 작업트리라 tree
             // 둘로 읽을 수 없어 펼칠 것이 없는데, 아무 일도 안 하면 죽은 컨트롤이 된다 — 그 줄이
             // 가리키는 목록은 실제로 변경 사항 탭이 이미 보여 준다.
@@ -2160,7 +2164,7 @@ pub fn applyScmDockIntent(self: *AppSession, intent: component.ids.Intent) void 
             toggleTurnExpanded(self, index);
             self.metal_dirty = true;
         },
-        .open_turn_file => |index| openTurnFileDiff(self, index),
+        .open_turn_file => |index| if (self.scm_tab == .changes) @import("task_merge.zig").openFile(self, index) else openTurnFileDiff(self, index),
         .toggle_repo => |index| {
             // **인덱스는 목록 기준**이라 지금 목록에서 다시 찾는다 — 늦게 온 클릭이 다른 저장소를 접지
             // 않게(파일 행이 모델 인덱스를 다시 조회하는 것과 같은 규율).
@@ -2376,7 +2380,7 @@ pub fn scmBaseRefFor(self: *AppSession, repo: []const u8) []const u8 {
     for (self.scm_base_entries[0..self.scm_base_len]) |entry| {
         if (std.mem.eql(u8, entry.repo, repo)) return entry.base;
     }
-    return &.{};
+    return @import("task_merge.zig").baseFor(self, repo); // 고른 것이 없으면 작업 폴더는 제가 갈라져 나온 브랜치
 }
 
 /// `origin/HEAD`가 **없는** 저장소인가(§3.5). 없으면 되돌아갈 기본값이 없으므로 기준 목록에서

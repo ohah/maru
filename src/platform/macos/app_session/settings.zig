@@ -1476,10 +1476,7 @@ pub fn renameTargetAt(self: *AppSession, x_px: f64, y_px: f64) ?RenameTarget {
 pub fn buildContextMenuItems(self: *AppSession) []const []const u8 {
     var n: usize = 0;
     if (self.context_menu_target) |t| if (t == .task) {
-        for ([_]maru.i18n.Key{ .task_list_rename, .task_list_settle, .task_list_close }) |key| {
-            self.context_menu_items_buf[n] = maru.i18n.t(key);
-            n += 1;
-        }
+        n = @import("task_list.zig").menuItems(self, t.task, &self.context_menu_items_buf);
         self.context_menu_items_len = n;
         return self.context_menu_items_buf[0..n];
     };
@@ -1914,6 +1911,7 @@ pub fn clearFileContentMenu(self: *AppSession) void {
 /// 컨텍스트 메뉴의 선택 항목을 실행한다. 0=Rename(모든 대상), workspace는 1=위치 고정 토글·bg_first..=배경 tint 프리셋·accent_first..=좌측 막대색 프리셋.
 /// 메뉴를 먼저 닫고(대상 teardown 시 context_menu_target은 이미 null화됨) selected로 분기한다.
 pub fn acceptContextMenu(self: *AppSession) void {
+    if (@import("task_merge.zig").acceptMenu(self)) return; // 작업 「합치기」 목록
     // code action 목록(tooling §8.2h) — 고른 항목의 edit 을 적용(또는 resolve)한다. 먼저 닫는다.
     if (self.code_action_menu) {
         const selected = self.chrome_host.context_menu.selected;
@@ -2092,12 +2090,8 @@ pub fn acceptContextMenu(self: *AppSession) void {
     if (self.context_menu_target) |t| if (t == .task) {
         const selected = self.chrome_host.context_menu.selected;
         closeContextMenu(self);
-        switch (selected) {
-            0 => startRename(self, t),
-            1 => @import("task_list.zig").run(self, .{ .settle = t.task }),
-            2 => @import("task_list.zig").run(self, .{ .close = t.task }),
-            else => {},
-        }
+        const task_list = @import("task_list.zig");
+        if (selected < self.task_list.menu.len) if (self.task_list.menu[selected]) |intent| task_list.run(self, intent) else startRename(self, t);
         return;
     };
     if (self.file_tree_background_menu) {

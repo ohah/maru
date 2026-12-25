@@ -1946,13 +1946,26 @@ pub fn openCommitDiffTerm(
     orig_rel_path: ?[]const u8,
     commit_oid: []const u8,
 ) void {
-    if (diffTermForCommit(self, abs_path, .commit, commit_oid)) |existing| {
+    openRevDiffTerm(self, .commit, repo, abs_path, rel_path, orig_rel_path, commit_oid);
+}
+
+/// 커밋 하나를 든 비교 — `.commit`(그 커밋이 바꾼 것)과 `.task`(그 커밋 ↔ 작업트리, 작업이 갈라진 자리부터 전부).
+pub fn openRevDiffTerm(
+    self: *AppSession,
+    base: dock_panel.DiffBase,
+    repo: []const u8,
+    abs_path: []const u8,
+    rel_path: []const u8,
+    orig_rel_path: ?[]const u8,
+    commit_oid: []const u8,
+) void {
+    if (diffTermForCommit(self, abs_path, base, commit_oid)) |existing| {
         _ = self.activateExistingFileTerm(existing);
         return;
     }
     const opened = pane_ops.openFileTermInActivePane(self, abs_path, .diff) catch return;
     const entry = opened.term.file_entry orelse return;
-    entry.diff_base = .commit;
+    entry.diff_base = base;
     self.freeDiffPaths(entry);
     entry.diff_rel_path = self.allocator.dupe(u8, rel_path) catch &.{};
     entry.diff_orig_rel_path = if (orig_rel_path) |o| (self.allocator.dupe(u8, o) catch &.{}) else &.{};
@@ -2056,7 +2069,7 @@ pub fn diffTermForCommit(self: *AppSession, abs_path: []const u8, base: dock_pan
             for (pane.terms.items) |term| {
                 const entry = term.file_entry orelse continue;
                 if (entry.kind != .diff or entry.diff_base != base) continue;
-                if (base == .commit and !std.mem.eql(u8, entry.diff_commit_oid, commit_oid)) continue;
+                if ((base == .commit or base == .task) and !std.mem.eql(u8, entry.diff_commit_oid, commit_oid)) continue;
                 if (std.mem.eql(u8, entry.path, abs_path)) return term;
             }
         }

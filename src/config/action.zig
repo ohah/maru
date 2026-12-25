@@ -160,6 +160,8 @@ pub const Action = union(enum) {
     next_waiting_task,
     // 사이드바를 「작업」 목록과 「워크스페이스」 목록 사이에서 바꾼다(⌘⇧L).
     toggle_task_list,
+    // 지금 보고 있는 작업이 갈라진 뒤 바꾼 것을 소스 컨트롤 도크로 본다. 기본 키는 없다(팔레트). docs/task-list.md 「결과와 합치기」.
+    show_task_changes,
     // 스크롤백 Find(⌘F)를 토글한다. 앱 UI 상태(chrome find 컴포넌트)라 dispatchAppAction이 열고/닫는다.
     // 모달이 열린 동안 키는 검색 입력으로 라우팅된다(handleKeyEvent). **카탈로그에 넣어 커맨드 팝업에 노출한다**
     // (선택 시 acceptPalette가 팝업을 닫고 Find를 연다) — 자기 토글이라 재귀인 toggle_command_palette와 달리 Find는
@@ -388,6 +390,7 @@ pub fn parseAction(value: []const u8) ?Action {
     if (std.mem.eql(u8, value, "new_task")) return .new_task;
     if (std.mem.eql(u8, value, "next_waiting_task")) return .next_waiting_task;
     if (std.mem.eql(u8, value, "toggle_task_list")) return .toggle_task_list;
+    if (std.mem.eql(u8, value, "show_task_changes")) return .show_task_changes;
     if (std.mem.eql(u8, value, "install_cli")) return .install_cli;
     if (std.mem.eql(u8, value, "toggle_find")) return .toggle_find;
     if (std.mem.eql(u8, value, "toggle_find_replace")) return .toggle_find_replace;

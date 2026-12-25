@@ -143,6 +143,9 @@ pub const DiffBase = enum {
     /// 에이전트 타임라인의 **완료된 턴 하나**: `스냅샷[K+1] ↔ 스냅샷[K]`(P5). 양쪽 다 tree라
     /// 작업트리가 어떻게 바뀌든 그 비교는 고정된다 — `turn`(마지막 스냅샷 ↔ 작업트리)과 **다른 기준**이다.
     turn_range,
+    /// 작업 하나가 바꾼 것 전부: `갈라진 커밋 ↔ 작업트리`(docs/task-list.md 「결과와 합치기」). 커밋한 것과 저장 안 한 것이 함께
+    /// 보인다. 왼쪽 커밋은 `diff_commit_oid` 가 들고, 유일성 키에도 든다 — 최신을 받으면 갈라진 자리가 옮겨 간다.
+    task,
     /// **저장 충돌의 두 쪽**: `디스크 ↔ 내 편집`(C1a·C1b — editor-surface.md §4). 위 여섯과 달리
     /// **git 을 부르지 않는다** — 왼쪽은 그 순간의 파일 바이트이고 오른쪽은 편집기 버퍼의 사본이다.
     /// 그래서 `diff_repo` 도 `diff_rel_path` 도 필요 없고, 채우는 자리가 따로 있다
@@ -162,6 +165,7 @@ pub const DiffBase = enum {
             .conflict => i18n.t(.dock_conflict),
             .commit => i18n.t(.dock_commit),
             .turn_range => i18n.t(.dock_turn),
+            .task => i18n.t(.dock_task),
             // **`3-way` 는 그대로 둔다** — git·VS Code·JetBrains 가 공통으로 쓰는 낱말이라 옮기면
             // 그 관례와 끊긴다. 뒤의 보통명사만 옮긴다(`3-way 병합`).
             .merge_stages => i18n.t(.dock_merge_stages),
@@ -548,7 +552,7 @@ test "슬롯 순서: forSlot 과 slot 이 서로의 역이다" {
 test "비교 기준마다 탭 라벨이 «다르다» — 같은 파일의 여럿을 탭에서 가른다" {
     // 파일 이름만으로는 같은 파일의 다른 비교를 구분할 수 없다(`MM` 은 둘, 편집기 탭까지 셋, 여기에
     // 3-way 가 붙으면 넷이다). 라벨이 겹치면 **탭 줄만 보고는 무엇을 보는지 모른다**.
-    const all = [_]DiffBase{ .staged, .unstaged, .untracked, .conflict, .commit, .turn_range, .merge_stages };
+    const all = [_]DiffBase{ .staged, .unstaged, .untracked, .conflict, .commit, .turn_range, .task, .merge_stages };
     for (all, 0..) |a, i| {
         try std.testing.expect(a.label().len > 0);
         for (all[i + 1 ..]) |b| {

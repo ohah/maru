@@ -7,6 +7,7 @@ comptime {
     _ = @import("session/agent_hub_persist.zig");
     _ = @import("chrome/components/task_list.zig");
     _ = @import("session/task_board.zig");
+    _ = @import("session/task_merge.zig");
 }
 
 test "agent hub task context round trips without changing ordinary request shape" {

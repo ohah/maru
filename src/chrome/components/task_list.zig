@@ -12,6 +12,7 @@ const tokens = @import("../tokens.zig");
 const typography = @import("../ui/typography.zig");
 const grapheme = @import("../../grapheme.zig");
 const text_layout = @import("../text_layout.zig");
+const width_rules = @import("../../width.zig");
 
 pub const Mode = enum { tasks, workspaces };
 /// 줄 앞의 상태 표시. 기호 하나가 상태 하나다 — 색만으로 가르지 않는다.
@@ -65,7 +66,7 @@ pub const Agent = enum {
         };
     }
 };
-pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, settled: bool, fold: u64 };
+pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, settled: bool, fold: u64 };
 /// 줄 끝의 단추들. **칸이 따로다** — 같은 자리에서 ✓ 가 ✕ 로 바뀌면 치우려다 닫는다.
 pub const Buttons = struct {
     /// 확인하고 치우기.
@@ -100,9 +101,20 @@ pub const Head = struct {
     unread: u32 = 0,
     running: bool = false,
 };
+/// 멈춘 작업이 바꾼 것 — 그 작업 줄 바로 아래의 띠. 왼쪽을 누르면 변경을 보고, 오른쪽 단추는 합치기 목록을 연다.
+pub const Result = struct {
+    key: u64,
+    files: []const u8 = "",
+    added: []const u8 = "",
+    removed: []const u8 = "",
+    /// 있으면 하는 중이다 — 도는 표시와 이 글만 보이고 누를 것이 없다(누르는 사이 단추의 뜻이 바뀌지 않게).
+    note: []const u8 = "",
+    selected: bool = false,
+};
 pub const Line = union(enum) {
     head: Head,
     task: Task,
+    result: Result,
     settled: struct { label: []const u8, open: bool },
     /// 목록이 비었을 때의 안내.
     hint: []const u8,
@@ -117,6 +129,8 @@ pub const Labels = struct {
     close: []const u8,
     restart: []const u8 = "",
     resume_: []const u8 = "",
+    changes: []const u8 = "",
+    finish: []const u8 = "",
 };
 pub const Props = struct {
     mode: Mode,
@@ -136,7 +150,8 @@ pub const Props = struct {
 };
 const Entry = struct { id: u64, intent: Intent };
 const TitleEntry = struct { id: u64, key: u64 };
-const TextEntry = struct { id: u64, value: []const u8, role: typography.ChromeTextRole, bold: bool, centered: bool };
+/// `tint` 가 있으면 `value` 를 이 토막들로 나눠 색을 달리 그린다.
+const TextEntry = struct { id: u64, value: []const u8, role: typography.ChromeTextRole, bold: bool, centered: bool, tint: []const draw.Run = &.{} };
 
 pub const Frame = struct {
     arena: std.heap.ArenaAllocator,
@@ -206,6 +221,7 @@ pub const Frame = struct {
                 const node = switch (line) {
                     .head => |h| try b.head(h, pad, p.width),
                     .task => |t| try b.task(t, p.labels, pad, p.width),
+                    .result => |r| try b.result(r, p.labels, pad, p.width, p.scale_milli),
                     .settled => |s| try b.settled(s.label, s.open, pad, p.width),
                     .hint => |h| try b.hint(h, pad),
                 };
@@ -259,8 +275,11 @@ pub const Frame = struct {
                 if (text.id == entry.id) break text;
             } else return error.MissingLabel;
             if (label.value.len == 0) continue;
-            const runs = try a.alloc(draw.Run, 1);
-            runs[0] = .{ .text = label.value, .bold = label.bold };
+            const runs = if (label.tint.len > 0) label.tint else one: {
+                const only = try a.alloc(draw.Run, 1);
+                only[0] = .{ .text = label.value, .bold = label.bold };
+                break :one only;
+            };
             const rect = pixelRect(entry.rect);
             const parent = if (entry.parent_index) |i| self.tree.entries[i] else entry;
             const color = if (parent.visual == .button) paint.resolveButton(parent.id, parent.visual.button, parent.action, state, tk).foreground else paint.resolveText(entry.visual.text).foreground;
@@ -546,6 +565,70 @@ const Builder = struct {
             .semantics = .{ .role = .button, .label = try std.fmt.allocPrint(self.a, "{s}, {s}, {s}", .{ t.title, t.meta, t.detail }), .selected = t.selected, .focusable = true },
         }, cells);
     }
+    /// 결과 띠. 제목 아래로 들여 쓰지 않고 폭을 다 쓴다 — 기본 폭(180pt)에 「파일 3 +340 −12」와 단추가 함께 들어가야 한다(그래서
+    /// 가운뎃점 대신 색으로 가른다). 모자라면 파일 수부터 뺀다. 잘린 숫자는 틀린 숫자로 읽힌다.
+    fn result(self: *Builder, r: Result, labels: Labels, pad: f32, width: f32, scale_milli: u32) !tree.UiNode {
+        const height = @round(self.row * 1.15);
+        const inner_w = @max(width - pad * 2, 0);
+        const inset = @round(self.row * 0.3);
+        var outer = fixed(height + @round(pad * 0.75));
+        outer.padding = .{ .left = pad, .right = pad, .bottom = @round(pad * 0.75) };
+        const look: tree.PaintStyle = .{ .background = .inset_bg, .border_widths_px = @splat(0), .corner_radii_px = @splat(4) };
+        const bar = try self.a.alloc(tree.UiNode, 1);
+        const nodes = try self.a.alloc(tree.UiNode, 2);
+        if (r.note.len > 0) {
+            const spin = @round(self.row * 1.1);
+            var style = fixed(height);
+            style.padding = .{ .left = inset };
+            nodes[0] = try self.spinner(height, spin);
+            nodes[1] = try self.text(r.note, height, .{ .role = .metadata, .tone = .muted, .width = .{ .px = @max(inner_w - inset - spin, 0) } });
+            bar[0] = tree.card(.{ .id = self.id(), .direction = .row, .style = style, .paint = look }, nodes);
+            return tree.card(.{ .id = self.id(), .style = outer, .paint = flat(r.selected) }, bar);
+        }
+        const em = @as(f32, @floatFromInt(typography.token(.metadata).point_size)) * @as(f32, @floatFromInt(scale_milli)) / 1000;
+        const button_w = @min(@ceil(textEms(labels.finish) * em) + inset * 1.5, inner_w);
+        const left_w = inner_w - button_w;
+        const room = @max(left_w - inset * 0.5, 0);
+
+        const node_id = self.id();
+        const act = try self.action(node_id, .{ .changes = r.key });
+        const all = [_]draw.Run{ .{ .text = r.files, .role = .surface_fg }, .{ .text = " " }, .{ .text = r.added, .role = .git_added_fg }, .{ .text = " " }, .{ .text = r.removed, .role = .git_deleted_fg } };
+        var used: f32 = 0;
+        for (all) |run| used += textEms(run.text) * em;
+        const tint = try self.a.dupe(draw.Run, if (used <= room) &all else all[2..]);
+        var value: std.ArrayList(u8) = .empty;
+        for (tint) |*run| {
+            run.text = try self.a.dupe(u8, run.text); // 프레임이 끝난 뒤에도 그린다
+            try value.appendSlice(self.a, run.text);
+        }
+        const inside = try self.a.alloc(tree.UiNode, 1);
+        inside[0] = try self.text(value.items, height, .{ .role = .metadata, .width = .{ .px = room } });
+        self.texts.items[self.texts.items.len - 1].tint = tint;
+        var left = fixed(height);
+        left.width = .{ .px = left_w };
+        left.padding = .{ .left = inset * 0.5 };
+        nodes[0] = tree.card(.{
+            .id = node_id,
+            .action = act,
+            .cursor = .press,
+            .direction = .row,
+            .style = left,
+            .paint = look,
+            .semantics = .{ .role = .button, .label = try std.fmt.allocPrint(self.a, "{s}: {s} · {s} {s}", .{ labels.changes, r.files, r.added, r.removed }), .focusable = true },
+        }, inside);
+        var right = fixed(height);
+        right.width = .{ .px = button_w };
+        nodes[1] = try self.button(labels.finish, labels.finish, .{ .finish = r.key }, right, false, .metadata, .{ .background = .tab_hover_bg, .foreground = .surface_fg, .border_widths_px = @splat(0), .corner_radii_px = @splat(4) });
+        bar[0] = tree.container(.{ .id = self.id(), .direction = .row, .style = fixed(height) }, nodes);
+        return tree.card(.{ .id = self.id(), .style = outer, .paint = flat(r.selected) }, bar);
+    }
+    /// 글의 어림 폭(글자 크기의 배수). 여기서는 글꼴을 모른다 — 등폭 글꼴의 한 칸을 0.605 로, 한글은 두 칸으로 센다(실제 화면이 그렇다).
+    fn textEms(value: []const u8) f32 {
+        var ems: f32 = 0;
+        var it = (std.unicode.Utf8View.init(value) catch return 0).iterator();
+        while (it.nextCodepoint()) |cp| ems += 0.605 * @as(f32, @floatFromInt(@max(width_rules.cellWidth(cp), 1)));
+        return ems;
+    }
     /// 줄 앞 표시. 답 필요만 색을 채운 배지다.
     fn mark(self: *Builder, marker: Marker, line: f32, width: f32) !tree.UiNode {
         if (marker == .running) return self.spinner(line, width);
@@ -574,7 +657,7 @@ fn pixelRect(r: layout.UiRect) draw.Rect {
 }
 
 fn sample(lines: []const Line) Props {
-    return .{ .mode = .tasks, .width = 220, .height = 600, .top = 60, .nav_height = 34, .row_height = 20, .labels = .{ .tasks = "작업", .workspaces = "워크스페이스", .new_task = "새 작업", .new_task_key = "⌘⇧N", .settle = "치우기", .close = "닫기" }, .lines = lines, .epoch = 1 };
+    return .{ .mode = .tasks, .width = 220, .height = 600, .top = 60, .nav_height = 34, .row_height = 20, .labels = .{ .tasks = "작업", .workspaces = "워크스페이스", .new_task = "새 작업", .new_task_key = "⌘⇧N", .settle = "치우기", .close = "닫기", .changes = "변경 보기", .finish = "합치기" }, .lines = lines, .epoch = 1 };
 }
 fn center(f: *const Frame, want: Intent) !struct { x: f64, y: f64 } {
     for (f.actions) |entry| if (std.meta.eql(entry.intent, want)) {
@@ -651,6 +734,42 @@ test "task list UI: 묶음 머리는 접고 펴며, 도는 표시는 보일 때�
     folded[0].head.running = false;
     try f.rebuild(sample(&folded));
     try std.testing.expect(!f.spins());
+}
+
+test "task list UI: 결과 띠는 왼쪽이 변경 보기, 오른쪽이 합치기이고, 하는 중이면 누를 것이 없다" {
+    var f = Frame.init(std.testing.allocator);
+    defer f.deinit();
+    var lines = [_]Line{
+        .{ .task = .{ .key = 7, .marker = .idle, .title = "로그인", .meta = "방금", .selected = true } },
+        .{ .result = .{ .key = 7, .files = "파일 3", .added = "+40", .removed = "−12", .selected = true } },
+    };
+    var p = sample(&lines);
+    p.width = 180; // 기본 폭
+    try f.rebuild(p);
+    for ([_]Intent{ .{ .changes = 7 }, .{ .finish = 7 }, .{ .open = 7 } }) |want| {
+        const at = try center(&f, want);
+        try std.testing.expectEqualDeep(want, f.hit(at.x, at.y).?.intent);
+    }
+    const last = struct {
+        fn shown(frame: *const Frame) []const u8 {
+            for (frame.texts) |text| if (text.tint.len > 0) return text.value;
+            return "";
+        }
+    }.shown;
+    try std.testing.expectEqualStrings("파일 3 +40 −12", last(&f));
+    lines[1].result.added = "+340";
+    try f.rebuild(p);
+    try std.testing.expectEqualStrings("파일 3 +340 −12", last(&f));
+    // 자리가 모자라면 파일 수를 빼고 숫자는 온전히 둔다.
+    lines[1].result.files = "파일 128";
+    lines[1].result.added = "+9120";
+    lines[1].result.removed = "−4870";
+    try f.rebuild(p);
+    try std.testing.expectEqualStrings("+9120 −4870", last(&f));
+    lines[1].result.note = "합치는 중…";
+    try f.rebuild(p);
+    try std.testing.expect(f.spins());
+    for (f.actions) |entry| try std.testing.expect(entry.intent != .changes and entry.intent != .finish);
 }
 
 test "task list UI: 길면 목록만 굴러가고 굴러 나간 줄은 눌리지 않는다" {

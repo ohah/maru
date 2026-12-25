@@ -316,7 +316,7 @@ const Job = struct {
         rel_path: []u8,
         /// rename의 옛 경로(그 외 빈 값). 왼쪽(HEAD)만 이 경로를 쓴다.
         orig_rel_path: []u8,
-        /// 비교의 **왼쪽 rev**. `.commit`은 그 커밋, `.turn_range`는 왼쪽 스냅샷 tree다.
+        /// 비교의 **왼쪽 rev**. `.commit`은 그 커밋, `.turn_range`는 왼쪽 스냅샷 tree, `.task` 는 작업이 갈라진 커밋이다.
         ///
         /// 이름이 `merge_base` 였던 것은 이 자리를 처음 쓴 기준이 「브랜치에 COMMIT 됨」(`merge-base ↔ HEAD`)
         /// 이었기 때문인데, 그 기준이 2026-08-27 에 걷히면서 **merge-base 를 담는 경로가 하나도 없어졌다** —
@@ -1988,14 +1988,23 @@ fn diffWorker(job: *Job) void {
         return;
     }
 
-    if (target.base != .untracked) {
+    if (target.base == .task) {
+        // 작업 전체: 갈라진 커밋 ↔ 작업트리. 새 파일은 왼쪽이, 지운 파일은 오른쪽이 없다.
+        if (commitSide(state.allocator, job, target.left_rev)) |out| {
+            result.original = out.bytes;
+            if (out.truncated) truncated = true;
+            had_side = true;
+        } else |_| if (treeUnfetched(state.allocator, job, &probed, left_trim, old_path)) {
+            unfetched = true;
+        }
+    } else if (target.base != .untracked) {
         // 충돌은 왼쪽이 HEAD다 — index엔 stage 0이 없어 `:<경로>`가 실패한다(실측).
         const side: git_command.BlobSide = switch (target.base) {
             .staged, .conflict => .head,
             // `.commit`·`.turn_range`는 위에서 이미 돌려보냈다 — 여기 오면 그 자체가 버그다.
             // `.save_conflict` 은 **git 을 부르지 않는다**(세션이 직접 채운다) — 여기 오면 그 자체가
             // 버그다. `.index` 로 떨어뜨리면 그 버그가 「index 내용이 왼쪽에 뜬다」로 조용히 나타난다.
-            .unstaged, .untracked, .commit, .turn_range, .merge_stages, .save_conflict => .index,
+            .unstaged, .untracked, .commit, .turn_range, .task, .merge_stages, .save_conflict => .index,
         };
         if (blobSide(state.allocator, job, side)) |out| {
             result.original = out.bytes;

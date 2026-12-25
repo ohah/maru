@@ -1,0 +1,654 @@
+//! 작업의 결과(갈라진 뒤 바뀐 것)를 살펴 보이고, 고른 대로 합친다. 스크립트와 그 답을 읽는 규칙은 `maru.session.task_merge` 에 있다.
+//!
+//! git 은 모두 작업 스레드에서 돈다(`format_process`). 화면 갱신마다 부르지 않는다 — 작업이 멈췄을 때, 그 작업을 열 때, 「변경」 도크가 새로
+//! 읽었을 때, 「합치기」를 눌렀을 때뿐이고 한 번에 하나다. 계약: docs/task-list.md 「결과와 합치기」.
+const std = @import("std");
+const maru = @import("maru");
+const root = @import("../app_session.zig");
+const dock_ops = @import("dock.zig");
+const format_process = @import("../format_process.zig");
+const git_backend = @import("../git_backend.zig");
+const git_ops = @import("git.zig");
+const lsp_client = @import("editor/lsp.zig");
+const lsp_process = @import("../lsp_process.zig");
+const scm_dock = @import("scm_dock.zig");
+const settings_ops = @import("settings.zig");
+const task_launch = @import("task_launch.zig");
+const task_list = @import("task_list.zig");
+const term_ops = @import("term.zig");
+const pure = maru.session.task_merge;
+const git_command = maru.session.git_command;
+const i18n = maru.i18n;
+const c = maru.chrome.components.task_list;
+const dock_types = maru.chrome.components.scm_dock.types;
+const AppSession = root.AppSession;
+const Term = root.Term;
+const PathBuf = [std.fs.max_path_bytes]u8;
+
+/// AI 가 멈춘 뒤 이만큼 지나 살핀다 — 화면으로 읽는 상태는 잠깐씩 흔들린다.
+const quiet_ms = 400;
+/// 도크가 보이는 동안 AI 가 계속 고치면 도크도 계속 새로 읽는다. 그때 이보다 자주 살피지 않는다.
+const dock_every_ms = 2000;
+const survey_timeout_ms = 60 * 1000;
+/// 훅이 시험을 다 돌릴 수도 있다 — 중간에 끊으면 합치다 만 저장소가 남아 넉넉히 준다.
+const finish_timeout_ms = 30 * 60 * 1000;
+const environment_wait_ms = 15 * 1000;
+const max_dock_files = 400;
+
+/// 작업(터미널) 하나의 결과.
+const Entry = struct {
+    key: u64,
+    /// 이때가 되면 살핀다. null = 살필 것이 없다.
+    due_ms: ?u64 = null,
+    surveyed_ms: u64 = 0,
+    stopped: bool = false,
+    seen: bool = true,
+    /// 도크에 이미 알린 비교 기준의 지문.
+    dock_base: u64 = 0,
+    /// 심링크를 푼 작업 폴더와, 도크가 부르는 같은 폴더의 이름(심링크를 안 풀었다).
+    folder: []u8 = &.{},
+    dock_name: []u8 = &.{},
+    output: []u8 = &.{},
+    /// 글은 `output` 을 빌린다.
+    survey: ?pure.Survey = null,
+
+    fn clear(self: *Entry, a: std.mem.Allocator) void {
+        for ([_]*[]u8{ &self.folder, &self.dock_name, &self.output }) |slot| {
+            a.free(slot.*);
+            slot.* = &.{};
+        }
+        self.survey = null;
+    }
+    /// 보일 결과. 바뀐 것이 없으면 없다.
+    fn result(self: *const Entry) ?*const pure.Survey {
+        const survey = if (self.survey) |*value| value else return null;
+        return if (survey.files > 0) survey else null;
+    }
+};
+
+const Menu = struct {
+    arena: std.heap.ArenaAllocator,
+    key: u64,
+    survey: pure.Survey,
+    folder: []const u8,
+    gh: []const u8,
+    choices: [3]pure.Choice = undefined,
+    count: usize = 0,
+    /// 앞의 고를 수 없는 줄 수.
+    headers: usize = 0,
+    /// 이 목록이 지금 떠 있는 것인지 — 메뉴들이 한 버퍼를 나눠 써서, 다른 것이 열리면 첫 글이 바뀐다.
+    first: [*]const u8 = undefined,
+};
+const Finishing = struct {
+    job: u64,
+    key: u64,
+    choice: pure.Choice,
+    base: []u8,
+    title: []u8,
+    repo: []u8,
+
+    fn deinit(self: Finishing, a: std.mem.Allocator) void {
+        for ([_][]u8{ self.base, self.title, self.repo }) |text| a.free(text);
+    }
+};
+
+pub const State = struct {
+    entries: std.ArrayList(Entry) = .empty,
+    survey: ?struct { job: u64, key: u64 } = null,
+    finishing: ?Finishing = null,
+    menu: ?Menu = null,
+    /// 「합치기」를 눌러 새로 살피는 중인 작업과 목록을 띄울 자리.
+    wanted: ?struct { key: u64, x: i32, y: i32, at_ms: u64 } = null,
+    dock_folded: bool = false,
+    /// 묶음에서 마지막으로 연 파일(그 작업의 몇 번째).
+    dock_selected: ?struct { key: u64, index: u32 } = null,
+    /// 도크의 어느 읽기까지 따라 살폈나.
+    dock_request: u64 = 0,
+
+    pub fn deinit(self: *State, a: std.mem.Allocator) void {
+        for (self.entries.items) |*entry| entry.clear(a);
+        self.entries.deinit(a);
+        if (self.survey) |s| format_process.abandon(s.job);
+        // 합치기는 끊지 않는다 — 띄운 git 은 제 일을 마친다. 답만 안 듣는다.
+        if (self.finishing) |f| {
+            format_process.abandon(f.job);
+            f.deinit(a);
+        }
+        if (self.menu) |*menu| menu.arena.deinit();
+        self.* = undefined;
+    }
+};
+
+// ── 살피기 ──
+
+/// tick 이 부른다.
+pub fn pump(self: *AppSession) void {
+    takeFinish(self);
+    takeSurvey(self);
+    noteTerms(self);
+    followDock(self);
+    startSurvey(self);
+    openWanted(self);
+}
+
+/// 새 폴더의 결과를 볼 만한 터미널인가 — AI 가 떠 있거나, 새 작업의 AI 가 떴다가 꺼졌다.
+fn hasAgent(term: *const Term) bool {
+    return term.kind == .terminal and (term.agent_kind != .none or (term.task.launched and term.task.ran));
+}
+/// 하던 일이 없나. 승인을 기다리는 것은 일하는 **도중**이다 — 그때의 폴더는 반쯤 고친 것이다.
+fn isResting(term: *const Term) bool {
+    return hasAgent(term) and (term.agent_kind == .none or (term.agent_state != .running and term.agent_state != .blocked));
+}
+
+fn noteTerms(self: *AppSession) void {
+    const state = &self.task_merge;
+    const now = root.monotonicMs();
+    for (state.entries.items) |*entry| entry.seen = false;
+    for (self.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
+        const stopped = isResting(term);
+        const entry = entryOf(self, term.surface.id) orelse new: {
+            if (!stopped or term.task.settled) continue;
+            break :new addEntry(self, term.surface.id) orelse continue;
+        };
+        entry.seen = true;
+        if (stopped and !entry.stopped and !term.task.settled) entry.due_ms = now + quiet_ms;
+        entry.stopped = stopped;
+    };
+    var i = state.entries.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (state.entries.items[i].seen) continue;
+        state.entries.items[i].clear(self.allocator);
+        _ = state.entries.swapRemove(i);
+    }
+}
+
+fn entryOf(self: *AppSession, key: u64) ?*Entry {
+    for (self.task_merge.entries.items) |*entry| if (entry.key == key) return entry;
+    return null;
+}
+fn addEntry(self: *AppSession, key: u64) ?*Entry {
+    self.task_merge.entries.append(self.allocator, .{ .key = key }) catch return null;
+    return &self.task_merge.entries.items[self.task_merge.entries.items.len - 1];
+}
+
+/// 이 작업을 곧 다시 살핀다(그 작업을 열었다 · 합쳤다).
+pub fn touch(self: *AppSession, key: u64) void {
+    const term = termOf(self, key) orelse return;
+    if (!hasAgent(term)) return;
+    const entry = entryOf(self, key) orelse addEntry(self, key) orelse return;
+    entry.due_ms = root.monotonicMs();
+}
+
+/// 「변경」 도크가 작업 폴더를 새로 읽었으면 위 묶음도 따라간다.
+fn followDock(self: *AppSession) void {
+    const state = &self.task_merge;
+    if (self.dock.view != .source_control or !dock_ops.dockVisible(self)) return;
+    const read = self.git_result orelse return;
+    if (read.request_id == state.dock_request) return;
+    state.dock_request = read.request_id;
+    const entry = dockEntry(self) orelse {
+        const term = term_ops.cwdSourceTerm(self) orelse return;
+        return touch(self, term.surface.id);
+    };
+    entry.due_ms = @max(root.monotonicMs(), entry.surveyed_ms + dock_every_ms);
+}
+
+fn startSurvey(self: *AppSession) void {
+    const state = &self.task_merge;
+    if (state.survey != null or state.finishing != null) return; // 합치는 중에 살피면 하다 만 것을 센다
+    const now = root.monotonicMs();
+    for (state.entries.items) |*entry| {
+        if (entry.due_ms == null or entry.due_ms.? > now) continue;
+        entry.due_ms = null;
+        const term = termOf(self, entry.key) orelse continue;
+        var folder_buf: PathBuf = undefined;
+        const folder = task_launch.taskFolder(self, term, &folder_buf) orelse {
+            entry.clear(self.allocator);
+            continue;
+        };
+        const repo = maru.session.task_launch.repoForFolder(folder).?; // `taskFolder` 가 이 모양만 낸다
+        var git_buf: PathBuf = undefined;
+        const git = git_backend.locate(&git_buf) orelse return;
+        // 읽기는 저장소 설정이 시키는 프로그램을 돌리지 않는다(`git_command.config_overrides`).
+        const args = [_][]const u8{ repo, folder, git } ++ git_command.config_overrides;
+        const job = launch(repo, pure.survey_script, &args, &.{"GIT_NO_LAZY_FETCH=1"}, null, survey_timeout_ms) orelse return;
+        entry.surveyed_ms = now;
+        state.survey = .{ .job = job, .key = entry.key };
+        var cwd_buf: PathBuf = undefined;
+        var root_buf: PathBuf = undefined;
+        const named = if (git_ops.termCwd(self, term, &cwd_buf)) |cwd| AppSession.repoRootFor(cwd, &root_buf) else null;
+        remember(self, &entry.folder, folder);
+        remember(self, &entry.dock_name, named orelse folder);
+        return;
+    }
+}
+
+fn remember(self: *AppSession, slot: *[]u8, text: []const u8) void {
+    if (std.mem.eql(u8, slot.*, text)) return;
+    const owned = self.allocator.dupe(u8, text) catch return;
+    self.allocator.free(slot.*);
+    slot.* = owned;
+}
+
+fn takeSurvey(self: *AppSession) void {
+    const state = &self.task_merge;
+    const asked = state.survey orelse return;
+    const result = format_process.take(asked.job) orelse return;
+    defer result.deinit();
+    state.survey = null;
+    self.metal_dirty = true;
+    const entry = entryOf(self, asked.key) orelse return;
+    self.allocator.free(entry.output);
+    entry.output = &.{};
+    entry.survey = null;
+    if (result.outcome != .exited or result.outcome.exited.code != 0) return;
+    entry.output = self.allocator.dupe(u8, result.outcome.exited.stdout) catch return;
+    entry.survey = pure.parse(entry.output);
+    if (entry.result() == null) return;
+    // 「합치기」를 처음 누를 때 셸 설정을 읽느라 기다리지 않게 미리 담아 둔다.
+    _ = lsp_client.userEnvironment(self);
+    // 도크의 `↑ ↓` 도 이 기준으로 다시 센다(`baseFor`) — 기준이 처음 정해졌거나 바뀌었을 때 한 번.
+    const base = std.hash.Wyhash.hash(0, entry.survey.?.base);
+    if (dockEntry(self) == entry and entry.dock_base != base) {
+        entry.dock_base = base;
+        self.scm_base_reread_pending = true;
+    }
+}
+
+// ── 보이기 ──
+
+/// 이 작업에 지금 할 수 있는 일 — 결과 띠와 우클릭 메뉴가 함께 쓴다. 고른 것은 `c.Intent` 로 실행한다(`run`).
+pub const Offer = enum {
+    changes,
+    finish,
+
+    pub fn label(self: Offer) [:0]const u8 {
+        return i18n.t(switch (self) {
+            .changes => .task_merge_changes,
+            .finish => .task_merge_finish,
+        });
+    }
+    pub fn intent(self: Offer, key: u64) c.Intent {
+        return switch (self) {
+            .changes => .{ .changes = key },
+            .finish => .{ .finish = key },
+        };
+    }
+};
+pub fn offers(self: *AppSession, key: u64) []const Offer {
+    const entry = entryOf(self, key) orelse return &.{};
+    if (!entry.stopped or entry.result() == null or noteFor(self, key) != null) return &.{};
+    return &.{ .changes, .finish };
+}
+pub fn run(self: *AppSession, offer: Offer, key: u64) void {
+    switch (offer) {
+        .changes => showChanges(self, key),
+        .finish => askFinish(self, key),
+    }
+}
+
+/// 그 작업에 지금 하고 있는 일(없으면 null).
+fn noteFor(self: *AppSession, key: u64) ?[]const u8 {
+    if (self.task_merge.finishing) |f| if (f.key == key) return i18n.t(if (f.choice == .merge) .task_merge_merging else .task_merge_opening_pr);
+    if (self.task_merge.wanted) |w| if (w.key == key) return i18n.t(.task_merge_checking);
+    return null;
+}
+
+/// 작업 줄 아래에 붙을 결과 띠. 도는 중이거나 바뀐 것이 없으면 없다.
+pub fn line(self: *AppSession, a: std.mem.Allocator, key: u64, selected: bool) !?c.Line {
+    if (noteFor(self, key)) |note| return .{ .result = .{ .key = key, .note = note, .selected = selected } };
+    if (offers(self, key).len == 0) return null;
+    const survey = entryOf(self, key).?.result().?;
+    return .{ .result = .{
+        .key = key,
+        .files = i18n.format(try a.alloc(u8, 64), i18n.t(.task_merge_files), &.{.{ .d = survey.files }}),
+        .added = pure.delta(try a.alloc(u8, 32), "+", survey.added),
+        .removed = pure.delta(try a.alloc(u8, 32), "−", survey.removed),
+        .selected = selected,
+    } };
+}
+
+/// 그 작업으로 가면서 「변경」 도크를 연다. 맨 위 묶음이 갈라진 뒤 바뀐 것 전부다.
+pub fn showChanges(self: *AppSession, key: u64) void {
+    if (!task_list.openTask(self, key)) return;
+    dock_ops.openDockTo(self, .source_control);
+    scm_dock.selectScmTab(self, .changes);
+    self.scm_scroll = .{};
+    self.task_merge.dock_folded = false;
+    self.metal_dirty = true;
+}
+
+/// 팔레트 「Show Task Changes」 — 지금 보고 있는 작업의 것.
+pub fn showActive(self: *AppSession) void {
+    if (self.tabs.items.len == 0) return;
+    const term = term_ops.cwdSourceTerm(self) orelse return self.showNoticeKey(.task_merge_not_task);
+    var folder_buf: PathBuf = undefined;
+    if (task_launch.taskFolder(self, term, &folder_buf) == null) return self.showNoticeKey(.task_merge_not_task);
+    showChanges(self, term.surface.id);
+}
+
+// ── 「변경」 도크의 묶음 ──
+
+/// 도크가 지금 보는 저장소가 작업 폴더이면 그 작업.
+fn dockEntry(self: *AppSession) ?*Entry {
+    const repo = self.git_repo orelse return null;
+    if (self.git_repo_dest != null) return null; // 다른 기계의 같은 경로다
+    for (self.task_merge.entries.items) |*entry| {
+        if (entry.survey != null and (std.mem.eql(u8, entry.dock_name, repo) or std.mem.eql(u8, entry.folder, repo))) return entry;
+    }
+    return null;
+}
+
+/// 작업 폴더의 비교 기준 — `origin/HEAD` 가 아니라 그 작업이 갈라져 나온 주 저장소의 브랜치다(원격이 없는 저장소도 많다). 모르면 빈 글.
+pub fn baseFor(self: *AppSession, repo: []const u8) []const u8 {
+    for (self.task_merge.entries.items) |entry| {
+        const survey = entry.survey orelse continue;
+        if (!std.mem.eql(u8, entry.dock_name, repo) and !std.mem.eql(u8, entry.folder, repo)) continue;
+        return if (git_command.isSafeBaseRef(survey.base)) survey.base else "";
+    }
+    return "";
+}
+
+/// 「변경 사항」 목록 맨 위에 설 줄들 — 갈라진 자리부터의 커밋과 저장 안 한 변경을 함께 센 파일들. 그 아래의 묶음들은 `HEAD` 와
+/// 견주므로 AI 가 커밋까지 끝낸 작업에서는 빈다. 줄 모양은 에이전트 탭의 턴과 같은 것을 쓴다.
+pub fn dockItems(self: *AppSession, arena: std.mem.Allocator) []const dock_types.Item {
+    const entry = dockEntry(self) orelse return &.{};
+    const survey = entry.result() orelse return &.{};
+    const shown = if (self.task_merge.dock_folded) 0 else @min(survey.files, max_dock_files);
+    const items = arena.alloc(dock_types.Item, shown + 2) catch return &.{};
+    var added: [24]u8 = undefined;
+    var removed: [24]u8 = undefined;
+    items[0] = .{
+        .turn = .{
+            .title = format(arena, .task_merge_since, &.{.{ .s = if (survey.base.len > 0) survey.base else "HEAD" }}),
+            // 수는 아랫줄에 둔다 — 도크의 기본 폭(180pt)에서 제목 옆에 두면 제목이 「mai…」로 잘린다.
+            .reply = std.fmt.allocPrint(arena, "{s} · {s} {s}", .{
+                format(arena, .task_merge_files, &.{.{ .d = survey.files }}),
+                pure.delta(&added, "+", survey.added),
+                pure.delta(&removed, "−", survey.removed),
+            }) catch "",
+            .expanded = !self.task_merge.dock_folded,
+        },
+    };
+    var n: usize = 1;
+    var it = survey.iterate();
+    while (n <= shown) : (n += 1) {
+        const file = it.next() orelse break;
+        const name = std.fs.path.basename(file.path);
+        items[n] = .{
+            .commit_file = .{
+                .index = @intCast(n - 1),
+                .name = name,
+                .dir = file.path[0 .. file.path.len - name.len],
+                .status = scm_dock.commitFileStatus(file.letter),
+                .letter = file.letter,
+                .added = file.added,
+                .removed = file.removed,
+                .binary = file.binary,
+                .has_delta = file.has_delta,
+                .selected = if (self.task_merge.dock_selected) |at| at.key == entry.key and at.index == n - 1 else false,
+                .from_turn = true, // 누르면 `openFile` 로 온다
+            },
+        };
+    }
+    if (shown > 0 and survey.files > shown) {
+        items[n] = .{ .notice = format(arena, .task_merge_more_files, &.{.{ .d = survey.files - shown }}) };
+        n += 1;
+    }
+    return items[0..n];
+}
+
+fn format(arena: std.mem.Allocator, key: i18n.Key, args: []const i18n.Arg) []const u8 {
+    return i18n.format(arena.alloc(u8, 512) catch return "", i18n.t(key), args);
+}
+
+pub fn toggleDock(self: *AppSession) void {
+    self.task_merge.dock_folded = !self.task_merge.dock_folded;
+    self.metal_dirty = true;
+}
+
+/// 묶음의 파일 하나 — 갈라진 커밋과 지금 파일을 견준다.
+pub fn openFile(self: *AppSession, index: u32) void {
+    const entry = dockEntry(self) orelse return;
+    const survey = entry.result() orelse return;
+    const repo = self.git_repo orelse return;
+    var it = survey.iterate();
+    var i: u32 = 0;
+    while (it.next()) |file| : (i += 1) {
+        if (i != index) continue;
+        if (!maru.session.repo_path.isSafeRelative(file.path)) return self.showNoticeKey(.git_path_outside_repo);
+        var abs_buf: PathBuf = undefined;
+        const abs = std.fmt.bufPrint(&abs_buf, "{s}/{s}", .{ repo, file.path }) catch return;
+        git_ops.openRevDiffTerm(self, .task, repo, abs, file.path, file.orig_path, survey.fork);
+        self.task_merge.dock_selected = .{ .key = entry.key, .index = index };
+        self.metal_dirty = true;
+        return;
+    }
+}
+
+// ── 합치기 ──
+
+/// 「합치기」 — 지금 상태로 새로 살핀 뒤 고를 일을 보인다(`openWanted`). 앞서 본 값으로 열면 그 사이 고친 것을 모르고 고르게 된다.
+fn askFinish(self: *AppSession, key: u64) void {
+    const state = &self.task_merge;
+    if (state.finishing != null) return self.showNoticeKey(.task_merge_one_at_a_time);
+    const at = barRect(self, key);
+    state.wanted = .{ .key = key, .x = @intFromFloat(at.x), .y = @intFromFloat(at.y + at.height), .at_ms = root.monotonicMs() };
+    touch(self, key);
+    self.metal_dirty = true;
+}
+
+/// 목록이 뜰 자리 — 결과 띠 바로 아래. 띠가 안 보이면(우클릭 메뉴에서 골랐다) 목록의 왼쪽 위.
+fn barRect(self: *AppSession, key: u64) maru.chrome.ui.layout.UiRect {
+    if (self.task_list.frame) |*frame| for (frame.actions) |entry| {
+        if (!std.meta.eql(entry.intent, .{ .changes = key })) continue;
+        return frame.tree.entries[frame.tree.find(entry.id) orelse break].rect;
+    };
+    return .{ .x = 0, .y = @floatFromInt(self.sidebar_header_height_px), .width = 0, .height = 0 };
+}
+
+fn openWanted(self: *AppSession) void {
+    const state = &self.task_merge;
+    const wanted = state.wanted orelse return;
+    const entry = entryOf(self, wanted.key) orelse {
+        state.wanted = null;
+        return;
+    };
+    if (entry.due_ms != null or (state.survey != null and state.survey.?.key == wanted.key)) return;
+    // 셸 설정을 읽는 중이면 기다린다 — `gh` 와 훅이 쓸 도구가 거기 있다. 끝내 못 읽으면 앱의 환경으로 한다.
+    const path = if (lsp_client.userEnvironment(self)) |view| view.path else if (root.monotonicMs() -| wanted.at_ms < environment_wait_ms) return else "";
+    state.wanted = null;
+    self.metal_dirty = true;
+    if (self.anyOverlayOpen()) return; // 그 사이 다른 것을 열었다
+    const survey = entry.result() orelse return self.showNoticeKey(.task_merge_nothing);
+    const term = termOf(self, wanted.key).?;
+    openMenu(self, wanted.key, survey.*, entry.folder, path, term.agent_kind != .none and term.agent_state == .idle, wanted.x, wanted.y) catch return;
+}
+
+fn openMenu(self: *AppSession, key: u64, survey: pure.Survey, folder: []const u8, path: []const u8, ai_ready: bool, x: i32, y: i32) !void {
+    const state = &self.task_merge;
+    var menu: Menu = .{ .arena = .init(self.allocator), .key = key, .survey = survey, .folder = "", .gh = "" };
+    errdefer menu.arena.deinit();
+    const a = menu.arena.allocator();
+    menu.folder = try a.dupe(u8, folder);
+    menu.survey.files_text = "";
+    menu.survey.base = try a.dupe(u8, survey.base);
+    menu.survey.branch = try a.dupe(u8, survey.branch);
+    menu.survey.fork = try a.dupe(u8, survey.fork);
+    menu.survey.remote = try a.dupe(u8, survey.remote);
+    var gh_buf: PathBuf = undefined;
+    if (lsp_process.locate("gh", path, &gh_buf)) |gh| menu.gh = try a.dupe(u8, gh);
+    menu.count = pure.choices(survey, menu.gh.len > 0, ai_ready, &menu.choices).len;
+    if (menu.count == 0) {
+        self.showNoticeKey(if (survey.base.len == 0) .task_merge_no_base else .task_merge_still_working);
+        return error.NothingToChoose;
+    }
+    settings_ops.closeContextMenu(self);
+    // 아직 커밋하지 않은 것이 몇 개인지 먼저 말한다 — 「커밋하고」가 무엇을 커밋하는지 알고 고르게.
+    if (survey.loose > 0) {
+        self.context_menu_items_buf[0] = format(a, .task_merge_loose, &.{.{ .d = survey.loose }});
+        menu.headers = 1;
+    }
+    const base: []const i18n.Arg = &.{.{ .s = menu.survey.base }};
+    for (menu.choices[0..menu.count], self.context_menu_items_buf[menu.headers..][0..menu.count]) |choice, *label| label.* = switch (choice) {
+        .merge => format(a, if (survey.loose > 0) .task_merge_commit_into else .task_merge_into, base),
+        .pull_request => i18n.t(if (survey.loose > 0) .task_merge_commit_pr else .task_merge_pr),
+        .tidy => i18n.t(.task_merge_tidy),
+    };
+    const total = menu.headers + menu.count;
+    menu.first = self.context_menu_items_buf[0].ptr;
+    self.context_menu_items_len = total;
+    if (state.menu) |*old| old.arena.deinit();
+    state.menu = menu;
+    self.chrome_host.context_menu.showWithHeaders(x, y, total, menu.headers);
+    self.metal_dirty = true;
+}
+
+/// 컨텍스트 메뉴에서 고른 것이 이 목록의 것이면 하고 true.
+pub fn acceptMenu(self: *AppSession) bool {
+    const state = &self.task_merge;
+    if (state.menu == null or state.menu.?.first != self.context_menu_items_buf[0].ptr) return false;
+    var menu = state.menu.?;
+    state.menu = null;
+    defer menu.arena.deinit();
+    const selected = self.chrome_host.context_menu.selected;
+    settings_ops.closeContextMenu(self);
+    self.context_menu_items_len = 0; // 빌린 글이 곧 사라진다
+    if (selected >= menu.headers and selected - menu.headers < menu.count) choose(self, &menu, menu.choices[selected - menu.headers]);
+    return true;
+}
+
+fn choose(self: *AppSession, menu: *const Menu, choice: pure.Choice) void {
+    const term = termOf(self, menu.key) orelse return;
+    // 목록이 떠 있는 사이 다시 일하기 시작했을 수 있다.
+    if (!isResting(term)) return self.showNoticeKey(.task_merge_still_working);
+    if (choice == .tidy) return sendTidy(self, term, menu.survey.base);
+    if (self.task_merge.finishing != null) return self.showNoticeKey(.task_merge_one_at_a_time);
+    startFinish(self, menu, choice) catch self.showNoticeFmt(.task_merge_broken, &.{ .{ .s = "" }, .{ .s = "" }, .{ .s = "" } });
+}
+
+fn startFinish(self: *AppSession, menu: *const Menu, choice: pure.Choice) !void {
+    const a = self.allocator;
+    const repo = maru.session.task_launch.repoForFolder(menu.folder) orelse return error.NoRepository;
+    var git_buf: PathBuf = undefined;
+    const git = git_backend.locate(&git_buf) orelse return error.NoGit;
+    const view = lsp_client.userEnvironment(self);
+    // 커밋 글과 PR 제목은 작업의 제목이다. 이름이 아직 없으면 브랜치 이름이 낫다.
+    const title = task_list.ownTitle(self, menu.key) orelse menu.survey.branch;
+    const base = try a.dupe(u8, menu.survey.base);
+    errdefer a.free(base);
+    const named = try a.dupe(u8, title);
+    errdefer a.free(named);
+    const owned_repo = try a.dupe(u8, repo);
+    errdefer a.free(owned_repo);
+    const args = [_][]const u8{
+        if (choice == .merge) "merge" else "pr", repo,  menu.folder, base,    menu.survey.branch,
+        if (menu.survey.loose > 0) "1" else "",  named, git,         menu.gh,
+    };
+    // 사용자의 훅과 서명 도구가 제 셸에서처럼 돌게 셸 환경으로 띄운다.
+    const job = launch(repo, pure.finish_script, &args, &.{ "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1" }, if (view) |v| v.envp else null, finish_timeout_ms) orelse return error.NotStarted;
+    self.task_merge.finishing = .{ .job = job, .key = menu.key, .choice = choice, .base = base, .title = named, .repo = owned_repo };
+    self.metal_dirty = true;
+}
+
+fn takeFinish(self: *AppSession) void {
+    const state = &self.task_merge;
+    const done = state.finishing orelse return;
+    const result = format_process.take(done.job) orelse return;
+    defer result.deinit();
+    defer done.deinit(self.allocator);
+    state.finishing = null;
+    self.metal_dirty = true;
+    const ended: pure.Finish = if (result.outcome == .exited and result.outcome.exited.code == 0) pure.readFinish(result.outcome.exited.stdout) else .{ .verdict = .broken };
+    var reason_buf: [512]u8 = undefined;
+    const said = if (result.outcome == .exited) pure.reason(result.outcome.exited.stderr, &reason_buf) else "";
+    // 충돌은 파일 이름이, PR 은 주소가, 나머지는 git 의 말이 까닭이다.
+    var files_buf: [256]u8 = undefined;
+    const extra = switch (ended.verdict) {
+        .conflict => firstNames(ended.extra, &files_buf),
+        .pr_made, .pr_updated => pure.reason(ended.extra, &reason_buf),
+        else => said,
+    };
+    if (ended.verdict.landed()) task_list.run(self, .{ .settle = done.key }); // 다시 움직이면 저절로 돌아온다
+    touch(self, done.key);
+    git_ops.invalidateTermGitBranches(self);
+    git_ops.refreshGitStatus(self);
+    // 몇 초 뒤에 오는 답이다 — 그 사이 사용자가 연 입력창·확인창을 닫지 않는다.
+    self.showResponseNotice(messageKey(ended.verdict), &.{ .{ .s = done.base }, .{ .s = done.title }, .{ .s = extra }, .{ .s = std.fs.path.basename(done.repo) } });
+}
+
+/// 앞의 두 이름만. 나머지는 수로.
+fn firstNames(text: []const u8, buf: []u8) []const u8 {
+    var names = std.mem.tokenizeScalar(u8, text, '\n');
+    const first = names.next() orelse return "";
+    const second = names.next() orelse return first;
+    var more: usize = 0;
+    while (names.next()) |_| more += 1;
+    return (if (more == 0) std.fmt.bufPrint(buf, "{s}, {s}", .{ first, second }) else std.fmt.bufPrint(buf, "{s}, {s} +{d}", .{ first, second, more })) catch first;
+}
+
+fn messageKey(verdict: pure.Verdict) i18n.Key {
+    return switch (verdict) {
+        .merged => .task_merge_merged,
+        .already => .task_merge_already,
+        .pr_made => .task_merge_pr_made,
+        .pr_updated => .task_merge_pr_updated,
+        .conflict => .task_merge_conflict,
+        .merge_failed => .task_merge_merge_failed,
+        .base_edited => .task_merge_base_edited,
+        .base_busy => .task_merge_base_busy,
+        .base_moved => .task_merge_base_moved,
+        .task_edited => .task_merge_task_edited,
+        .task_busy => .task_merge_task_busy,
+        .task_moved => .task_merge_task_moved,
+        .commit_failed => .task_merge_commit_failed,
+        .push_failed => .task_merge_push_failed,
+        .pr_failed => .task_merge_pr_failed,
+        .stuck => .task_merge_stuck,
+        .broken => .task_merge_broken,
+    };
+}
+
+/// 정리하라는 말을 그 AI 에게 보낸다. 입력을 기다릴 때만 — 승인 창이 떠 있으면 글자가 그 답이 된다. 한 줄이라 여러 번 나뉘어 들어가지 않는다.
+fn sendTidy(self: *AppSession, term: *Term, base: []const u8) void {
+    const key = term.surface.id;
+    if (term.agent_kind == .none or term.agent_state != .idle) return self.showNoticeKey(.task_merge_still_working);
+    if (!task_list.openTask(self, key)) return;
+    var buf: [2048]u8 = undefined;
+    term_ops.submitPaste(self, i18n.format(&buf, i18n.t(.task_merge_tidy_prompt), &.{.{ .s = base }}), true, key);
+    _ = self.enqueueInputBytes(key, "\r", false);
+}
+
+// ── 실행 ──
+
+/// 고정 스크립트를 작업 스레드에서 띄운다. 값은 모두 위치 인자다. 앱이 물려받은 `GIT_*` 는 `-C` 를 이기므로 걷고, 저장소가 그 사이
+/// 사라졌어도 위의 다른 저장소로 올라가지 않게 천장을 둔다(`task_launch.runGit` 과 같다).
+fn launch(repo: []const u8, script: []const u8, args: []const []const u8, extra_env: []const []const u8, envp: ?[*:null]const ?[*:0]const u8, timeout_ms: u32) ?u64 {
+    var ceiling_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
+    const ceiling = std.fmt.bufPrint(&ceiling_buf, "GIT_CEILING_DIRECTORIES={s}", .{std.fs.path.dirname(repo) orelse "/"}) catch return null;
+    var argv: [64][]const u8 = undefined;
+    var n: usize = 0;
+    for ([_][]const []const u8{
+        &.{ "/usr/bin/env", "-u", "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GIT_INDEX_FILE", "-u", "GIT_COMMON_DIR", "GIT_TERMINAL_PROMPT=0", ceiling },
+        extra_env,
+        &.{ "/bin/sh", "-c", script, "maru-task" },
+        args,
+    }) |part| {
+        @memcpy(argv[n..][0..part.len], part);
+        n += part.len;
+    }
+    return format_process.start(.{ .argv = argv[0..n], .cwd = repo, .envp = envp, .stdin = "", .timeout_ms = timeout_ms });
+}
+
+fn termOf(self: *AppSession, key: u64) ?*Term {
+    return term_ops.termBySurfaceId(self, key);
+}
+
+/// 판정자 관측: 아직 끝나지 않은 git 이 있나.
+pub fn busy(self: *const AppSession) bool {
+    const state = &self.task_merge;
+    if (state.survey != null or state.finishing != null) return true;
+    for (state.entries.items) |entry| if (entry.due_ms != null) return true;
+    return false;
+}

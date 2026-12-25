@@ -26162,13 +26162,18 @@ test "원격 maru 가 오래됐으면 그 컴퓨터 이름과 함께 한 번만 
     });
     defer session.deinit();
 
-    const line = "{\"maru-agent-hooks\":1,\"provider\":\"claude\",\"action\":\"install\",\"changed\":false";
-    const now = line ++ std.fmt.comptimePrint(",\"hooks\":{d}}}\n", .{maru.cli.agent_hooks.hook_revision});
+    // 새것의 답은 **원격 maru 가 실제로 쓰는 함수**로 만든다. 손으로 적은 짧은 답을 쓰던 시험이, 진짜 답은 앱이 못 읽는 것을 놓쳤다.
+    var now_buf: [1024]u8 = undefined;
+    var now: std.Io.Writer = .fixed(&now_buf);
+    for ([_][]const u8{ "claude", "codex" }) |provider| {
+        try (maru.cli.agent_hooks.Reply{ .provider = provider, .action = "install", .changed = false, .native_ready = false, .received_format = "null" }).write(&now);
+    }
+    const old = "{\"maru-agent-hooks\":1,\"provider\":\"claude\",\"action\":\"install\",\"changed\":false}\n";
     // 같은 서버에 다시 접속해도(셋째) 되풀이하지 않는다.
     for ([_]struct { dest: []const u8, reply: []const u8, told: bool }{
-        .{ .dest = "me@new-box", .reply = now, .told = false },
-        .{ .dest = "me@old-box", .reply = line ++ "}\n", .told = true },
-        .{ .dest = "me@old-box", .reply = line ++ "}\n", .told = false },
+        .{ .dest = "me@new-box", .reply = now.buffered(), .told = false },
+        .{ .dest = "me@old-box", .reply = old, .told = true },
+        .{ .dest = "me@old-box", .reply = old, .told = false },
     }) |case| {
         var fds: [2]c_int = undefined;
         try std.testing.expectEqual(@as(c_int, 0), std.c.pipe(&fds));

@@ -155,12 +155,34 @@ pub const remote_path_prefix = remote_shell.path_prefix;
 /// 토큰의 `!` 는 못 막지만(사용자 경로다) **우리가 고르는 값**은 고를 수 있다.
 pub const no_maru_marker = "--maru-not-installed--";
 
-/// 설치 답에 싣는 훅의 판 번호(`"hooks"`). **옛 maru 의 훅이 사용자의 일을 늦추거나 사건을 잃는 고침**을 했을 때만 올린다 — 앱은 답에 이 칸이
+/// 설치 답에 싣는 훅의 판 번호. **옛 maru 의 훅이 사용자의 일을 늦추거나 사건을 잃는 고침**을 했을 때만 올린다 — 앱은 답에 이 줄이
 /// 없거나 자기 것보다 낮으면 「그 컴퓨터의 maru 가 오래됐다」고 한 번 알린다. 1 = 큰 결과를 guard 가 먼저 줄인다(2026-12-25).
 ///
 /// 원격의 훅은 **그 컴퓨터의 maru** 가 깔고 돌리므로 앱만 올려서는 고쳐지지 않는다. 석 달 묵은 원격 maru 의 훅이 200 KB 결과마다 2 초를
 /// 채우고 있었는데, 설치는 「성공」이라 아무도 몰랐다.
 pub const hook_revision: u32 = 1;
+
+/// 판 번호는 답(JSON) 안의 칸이 아니라 **따로 한 줄**로 보낸다. 옛 앱은 답 한 줄을 4 KB 안에서 읽는데 칸이 아홉이면 거기 담기지 않아 답 전체를
+/// 버리고, 그 서버의 에이전트 상태를 통째로 닫는다(2026-12-26 에 실제로 그랬다). `{` 로 시작하지 않는 줄은 모든 판이 건너뛴다.
+const revision_prefix = "!maru-agent-hooks/revision=";
+
+/// `maru agent-hooks install|uninstall` 의 답. 읽는 쪽은 `parseOutcome` 이다 — 시험이 이 함수가 쓴 바이트를 그대로 읽는다.
+pub const Reply = struct {
+    provider: []const u8,
+    action: []const u8,
+    changed: bool,
+    native_ready: bool,
+    /// `1`·`2`, 아니면 `null`.
+    received_format: []const u8,
+
+    pub fn write(self: Reply, out: *std.Io.Writer) std.Io.Writer.Error!void {
+        try out.print(revision_prefix ++ "{d}\n", .{hook_revision});
+        // ⚠️ 칸을 더하지 않는다(위 `revision_prefix`). 새로 알릴 것은 새 줄로 보낸다.
+        try out.print("{{\"maru-agent-hooks\":1,\"provider\":\"{s}\",\"action\":\"{s}\",\"changed\":{},\"transport\":3,\"replay_boundary\":true,\"native_ready\":{},\"received_format\":{s}}}\n", .{
+            self.provider, self.action, self.changed, self.native_ready, self.received_format,
+        });
+    }
+};
 
 /// 훅 파일 락을 기다리는 시간.
 ///
@@ -204,14 +226,15 @@ pub fn parseOutcome(out: []const u8) Outcome {
     var replay_ready: u2 = 0;
     var forwarded: u2 = 0;
     var seen_native: u2 = 0;
-    var outdated = false;
+    var revision: u32 = 0;
     while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
         if (line.len == 0) continue;
         if (std.mem.eql(u8, line, no_maru_marker)) return .no_maru;
+        if (std.mem.cutPrefix(u8, line, revision_prefix)) |text| revision = @max(revision, std.fmt.parseInt(u32, text, 10) catch 0);
         if (line[0] != '{') continue; // MOTD is not an installation reply.
         const claims_reply = std.mem.indexOf(u8, line, "\"maru-agent-hooks\"") != null;
-        var scratch: [4096]u8 = undefined;
+        var scratch: [16 * 1024]u8 = undefined;
         var fba = std.heap.FixedBufferAllocator.init(&scratch);
         const parsed = std.json.parseFromSlice(std.json.Value, fba.allocator(), line, .{ .parse_numbers = false }) catch {
             if (claims_reply) return .unknown;
@@ -254,11 +277,6 @@ pub fn parseOutcome(out: []const u8) Outcome {
                 if (received == .number_string and std.mem.eql(u8, received.number_string, "2")) forwarded |= bit;
             }
         } else if (object.get("native_ready") != null or object.get("received_format") != null) return .unknown;
-        const revision = if (object.get("hooks")) |hooks| switch (hooks) {
-            .number_string => |text| std.fmt.parseInt(u32, text, 10) catch 0,
-            else => 0,
-        } else 0;
-        if (revision < hook_revision) outdated = true;
         const previous = switch (result) {
             .ok => |ok| ok.changed,
             else => false,
@@ -269,7 +287,7 @@ pub fn parseOutcome(out: []const u8) Outcome {
         result.ok.mixed_ready = ready == 3;
         result.ok.replay_ready = replay_ready == 3;
         result.ok.format_forwarded = forwarded == 3;
-        result.ok.outdated = outdated;
+        result.ok.outdated = revision < hook_revision;
     }
     return result;
 }
@@ -476,16 +494,41 @@ test "parseOutcome accumulates provider changes and accepts JSON key order" {
     try testing.expect(!reordered.ok.changed);
 }
 
-test "훅 판 번호가 없거나 낮으면 오래된 maru 다 — 한쪽만 그래도, 앱보다 새것은 아니다" {
-    const line = "{\"maru-agent-hooks\":1,\"provider\":\"claude\",\"action\":\"install\",\"changed\":false,\"hooks\":";
-    const now = std.fmt.comptimePrint("{s}{d}}}\n", .{ line, hook_revision });
-    const next = std.fmt.comptimePrint("{s}{d}}}\n", .{ line, hook_revision + 1 });
-    try testing.expect(!parseOutcome(now).ok.outdated);
-    try testing.expect(!parseOutcome(next).ok.outdated);
-    inline for (.{ line ++ "0}\n", line ++ "\"1\"}\n", "{\"maru-agent-hooks\":1,\"changed\":true}\n" }) |old| {
+test "우리가 쓰는 답을 앱이 읽는다 — 옛 앱도(답 한 줄을 4 KB 안에서 읽는다)" {
+    var buf: [2048]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&buf);
+    for ([_][]const u8{ "claude", "codex" }) |provider| {
+        try (Reply{ .provider = provider, .action = "uninstall", .changed = false, .native_ready = false, .received_format = "null" }).write(&out);
+    }
+    try testing.expect(parseOutcome(out.buffered()).ok.outdated == false);
+    out.end = 0;
+    for ([_][]const u8{ "claude", "codex" }) |provider| {
+        try (Reply{ .provider = provider, .action = "install", .changed = true, .native_ready = true, .received_format = "2" }).write(&out);
+    }
+    const ok = parseOutcome(out.buffered()).ok;
+    try testing.expect(ok.changed and ok.mixed_ready and ok.replay_ready and ok.format_forwarded and !ok.outdated);
+
+    var replies: usize = 0;
+    var lines = std.mem.tokenizeScalar(u8, out.buffered(), '\n');
+    while (lines.next()) |line| {
+        if (line[0] != '{') continue;
+        var scratch: [4096]u8 = undefined;
+        var fba = std.heap.FixedBufferAllocator.init(&scratch);
+        const parsed = try std.json.parseFromSlice(std.json.Value, fba.allocator(), line, .{ .parse_numbers = false });
+        parsed.deinit();
+        replies += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), replies);
+}
+
+test "훅 판 번호가 없거나 낮으면 오래된 maru 다 — 앱보다 새것은 아니다" {
+    const line = "{\"maru-agent-hooks\":1,\"provider\":\"claude\",\"action\":\"install\",\"changed\":false}\n";
+    const now = std.fmt.comptimePrint(revision_prefix ++ "{d}\n", .{hook_revision});
+    const next = std.fmt.comptimePrint(revision_prefix ++ "{d}\n", .{hook_revision + 1});
+    try testing.expect(!parseOutcome(now ++ line).ok.outdated);
+    try testing.expect(!parseOutcome("motd\n" ++ next ++ line ++ next ++ line).ok.outdated);
+    inline for (.{ line, revision_prefix ++ "0\n" ++ line, revision_prefix ++ "x\n" ++ line }) |old| {
         try testing.expect(parseOutcome(old).ok.outdated);
-        try testing.expect(parseOutcome(now ++ old).ok.outdated);
-        try testing.expect(parseOutcome(old ++ now).ok.outdated);
     }
 }
 

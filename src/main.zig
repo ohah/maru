@@ -14632,14 +14632,13 @@ fn runAgentHooks(
                     native_ready = false;
                 };
         }
-        try stdout.print("{{\"maru-agent-hooks\":1,\"provider\":\"{s}\",\"action\":\"{s}\",\"changed\":{s},\"transport\":3,\"replay_boundary\":true,\"native_ready\":{s},\"received_format\":{s},\"hooks\":{d}}}\n", .{
-            opts.provider.tag(),
-            @tagName(opts.action),
-            if (changed) "true" else "false",
-            if (native_ready) "true" else "false",
-            received,
-            maru.cli.agent_hooks.hook_revision,
-        });
+        try (ah.Reply{
+            .provider = opts.provider.tag(),
+            .action = @tagName(opts.action),
+            .changed = changed,
+            .native_ready = native_ready,
+            .received_format = received,
+        }).write(stdout);
         try stdout.flush();
     }
 }

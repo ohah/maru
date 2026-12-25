@@ -15,6 +15,7 @@ const task_leftover = @import("task_leftover.zig");
 const command_catalog = @import("../command_catalog.zig");
 const sidebar_ops = @import("sidebar.zig");
 const task_merge = @import("task_merge.zig");
+const tab_ops = @import("tab.zig");
 const board = maru.session.task_board;
 const c = maru.chrome.components.task_list;
 const i18n = maru.i18n;
@@ -248,7 +249,12 @@ pub fn openTask(self: *AppSession, key: u64) bool {
 
 fn activeKey(self: *AppSession) ?u64 {
     if (self.tabs.items.len == 0) return null;
-    return pane_ops.activePane(self).activeTerm().surface.id;
+    const active = pane_ops.activePane(self).activeTerm();
+    if (active.kind != .terminal) {
+        // 비교를 누르고 있어도 곁에 보이는 대화가 지금 작업이다.
+        for (tab_ops.activeTab(self).panes.items) |pane| if (task_merge.hasAgent(pane.activeTerm())) return pane.activeTerm().surface.id;
+    }
+    return active.surface.id;
 }
 
 /// 지금 앞 창에서 보이는 터미널인가 — 그때 끝난 일은 「안 본 결과」가 아니다.
@@ -324,7 +330,7 @@ pub fn commitRename(self: *AppSession, key: u64, text: []const u8) void {
     if (std.hash.Wyhash.hash(0, name) == self.task_list.rename_seed) return;
     const tab = self.tabs.items[found.tab];
     setName(self, &found.term.surface.custom_name, name) catch return;
-    if (tab.custom_name != null and tab.panes.items.len == 1 and tab.panes.items[0].terms.items.len == 1) setName(self, &tab.custom_name, name) catch {};
+    if (tab.custom_name != null and holdsOneTerminal(tab)) setName(self, &tab.custom_name, name) catch {};
     sidebar_ops.rebuildSidebar(self) catch {};
     self.metal_dirty = true;
     self.workspaceChanged(.naming);
@@ -576,11 +582,20 @@ fn mainRepo(self: *AppSession, cwd: []const u8, buf: *[std.fs.max_path_bytes]u8)
     return buf[0..here.len];
 }
 
+/// 탭의 이름이 곧 이 작업의 이름인가. 곁에 연 비교나 문서는 세지 않는다 — 비교를 열었다고 줄의 이름이 바뀌면 안 된다.
+fn holdsOneTerminal(tab: *const root.Tab) bool {
+    var count: usize = 0;
+    for (tab.panes.items) |pane| for (pane.terms.items) |term| if (term.kind == .terminal) {
+        count += 1;
+    };
+    return count == 1;
+}
+
 /// 줄 제목. 사용자가 붙인 이름 > Claude 가 붙인 요약 > 마지막으로 뜻 있게 시킨 일 > 에이전트 이름.
 fn titleOf(self: *AppSession, tab: *root.Tab, term: *Term) []const u8 {
     _ = self;
     if (term.surface.custom_name) |name| if (name.len > 0) return name;
-    if (tab.panes.items.len == 1 and tab.panes.items[0].terms.items.len == 1) if (tab.custom_name) |name| if (name.len > 0) return name;
+    if (holdsOneTerminal(tab)) if (tab.custom_name) |name| if (name.len > 0) return name;
     if (term.agent_hub_role == .supervisor and term.task.title().len > 0) return term.task.title();
     if (term.agent_kind == .claude) {
         const summary = stripTitleMark(term.rt.observation.window_title.items);

@@ -1542,8 +1542,9 @@ pub fn captureWorkspaceTabWithEditors(self: *AppSession, arena: std.mem.Allocato
     }
     var tree: std.ArrayList(maru.session.workspace.TreeNode) = .empty;
     try Model.flattenTree(arena, tab, tab.tree, &tree);
+    const active_pane = try dropDiffPanes(arena, tab, &panes, &tree);
     return .{
-        .active_pane = tab.active_pane,
+        .active_pane = active_pane,
         // 워크스페이스(탭)의 사용자 rename(없으면 ""). 예전엔 데이터 출처가 없어 reserved placeholder였으나, 이제
         // tab.custom_name이 출처다(docs/workspace-restore.md "사용자 지정 이름과 자동 제목").
         .custom_name = try arena.dupe(u8, tab.custom_name orelse ""),
@@ -1564,6 +1565,80 @@ pub fn captureWorkspaceTabWithEditors(self: *AppSession, arena: std.mem.Allocato
         .tree = try tree.toOwnedSlice(arena),
         .panes = try panes.toOwnedSlice(arena),
     };
+}
+
+/// 비교만 든 칸은 저장하지 않는다 — 비교가 저장되지 않으므로 다시 켜면 그 자리에 연 적 없는 셸이 선다. 칸이 그것뿐이면 그대로 둔다.
+/// 남은 칸 기준의 활성 칸을 돌려준다.
+fn dropDiffPanes(
+    arena: std.mem.Allocator,
+    tab: *const Tab,
+    panes: *std.ArrayList(maru.session.workspace.Pane),
+    tree: *std.ArrayList(maru.session.workspace.TreeNode),
+) !usize {
+    const kept_index = try arena.alloc(?usize, tab.panes.items.len);
+    var kept: usize = 0;
+    for (tab.panes.items, kept_index) |pane, *slot| {
+        const only_diffs = for (pane.terms.items) |term| {
+            const entry = term.file_entry orelse break false;
+            if (entry.kind != .diff) break false;
+        } else true;
+        slot.* = if (only_diffs) null else kept;
+        if (!only_diffs) kept += 1;
+    }
+    if (kept == 0 or kept == tab.panes.items.len) return tab.active_pane;
+    for (kept_index, 0..) |slot, i| if (slot) |to| {
+        panes.items[to] = panes.items[i];
+    };
+    panes.shrinkRetainingCapacity(kept);
+    var pruned: std.ArrayList(maru.session.workspace.TreeNode) = .empty;
+    var at: usize = 0;
+    _ = try pruneTree(arena, tree.items, &at, kept_index, &pruned);
+    tree.* = pruned;
+    return kept_index[tab.active_pane] orelse 0;
+}
+
+/// 앞에서부터 적힌 나무에서 버릴 잎을 뺀다. 한쪽만 남은 분할은 남은 쪽으로 접힌다. 이 가지에 남은 것이 있는가를 돌려준다.
+fn pruneTree(
+    arena: std.mem.Allocator,
+    nodes: []const maru.session.workspace.TreeNode,
+    at: *usize,
+    kept_index: []const ?usize,
+    out: *std.ArrayList(maru.session.workspace.TreeNode),
+) !bool {
+    const node = nodes[at.*];
+    at.* += 1;
+    switch (node) {
+        .leaf => |pane| {
+            try out.append(arena, .{ .leaf = kept_index[pane] orelse return false });
+            return true;
+        },
+        .split => {
+            const mark = out.items.len;
+            try out.append(arena, node);
+            const first = try pruneTree(arena, nodes, at, kept_index, out);
+            const second = try pruneTree(arena, nodes, at, kept_index, out);
+            if (!first or !second) _ = out.orderedRemove(mark);
+            return first or second;
+        },
+    }
+}
+
+test "agent hub native: 비교만 든 칸을 뺀 나무 — 한쪽만 남은 분할은 접히고 번호가 당겨진다" {
+    const Node = maru.session.workspace.TreeNode;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const across: Node = .{ .split = .{ .direction = .horizontal, .ratio_milli = 300 } };
+    const down: Node = .{ .split = .{ .direction = .vertical, .ratio_milli = 500 } };
+    // 가로(0, 세로(2, 1)) 에서 1 을 뺀다.
+    var out: std.ArrayList(Node) = .empty;
+    var at: usize = 0;
+    try std.testing.expect(try pruneTree(arena.allocator(), &.{ across, .{ .leaf = 0 }, down, .{ .leaf = 2 }, .{ .leaf = 1 } }, &at, &.{ 0, null, 1 }, &out));
+    try std.testing.expectEqualDeep(@as([]const Node, &.{ across, .{ .leaf = 0 }, .{ .leaf = 1 } }), out.items);
+    // 세로(1, 0) 에서 1 을 빼면 분할이 없어진다.
+    out = .empty;
+    at = 0;
+    try std.testing.expect(try pruneTree(arena.allocator(), &.{ down, .{ .leaf = 1 }, .{ .leaf = 0 } }, &at, &.{ 0, null }, &out));
+    try std.testing.expectEqualDeep(@as([]const Node, &.{.{ .leaf = 0 }}), out.items);
 }
 
 /// 컬렉션에 안 든 Tab을 teardown·해제한다(closeTab의 teardown 부분 — 단, tabs/surface_ptrs는 호출자가 관리).

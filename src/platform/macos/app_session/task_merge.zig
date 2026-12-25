@@ -132,7 +132,7 @@ pub fn pump(self: *AppSession) void {
 }
 
 /// 새 폴더의 결과를 볼 만한 터미널인가 — AI 가 떠 있거나, 새 작업의 AI 가 떴다가 꺼졌다.
-fn hasAgent(term: *const Term) bool {
+pub fn hasAgent(term: *const Term) bool {
     return term.kind == .terminal and (term.agent_kind != .none or (term.task.launched and term.task.ran));
 }
 /// 하던 일이 없나. 승인을 기다리는 것은 일하는 **도중**이다 — 그때의 폴더는 반쯤 고친 것이다.

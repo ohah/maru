@@ -97838,6 +97838,13 @@ test "task launch: 새 폴더에 .env 를 가져오고, 준비 명령은 신뢰�
 // ── task merge
 const task_merge_ops = @import("app_session/task_merge.zig");
 
+test "task merge: 비교를 놓을 자리 — 아주 넓으면 옆, 보통은 위, 낮은 창은 나누지 않는다" {
+    const review = @import("app_session/review_pane.zig");
+    try std.testing.expectEqual(layout_math.PaneDropZone.right, review.zoneFor(170, 20).?);
+    try std.testing.expectEqual(layout_math.PaneDropZone.top, review.zoneFor(169, 30).?);
+    try std.testing.expect(review.zoneFor(169, 29) == null);
+}
+
 test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋해 합친 뒤 닫으면 폴더와 브랜치가 정리된다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;
@@ -97932,8 +97939,13 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
             return s.git_result != null and s.git_inflight == 0 and task_merge_ops.dockItems(s, scratch.allocator()).len == 3;
         }
         fn compared(s: *AppSession) bool {
-            const entry = pane_ops.activePane(s).activeTerm().file_entry orelse return false;
-            return entry.diff_ready;
+            return beside(s).?.diff_ready;
+        }
+        /// 대화와 나란히 선 칸의 비교.
+        fn beside(s: *AppSession) ?*dock_panel.Entry {
+            const now = tab_ops.activeTab(s);
+            if (now.panes.items.len != 2) return null;
+            return now.panes.items[1 - now.active_pane].activeTerm().file_entry;
         }
     };
     try taskLaunchTickUntil(session, session, Dock.ready);
@@ -97942,8 +97954,28 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
     try std.testing.expectEqualStrings("a.txt", items[1].commit_file.name);
     try std.testing.expectEqualStrings("main", scm_dock_ops.scmBaseRefFor(session, session.git_repo.?)); // 원격이 없어도 기준이 있다
     scm_dock_ops.applyScmDockIntent(session, .{ .open_turn_file = 0 });
-    const shown = pane_ops.activePane(session).activeTerm().file_entry.?;
+    // 비교는 대화를 덮지 않는다 — 곁에 서고 키보드는 대화에 남는다. 다음 파일은 같은 자리를 바꿔 쓴다.
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == term);
+    scm_dock_ops.applyScmDockIntent(session, .{ .open_turn_file = 1 });
+    try std.testing.expectEqualStrings("new.txt", std.fs.path.basename(Dock.beside(session).?.path));
+    scm_dock_ops.applyScmDockIntent(session, .{ .open_turn_file = 0 });
+    scm_dock_ops.applyScmDockIntent(session, .{ .open_turn_file = 0 }); // 두 번 눌러도 자리가 옮겨 가지 않는다
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == term);
+    const shown = Dock.beside(session).?;
+    try std.testing.expectEqualStrings("a.txt", std.fs.path.basename(shown.path));
+    var open_files: usize = 0;
+    var files = file_panel_ops.fileEntries(session);
+    while (files.next()) |_| open_files += 1;
+    try std.testing.expectEqual(@as(usize, 1), open_files);
     try std.testing.expectEqual(dock_panel.DiffBase.task, shown.diff_base);
+    try std.testing.expectEqualStrings(tab.custom_name.?, task_list.ownTitle(session, key).?); // 비교를 열어도 이름은 그대로다
+    // 비교를 눌러도 곁의 대화가 지금 작업이고, 비교만 든 칸은 저장하지 않는다.
+    pane_ops.focusPane(session, 1 - tab.active_pane);
+    session.window_focused = true;
+    try std.testing.expect(task_list.watching(session, term));
+    const saved = try tab_ops.captureWorkspaceTab(session, arena.allocator(), tab);
+    try std.testing.expectEqual([3]usize{ 1, 1, 0 }, [3]usize{ saved.panes.len, saved.tree.len, saved.active_pane });
+    pane_ops.focusPane(session, 1 - tab.active_pane);
     try taskLaunchTickUntil(session, session, Dock.compared);
     try std.testing.expectEqualStrings("one\ntwo\n", shown.diff_original);
     try std.testing.expectEqualStrings("one\n2\nthree\n", shown.diff_modified);

@@ -285,6 +285,8 @@ pub const Entry = struct {
     /// diff entry 전용. 어느 기준으로 비교하는지 — 유일성 키의 일부이고(§3.5) 읽을 blob도 이 값이 정한다.
     /// diff가 아닌 kind에서는 의미가 없다(`.unstaged` 기본값을 읽지 않는다).
     diff_base: DiffBase = .unstaged,
+    /// 대화 곁에 잠깐 연 비교 — 다음 비교가 이 자리를 대신 쓴다(macOS `review_pane.zig`).
+    peek: bool = false,
     /// diff entry 전용. 저장소 루트 기준 상대경로 — `git show <rev>:<path>`가 그 형태를 요구한다. entry의 `path`는
     /// 절대경로라 그대로 못 쓴다. 소유는 entry에 있고 `path`와 같은 시점에 해제된다.
     diff_rel_path: []u8 = &.{},

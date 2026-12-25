@@ -20,6 +20,7 @@ const app_session_mod = @import("../app_session.zig");
 const AppSession = app_session_mod.AppSession;
 const term_ops = @import("term.zig");
 const agent_ops = @import("agent.zig");
+const review_pane = @import("review_pane.zig");
 const scroll_ops = @import("scroll.zig");
 const diag_gate = app_session_mod.diag_gate;
 const git_command = app_session_mod.git_command;
@@ -1970,11 +1971,8 @@ pub fn openRevDiffTerm(
     orig_rel_path: ?[]const u8,
     commit_oid: []const u8,
 ) void {
-    if (diffTermForCommit(self, abs_path, base, commit_oid)) |existing| {
-        _ = self.activateExistingFileTerm(existing);
-        return;
-    }
-    const opened = pane_ops.openFileTermInActivePane(self, abs_path, .diff) catch return;
+    if (diffTermForCommit(self, abs_path, base, commit_oid)) |existing| return review_pane.show(self, existing);
+    const opened = review_pane.open(self, abs_path) catch return;
     const entry = opened.term.file_entry orelse return;
     entry.diff_base = base;
     self.freeDiffPaths(entry);
@@ -2000,11 +1998,8 @@ pub fn openTurnDiffTerm(
     base_tree: []const u8,
     head_tree: []const u8,
 ) void {
-    if (diffTermForTurn(self, abs_path, base_tree, head_tree)) |existing| {
-        _ = self.activateExistingFileTerm(existing);
-        return;
-    }
-    const opened = pane_ops.openFileTermInActivePane(self, abs_path, .diff) catch return;
+    if (diffTermForTurn(self, abs_path, base_tree, head_tree)) |existing| return review_pane.show(self, existing);
+    const opened = review_pane.open(self, abs_path) catch return;
     const entry = opened.term.file_entry orelse return;
     entry.diff_base = .turn_range;
     self.freeDiffPaths(entry);
@@ -2044,11 +2039,8 @@ pub fn openDiffTerm(
     orig_rel_path: ?[]const u8,
     base: dock_panel.DiffBase,
 ) void {
-    if (diffTermFor(self, abs_path, base)) |existing| {
-        _ = self.activateExistingFileTerm(existing);
-        return;
-    }
-    const opened = pane_ops.openFileTermInActivePane(self, abs_path, .diff) catch return;
+    if (diffTermFor(self, abs_path, base)) |existing| return review_pane.show(self, existing);
+    const opened = review_pane.open(self, abs_path) catch return;
     const entry = opened.term.file_entry orelse return;
     entry.diff_base = base;
     // 옛 값이 있으면 먼저 푼다 — 대입만 하면 그 할당이 회수 불가가 된다(리뷰에서 잡힌 누수).

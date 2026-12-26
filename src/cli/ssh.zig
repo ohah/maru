@@ -98,6 +98,8 @@ const notify_lifecycle =
 /// **접속 자체가 안 되는 것과 끊긴 것을 시간으로 가른다.** 호스트 오타·방화벽이면 ssh가 곧바로 255로
 /// 죽는데, 그것을 끊김으로 보면 **영원히 재시도한다**. 2초를 못 넘긴 세션이 3번 연속이면 포기한다
 /// (`date +%s`가 없는 환경에서는 t0이 0이라 이 판정을 건너뛴다 — 그때는 사용자가 Ctrl-C로 끊는다).
+/// **한 번이라도 2초를 넘긴 접속(`lived`)은 포기하지 않는다.** 주소가 맞는 것은 이미 증명됐고, 노트북을 열고 Wi-Fi가
+/// 붙기까지 ssh는 「Network is unreachable」로 곧바로 죽는다. 그것까지 세면 1+2+4초 만에 끝난다(사용자 실측 2026-12-26).
 ///
 /// **시각은 숫자인지 검사하고 쓴다.** `date`가 숫자가 아닌 것을 내면(`+%s`를 모르는 구현이 인자를 그대로
 /// 되돌리는 경우) `$((t1 - t0))`이 **문법 오류로 셸을 그 자리에서 죽인다** — 적대적 검증에서 실제로 그렇게
@@ -146,7 +148,7 @@ const session_loop =
     "2) env TERM=\"$tv\" COLORTERM=truecolor LC_MARU_PANE=\"$lcp\" LC_MARU_LOG_FORMAT=\"$lcf\" ssh $ka -o SendEnv=COLORTERM $lce -o ControlPath=\"$ctl\" \"$@\" ;; " ++
     "*) env TERM=\"$tv\" COLORTERM=truecolor LC_MARU_PANE=\"$lcp\" LC_MARU_LOG_FORMAT=\"$lcf\" ssh $ka -o SendEnv=COLORTERM $lce \"$@\" ;; " ++
     "esac; }; " ++
-    "run() { native_probe \"$@\"; attempt=1; delay=1; short=0; while :; do " ++
+    "run() { native_probe \"$@\"; attempt=1; delay=1; short=0; lived=0; while :; do " ++
     "[ \"$nf\" = 1 ] && begin_notify; " ++
     "t0=$(date +%s 2>/dev/null || printf 0); case \"$t0\" in ''|*[!0-9]*) t0=0 ;; esac; " ++
     "watch_place; " ++
@@ -180,8 +182,8 @@ const session_loop =
     // 바꾼다 — 그 결정은 이 절과 별개다(docs/ssh-integration.md §10.7).
     "printf '\\033[?1004l\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1006l\\033[?2004l\\033[?1l\\033[<16u'; " ++
     "t1=$(date +%s 2>/dev/null || printf 0); case \"$t1\" in ''|*[!0-9]*) t1=0 ;; esac; " ++
-    "if [ \"$t0\" != 0 ] && [ \"$t1\" != 0 ] && [ $((t1 - t0)) -lt 2 ]; then short=$((short + 1)); else short=0; delay=1; fi; " ++
-    "if [ \"$short\" -ge 3 ]; then printf 'maru ssh: cannot reach %s -- giving up after %s attempts\\n' \"$dest\" \"$attempt\" >&2; forget_place; return \"$rc\"; fi; " ++
+    "if [ \"$t0\" != 0 ] && [ \"$t1\" != 0 ] && [ $((t1 - t0)) -lt 2 ]; then short=$((short + 1)); else short=0; delay=1; lived=1; fi; " ++
+    "if [ \"$lived\" = 0 ] && [ \"$short\" -ge 3 ]; then printf 'maru ssh: cannot reach %s -- giving up after %s attempts\\n' \"$dest\" \"$attempt\" >&2; forget_place; return \"$rc\"; fi; " ++
     "printf 'maru ssh: connection to %s lost (ssh exit 255)\\n' \"$dest\" >&2; " ++
     "printf 'maru ssh: reconnecting in %ss (attempt %s) -- Enter: now, Ctrl-C: cancel\\n' \"$delay\" \"$attempt\" >&2; " ++
     "wait_retry \"$delay\"; " ++
@@ -962,7 +964,7 @@ test "wrapper 스크립트: 재접속은 255에만·원격 command엔 안 걸고
     try std.testing.expect(std.mem.indexOf(u8, s, "[ \"$rcon\" = 1 ] || return \"$rc\"") != null); // 정책 off면 그대로 반환
     try std.testing.expect(std.mem.indexOf(u8, s, "[ \"$rc\" = 255 ] || return \"$rc\"") != null); // 원격 종료 코드는 흘려보낸다
     try std.testing.expect(std.mem.indexOf(u8, s, "[ \"$elig\" = 1 ] || rcon=0") != null); // `maru ssh host cmd`는 재실행하지 않는다
-    try std.testing.expect(std.mem.indexOf(u8, s, "if [ \"$short\" -ge 3 ]") != null); // 접속 자체가 안 되면 포기
+    try std.testing.expect(std.mem.indexOf(u8, s, "if [ \"$lived\" = 0 ] && [ \"$short\" -ge 3 ]") != null); // 한 번도 못 붙었으면 포기
     try std.testing.expect(std.mem.indexOf(u8, s, "delay=$((delay * 2)); [ \"$delay\" -gt 30 ] && delay=30") != null); // 백오프와 상한
     try std.testing.expect(std.mem.indexOf(u8, s, "wait_retry() { if [ -n \"$BASH_VERSION\" ] && [ -t 0 ]; then read -t") != null); // Enter로 건너뛰기(bash·tty)
 
@@ -976,7 +978,7 @@ test "wrapper 스크립트: 재접속은 255에만·원격 command엔 안 걸고
     try std.testing.expect(reset_at > guard_at);
     // 포기 경로(`short >= 3`)보다 **앞**이어야 한다 — 되살리기를 포기하고 로컬 셸로 돌아갈 때도
     // 모드가 남으면 안 된다.
-    const giveup_at = std.mem.indexOf(u8, s, "if [ \"$short\" -ge 3 ]") orelse return error.TestExpectedGiveUp;
+    const giveup_at = std.mem.indexOf(u8, s, "[ \"$short\" -ge 3 ]") orelse return error.TestExpectedGiveUp;
     try std.testing.expect(reset_at < giveup_at);
 }
 
@@ -1150,6 +1152,23 @@ test "재접속 루프(실행): 안 붙는 호스트는 3번 만에 포기한다
     try std.testing.expect(std.mem.indexOf(u8, text, "try4") == null);
     try std.testing.expect(std.mem.indexOf(u8, text, "giving up") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "rc=255") != null);
+}
+
+test "재접속 루프(실행): 한 번 붙었던 접속은 네트워크가 없는 동안 바로바로 실패해도 포기하지 않는다" {
+    // 노트북을 열면 Wi-Fi 가 붙기까지 몇 초 동안 ssh 는 「Network is unreachable」 로 그 자리에서 죽는다. 그것을 호스트
+    // 오타와 똑같이 세면 1+2+4초 만에 포기한다. 몇 시간을 붙어 있던 접속이 그렇게 끝났다(사용자 실측 2026-12-26).
+    if (builtin.os.tag != .macos and builtin.os.tag != .linux) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var buf: [8192]u8 = undefined;
+    // 첫 세션만 100초를 살고 나머지는 0초다. `date` 는 `$( )` 안에서 불리지만 ssh 가 센 `n` 은 거기서도 보인다.
+    const text = try runSessionLoop(a, "rcon=1; date() { [ \"$n\" -ge 1 ] && printf 200 || printf 100; }; wait_retry() { printf 'wait%s\n' \"$1\"; }; " ++
+        "ssh() { n=$((n+1)); printf 'try%s\n' \"$n\"; [ \"$n\" -ge 8 ] && return 0; return 255; };", &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "giving up") == null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "try8") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "rc=0") != null);
+    // 그동안에도 간격은 늘어 30초에서 멈춘다. 네트워크가 없는 내내 1초마다 두드리지 않는다.
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "wait1\n"));
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "wait30\n"));
 }
 
 /// ssh 가 받은 인자를 «call N: …» 로 찍고 두 번째에 정상 종료하는 준비 구절. 표식 파일은 진짜로 만든다.

@@ -7,7 +7,8 @@
 끊는 방법이 둘이다.
   cut     양쪽이 모두 끊긴 것을 안다. 서버의 셸도 그 자리에서 죽는다.
   freeze  서버는 끊긴 줄 모른다(노트북 덮개·Wi-Fi 전환). 옛 셸이 계속 살아 있다.
-설계: docs/ssh-integration.md §11.
+outage 는 끊긴 뒤 한동안 네트워크가 아예 없는 경우다. 그동안 ssh 는 곧바로 실패한다.
+설계: docs/ssh-integration.md §10.4·§11.
 """
 import argparse
 import os
@@ -17,6 +18,7 @@ import select
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
@@ -35,6 +37,7 @@ class Proxy:
         self.listener = socket.create_server(('127.0.0.1', 0))
         self.port = self.listener.getsockname()[1]
         self.links = []
+        self.refuse = False
         threading.Thread(target=self.accept, daemon=True).start()
 
     def accept(self):
@@ -43,6 +46,11 @@ class Proxy:
                 left, _ = self.listener.accept()
             except OSError:
                 return
+            if self.refuse:
+                # 바로 끊는다(RST). ssh 는 «Network is unreachable» 때처럼 그 자리에서 255 로 끝난다.
+                left.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                left.close()
+                continue
             right = socket.create_connection(('127.0.0.1', self.target))
             link = {'ends': (left, right), 'frozen': False}
             self.links.append(link)
@@ -157,6 +165,8 @@ class Pane:
         return None
 
     def close(self):
+        if self.pid:
+            self.finished(0.1)  # 스스로 끝난 래퍼는 먼저 거둔다. 맥은 좀비만 남은 묶음에 신호를 보내면 EPERM 이다.
         # 탭을 닫을 때 Maru 가 하는 순서 그대로다(src/pty/macos.zig shutdownChild): 묶음에 HUP → 60ms → TERM → 60ms → KILL.
         for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGKILL):
             if not self.pid:
@@ -511,6 +521,25 @@ def restricted(w, how):
     p.expect('This account is restricted', since=at)
 
 
+def outage(w, how):
+    p = w.open()
+    p.ready()
+    p.send('tmux -f /dev/null new-session -s work')
+    p.expect(r'\[work')
+    inside = p.ask('echo $$')
+    w.wait_state('tmux')
+    w.proxy.refuse = True
+    at = w.drop(how)[0]
+    # 연달아 세 번 바로 실패해도 포기하지 않는다. 노트북을 열고 Wi-Fi 가 붙기까지 몇 초는 늘 이렇다.
+    p.expect(r'reconnecting in 8s \(attempt 4\)', 40, at)
+    w.proxy.refuse = False
+    back = len(p.text)
+    p.send('')  # Enter 는 기다리지 않고 바로 다시 붙는다.
+    p.expect(r'\[work', 6, back)
+    p.pump(1)
+    assert p.ask('echo $$') == inside, 'tmux 안의 셸이 바뀌었다'
+
+
 def remote_command(w, how):
     p = w.open()
     p.ready()
@@ -534,7 +563,7 @@ def closed_tab(w, how):
     assert not [l for l in w.leftovers() if '__ssh-resume-watch' in l], w.leftovers()
 
 
-CASES = {f.__name__: f for f in (folder, tmux, tmux_exec, tmux_gone, claude, codex, codex_twins, two_panes, opened_together, claim_rules, turned_off, restricted, remote_command, closed_tab)}
+CASES = {f.__name__: f for f in (folder, tmux, tmux_exec, tmux_gone, claude, codex, codex_twins, two_panes, opened_together, claim_rules, turned_off, restricted, outage, remote_command, closed_tab)}
 
 
 def main():

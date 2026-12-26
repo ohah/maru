@@ -95925,6 +95925,62 @@ test "task launch: project 는 연결된 worktree 안에서 주 저장소를 내
     try std.testing.expectEqual(cases.len + 1, session.tabs.items.len);
 }
 
+test "task launch: 총괄이 새 작업을 제 폴더에 띄우고, 보던 화면은 옮기지 않는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var fx: TaskLaunchFixture = undefined;
+    try fx.init(a);
+    defer fx.deinit();
+    try fx.git(&.{ "init", "-q" });
+    try fx.git(&.{ "commit", "-q", "--allow-empty", "-m", "first" });
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    session.loaded_config.config.shell.command = fx.shellPath();
+    var at_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const chief_tab = try taskLaunchShellAt(session, try fx.path(&at_buf, "my repo"));
+    const chief = chief_tab.activePane().activeTerm();
+    fakeAgent(chief, .codex, .idle, "work", "done.");
+    chief.task.chief = true;
+    const viewed = tab_ops.activeTab(session);
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const New = struct {
+        fn call(from: *Term, al: std.mem.Allocator, params: anytype) !std.json.Value {
+            return task_chief_ops.execute(al, from.surface.id, "tasks.new", try @import("control_automation.zig").json(al, params));
+        }
+    };
+    try std.testing.expectError(error.EmptyMessage, New.call(chief, arena.allocator(), .{ .title = "x", .prompt = "  " }));
+    const made = (try New.call(chief, arena.allocator(), .{ .title = "Fix login", .prompt = "/clear the cache" })).object;
+    try std.testing.expectEqualStrings("own_folder", made.get("folder").?.string);
+    try std.testing.expect(tab_ops.activeTab(session) == viewed);
+    const id: u64 = @intCast(made.get("id").?.integer);
+    const Made = struct {
+        session: *AppSession,
+        id: u64,
+        folder: []const u8,
+        fn term(ctx: @This()) *Term {
+            return @import("app_session/task_list.zig").findTerm(ctx.session, ctx.id).?.term;
+        }
+        fn check(ctx: @This()) bool {
+            var buf: [std.fs.max_path_bytes]u8 = undefined;
+            return std.mem.eql(u8, task_launch_ops.taskFolder(ctx.session, ctx.term(), &buf) orelse return false, ctx.folder);
+        }
+    };
+    var folder_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const task: Made = .{ .session = session, .id = id, .folder = try fx.path(&folder_buf, "my repo.tasks/fix-login") };
+    // 이름은 제목에서 짓고, 끝나면 총괄에게 알릴 일이다. 작업이 없던 프로젝트라 Claude 로 뜬다.
+    try std.testing.expect(task.term().task.errand and task.term().task.prompted and task.term().task.provider == .claude);
+    try std.testing.expectEqualStrings("Fix login", @import("app_session/task_list.zig").titleFor(session, id).?);
+    try taskLaunchTickUntil(session, task, Made.check);
+
+    // 여덟이 돌면 더 띄우지 않는다.
+    var others: [maru.session.task_chief.max_running]*Term = undefined;
+    for (&others) |*term| term.* = (try taskLaunchShellAt(session, try fx.path(&at_buf, "my repo"))).activePane().activeTerm();
+    for (others) |term| fakeAgent(term, .claude, .running, "work", ""); // 셸을 세우는 tick 이 종류를 다시 읽으므로 맨 나중에
+    try std.testing.expectError(error.TooManyTasksRunning, New.call(chief, arena.allocator(), .{ .title = "x", .prompt = "y" }));
+}
+
 test "task launch: 두 작업이 다른 폴더를 얻고, 닫으면 변경이 없는 폴더만 지운다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;

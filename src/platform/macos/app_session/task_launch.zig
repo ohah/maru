@@ -35,6 +35,10 @@ pub const Request = struct {
     prompt: []const u8,
     provider: Provider,
     place: Place,
+    /// 이 프로젝트 폴더에서(주 저장소 루트이거나, 저장소가 아니면 그 폴더). null 이면 지금 보고 있는 터미널의 자리다.
+    at: ?[]const u8 = null,
+    /// 작업의 이름. 비면 할 일 글에서 짓는다.
+    title: []const u8 = "",
 };
 
 /// 새 작업이 돌 프로젝트 폴더 — 활성 터미널의 git 저장소 루트(연결된 worktree 안이면 **주 저장소** 루트). git 저장소가 아니면
@@ -55,12 +59,18 @@ pub fn project(self: *AppSession, buf: []u8) ?Project {
 
 /// 새 워크스페이스에 AI 를 띄운다. 느린 일(git worktree add)은 그 터미널 안에서 돈다 — 화면을 멈추지 않는다.
 pub fn start(self: *AppSession, request: Request) !void {
+    _ = try begin(self, request);
+}
+
+/// 위와 같고, 새로 뜬 터미널의 번호를 돌려준다.
+pub fn begin(self: *AppSession, request: Request) !u64 {
     if (self.tabsBlocked()) return error.TabsBlocked;
     var arena = std.heap.ArenaAllocator.init(self.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const config = &self.loaded_config.config;
 
+    const name = if (request.title.len > 0) request.title else request.prompt;
     var place_buf: PathBuf = undefined;
     var launch: pure.Launch = .{
         .folder = "",
@@ -70,18 +80,22 @@ pub fn start(self: *AppSession, request: Request) !void {
         .failed_text = maru.i18n.t(.task_folder_add_failed),
     };
     switch (request.place) {
-        .here => launch.folder = activeCwd(self, &place_buf) orelse return error.NoFolder,
+        .here => launch.folder = request.at orelse activeCwd(self, &place_buf) orelse return error.NoFolder,
         .worktree => {
-            const target = project(self, &place_buf) orelse return error.NoFolder;
-            if (!target.is_repo) return error.NotRepository;
-            const picked = try pickName(self, a, target.path, request.prompt);
-            launch.repo = target.path;
+            const repo = if (request.at) |at| at: {
+                break :at mainRepo(self, at, &place_buf) orelse return error.NotRepository;
+            } else active: {
+                const target = project(self, &place_buf) orelse return error.NoFolder;
+                break :active if (target.is_repo) target.path else return error.NotRepository;
+            };
+            const picked = try pickName(self, a, repo, name);
+            launch.repo = repo;
             launch.folder = picked.folder;
             launch.branch = picked.branch;
-            launch.setup = try task_setup.read(self, a, target.path, request.prompt);
+            launch.setup = try task_setup.read(self, a, repo, name);
         },
     }
-    try open(self, a, launch, .{ .prompt = request.prompt, .cwd = if (request.place == .worktree) launch.repo else launch.folder, .reserve = request.place == .worktree });
+    return open(self, a, launch, .{ .prompt = name, .cwd = if (request.place == .worktree) launch.repo else launch.folder, .reserve = request.place == .worktree });
 }
 
 /// 남은 작업 폴더에서 새 터미널을 열어 하던 대화를 잇는다.
@@ -92,7 +106,7 @@ pub fn resumeFolder(self: *AppSession, folder: []const u8, provider: Provider, n
     defer arena.deinit();
     const a = arena.allocator();
     const shell = root.resolveConfiguredShell(self.loaded_config.config.shell.command);
-    try open(self, a, .{
+    _ = try open(self, a, .{
         .folder = folder,
         .provider = provider,
         .prompt = "",
@@ -105,11 +119,11 @@ pub fn resumeFolder(self: *AppSession, folder: []const u8, provider: Provider, n
 /// 총괄 대화의 터미널을 띄운다. 인자는 부르는 쪽(`task_chief.zig`)이 `resume_args` 에 다 지어 온다.
 pub fn openChief(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch) !void {
     if (self.tabsBlocked()) return error.TabsBlocked;
-    try open(self, a, launch, .{ .prompt = maru.i18n.t(.chief_title), .cwd = launch.folder, .resumed = true, .chief = true });
+    _ = try open(self, a, launch, .{ .prompt = maru.i18n.t(.chief_title), .cwd = launch.folder, .resumed = true, .chief = true });
 }
 
 const Opening = struct {
-    /// 할 일 글(이름을 짓는다). 이어 여는 폴더면 그 이름이다.
+    /// 이름을 지을 글. 할 일 글이거나, 따로 준 이름이거나, 이어 여는 폴더의 이름이다.
     prompt: []const u8,
     cwd: []const u8,
     /// 터미널이 그 폴더에 설 때까지 예약한다 — 새 이름이 겹치지 않고, 이어 여는 폴더가 「남은 폴더」에 남지 않게.
@@ -119,7 +133,7 @@ const Opening = struct {
     chief: bool = false,
 };
 
-fn open(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, how: Opening) !void {
+fn open(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, how: Opening) !u64 {
     const config = &self.loaded_config.config;
     var plan = try maru.agent_shell.Plan.init(a, .{ .shell = launch.shell, .argv = try pure.argv(a, launch) });
     defer plan.deinit();
@@ -146,7 +160,7 @@ fn open(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, how: Openi
         .claude => .claude,
         .codex => .codex,
     };
-    mark.prompted = !how.resumed and std.mem.trim(u8, how.prompt, " \t\r\n").len > 0;
+    mark.prompted = !how.resumed and std.mem.trim(u8, launch.prompt, " \t\r\n").len > 0;
     mark.worked = how.resumed and !how.chief; // 꺼지면 처음부터가 아니라 다시 그 대화로
     mark.chief = how.chief;
     if (reserved) |folder| reservations.appendAssumeCapacity(.{ .folder = folder, .surface = tab.activePane().activeTerm().surface.id });
@@ -159,6 +173,7 @@ fn open(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, how: Openi
     sidebar_ops.rebuildSidebar(self) catch {};
     self.metal_dirty = true;
     self.workspaceChanged(.naming);
+    return tab.activePane().activeTerm().surface.id;
 }
 
 /// 이 터미널이 우리가 만든 작업 폴더에서 돌고 있으면 그 폴더 경로(호출자 버퍼). 심링크를 푼 경로라 같은 폴더면 글자도 같다.

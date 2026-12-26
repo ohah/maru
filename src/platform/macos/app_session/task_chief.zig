@@ -431,6 +431,7 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
         for (all) |member| try tasks.append(a, try describe(a, member));
         return json(a, .{ .project = project, .tasks = tasks.items });
     }
+    if (std.mem.eql(u8, method, "tasks.new")) return new(a, caller, project, all, params.object);
     const key = ops.integer(params.object.get("id").?);
     const target = for (all) |member| {
         if (member.term.surface.id == key) break member;
@@ -458,6 +459,31 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
         }) else null });
     }
     return error.UnimplementedMethod;
+}
+
+/// 새 작업을 띄운다. 사용자가 보던 화면은 그대로 둔다.
+fn new(a: std.mem.Allocator, caller: Found, project: []const u8, all: []const Found, p: std.json.ObjectMap) !std.json.Value {
+    const self = caller.owner;
+    const said = std.mem.trim(u8, p.get("prompt").?.string, " \t\r\n");
+    const title = try pure.quote(a, p.get("title").?.string, board.max_title_bytes);
+    if (said.len == 0 or title.len == 0) return error.EmptyMessage;
+    var busy: usize = 0;
+    for (all) |member| busy += @intFromBool(member.term.agent_state == .running or (member.term.task.launched and !member.term.task.ran));
+    if (busy >= pure.max_running) return error.TooManyTasksRunning;
+    var folder_buf: PathBuf = undefined;
+    const folder = localFolder(self, caller.term, &folder_buf) orelse return error.NoFolder;
+    const own = if (p.get("place")) |v| std.mem.eql(u8, v.string, "own_folder") else task_list.mainRepo(self, folder, try a.create(PathBuf)) != null;
+    const viewed = if (self.tabs.items.len > 0) pane_ops.activePane(self).activeTerm().surface.id else null;
+    const key = try task_launch.begin(self, .{
+        .prompt = try std.mem.concat(a, u8, &.{ i18n.t(.chief_tag), said }),
+        .title = title,
+        .provider = if (p.get("agent")) |v| std.meta.stringToEnum(task_launch.Provider, v.string).? else try commonProvider(project, a),
+        .place = if (own) .worktree else .here,
+        .at = folder,
+    });
+    if (task_list.findTerm(self, key)) |found| found.term.task.errand = true; // 끝나면 총괄에게 알린다
+    if (viewed) |surface| _ = self.activateSurfaceById(surface);
+    return json(a, .{ .id = key, .title = title, .status = "starting", .folder = if (own) "own_folder" else "project_folder" });
 }
 
 const Entry = struct {

@@ -324,6 +324,13 @@ continuation·atlas slot 재사용)는 그대로이고 수치만 「글자 수�
    **빈 비트맵**을 올린다(엉뚱한 글자 대신 빈 칸). 실패는 여전히 `rasterizer_failed` skip 으로 관측된다. 판정자: `renderer/glyph_placement.zig`(실제 아틀라스·가짜 텍스처, `test`),
    `tests/glyph_placement_wiring_boundary.zig`(배선, `check-boundaries`).
 
+7. **도형으로 도는 것은 따로 바꿔 놓는다**(2026-12-26). 이 경로는 글자 셀만 바꾸고, 사이드바 글자의 입력이 그대로면 교체 자체를
+   건너뛴다. 작업 목록의 도는 점은 글자가 아니라 `gpu_quads` 라서 위상이 넘어가도 화면에 안 나갔고, 터미널 출력처럼 다른 이유로
+   전체 투영이 돌 때만 띄엄띄엄 움직였다(사용자 보고 — 「카드 스피너처럼 부드럽지 않다」). `task_list.stepSpinner` 가 지난 투영이
+   내보낸 점들을 `MetalFrameBuffer.swapQuads` 로 새 위상과 맞바꾸고 `generation` 을 올린다. 셰이핑·아틀라스 배치가 없고 다른 도형은
+   그대로다. 자리는 번호가 아니라 **내용**으로 찾는다 — 못 찾으면 `metal_dirty` 로 전체 투영에 맡긴다. 새로 도는 도형을 사이드바에
+   더하면 같은 길에 실어야 한다.
+
 렌더러(`maru_metal_renderer.m`)·Swift(`MaruAppHost.swift`)·ABI **무변경**(whole-frame 재draw + generation 게이트가 그대로 동작, retained `self.cells`가 byte-identical로 다시 그려져 tearing 없음).
 
 **대안 옵션 B(사이드바 전용 atlas)**는 grow/repack 간섭을 원천 차단하나 침습이 크다(UV 재정규화 완전 분리). 스피너 글리프가 소수라 generation 폴백으로 충분 — B는 chrome이 대량 글리프를 쓰게 되면 재검토.

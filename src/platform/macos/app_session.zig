@@ -22242,6 +22242,8 @@ pub const AppSession = struct {
                 self.metal_dirty = true; // 스크롤이 이미 세웠지만, 기하를 바꾼 다른 경로가 빠뜨려도 전체 투영이 온다
                 self.chrome_dirty = false;
             } else if (builtin.os.tag == .macos) {
+                // 작업 목록의 도는 점은 도형이라 아래의 셀 교체에 안 실린다. 글자가 그대로여서 교체를 건너뛸 때도 움직여야 한다.
+                @import("app_session/task_list.zig").stepSpinner(self);
                 var collected: std.ArrayList(CollectedPane) = .empty;
                 defer {
                     for (collected.items) |*c| c.deinit(self.allocator);
@@ -61888,6 +61890,62 @@ test "agent hub native task list raises what just finished, newest first, and ke
     // 답할 것이 없으면 ⌘⇧U 는 가장 최근 결과로 간다.
     task_list.focusNextWaiting(session);
     try std.testing.expect(pane_ops.activePane(session).activeTerm() == early);
+}
+
+test "agent hub native task list spinner moves on the sidebar-only path without reshaping text or the terminal" {
+    // 증명하는 것(사용자가 보는 것): 터미널이 조용해도 작업 목록의 도는 점이 카드 스피너처럼 위상마다 움직인다. 점은 글자가
+    // 아니라 도형이라, 글자 셀만 바꾸는 부분 투영에서는 화면에 안 나갔다 — 창 전체를 다시 그릴 때만 띄엄띄엄 움직였다.
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const task_list = @import("app_session/task_list.zig");
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    _ = try session.resize(1400, 900, 1000);
+    task_list.setMode(session, .tasks);
+    const term = pane_ops.activePane(session).activeTerm();
+    const quads = struct {
+        fn copy(s: *AppSession) ![]metal_frame.GpuQuad {
+            return std.testing.allocator.dupe(metal_frame.GpuQuad, s.metal_buffer.gpu_quads);
+        }
+        fn changed(x: []const metal_frame.GpuQuad, y: []const metal_frame.GpuQuad) usize {
+            if (x.len != y.len) return std.math.maxInt(usize);
+            var n: usize = 0;
+            for (x, y) |p, q| n += @intFromBool(!std.meta.eql(p, q));
+            return n;
+        }
+    };
+    var steps: usize = 0;
+    for (0..400) |_| {
+        // 살아 있는 세션이라 늦게 온 정보로 전체 투영이 끼어들 수 있다. 본문 셀이 그대로인 tick 만 센다.
+        fakeAgent(term, .claude, .running, "일", "");
+        const cells = session.metal_buffer.cells.ptr;
+        const phase = session.agent_spin_frame;
+        const before = try quads.copy(session);
+        defer a.free(before);
+        if (session.agent_spin_last_ns != 0) session.agent_spin_last_ns -= @as(i128, agent_ops.agent_spin_interval_ms) * std.time.ns_per_ms;
+        session.metal_dirty = session.task_list.spin_quads.items.len == 0; // 첫 투영이 목록을 세울 때까지
+        _ = try session.tick();
+        if (session.metal_buffer.cells.ptr != cells or session.agent_spin_frame == phase or session.task_list.spin_quads.items.len == 0) continue;
+        const changed = quads.changed(before, session.metal_buffer.gpu_quads);
+        try std.testing.expect(changed > 0); // 점이 화면 버퍼에서 움직였다
+        try std.testing.expect(changed <= maru.chrome.components.task_list.spinner_dots); // 다른 도형은 그대로다
+        try std.testing.expect(!session.metal_dirty); // 전체 투영을 부르지 않는다
+        steps += 1;
+        if (steps == spinner_wave.len) break;
+    }
+    try std.testing.expectEqual(@as(usize, spinner_wave.len), steps);
+
+    // 위상이 그대로인데 온 요청(다른 탭의 출력)은 점을 건드리지 않는다.
+    const still = try quads.copy(session);
+    defer a.free(still);
+    task_list.stepSpinner(session);
+    try std.testing.expectEqual(@as(usize, 0), quads.changed(still, session.metal_buffer.gpu_quads));
+    // 화면에 우리가 아는 점들이 없으면 전체 투영에 맡긴다.
+    session.metal_dirty = false;
+    session.task_list.spin_quads.items[0].x += 1;
+    task_list.stepSpinner(session);
+    try std.testing.expect(session.metal_dirty);
 }
 
 test "agent hub native task list shows the tasks of every window and calls the other window forward" {

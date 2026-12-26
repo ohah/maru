@@ -2120,6 +2120,24 @@ pub const MetalFrameBuffer = struct {
         self.setCursorFadeMilli(if (visible) 1000 else 0);
     }
 
+    /// 올려 둔 quad 가운데 `old` 와 똑같이 이어진 자리를 `new` 로 바꿔 재present한다. 셰이핑도 아틀라스 배치도 없다 —
+    /// 글자가 아니라 **도형만** 움직이는 것(작업 목록의 도는 점)을 위한 길이고, `setCursorFadeMilli` 와 같은 모양이다.
+    /// 자리를 번호로 기억하지 않고 내용으로 찾으므로, 그 사이 다른 투영이 배열을 바꿨으면 못 찾아 false 다. 그때는
+    /// 아무것도 안 바뀌었으니 호출자가 전체 투영에 맡긴다.
+    pub fn swapQuads(self: *MetalFrameBuffer, old: []const GpuQuad, new: []const GpuQuad) bool {
+        if (old.len == 0 or old.len != new.len or old.len > self.gpu_quads.len) return false;
+        var at = self.gpu_quads.len - old.len + 1;
+        search: while (at > 0) {
+            at -= 1;
+            const run = self.gpu_quads[at..][0..old.len];
+            for (run, old) |have, want| if (!std.meta.eql(have, want)) continue :search;
+            @memcpy(run, new);
+            self.generation += 1;
+            return true;
+        }
+        return false;
+    }
+
     /// [A: chrome 독립 present] 사이드바 셀만 교체해 재present한다 — `self.cells`(터미널+chrome+헤더+오버레이)와
     /// 커서 suffix(`cursor_cells`)·`modal_cells_start`는 그대로 둔다. synchronized output(2026) hold가 grid 본문
     /// 투영을 막는 동안에도 에이전트 스피너(사이드바 카드)를 진행시키는 부분 swap이다(전체 `replace`의 사이드바
@@ -3923,6 +3941,31 @@ test "SO1 사이드바 입력 지문은 adopt 로만 살아나고, 사이드바�
     buf.adoptSidebarSource(failing.allocator(), key_b);
     try std.testing.expect(!buf.sidebarSourceIs(key_b));
     try std.testing.expect(!buf.sidebarSourceIs(key_a));
+}
+
+test "swapQuads 는 똑같이 이어진 자리만 바꾸고, 못 찾으면 아무것도 안 바꾼다" {
+    // 작업 목록의 도는 점이 이 길로 움직인다. 잘못 찾으면 밴드·단추 같은 남의 도형이 점으로 바뀐다.
+    const allocator = std.testing.allocator;
+    var buf: MetalFrameBuffer = .{};
+    defer buf.deinit(allocator);
+    const Q = struct {
+        fn at(x: f32) GpuQuad {
+            return .{ .x = x, .y = 0, .w = 4, .h = 4, .corner_radii = .{ 0, 0, 0, 0 }, .border_widths = .{ 0, 0, 0, 0 }, .fill_color0 = 0, .fill_color1 = 0, .border_color = 0, .gradient_kind = 0, .layer = quad_layer.header };
+        }
+    };
+    buf.gpu_quads = try allocator.dupe(GpuQuad, &.{ Q.at(1), Q.at(2), Q.at(1), Q.at(3), Q.at(9) });
+    buf.generation = 7;
+    try std.testing.expect(buf.swapQuads(&.{ Q.at(1), Q.at(3) }, &.{ Q.at(5), Q.at(6) }));
+    try std.testing.expectEqual(@as(u64, 8), buf.generation); // 다시 그린다
+    for ([_]f32{ 1, 2, 5, 6, 9 }, buf.gpu_quads) |want, have| try std.testing.expectEqual(want, have.x);
+
+    // 이어져 있지 않거나, 길이가 다르거나, 비었거나, 버퍼보다 길면 그대로다.
+    try std.testing.expect(!buf.swapQuads(&.{ Q.at(1), Q.at(5) }, &.{ Q.at(0), Q.at(0) }));
+    try std.testing.expect(!buf.swapQuads(&.{Q.at(1)}, &.{ Q.at(0), Q.at(0) }));
+    try std.testing.expect(!buf.swapQuads(&.{}, &.{}));
+    try std.testing.expect(!buf.swapQuads(&@as([6]GpuQuad, @splat(Q.at(1))), &@as([6]GpuQuad, @splat(Q.at(0)))));
+    try std.testing.expectEqual(@as(u64, 8), buf.generation);
+    for ([_]f32{ 1, 2, 5, 6, 9 }, buf.gpu_quads) |want, have| try std.testing.expectEqual(want, have.x);
 }
 
 test "replaceSidebar swaps only sidebar_cells and bumps generation, leaving grid cells untouched (A)" {

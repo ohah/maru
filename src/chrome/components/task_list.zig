@@ -281,7 +281,7 @@ pub const Frame = struct {
     /// `phase` 는 도는 표시의 위상(한 칸에 점 하나씩 돈다).
     pub fn view(self: *const Frame, a: std.mem.Allocator, hovered: ?u64, phase: u8, tk: *const tokens.Tokens) !draw.ChromeDraw {
         const state: interaction.InteractionState = .{ .hovered = hovered };
-        const ops = try a.alloc(draw.Op, self.tree.entries.len * 2 + self.spinners.len * spinner_dots);
+        const ops = try a.alloc(draw.Op, self.tree.entries.len * 2 + self.spinnerCapacity());
         const surface = try paint.paint(self.tree, state, tk, .sidebar, .{ .ops = ops });
         var n = surface.ops.len;
         for (self.tree.entries) |entry| {
@@ -313,11 +313,20 @@ pub const Frame = struct {
             } };
             n += 1;
         }
+        n += self.spinnerOps(ops[n..], phase).len;
+        return .{ .layer = .sidebar, .ops = ops[0..n] };
+    }
+    /// 도는 점들만(`view` 의 맨 끝과 같은 것). 위상이 넘어갈 때는 목록을 다시 그리지 않고 이것만 바꿔 놓는다. `out` 은 `spinnerCapacity` 만큼.
+    pub fn spinnerOps(self: *const Frame, out: []draw.Op, phase: u8) []draw.Op {
+        var n: usize = 0;
         for (self.spinners) |id| {
             const box = self.visibleSpinner(id) orelse continue;
-            n += drawSpinner(ops[n..], box, phase);
+            n += drawSpinner(out[n..], box, phase);
         }
-        return .{ .layer = .sidebar, .ops = ops[0..n] };
+        return out[0..n];
+    }
+    pub fn spinnerCapacity(self: *const Frame) usize {
+        return self.spinners.len * spinner_dots;
     }
     /// 그 작업의 제목 줄(온전히 보일 때만) — 이름을 고치는 자리.
     pub fn titleRect(self: *const Frame, key: u64) ?layout.UiRect {
@@ -344,20 +353,23 @@ pub const Frame = struct {
     }
 };
 
-/// 원을 따라 놓인 점들 가운데 머리가 가장 크고 뒤로 갈수록 작아진다. 위상 주기(14)의 약수라 이음매 없이 돈다.
+/// 원을 따라 놓인 점들 가운데 머리가 가장 크고 뒤로 갈수록 작아진다. 위상 하나에 머리가 **점 반 칸**을 간다 — 한 칸(51°)씩 가면 뛰어 보인다.
+/// 점마다 크기가 조금씩 자랐다 줄어 흐르는 것처럼 보이고, 한 바퀴가 카드 스피너의 파형 한 주기(14)와 같다.
 pub const spinner_dots = 7;
+pub const spinner_turn = spinner_dots * 2;
 fn drawSpinner(out: []draw.Op, box: layout.UiRect, phase: u8) usize {
     const size = @min(box.width, box.height) * 0.7;
     const cx = box.x + size / 2;
     const cy = box.y + box.height / 2;
-    const head = phase % spinner_dots;
+    const head = phase % spinner_turn;
     for (out[0..spinner_dots], 0..) |*op, i| {
-        const behind = (head + spinner_dots - i) % spinner_dots;
-        const d = @max(size * @as(f32, if (behind == 0) 0.3 else if (behind == 1) 0.24 else if (behind == 2) 0.18 else 0.12), 1);
+        const behind = (head + spinner_turn - i * 2) % spinner_turn; // 머리에서 뒤로 반 칸 몇 개. 마지막 값은 머리가 반 칸 앞까지 온 점이다
+        const coming = behind == spinner_turn - 1;
+        const d = @max(size * @as(f32, if (coming) 0.21 else @max(0.3 - 0.03 * @as(f32, @floatFromInt(behind)), 0.12)), 1);
         const angle = std.math.tau * @as(f32, @floatFromInt(i)) / spinner_dots - std.math.pi / 2.0;
         const radius = size * 0.38;
         const rect = pixelRect(.{ .x = cx + @cos(angle) * radius - d / 2, .y = cy + @sin(angle) * radius - d / 2, .width = @max(@round(d), 1), .height = @max(@round(d), 1) });
-        op.* = .{ .quad = .{ .rect = rect, .fill_role = if (behind < 3) .git_added_fg else .muted_fg, .corner_radii = @splat(@intCast(rect.w / 2)) } };
+        op.* = .{ .quad = .{ .rect = rect, .fill_role = if (coming or behind < 6) .git_added_fg else .muted_fg, .corner_radii = @splat(@intCast(rect.w / 2)) } };
     }
     return spinner_dots;
 }
@@ -822,9 +834,23 @@ test "task list UI: 묶음 머리는 접고 펴며, 도는 표시는 보일 때�
     try std.testing.expectEqualDeep(Intent{ .fold = 5 }, f.hit(at.x, at.y).?.intent);
     try std.testing.expect(f.hit(at.x, at.y - 28) == null); // 「답 필요」 머리는 접히지 않는다
     try std.testing.expect(f.spins());
-    var out: [2][spinner_dots]draw.Op = undefined;
-    for (&out, 0..) |*ops, phase| try std.testing.expectEqual(@as(usize, spinner_dots), drawSpinner(ops, f.visibleSpinner(f.spinners[0]).?, @intCast(phase)));
-    try std.testing.expect(!std.meta.eql(out[0][0], out[1][0]));
+    // 위상마다 모양이 다르고, 한 번에 많이 바뀌지 않으며(가장 큰 점과 가장 작은 점의 차이의 절반까지), 한 바퀴 뒤 제자리로 온다.
+    const box: layout.UiRect = .{ .x = 0, .y = 0, .width = 200, .height = 200 };
+    var out: [spinner_turn + 1][spinner_dots]draw.Op = undefined;
+    for (&out, 0..) |*ops, phase| try std.testing.expectEqual(@as(usize, spinner_dots), drawSpinner(ops, box, @intCast(phase)));
+    var biggest: u32 = 0;
+    for (out[0..spinner_turn], out[1..]) |now, next| {
+        var moved = false;
+        for (now, next) |x, y| {
+            const step = @max(x.quad.rect.w, y.quad.rect.w) - @min(x.quad.rect.w, y.quad.rect.w);
+            moved = moved or step > 0;
+            biggest = @max(biggest, step);
+        }
+        try std.testing.expect(moved);
+    }
+    const range = out[0][0].quad.rect.w - out[0][3].quad.rect.w; // 머리 − 꼬리
+    try std.testing.expect(biggest * 2 <= range + 1);
+    try std.testing.expectEqualDeep(out[0], out[spinner_turn]);
     // 접으면 안의 도는 것이 머리에 남고, 도는 것이 없으면 돌지 않는다.
     var folded = [_]Line{.{ .head = .{ .label = "maru", .key = 5, .folded = true, .count = 3, .unread = 1, .running = true } }};
     try f.rebuild(sample(&folded));

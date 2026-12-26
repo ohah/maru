@@ -30,6 +30,8 @@ const hold_ms = 3000;
 
 pub const State = struct {
     frame: ?c.Frame = null,
+    /// 지난 투영이 내보낸 도는 점들. 위상이 넘어가면 화면 버퍼에서 이것을 찾아 바꿔 놓는다(`stepSpinner`).
+    spin_quads: std.ArrayList(root.metal_frame.GpuQuad) = .empty,
     text_cache: ?root.MeasuredTextCache = null,
     scroll: u32 = 0,
     hovered: ?u64 = null,
@@ -63,6 +65,7 @@ pub const State = struct {
 
     pub fn deinit(self: *State, a: std.mem.Allocator) void {
         if (self.frame) |*frame| frame.deinit();
+        self.spin_quads.deinit(a);
         root.MeasuredTextCache.clear(&self.text_cache, a);
         self.projects.deinit(a);
         self.order.deinit(a);
@@ -481,6 +484,36 @@ pub fn spins(self: *const AppSession) bool {
     return if (self.task_list.frame) |*frame| frame.spins() else false;
 }
 
+/// 도는 점만 새 위상으로 옮긴다. 사이드바만 다시 그리는 길(`chrome_dirty`)은 **글자 셀**만 바꾸는데 이 점들은 도형이라, 이것이 없으면
+/// 터미널 출력 같은 다른 이유로 창 전체를 다시 그릴 때만 띄엄띄엄 움직인다(사용자 보고 2026-12-26). 목록의 글자도 본문도 다시 만들지 않는다.
+pub fn stepSpinner(self: *AppSession) void {
+    const state = &self.task_list;
+    if (!covers(self) or state.spin_quads.items.len == 0) return;
+    const frame = if (state.frame) |*frame| frame else return;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const ops = arena.allocator().alloc(maru.chrome.draw.Op, frame.spinnerCapacity()) catch return;
+    var next: std.ArrayList(root.metal_frame.GpuQuad) = .empty;
+    defer next.deinit(self.allocator);
+    appendSpinners(self, &next, frame.spinnerOps(ops, self.agent_spin_frame), &self.buildChromeTokens());
+    if (next.items.len == state.spin_quads.items.len) same: {
+        for (next.items, state.spin_quads.items) |new, old| if (!std.meta.eql(new, old)) break :same;
+        return; // 다른 이유로 온 요청이다 — 위상은 그대로다
+    }
+    if (self.metal_buffer.swapQuads(state.spin_quads.items, next.items)) {
+        std.mem.swap(std.ArrayList(root.metal_frame.GpuQuad), &state.spin_quads, &next);
+    } else self.metal_dirty = true; // 화면에 있는 것이 우리가 아는 점들이 아니다 — 전체 투영이 다시 맞춘다
+}
+
+fn appendSpinners(self: *AppSession, out: *std.ArrayList(root.metal_frame.GpuQuad), ops: []const maru.chrome.draw.Op, tk: *const maru.chrome.Tokens) void {
+    root.chrome_draw_lowering.appendBackgroundQuads(self.allocator, &.{.{ .layer = .sidebar, .ops = ops }}, tk, 0, 0, out, root.metal_frame.quad_layer.header);
+}
+
+comptime {
+    // 위상이 한 바퀴 돌아 0 으로 갈 때 점들도 제자리여야 한다.
+    std.debug.assert(root.spinner_wave.len % c.spinner_turn == 0);
+}
+
 /// 새 작업으로 띄운 AI 가 떴다가 끝났나 — 그 자리에는 사용자의 셸이 남아 있다.
 fn hasStopped(term: *const Term) bool {
     return term.task.launched and term.task.ran and term.task.provider != .none and term.agent_kind == .none and term.surface.process_state != .exited;
@@ -879,6 +912,7 @@ pub fn collect(self: *AppSession, collected: *std.ArrayList(AppSession.Collected
     if (self.window_focused and self.tabs.items.len > 0) pane_ops.activePane(self).activeTerm().task.unread = false;
     if (self.sidebar_collapsed or !available(self) or self.sidebar_width_px == 0 or self.cell_width_px == 0 or self.cell_height_px == 0) {
         if (state.frame) |*frame| frame.invalidate();
+        state.spin_quads.clearRetainingCapacity(); // 화면에 점이 없다
         return;
     }
     if (state.frame == null) state.frame = c.Frame.init(self.allocator);
@@ -924,6 +958,8 @@ pub fn collect(self: *AppSession, collected: *std.ArrayList(AppSession.Collected
     const draws = frame.view(a, state.hovered, self.agent_spin_frame, &tk) catch return;
     // 사이드바 바탕 띠 위, 글자 아래.
     root.chrome_draw_lowering.appendBackgroundQuads(self.allocator, &.{draws}, &tk, 0, 0, &self.gpu_quads, root.metal_frame.quad_layer.header);
+    state.spin_quads.clearRetainingCapacity();
+    appendSpinners(self, &state.spin_quads, frame.spinnerOps(a.alloc(maru.chrome.draw.Op, frame.spinnerCapacity()) catch return, self.agent_spin_frame), &tk);
     const cols: u16 = @intCast(@min(self.sidebar_width_px / self.cell_width_px, std.math.maxInt(u16)));
     const rows: u16 = @intCast(@min(height / self.cell_height_px, std.math.maxInt(u16)));
     const fingerprint = root.chrome_draw_lowering.richTextFingerprint(draws.ops, &tk, self.cell_width_px, self.cell_height_px, cols, rows, 0) ^ self.scale_milli;

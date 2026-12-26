@@ -58,7 +58,7 @@ const Entry = struct {
     survey: ?pure.Survey = null,
     /// 마지막 합치기가 어떻게 끝났나 — 띠가 다음 할 일을 보인다. 그 AI 가 다시 일하거나 바뀐 것이 달라지면 지운다.
     ended: enum { none, landed, pr_landed, conflict } = .none,
-    /// 그때 바뀐 것의 지문. 사용자가 손으로 풀거나 더 고치면 달라진다.
+    /// 충돌했을 때 바뀐 것의 지문. 사용자가 손으로 풀거나 더 고치면 달라진다.
     ended_at: u64 = 0,
     /// PR 이 합쳐졌는지 물을 차례인가, 언제부터 물어도 되나, 합쳐졌다고 들은 커밋.
     pr_due: bool = false,
@@ -81,7 +81,6 @@ const Entry = struct {
     fn settle(self: *Entry) void {
         const survey = self.survey orelse return;
         self.ended = if (survey.inside) .landed else if (survey.loose == 0 and self.pr_landed.is(survey.head)) .pr_landed else return;
-        self.ended_at = self.shape();
     }
     fn shape(self: *const Entry) u64 {
         const survey = self.result() orelse return 0;
@@ -93,7 +92,7 @@ const Entry = struct {
 };
 
 /// 커밋 하나의 이름(sha1·sha256).
-const Commit = struct {
+pub const Commit = struct {
     buf: [64]u8 = undefined,
     len: usize = 0,
 
@@ -105,6 +104,9 @@ const Commit = struct {
     }
     fn is(self: *const Commit, text: []const u8) bool {
         return self.len > 0 and std.mem.eql(u8, self.buf[0..self.len], text);
+    }
+    pub fn name(self: *const Commit) []const u8 {
+        return self.buf[0..self.len];
     }
 };
 
@@ -217,6 +219,13 @@ fn entryOf(self: *AppSession, key: u64) ?*Entry {
     for (self.task_merge.entries.items) |*entry| if (entry.key == key) return entry;
     return null;
 }
+/// 이 작업의 커밋이 다 합쳐졌다고 **지금 커밋을 두고** 확인했으면 그 커밋, 아니면 빈 것. 띠의 글(`ended`)은 근거가 되지 않는다 —
+/// 방금 우리가 합친 것도 그렇게 적는데, 그때의 `survey` 는 합치기 전 것이다.
+pub fn landed(self: *AppSession, key: u64) Commit {
+    const entry = entryOf(self, key) orelse return .{};
+    const survey = entry.survey orelse return .{};
+    return if (survey.inside or entry.pr_landed.is(survey.head)) .of(survey.head) else .{};
+}
 fn addEntry(self: *AppSession, key: u64) ?*Entry {
     self.task_merge.entries.append(self.allocator, .{ .key = key }) catch return null;
     return &self.task_merge.entries.items[self.task_merge.entries.items.len - 1];
@@ -295,7 +304,16 @@ fn takeSurvey(self: *AppSession) void {
     if (result.outcome != .exited or result.outcome.exited.code != 0) return;
     entry.output = self.allocator.dupe(u8, result.outcome.exited.stdout) catch return;
     entry.survey = pure.parse(entry.output);
-    if (entry.ended != .none and entry.shape() != entry.ended_at) entry.ended = .none;
+    // 합친 뒤 더 고쳤으면 합쳐진 것이 아니다 — 바뀐 줄 수가 그대로여도. 아직 맞으면 `settle` 이 다시 적는다.
+    switch (entry.ended) {
+        .none => {},
+        .landed, .pr_landed => if (entry.result() != null) {
+            entry.ended = .none;
+        },
+        .conflict => if (entry.shape() != entry.ended_at) {
+            entry.ended = .none;
+        },
+    }
     entry.settle();
     entry.pr_due = true;
     if (entry.result() == null) return;
@@ -716,7 +734,7 @@ fn takeFinish(self: *AppSession) void {
             .conflict, .task_busy => .conflict,
             else => .none,
         };
-        entry.ended_at = if (entry.ended == .landed) 0 else entry.shape();
+        entry.ended_at = entry.shape();
     }
     touch(self, done.key);
     git_ops.invalidateTermGitBranches(self);

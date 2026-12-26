@@ -15,6 +15,17 @@ pub const max_name = max_slug + 3;
 pub const container_suffix = ".tasks";
 pub const branch_prefix = "task/";
 
+/// 폴더를 지운 작업의 브랜치를 거둔다. 인자: 주 저장소, 브랜치, 합쳐졌다고 확인한 커밋(모르면 빈 글), git.
+///
+/// 먼저 git 에게 맡긴다(`-d`). 스쿼시·리베이스로 합친 것은 git 이 모르므로, 브랜치 끝이 **확인한 바로 그 커밋일 때만** `-D` 로 지운다 — 그 뒤로 더한
+/// 커밋이 하나라도 있으면 남는다. 다른 폴더가 그 브랜치에 서 있으면 git 이 둘 다 거절한다.
+pub const forget_script =
+    \\repo=$1 branch=$2 landed=$3 git=$4
+    \\"$git" -C "$repo" branch -d "$branch" && exit 0
+    \\[ -n "$landed" ] && [ "$("$git" -C "$repo" rev-parse -q --verify "refs/heads/$branch")" = "$landed" ] || exit 1
+    \\"$git" -C "$repo" branch -D "$branch"
+;
+
 /// 할 일 글 → 폴더·브랜치 이름. ASCII 글자·숫자만 남긴다 — 브랜치 이름은 셸·원격·웹 주소를 오간다. 세 글자가 안 되면(한글 글 등)
 /// null 이고 호출자가 시각(`timeSlug`)을 쓴다.
 pub fn slug(prompt: []const u8, buf: *[max_slug]u8) ?[]const u8 {

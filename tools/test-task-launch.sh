@@ -18,6 +18,7 @@ def embedded(file, name="script"):
     return "\n".join(lines)
 
 
+FORGET = embedded("task_launch.zig", "forget_script")
 SCRIPT, PREPARE, CHECK, SCAN = embedded("task_launch.zig"), embedded("task_setup.zig"), embedded("task_setup.zig", "check_script"), embedded("task_leftover.zig")
 assert "worktree add" in SCRIPT and 'exec "$shell"' in SCRIPT
 
@@ -334,6 +335,35 @@ busy = [repo + ".tasks/" + name for name in ("links", "run", "run2", "listed", "
 got = lines(SCAN, CHECK, "\n".join(busy), base + "/없는 저장소", repo)
 assert got == [repo + ".tasks/edited\t1\tclaude\t", repo + ".tasks/env\t1\tclaude\t로그인 고치기", repo + ".tasks/old\t0\t\t"], got
 print("ok 12 남은 폴더를 훑는다")
+# 13. 폴더를 지운 뒤의 브랜치: git 이 합쳐졌다고 보면 지운다. 스쿼시한 것은 확인한 커밋 그대로일 때만 — 더한 커밋이 있거나, 확인하지 못했거나,
+# 다른 폴더가 서 있으면 남는다.
+repo = new_repo("forget")
+def branch(name, squash=True):
+    git(repo, "switch", "-qc", name, "main")
+    put(f"{repo}/{name.replace('/', '-')}.txt", name)
+    git(repo, "add", "."); git(repo, "commit", "-qm", name)
+    tip = git(repo, "rev-parse", "HEAD").stdout.strip()
+    git(repo, "switch", "-q", "main")
+    if squash:
+        git(repo, "merge", "-q", "--squash", name); git(repo, "commit", "-qm", "squash")
+    git(repo, "config", f"branch.{name}.remote", "origin")
+    return tip
+def forget(name, landed=""):
+    subprocess.run(["/bin/sh", "-c", FORGET, "maru", repo, name, landed, "git"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return git(repo, "rev-parse", "-q", "--verify", "refs/heads/" + name, ok=False).returncode != 0
+tip = branch("task/squashed")
+assert not forget("task/squashed"), "합쳐졌는지 모르면 남긴다"
+assert not forget("task/squashed", "0" * 40)
+assert forget("task/squashed", tip) and git(repo, "config", "branch.task/squashed.remote", ok=False).returncode != 0
+tip = branch("task/more")
+git(repo, "switch", "-q", "task/more"); git(repo, "commit", "-q", "--allow-empty", "-m", "더한 일"); git(repo, "switch", "-q", "main")
+assert not forget("task/more", tip), "확인한 뒤 더한 커밋이 있다"
+tip = branch("task/held")
+git(repo, "worktree", "add", "-q", repo + ".tasks/held", "task/held")
+assert not forget("task/held", tip), "다른 폴더가 서 있다"
+branch("task/plain", squash=False); git(repo, "merge", "-q", "--no-edit", "task/plain")
+assert forget("task/plain")
+print("ok 13 합친 작업의 브랜치만 거둔다")
 root.cleanup()
 print("모두 통과")
 PY

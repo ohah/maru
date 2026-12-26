@@ -96232,6 +96232,7 @@ test "task merge: 다른 곳에서 합친 작업을 안다 — GitHub 에서 합
     look.entry().pr_after_ms = 0;
     try std.testing.expectEqualStrings(pr_landed, try look.next());
     try std.testing.expectEqual(@as(usize, 2), try look.calls());
+    try std.testing.expectEqualStrings(look.entry().survey.?.head, task_merge_ops.landed(session, look.key).name());
 
     // 더 한 일이 있으면 합쳐진 것이 아니다 — 저장하지 않았든 커밋했든.
     try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo.tasks/fix-it/b.txt", .data = "b\n" });
@@ -96240,11 +96241,33 @@ test "task merge: 다른 곳에서 합친 작업을 안다 — GitHub 에서 합
     look.entry().pr_after_ms = 0;
     try std.testing.expectEqualStrings("", try look.next());
     try std.testing.expectEqual(@as(usize, 3), try look.calls());
+    try std.testing.expectEqualStrings("", task_merge_ops.landed(session, look.key).name());
 
     // 스쿼시한 것을 받으면 GitHub 에 묻지 않고도 안다.
     try fx.git(&.{ "merge", "-q", "--squash", "task/fix-it" });
     try fx.git(&.{ "commit", "-q", "-m", "squash" });
     try std.testing.expect(std.mem.indexOf(u8, try look.next(), "main") != null);
+    // 같은 줄 수로 더 고친 것도 더 한 일이다.
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo.tasks/fix-it/a.txt", .data = "six\n" });
+    try look.commit();
+    look.entry().pr_after_ms = 0;
+    try std.testing.expectEqualStrings("", try look.next());
+    try std.testing.expectEqualStrings("", task_merge_ops.landed(session, look.key).name());
+
+    // 그것까지 스쿼시로 받은 뒤 닫으면, git 이 합쳐졌다고 보지 않는 브랜치도 폴더와 함께 정리된다.
+    try fx.tmp.dir.writeFile(io, .{ .sub_path = "my repo/a.txt", .data = "six\n" });
+    try fx.git(&.{ "commit", "-q", "-a", "-m", "squash again" });
+    try std.testing.expect(std.mem.indexOf(u8, try look.next(), "main") != null);
+    const settle_ms = task_launch_ops.settle_ms;
+    task_launch_ops.settle_ms = 100;
+    defer task_launch_ops.settle_ms = settle_ms;
+    session.executeClose(.{ .tab_index = session.app_window.active_tab });
+    try taskLaunchTickUntil(session, {}, struct {
+        fn check(_: void) bool {
+            return task_launch_ops.pendingCleanups() == 0;
+        }
+    }.check);
+    try std.testing.expect(!fx.exists("my repo.tasks/fix-it") and !fx.exists("my repo/.git/refs/heads/task/fix-it"));
 }
 
 test "agent hub native dedicated view shows the pane bar and its buttons follow the workspace keys" {

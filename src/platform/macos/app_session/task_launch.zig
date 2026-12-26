@@ -1,7 +1,7 @@
 //! 새 작업을 띄우고, 끝나면 정리한다. 이름·경로·실행 인자 같은 순수한 규칙은 `maru.session.task_launch` 에 있다.
 //!
-//! 정리의 약속: **아무것도 잃지 않는다.** `git worktree remove` 에 `--force` 를, `git branch` 에 `-D` 를 주지 않는다 — 저장 안 한
-//! 변경이나 추적 안 된 파일이 있으면 git 이 거절해 폴더가 남고, 합쳐지지 않은 커밋이 있으면 브랜치가 남는다. 지워지는 것은
+//! 정리의 약속: **아무것도 잃지 않는다.** `git worktree remove` 에 `--force` 를 주지 않는다 — 저장 안 한 변경이나 추적 안 된 파일이
+//! 있으면 git 이 거절해 폴더가 남는다. 합쳐졌는지 모르는 커밋이 있으면 브랜치가 남는다(`pure.forget_script`). 지워지는 것은
 //! 변경이 없는 폴더와 그 안의 `.gitignore` 된 산출물(빌드 캐시 등)뿐이다. 우리가 복사해 준 무시된 파일(`.env`)을 여기서 고쳤으면 그것은
 //! 이 폴더에만 있으므로 역시 남긴다(`.checking`).
 const std = @import("std");
@@ -15,6 +15,7 @@ const scm_dock = @import("scm_dock.zig");
 const sidebar_ops = @import("sidebar.zig");
 const tab_ops = @import("tab.zig");
 const task_leftover = @import("task_leftover.zig");
+const task_merge = @import("task_merge.zig");
 const task_setup = @import("task_setup.zig");
 const term_ops = @import("term.zig");
 const pure = maru.session.task_launch;
@@ -228,6 +229,8 @@ const Cleanup = struct {
     origin: *AppSession,
     folder: []u8,
     noted_ms: u64,
+    /// 닫을 때 이미 합쳐졌다고 확인한 커밋 — 브랜치 끝이 이것일 때만 스쿼시로 합친 브랜치도 지운다.
+    landed: task_merge.Commit,
     phase: enum { waiting, checking, removing, branch } = .waiting,
     job: u64 = 0,
 
@@ -277,7 +280,7 @@ pub fn noteTermClosing(self: *AppSession, term: *Term) void {
     const folder = taskFolder(self, term, &buf) orelse return;
     for (cleanups.items) |item| if (item.surface == term.surface.id) return;
     const owned = gpa.dupe(u8, folder) catch return;
-    cleanups.append(gpa, .{ .surface = term.surface.id, .origin = self, .folder = owned, .noted_ms = root.monotonicMs() }) catch gpa.free(owned);
+    cleanups.append(gpa, .{ .surface = term.surface.id, .origin = self, .folder = owned, .noted_ms = root.monotonicMs(), .landed = task_merge.landed(self, term.surface.id) }) catch gpa.free(owned);
 }
 
 /// 판정자 관측: 끝나지 않은 정리 수.
@@ -363,12 +366,12 @@ fn advance(self: *AppSession, item: *Cleanup) bool {
             if (sentinel(std.fs.path.dirname(item.folder).?, &buf)) |container| _ = std.c.rmdir(container);
             var branch_buf: [pure.branch_prefix.len + std.fs.max_name_bytes]u8 = undefined;
             const branch = std.fmt.bufPrint(&branch_buf, pure.branch_prefix ++ "{s}", .{std.fs.path.basename(item.folder)}) catch return true;
-            item.job = runGit(item, &.{ "branch", "-d", branch }) orelse return true;
+            item.job = runScript(item, pure.forget_script, &.{ branch, item.landed.name() }) orelse return true;
             item.phase = .branch;
             return false;
         },
         .branch => {
-            // 거절(합쳐지지 않은 커밋)은 약속대로다 — 일은 브랜치에 남았고, 알릴 것이 없다.
+            // 남은 것(합쳐졌는지 모르는 커밋)은 약속대로다 — 일은 브랜치에 있고, 알릴 것이 없다.
             const result = format_process.take(item.job) orelse return false;
             result.deinit();
             return true;
@@ -378,7 +381,7 @@ fn advance(self: *AppSession, item: *Cleanup) bool {
 
 /// 폴더 지우기를 시작한다. 시작하지 못해 이 정리가 끝났으면 true.
 fn remove(self: *AppSession, item: *Cleanup) bool {
-    item.job = runGit(item, &.{ "worktree", "remove", item.folder }) orelse {
+    item.job = runScript(item, "\"$3\" -C \"$1\" worktree remove \"$2\"", &.{item.folder}) orelse {
         notify(self, item, .task_folder_remove_failed);
         return true;
     };
@@ -386,7 +389,8 @@ fn remove(self: *AppSession, item: *Cleanup) bool {
     return false;
 }
 
-fn runGit(item: *const Cleanup, args: []const []const u8) ?u64 {
+/// 고정 스크립트를 돌린다. 인자는 주 저장소, `args`, git 차례다.
+fn runScript(item: *const Cleanup, script: []const u8, args: []const []const u8) ?u64 {
     var git_buf: PathBuf = undefined;
     const git = git_backend.locate(&git_buf) orelse return null;
     // 앱이 물려받은 `GIT_*` 는 `-C` 를 이긴다 — 남으면 다른 저장소를 만진다. 저장소가 그 사이 사라졌어도 위의 다른 저장소로 올라가지
@@ -394,13 +398,14 @@ fn runGit(item: *const Cleanup, args: []const []const u8) ?u64 {
     var ceiling_buf: [std.fs.max_path_bytes + 32]u8 = undefined;
     const ceiling = std.fmt.bufPrint(&ceiling_buf, "GIT_CEILING_DIRECTORIES={s}", .{std.fs.path.dirname(item.repo()) orelse "/"}) catch return null;
     const prefix = [_][]const u8{
-        "/usr/bin/env", "-u",    "GIT_DIR", "-u", "GIT_WORK_TREE", "-u", "GIT_INDEX_FILE", "-u", "GIT_COMMON_DIR",
-        "LC_ALL=C",     ceiling, git,       "-C", item.repo(),
+        "/usr/bin/env", "-u",    "GIT_DIR", "-u", "GIT_WORK_TREE", "-u",   "GIT_INDEX_FILE", "-u", "GIT_COMMON_DIR",
+        "LC_ALL=C",     ceiling, "/bin/sh", "-c", script,          "maru", item.repo(),
     };
     var argv: [prefix.len + 3][]const u8 = undefined;
     @memcpy(argv[0..prefix.len], &prefix);
     @memcpy(argv[prefix.len..][0..args.len], args);
-    return format_process.start(.{ .argv = argv[0 .. prefix.len + args.len], .cwd = item.repo(), .envp = null, .stdin = "", .timeout_ms = git_timeout_ms });
+    argv[prefix.len + args.len] = git;
+    return format_process.start(.{ .argv = argv[0 .. prefix.len + args.len + 1], .cwd = item.repo(), .envp = null, .stdin = "", .timeout_ms = git_timeout_ms });
 }
 
 /// 이 폴더를 곧 쓰거나 지우는 중인가(터미널은 아직·이미 없다) — 「남은 폴더」에 잠깐 나타났다 사라지지 않게.

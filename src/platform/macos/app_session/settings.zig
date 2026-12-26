@@ -1910,6 +1910,7 @@ pub fn clearFileContentMenu(self: *AppSession) void {
 /// 메뉴를 먼저 닫고(대상 teardown 시 context_menu_target은 이미 null화됨) selected로 분기한다.
 pub fn acceptContextMenu(self: *AppSession) void {
     if (@import("task_merge.zig").acceptMenu(self)) return; // 작업 「합치기」 목록
+    if (@import("lead_menu.zig").acceptMenu(self)) return; // 총괄 화면의 두 목록
     // code action 목록(tooling §8.2h) — 고른 항목의 edit 을 적용(또는 resolve)한다. 먼저 닫는다.
     if (self.code_action_menu) {
         const selected = self.chrome_host.context_menu.selected;

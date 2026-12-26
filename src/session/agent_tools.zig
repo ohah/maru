@@ -12,6 +12,8 @@ pub const Server = struct {
     env: []const Environment = &.{},
     /// Claude: 이 서버 말고는 싣지 않는다. 끄면 사용자가 늘 쓰는 서버들이 함께 산다.
     only: bool = false,
+    /// Claude: 도구를 처음부터 싣는다. 끄면 쓸 때마다 「도구 찾기」를 한 번 더 부르고, 그때마다 대화를 다시 읽는다. 도구가 몇 개뿐이고 늘 쓸 때만 켠다.
+    upfront: bool = false,
 };
 
 pub fn append(a: std.mem.Allocator, out: *std.ArrayList([]const u8), provider: Provider, server: Server) !void {
@@ -49,6 +51,7 @@ pub fn append(a: std.mem.Allocator, out: *std.ArrayList([]const u8), provider: P
             try spec.put(a, "command", .{ .string = server.executable });
             try spec.put(a, "args", .{ .array = arguments });
             try spec.put(a, "env", .{ .object = environment });
+            if (server.upfront) try spec.put(a, "alwaysLoad", .{ .bool = true });
             var servers: std.json.ObjectMap = .empty;
             try servers.put(a, server.name, .{ .object = spec });
             const config = try std.json.Stringify.valueAlloc(a, .{ .mcpServers = std.json.Value{ .object = servers } }, .{});

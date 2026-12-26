@@ -52,20 +52,18 @@ pub const Meta = struct {
     /// 화면이 다시 그려질 때마다 「방금」으로 돌아간다(사용자 제보 2026-12-25).
     turn_ms: i64 = 0,
     stop_ms: i64 = 0,
-    /// 이 프로젝트의 총괄 대화다(docs/task-chief.md).
+    /// 총괄 대화다(docs/task-chief.md). 앱에 하나다.
     chief: bool = false,
-    /// 총괄이 말을 전했다 — 보고 있었더라도 끝나면 총괄에게 알린다.
-    errand: bool = false,
-    /// 멈춘 것을 총괄에게 아직 알리지 않았다.
-    tell: bool = false,
     /// 사용자가 입력창에 쓰던 글.
     draft: Draft = .{},
     /// 총괄에게 맡긴 마무리 — 이 작업이 멈추면 한다(앱을 끄면 잊는다).
     wrap: Wrap = .none,
     /// 합친 뒤 닫는다.
     wrap_close: bool = false,
-    /// 하는 중이다 — 결과가 나올 때까지 멈췄다는 소식도 미룬다.
+    /// 하는 중이다.
     wrap_busy: bool = false,
+    /// 마무리를 맡긴 총괄의 터미널 — 결과를 그에게 알린다.
+    wrap_lead: u64 = 0,
     title_buf: [max_title_bytes]u8 = undefined,
     title_len: u8 = 0,
 
@@ -81,7 +79,7 @@ pub const Meta = struct {
     /// 파일에 남길 것(없으면 null). `busy` 를 함께 남기는 것이 요점이다 — 앱을 꺼 둔 사이에 끝난 일은 다시 켰을 때
     /// 「일하던 중 → 멈춤」으로 읽혀 안 본 결과가 된다.
     pub fn saved(self: *const Meta) ?Saved {
-        if (!self.unread and !self.busy and !self.settled and !self.launched and !self.tell and !self.errand and self.draft.empty()) return null;
+        if (!self.unread and !self.busy and !self.settled and !self.launched and self.draft.empty()) return null;
         return .{
             .unread = self.unread,
             .busy = self.busy,
@@ -92,8 +90,6 @@ pub const Meta = struct {
             .ran = self.ran,
             .worked = self.worked,
             .chief = self.chief,
-            .errand = self.errand,
-            .tell = self.tell,
             .draft = !self.draft.empty(),
             .since_ms = self.since(self.busy),
             .title = self.title(),
@@ -109,8 +105,6 @@ pub const Meta = struct {
         self.ran = from.ran;
         self.worked = from.worked;
         self.chief = from.chief;
-        self.errand = from.errand;
-        self.tell = from.tell;
         self.draft = .{ .odd = from.draft };
         if (from.busy) self.turn_ms = from.since_ms else self.stop_ms = from.since_ms;
         if (std.unicode.utf8ValidateSlice(from.title)) self.setTitle(from.title);
@@ -148,7 +142,6 @@ pub const Meta = struct {
                 self.settled = false;
                 self.unread = false;
                 self.busy = true;
-                self.tell = after == .blocked and !watching;
             },
             // 일하다 멈춘 때만이다 — 앱을 켜서 처음 상태를 알게 된 것(unknown → idle)은 새 소식이 아니다.
             .idle => {
@@ -156,7 +149,6 @@ pub const Meta = struct {
                     self.unread = true;
                     self.settled = false;
                 }
-                if (self.busy) self.tell = !watching or self.errand;
                 self.busy = false;
             },
             .unknown => {},
@@ -175,17 +167,15 @@ pub const Saved = struct {
     ran: bool = false,
     worked: bool = false,
     chief: bool = false,
-    errand: bool = false,
-    tell: bool = false,
     draft: bool = false,
     since_ms: i64 = 0,
     title: []const u8 = "",
 
-    const letters = "ubslcxprwhetd";
+    const letters = "ubslcxprwhd"; // `e`·`t` 는 옛 판이 썼다 — 다른 뜻으로 다시 쓰지 않는다
     pub const Flags = [letters.len + 1 + 20]u8;
     pub fn flags(self: Saved, buf: *Flags) []const u8 {
         var n: usize = 0;
-        const on_list = [letters.len]bool{ self.unread, self.busy, self.settled, self.launched, self.provider == .claude, self.provider == .codex, self.prompted, self.ran, self.worked, self.chief, self.errand, self.tell, self.draft };
+        const on_list = [letters.len]bool{ self.unread, self.busy, self.settled, self.launched, self.provider == .claude, self.provider == .codex, self.prompted, self.ran, self.worked, self.chief, self.draft };
         for (on_list, letters) |on, c| if (on) {
             buf[n] = c;
             n += 1;
@@ -206,7 +196,7 @@ pub const Saved = struct {
         const at = std.mem.indexOfScalar(u8, value[0..colon], '@') orelse colon;
         const set = value[0..at];
         const stamp = if (at < colon) std.fmt.parseInt(i64, value[at + 1 .. colon], 10) catch 0 else 0;
-        return .{ .unread = has(set, 'u'), .busy = has(set, 'b'), .settled = has(set, 's'), .launched = has(set, 'l'), .provider = if (has(set, 'c')) .claude else if (has(set, 'x')) .codex else .none, .prompted = has(set, 'p'), .ran = has(set, 'r'), .worked = has(set, 'w'), .chief = has(set, 'h'), .errand = has(set, 'e'), .tell = has(set, 't'), .draft = has(set, 'd'), .since_ms = @max(stamp, 0), .title = value[colon + 1 ..] };
+        return .{ .unread = has(set, 'u'), .busy = has(set, 'b'), .settled = has(set, 's'), .launched = has(set, 'l'), .provider = if (has(set, 'c')) .claude else if (has(set, 'x')) .codex else .none, .prompted = has(set, 'p'), .ran = has(set, 'r'), .worked = has(set, 'w'), .chief = has(set, 'h'), .draft = has(set, 'd'), .since_ms = @max(stamp, 0), .title = value[colon + 1 ..] };
     }
 };
 
@@ -378,7 +368,7 @@ pub const Item = struct {
     project: []const u8,
     need: Need = .none,
     settled: bool = false,
-    /// 이 프로젝트의 총괄 대화 — 상태가 어떻든 묶음의 맨 위에 붙박인다.
+    /// 총괄 대화 — 상태가 어떻든 어느 묶음에도 들지 않고 목록의 맨 위에 선다.
     chief: bool = false,
     /// 멈춘 때(ms). 「새 결과」는 최근 것이 위다.
     since: i64 = 0,
@@ -388,6 +378,8 @@ pub const Item = struct {
 pub const Held = struct { answers: []const u64 = &.{}, fresh: []const u64 = &.{} };
 
 pub const Line = union(enum) {
+    /// 총괄 대화(입력 배열의 자리).
+    chief: usize,
     /// 「답 필요 N」
     answers: usize,
     /// 「새 결과 N」
@@ -404,7 +396,7 @@ pub const Line = union(enum) {
 ///
 /// - 「답 필요」와 「새 결과」(안 본 사이에 끝난 것, 최근 것부터)만 위로 올린다. 나머지는 **받은 순서**(탭·pane·터미널 순)라 상태가 바뀌어도
 ///   자리를 옮기지 않는다 — 누르려던 줄이 도망가지 않게(사이드바 목록의 옛 결정 그대로).
-/// - 총괄 대화는 위로 올리지도 치우지도 않는다 — 그 프로젝트의 첫 줄이 제자리다. 소식이 있을 때마다 위로 가면 같은 일이 두 번 뜬다.
+/// - 총괄 대화는 늘 맨 위다. 「답 필요」나 「새 결과」에 다시 서지 않고 치워지지도 않는다.
 /// - `held` 가 있으면 두 묶음을 그대로 둔다(포인터가 목록 위에 있다). 열어 본 결과도 포인터가 떠날 때까지 제자리에 남는다.
 pub fn arrange(a: std.mem.Allocator, items: []const Item, held: ?Held, show_settled: bool) ![]Line {
     var out: std.ArrayList(Line) = .empty;
@@ -427,28 +419,30 @@ pub fn arrange(a: std.mem.Allocator, items: []const Item, held: ?Held, show_sett
     for ([_][]const usize{ answers.items, fresh.items }) |list| for (list) |i| {
         up[i] = true;
     };
+    for (items, up) |item, *skip| skip.* = skip.* or item.chief; // 아래 묶음들이 세지 않게
+    for (items, 0..) |item, i| if (item.chief) try out.append(a, .{ .chief = i });
     if (answers.items.len > 0) try out.append(a, .{ .answers = answers.items.len });
     for (answers.items) |i| try out.append(a, .{ .task = i });
     if (fresh.items.len > 0) try out.append(a, .{ .fresh = fresh.items.len });
     for (fresh.items) |i| try out.append(a, .{ .task = i });
     var settled: usize = 0;
-    for (items, up) |item, risen| settled += @intFromBool(item.settled and !risen and !item.chief);
+    for (items, up) |item, risen| settled += @intFromBool(item.settled and !risen);
     for (items, 0..) |item, i| {
-        if (up[i] or (item.settled and !item.chief)) continue;
+        if (up[i] or item.settled) continue;
         // 이 프로젝트를 이미 냈으면 건너뛴다(처음 나온 자리에 한 묶음으로).
         const first = for (items[0..i], 0..) |prev, j| {
-            if (!up[j] and (!prev.settled or prev.chief) and std.mem.eql(u8, prev.project, item.project)) break false;
+            if (!up[j] and !prev.settled and std.mem.eql(u8, prev.project, item.project)) break false;
         } else true;
         if (!first) continue;
         try out.append(a, .{ .project = item.project });
-        for ([_]bool{ true, false }) |chief| for (items[i..], i..) |other, k| {
-            if (other.chief == chief and !up[k] and (!other.settled or chief) and std.mem.eql(u8, other.project, item.project)) try out.append(a, .{ .task = k });
-        };
+        for (items[i..], i..) |other, k| {
+            if (!up[k] and !other.settled and std.mem.eql(u8, other.project, item.project)) try out.append(a, .{ .task = k });
+        }
     }
     if (settled > 0) {
         try out.append(a, .{ .settled = settled });
         if (show_settled) for (items, 0..) |item, i| {
-            if (item.settled and !up[i] and !item.chief) try out.append(a, .{ .task = i });
+            if (item.settled and !up[i]) try out.append(a, .{ .task = i });
         };
     }
     return out.toOwnedSlice(a);
@@ -607,48 +601,43 @@ test "task board: 다음 작업은 답 필요가 먼저이고 한 바퀴 돈다"
     try testing.expectEqual(@as(?usize, null), nextWaiting(&.{}, null));
 }
 
-test "task board: 총괄은 묶음의 첫 줄에 붙박이고, 답할 것은 작업부터 간다" {
+test "task board: 총괄은 늘 맨 위에 한 번 서고, 답할 것은 작업부터 간다" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const items = [_]Item{
         .{ .key = 1, .project = "shop" },
+        .{ .key = 9, .project = "", .need = .asked, .chief = true, .settled = true },
         .{ .key = 2, .project = "shop", .need = .asked },
-        .{ .key = 3, .project = "shop", .need = .asked, .chief = true, .settled = true },
-        .{ .key = 4, .project = "maru", .need = .unread, .chief = true },
+        .{ .key = 3, .project = "maru" },
     };
-    const lines = try arrange(a, &items, null, true);
-    const want = [_]Line{ .{ .answers = 1 }, .{ .task = 1 }, .{ .project = "shop" }, .{ .task = 2 }, .{ .task = 0 }, .{ .project = "maru" }, .{ .task = 3 } };
-    try testing.expectEqualDeep(@as([]const Line, &want), lines);
-    try testing.expectEqual(@as(?usize, 1), nextWaiting(&items, 1));
-    try testing.expectEqual(@as(?usize, 2), nextWaiting(&items, 2)); // 작업의 질문을 보고 있으면 총괄의 것
-    try testing.expectEqual(@as(?usize, 3), nextWaiting(&.{ items[0], items[3] }, null).? + 2);
+    const want = [_]Line{ .{ .chief = 1 }, .{ .answers = 1 }, .{ .task = 2 }, .{ .project = "shop" }, .{ .task = 0 }, .{ .project = "maru" }, .{ .task = 3 } };
+    try testing.expectEqualDeep(@as([]const Line, &want), try arrange(a, &items, null, true));
+    try testing.expectEqual(@as(?usize, 2), nextWaiting(&items, 1));
+    try testing.expectEqual(@as(?usize, 1), nextWaiting(&items, 2)); // 작업의 질문을 보고 있으면 총괄의 것
 }
 
-test "task board: 안 보는 사이에 멈춘 것만 총괄에게 알리고, 총괄이 시킨 일은 보고 있었어도 알린다" {
+test "task board: 쓰던 글은 그 일이 시작되면 사라지고, 총괄 표식과 함께 앱을 껐다 켜도 남는다" {
     var m: Meta = .{};
     m.onTransition(.idle, .running, false, 1);
     m.draft.typed("다음 말");
     m.onTransition(.running, .idle, true, 2);
-    try testing.expect(!m.tell and !m.draft.empty()); // 도는 동안 쓴 글은 남아 있다
+    try testing.expect(!m.draft.empty()); // 도는 동안 쓴 글은 남아 있다
     m.onTransition(.idle, .running, true, 3);
     try testing.expect(m.draft.empty());
-    m.onTransition(.running, .blocked, false, 4);
-    try testing.expect(m.tell);
-    m.onTransition(.blocked, .running, false, 5);
-    try testing.expect(!m.tell);
-    m.errand = true;
     m.onTransition(.running, .idle, true, 6);
-    try testing.expect(m.tell and !m.unread);
+    try testing.expect(!m.unread);
 
     var buf: Saved.Flags = undefined;
     var line: [64]u8 = undefined;
     m.chief = true;
+    m.launched = true;
     m.draft.typed("쓰던 글");
     const text = try std.fmt.bufPrint(&line, "{s}:제목", .{m.saved().?.flags(&buf)});
     var back: Meta = .{};
     back.restore(Saved.parse(text).?);
-    try testing.expect(back.chief and back.errand and back.tell and !back.draft.empty());
+    try testing.expect(back.chief and !back.draft.empty());
+    try testing.expect(Saved.parse("het:옛 판").?.chief);
     back.onTransition(.unknown, .idle, false, 7);
     try testing.expect(!back.draft.empty()); // 앱을 켜서 안 것은 새 일이 아니다
 }

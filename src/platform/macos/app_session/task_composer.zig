@@ -8,6 +8,7 @@ const root = @import("../app_session.zig");
 const task_launch = @import("task_launch.zig");
 const ime = @import("task_composer_ime.zig");
 const task_chief = @import("task_chief.zig");
+const task_list = @import("task_list.zig");
 const AppSession = root.AppSession;
 const chrome = maru.chrome;
 const i18n = maru.i18n;
@@ -108,7 +109,10 @@ pub fn open(self: *AppSession) void {
     const state = &self.task_composer_state;
     var project_buf: [std.fs.max_path_bytes]u8 = undefined;
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-    state.fill(task_launch.project(self, &project_buf), @import("git.zig").activeTerminalCwd(self, &cwd_buf) orelse "");
+    // 총괄을 보고 있으면 거기서 보던 프로젝트(없으면 최근에 쓰던 것)에서 띄운다 — 총괄의 폴더 이름을 「지금 폴더」라고 보이지 않게.
+    const lead = self.tabs.items.len > 0 and @import("pane.zig").activePane(self).activeTerm().task.chief;
+    const cwd = if (lead) task_chief.recentFolder(self, &cwd_buf) else @import("git.zig").activeTerminalCwd(self, &cwd_buf);
+    state.fill(task_launch.project(self, &project_buf), cwd orelse "");
 
     picker.show(); // 보내지 못한 글(다른 알림이 창을 닫았거나 시작에 실패했을 때)은 그대로 있다 — 할 일은 다시 치기 아깝다
     picker.field.clearSelection();
@@ -300,7 +304,7 @@ fn launch(self: *AppSession, method: Method, text: []const u8) !void {
     if (method.target()) |t| return task_launch.start(self, .{ .prompt = text, .provider = t.provider, .place = t.place });
     var folder_buf: [std.fs.max_path_bytes]u8 = undefined;
     const target = task_launch.project(self, &folder_buf) orelse return error.NoFolder;
-    try task_chief.start(self, target.path, target.name, text);
+    try task_chief.start(self, task_list.foldKey(target.name), text);
 }
 
 /// 글 칸은 누르면 커서, 끌면 선택, 두 번 누르면 낱말, 세 번이면 줄이다. 고르는 줄은 누르면 바로 시작하고, 보이는 창 밖이면

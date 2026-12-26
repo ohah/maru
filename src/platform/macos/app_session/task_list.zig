@@ -16,6 +16,7 @@ const command_catalog = @import("../command_catalog.zig");
 const sidebar_ops = @import("sidebar.zig");
 const task_merge = @import("task_merge.zig");
 const task_chief = @import("task_chief.zig");
+const lead_menu = @import("lead_menu.zig");
 const project_view = @import("project_view.zig");
 const tab_ops = @import("tab.zig");
 const review_pane = @import("review_pane.zig");
@@ -164,7 +165,7 @@ pub fn hover(self: *AppSession, x: f64, y: f64) void {
         const held = &state.held.?;
         var in_fresh = false;
         for (lines) |line| switch (line) {
-            .answers => {},
+            .answers, .chief => {},
             .fresh => in_fresh = true,
             .project, .settled => break,
             .task => |i| {
@@ -196,7 +197,7 @@ pub fn pointer(self: *AppSession, kind: i32, button: i32, x: f64, y: f64) bool {
 pub fn run(self: *AppSession, intent: c.Intent) void {
     // 다른 창의 작업이면 그 창을 앞으로 부르고 거기서 한다 — 확인 창이나 도크가 안 보이는 창에 뜨지 않게.
     switch (intent) {
-        .open, .close, .changes, .finish, .tidy, .restart, .chief_rules, .chief_memory => |key| if (findTerm(self, key) == null) {
+        .open, .close, .changes, .finish, .tidy, .restart => |key| if (findTerm(self, key) == null) {
             const owner = ownerOf(self, key) orelse return;
             if (!owner.anyOverlayOpen()) run(owner, intent); // 묻고 있는 것이 있으면 그것부터다
             // 끝난 작업을 닫는 것처럼 물을 것이 없으면 창을 부르지 않는다 — 여러 개를 정리하는데 창이 튀지 않게.
@@ -231,12 +232,17 @@ pub fn run(self: *AppSession, intent: c.Intent) void {
         .finish => |key| task_merge.run(self, .finish, key),
         .tidy => |key| task_merge.tidy(self, key),
         .past_sessions => self.dispatchAppAction(.past_sessions),
-        .chief => |group| task_chief.startFor(self, group),
+        .project => |project| task_chief.open(self, project),
         .stop => |key| if (findTerm(ownerOf(self, key) orelse return, key)) |found| {
             _ = task_chief.stop(ownerOf(self, key).?, found.term);
         },
+        .lead_model => |key| lead_menu.openModels(self, key),
+        .lead_effort => |key| lead_menu.openEfforts(self, key),
+        .lead_projects => |key| lead_menu.openProjects(self, key),
+        .merge_later => |key| if (findTerm(ownerOf(self, key) orelse return, key)) |found| task_chief.mergeLater(found.term),
         .pick => |pick| task_chief.pickOne(ownerOf(self, pick.key) orelse return, pick.key, pick.number),
         .overview => project_view.toggle(self),
+        .lead => task_chief.open(self, null),
         .chief_rules => |key| task_chief.openNote(self, key, .instructions),
         .chief_memory => |key| task_chief.openNote(self, key, .memory),
         .restart => |key| if (openTask(self, key)) {
@@ -433,10 +439,7 @@ pub fn menuItems(self: *AppSession, key: u64, out: [][]const u8) usize {
         put(self, out, &n, .task_merge_changes, .{ .changes = key });
         put(self, out, &n, .task_merge_finish, .{ .finish = key });
     }
-    if (chief) {
-        put(self, out, &n, .chief_rules, .{ .chief_rules = key });
-        put(self, out, &n, .chief_memory, .{ .chief_memory = key });
-    } else put(self, out, &n, .task_list_settle, .{ .settle = key });
+    if (!chief) put(self, out, &n, .task_list_settle, .{ .settle = key });
     put(self, out, &n, .task_list_close, .{ .close = key });
     return n;
 }
@@ -444,7 +447,7 @@ pub fn menuItems(self: *AppSession, key: u64, out: [][]const u8) usize {
 pub fn renameSeed(self: *AppSession, key: u64) ?[]const u8 {
     const owner = ownerOf(self, key) orelse return null;
     const found = findTerm(owner, key).?;
-    if (found.term.task.chief) return null; // 보이는 것은 저장소의 이름이다 — 고칠 이름이 아니다
+    if (found.term.task.chief) return null; // 고칠 이름이 아니다
     const title = titleOf(owner, owner.tabs.items[found.tab], found.term);
     self.task_list.rename_seed = std.hash.Wyhash.hash(0, title);
     return title;
@@ -705,7 +708,7 @@ fn gatherWindow(self: *AppSession, a: std.mem.Allocator, query: []const u8, out:
         if (query.len > 0 and std.ascii.findIgnoreCase(titleOf(self, tab, term), query) == null and std.ascii.findIgnoreCase(project, query) == null) continue;
         try out.items.append(a, .{
             .key = term.surface.id,
-            .project = project,
+            .project = if (term.task.chief) "" else project,
             .need = if (term.agent_kind == .none) .none else board.need(boardState(term.agent_state), slot.transcript.owned.ask().len > 0, &term.task),
             // 끝난 실행은 저절로 치운 작업으로 간다(결과는 총괄이 모은다). 남겨 두면 시킬 때마다 줄이 쌓인다.
             .settled = (term.task.settled and term.agent_state != .blocked) or (role == .supervisor and hasExited(term)),
@@ -979,7 +982,7 @@ pub fn collect(self: *AppSession, collected: *std.ArrayList(AppSession.Collected
         .nav_height = @max(navHeight(self), 1),
         .row_height = rowHeight(self),
         .scale_milli = self.scale_milli,
-        .labels = .{ .tasks = tasks_label, .workspaces = i18n.t(.hub_workspaces), .new_task = i18n.t(.task_list_new), .new_task_key = new_key, .settle = i18n.t(.task_list_settle), .close = i18n.t(.task_list_close), .restart = i18n.t(.task_list_restart), .resume_ = i18n.t(.task_list_resume), .changes = i18n.t(.task_merge_changes), .finish = i18n.t(.task_merge_finish), .tidy = i18n.t(.task_merge_tidy_short), .chief = i18n.t(.chief_button) },
+        .labels = .{ .tasks = tasks_label, .workspaces = i18n.t(.hub_workspaces), .new_task = i18n.t(.task_list_new), .new_task_key = new_key, .settle = i18n.t(.task_list_settle), .close = i18n.t(.task_list_close), .restart = i18n.t(.task_list_restart), .resume_ = i18n.t(.task_list_resume), .changes = i18n.t(.task_merge_changes), .finish = i18n.t(.task_merge_finish), .tidy = i18n.t(.task_merge_tidy_short) },
         .lines = lines.items,
         .waiting = waiting > 0,
         .scroll_offset = state.scroll,
@@ -1031,8 +1034,19 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
     const searching = self.sidebar_search_active and self.sidebar_search_input.query.items.len > 0;
     var folded_head: ?usize = null;
     const arranged = try board.arrange(a, found.items, held, state.show_settled);
-    var offered = false;
+    // 총괄의 자리는 늘 맨 위다. 살필 작업이 하나라도 있으면 켜기 전에도 보인다.
+    const viewing = project_view.viewing(self);
+    if (!searching and found.items.len > 0) {
+        const lead: ?usize = if (arranged.len > 0 and arranged[0] == .chief) arranged[0].chief else null;
+        try out.append(a, .{ .lead = .{
+            .key = if (lead) |i| found.items[i].key else null,
+            .label = i18n.t(.chief_title),
+            .marker = if (lead) |i| markerOf(found.items[i], found.terms[i]) else .idle,
+            .selected = viewing != null and viewing.? == null,
+        } });
+    }
     for (arranged) |line| switch (line) {
+        .chief => |i| if (!searching) try state.order.append(self.allocator, found.items[i].key),
         .answers => |n| {
             in_answers = true;
             try out.append(a, .{ .head = .{ .label = try std.fmt.allocPrint(a, "{s} {d}", .{ i18n.t(.task_list_answers), n }), .accent = true } });
@@ -1045,23 +1059,15 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
             in_answers = false;
             const key = foldKey(name);
             const folded = !searching and foldedAt(self, key) != null;
-            // 총괄이 있으면 이 머리가 프로젝트 화면의 입구다. 총괄은 작업 줄로 서지 않는다.
-            const lead: ?c.Head.Lead = for (found.items, found.terms) |item, term| {
-                if (item.chief and std.mem.eql(u8, item.project, name)) break .{ .key = item.key, .marker = markerOf(item, term), .selected = activeKey(self) == item.key };
-            } else null;
             folded_head = if (folded) out.items.len else null;
-            try out.append(a, .{ .head = .{ .label = name, .key = key, .folded = folded, .offer_chief = !folded and offersChief(found, name), .lead = lead } });
+            try out.append(a, .{ .head = .{ .label = name, .key = key, .folded = folded, .selected = viewing != null and viewing.? != null and viewing.?.? == key } });
         },
         .settled => |n| {
             in_answers = false;
             folded_head = null;
-            try offerBareProjects(a, found, arranged, out);
-            offered = true;
             try out.append(a, .{ .settled = .{ .label = try std.fmt.allocPrint(a, "{s} {d}", .{ i18n.t(.task_list_settled), n }), .open = state.show_settled } });
         },
-        .task => |i| if (found.items[i].chief) {
-            try state.order.append(self.allocator, found.items[i].key); // ⌘1–9 와 앞뒤로 가기에는 든다
-        } else if (folded_head) |at| {
+        .task => |i| if (folded_head) |at| {
             const head = &out.items[at].head;
             head.count += 1;
             head.unread += @intFromBool(found.items[i].need == .unread);
@@ -1072,35 +1078,12 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
             if (!found.items[i].settled) if (try task_merge.line(found.owners[i], a, found.items[i].key, activeKey(self) == found.items[i].key)) |result| try out.append(a, result);
         },
     };
-    if (!offered) try offerBareProjects(a, found, arranged, out);
     const tasks = out.items.len;
     try task_leftover.appendLines(self, a, if (searching) std.mem.trim(u8, self.sidebar_search_input.query.items, " ") else "", out);
     if (found.items.len > 0 or (searching and out.items.len > tasks)) return;
     if (searching) return out.append(a, .{ .hint = i18n.t(.task_list_no_match) });
     // 처음 여는 사람에게 무엇을 하면 되는지 말한다.
     for ([_]i18n.Key{ .task_list_empty, .task_list_empty_how, .task_list_empty_where }, tasks..) |key, at| try out.insert(a, at, .{ .hint = i18n.t(key) });
-}
-
-/// 작업이 모두 위 두 묶음에 올라가 머리가 서지 않은 프로젝트에도 총괄을 여는 자리는 남긴다 — 볼 것이 가장 많은 때다.
-fn offerBareProjects(a: std.mem.Allocator, found: Gathered, lines: []const board.Line, out: *std.ArrayList(c.Line)) !void {
-    next: for (found.items, 0..) |item, i| {
-        for (found.items[0..i]) |before| if (std.mem.eql(u8, before.project, item.project)) continue :next;
-        for (lines) |line| if (line == .project and std.mem.eql(u8, line.project, item.project)) continue :next;
-        if (offersChief(found, item.project)) try out.append(a, .{ .head = .{ .label = item.project, .key = foldKey(item.project), .offer_chief = true } });
-    }
-}
-
-/// 총괄이 없고 살필 작업이 둘은 되는 프로젝트에 권한다. 이 기계의 폴더에 선 것이 하나는 있어야 띄울 자리가 있다.
-fn offersChief(found: Gathered, project: []const u8) bool {
-    var count: usize = 0;
-    var local = false;
-    for (found.items, found.terms) |item, term| {
-        if (term.agent_hub_role != null or !std.mem.eql(u8, item.project, project)) continue;
-        if (item.chief) return false;
-        count += @intFromBool(!item.settled);
-        local = local or !root.termCwdIsRemote(term);
-    }
-    return count >= 2 and local;
 }
 
 /// 시험이 지금 그려질 줄을 읽는다.

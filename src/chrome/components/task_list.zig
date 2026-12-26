@@ -66,7 +66,7 @@ pub const Agent = enum {
         };
     }
 };
-pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, tidy: u64, settled: bool, fold: u64, chief: u64, chief_rules: u64, chief_memory: u64, stop: u64, overview, pick: Pick, leftovers: bool, reopen: u64, past_sessions };
+pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, tidy: u64, settled: bool, fold: u64, project: u64, chief_rules: u64, chief_memory: u64, stop: u64, merge_later: u64, lead_model: u64, lead_effort: u64, lead_projects: u64, overview, lead, pick: Pick, leftovers: bool, reopen: u64, past_sessions };
 /// 고르는 창에 답한다 — 그 작업의 몇 번.
 pub const Pick = struct { key: u64, number: u8 };
 /// 줄 끝의 단추들. **칸이 따로다** — 같은 자리에서 ✓ 가 ✕ 로 바뀌면 치우려다 닫는다.
@@ -104,12 +104,8 @@ pub const Head = struct {
     count: u32 = 0,
     unread: u32 = 0,
     running: bool = false,
-    /// 총괄 대화를 여는 단추를 둔다.
-    offer_chief: bool = false,
-    /// 총괄이 있는 프로젝트 — 머리가 곧 프로젝트 화면의 입구다. 작업 줄로는 서지 않는다.
-    lead: ?Lead = null,
-
-    pub const Lead = struct { key: u64, marker: Marker, selected: bool = false };
+    /// 총괄 화면이 지금 이 프로젝트만 보이고 있다.
+    selected: bool = false,
 };
 /// 멈춘 작업이 바꾼 것 — 그 작업 줄 바로 아래의 띠. 왼쪽을 누르면 변경을 보고, 오른쪽 단추는 합치기 목록을 연다.
 pub const Result = struct {
@@ -127,7 +123,10 @@ pub const Result = struct {
 };
 /// 터미널이 없는 작업 폴더 하나. 누르면 그 폴더에서 이어 간다.
 pub const Leftover = struct { key: u64, agent: Agent, title: []const u8, meta: []const u8 };
+/// 총괄 대화의 입구 — 목록의 맨 위 한 줄. 아직 안 켰으면 표시가 비어 있다.
+pub const Lead = struct { key: ?u64 = null, label: []const u8, marker: Marker = .idle, selected: bool = false };
 pub const Line = union(enum) {
+    lead: Lead,
     head: Head,
     task: Task,
     result: Result,
@@ -153,7 +152,6 @@ pub const Labels = struct {
     changes: []const u8 = "",
     finish: []const u8 = "",
     tidy: []const u8 = "",
-    chief: []const u8 = "",
 };
 pub const Props = struct {
     mode: Mode,
@@ -242,7 +240,8 @@ pub const Frame = struct {
             var content: f32 = 0;
             for (p.lines) |line| {
                 const node = switch (line) {
-                    .head => |h| try b.head(h, p.labels, pad, p.width, p.scale_milli),
+                    .lead => |o| try b.lead(o, pad, p.width),
+                    .head => |h| try b.head(h, pad, p.width),
                     .task => |t| try b.task(t, p.labels, pad, p.width),
                     .result => |r| try b.result(r, p.labels, pad, p.width, p.scale_milli),
                     .settled => |s| try b.settled(s.label, s.open, pad, p.width),
@@ -494,7 +493,8 @@ pub const Builder = struct {
             .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .focusable = true },
         }, nodes);
     }
-    fn head(self: *Builder, h: Head, labels: Labels, pad: f32, width: f32, scale_milli: u32) !tree.UiNode {
+    /// 묶음의 머리. 프로젝트면 왼쪽 화살표가 접고 펴고, 이름은 총괄 화면을 그 프로젝트로 연다.
+    fn head(self: *Builder, h: Head, pad: f32, width: f32) !tree.UiNode {
         const height = @round(self.row * 1.4);
         const key = h.key orelse {
             const only = try self.a.alloc(tree.UiNode, 1);
@@ -503,32 +503,29 @@ pub const Builder = struct {
             plain.padding = .{ .left = pad, .right = pad };
             return tree.container(.{ .id = self.id(), .style = plain }, only);
         };
-        if (h.lead) |lead| return self.leadHead(h, key, lead, pad, width);
-        const node_id = self.id();
-        const act = try self.action(node_id, .{ .fold = key });
-        const arrow = @round(self.row * 0.8);
+        const arrow = pad + @round(self.row * 0.9);
         // 접었을 때만 안의 사정을 오른쪽에 보인다: 도는 표시 · 안 본 결과 · 작업 수.
         const spin: f32 = if (h.folded and h.running) self.row else 0;
         const dots: f32 = if (h.folded and h.unread > 0) @round(self.row * 1.6) else 0;
         const total: f32 = if (h.folded) @round(self.row * 1.2) else 0;
-        const em = @as(f32, @floatFromInt(typography.token(.metadata).point_size)) * @as(f32, @floatFromInt(scale_milli)) / 1000;
-        const chief: f32 = if (h.offer_chief) @min(@ceil(textEms(labels.chief) * em) + self.row * 0.8, width / 2) else 0;
-        const nodes = try self.a.alloc(tree.UiNode, 6);
-        nodes[0] = try self.text(if (h.folded) "▸" else "▾", height, .{ .role = .metadata, .tone = .muted, .width = .{ .px = arrow } });
-        nodes[1] = try self.text(h.label, height, .{ .role = .metadata, .tone = .muted, .bold = true, .width = .{ .px = @max(width - pad * 2 - arrow - spin - dots - total - chief, 0) } });
-        nodes[2] = if (spin > 0) try self.spinner(height, spin) else try self.text("", height, .{ .width = .{ .px = 0 } });
-        nodes[3] = try self.text(if (dots > 0) try std.fmt.allocPrint(self.a, "● {d}", .{h.unread}) else "", height, .{ .role = .metadata, .color = .diagnostic_info, .width = .{ .px = dots } });
-        nodes[4] = try self.text(if (total > 0) try std.fmt.allocPrint(self.a, "{d}", .{h.count}) else "", height, .{ .role = .metadata, .tone = .muted, .centered = true, .width = .{ .px = total } });
-        nodes[5] = if (chief == 0) try self.text("", height, .{ .width = .{ .px = 0 } }) else button: {
-            const inset = @round(height * 0.12);
-            var small = fixed(height - inset * 2);
-            small.width = .{ .px = chief };
-            small.margin = .{ .top = inset };
-            break :button try self.button(labels.chief, labels.chief, .{ .chief = key }, small, false, .metadata, .{ .background = .inset_bg, .foreground = .surface_fg, .border_widths_px = @splat(0), .corner_radii_px = @splat(4) });
-        };
+        const inset = @round(self.row * 0.3);
+        const inner = @max(width - arrow - @round(pad * 0.5), 0);
+        const row = try self.a.alloc(tree.UiNode, 2);
+        var arrow_style = fixed(height);
+        arrow_style.width = .{ .px = arrow };
+        row[0] = try self.button(h.label, if (h.folded) "▸" else "▾", .{ .fold = key }, arrow_style, false, .metadata, .{ .foreground = .muted_fg, .border_widths_px = @splat(0) });
+        const node_id = self.id();
+        const act = try self.action(node_id, .{ .project = key });
+        const nodes = try self.a.alloc(tree.UiNode, 4);
+        nodes[0] = try self.text(h.label, height, .{ .role = .metadata, .tone = if (h.selected) .primary else .muted, .bold = true, .width = .{ .px = @max(inner - inset * 2 - spin - dots - total, 0) } });
+        nodes[1] = if (spin > 0) try self.spinner(height, spin) else try self.text("", height, .{ .width = .{ .px = 0 } });
+        nodes[2] = try self.text(if (dots > 0) try std.fmt.allocPrint(self.a, "● {d}", .{h.unread}) else "", height, .{ .role = .metadata, .color = .diagnostic_info, .width = .{ .px = dots } });
+        nodes[3] = try self.text(if (total > 0) try std.fmt.allocPrint(self.a, "{d}", .{h.count}) else "", height, .{ .role = .metadata, .tone = .muted, .centered = true, .width = .{ .px = total } });
         var style = fixed(height);
-        style.padding = .{ .left = pad, .right = pad };
-        return tree.card(.{ .id = node_id, .action = act, .cursor = .press, .direction = .row, .style = style, .paint = flat(false), .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .selected = !h.folded, .focusable = true } }, nodes);
+        style.width = .{ .px = inner };
+        style.padding = .{ .left = inset, .right = inset };
+        row[1] = tree.card(.{ .id = node_id, .action = act, .cursor = .press, .direction = .row, .style = style, .paint = flat(h.selected), .semantics = .{ .role = .button, .label = nodes[0].props.text.value, .selected = h.selected, .focusable = true } }, nodes);
+        return tree.container(.{ .id = self.id(), .direction = .row, .style = fixed(height) }, row);
     }
     /// 프로젝트의 표시 — 이름의 첫 글자를 넣은 네모. 작업 줄의 표시(원·물음표·도는 점)와 모양이 달라 한눈에 프로젝트로 읽힌다.
     pub fn emblem(self: *Builder, name: []const u8, height: f32, width: f32) !tree.UiNode {
@@ -546,31 +543,27 @@ pub const Builder = struct {
         outer.width = .{ .px = width };
         return tree.container(.{ .id = self.id(), .style = outer }, box);
     }
-    /// 「▾ [S] shop  ?」 — 왼쪽 화살표는 접고 펴고, 나머지는 프로젝트 화면을 연다. 작업 줄보다 크고 굵어 프로젝트로 읽힌다.
-    fn leadHead(self: *Builder, h: Head, key: u64, lead: Head.Lead, pad: f32, width: f32) !tree.UiNode {
+    /// 「[총] 총괄  ?」 — 작업 줄보다 크고 굵다.
+    fn lead(self: *Builder, o: Lead, pad: f32, width: f32) !tree.UiNode {
         const height = @round(self.row * 1.9);
-        const arrow_w = pad + @round(self.row * 0.8);
         const symbol_w = @round(self.row * 1.5);
         const mark_w = @round(self.row * 1.3);
-        const total: f32 = if (h.folded) @round(self.row * 1.2) else 0;
-        var arrow_style = fixed(height);
-        arrow_style.width = .{ .px = arrow_w };
-        const row = try self.a.alloc(tree.UiNode, 2);
-        row[0] = try self.button(h.label, if (h.folded) "▸" else "▾", .{ .fold = key }, arrow_style, false, .metadata, .{ .foreground = .muted_fg, .border_widths_px = @splat(0) });
+        const inner = @max(width - pad, 0);
         const node_id = self.id();
-        const act = try self.action(node_id, .{ .open = lead.key });
-        const nodes = try self.a.alloc(tree.UiNode, 4);
-        nodes[0] = try self.emblem(h.label, height, symbol_w);
-        nodes[1] = try self.text(h.label, height, .{ .role = .control, .bold = true, .width = .{ .px = @max(width - arrow_w - symbol_w - total - mark_w - pad, 0) } });
-        try self.titles.append(self.a, .{ .id = nodes[1].id, .key = lead.key, .selected = lead.selected });
-        nodes[2] = try self.text(if (total > 0) try std.fmt.allocPrint(self.a, "{d}", .{h.count}) else "", height, .{ .role = .metadata, .tone = .muted, .centered = true, .width = .{ .px = total } });
-        nodes[3] = try self.mark(lead.marker, height, mark_w);
+        const act = try self.action(node_id, .lead);
+        const nodes = try self.a.alloc(tree.UiNode, 3);
+        nodes[0] = try self.emblem(o.label, height, symbol_w);
+        nodes[1] = try self.text(o.label, height, .{ .role = .control, .bold = true, .width = .{ .px = @max(inner - symbol_w - mark_w, 0) } });
+        nodes[2] = try self.mark(o.marker, height, mark_w);
+        if (o.key) |key| try self.titles.append(self.a, .{ .id = nodes[1].id, .key = key, .selected = o.selected });
         var style = fixed(height);
-        style.width = .{ .px = @max(width - arrow_w - pad * 0.5, 0) };
-        var look = flat(lead.selected);
-        look.background = if (lead.selected) .tab_active_bg else .surface_bg;
-        row[1] = tree.card(.{ .id = node_id, .action = act, .cursor = .press, .direction = .row, .style = style, .paint = look, .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .selected = lead.selected, .focusable = true } }, nodes);
-        return tree.container(.{ .id = self.id(), .direction = .row, .style = fixed(height) }, row);
+        style.width = .{ .px = inner };
+        style.margin = .{ .left = @round(pad * 0.5) };
+        var look = flat(o.selected);
+        look.background = if (o.selected) .tab_active_bg else .surface_bg;
+        const card = try self.a.alloc(tree.UiNode, 1);
+        card[0] = tree.card(.{ .id = node_id, .action = act, .cursor = .press, .direction = .row, .style = style, .paint = look, .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .selected = o.selected, .focusable = true } }, nodes);
+        return tree.container(.{ .id = self.id(), .direction = .row, .style = fixed(height) }, card);
     }
     /// 도는 표시가 설 빈 자리. 점은 `Frame.view` 가 도형으로 그린다 — 글자를 바꿔 돌리면 매번 목록 전체의 글자를 다시 계산한다.
     fn spinner(self: *Builder, height: f32, width: f32) !tree.UiNode {
@@ -811,7 +804,7 @@ pub const Builder = struct {
         if (marker != .waiting and marker != .unread) return self.text(marker.glyph(), line, .{ .role = .metadata, .color = marker.color(), .width = .{ .px = width } });
         // 답 필요 = 물음표 배지, 새 결과 = 작은 원. 크기도 달라 색을 못 가려도 구별된다.
         const waiting = marker == .waiting;
-        const d = @round(line * @as(f32, if (waiting) 0.8 else 0.5));
+        const d = @round(@min(line, @round(self.row * 1.2)) * @as(f32, if (waiting) 0.8 else 0.5)); // 높은 머리에서도 작업 줄과 같은 크기
         const inside = try self.a.alloc(tree.UiNode, if (waiting) 1 else 0);
         if (waiting) inside[0] = try self.text(marker.glyph(), d, .{ .role = .overline, .color = marker.color(), .bold = true, .centered = true, .width = .{ .px = d } });
         const badge = try self.a.alloc(tree.UiNode, 1);

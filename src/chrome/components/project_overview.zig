@@ -15,6 +15,8 @@ pub const Card = struct {
     marker: list.Marker,
     agent: list.Agent = .none,
     title: []const u8,
+    /// 어느 프로젝트의 것인가 — 모든 프로젝트를 볼 때만 적는다.
+    project: []const u8 = "",
     /// 오른쪽 위의 짧은 시각.
     age: []const u8 = "",
     /// 나에게 물은 말이나 마지막 답 — 세 줄까지.
@@ -198,7 +200,7 @@ const Builder = struct {
         const act = try self.in.action(node_id, .{ .open = c.key });
         const nodes = try self.in.a.alloc(tree.UiNode, 3);
         nodes[0] = if (c.marker == .stopped) try self.in.mark(c.marker, h, symbol_w) else try self.in.text(c.agent.glyph(), h, .{ .role = .metadata, .color = c.agent.color(), .width = .{ .px = symbol_w } });
-        nodes[1] = try self.in.text(c.title, h, .{ .width = .{ .px = @max(inner - symbol_w - age_w, 0) } });
+        nodes[1] = try self.in.text(if (c.project.len > 0) try std.fmt.allocPrint(self.in.a, "{s} · {s}", .{ c.project, c.title }) else c.title, h, .{ .width = .{ .px = @max(inner - symbol_w - age_w, 0) } });
         nodes[2] = try self.in.text(c.age, h, .{ .role = .metadata, .tone = .muted, .width = .{ .px = age_w } });
         var style = fixed(h);
         style.padding = .{ .left = pad, .right = pad };
@@ -232,7 +234,7 @@ const Builder = struct {
         try rows.append(a, tree.container(.{ .id = self.in.id(), .direction = .row, .style = fixed(line) }, first));
         for (said) |text| try rows.append(a, try self.in.text(text, line, .{ .role = .metadata, .tone = if (waiting) .primary else .muted, .width = .{ .px = inner } }));
         const symbol_w: f32 = if (c.agent == .none) 0 else @round(row * 0.8);
-        if (c.meta.len > 0 or c.files.len > 0) {
+        if (c.project.len > 0 or c.meta.len > 0 or c.files.len > 0) {
             const meta = try a.alloc(tree.UiNode, 2);
             meta[0] = try self.in.text(c.agent.glyph(), line, .{ .role = .metadata, .color = c.agent.color(), .width = .{ .px = symbol_w } });
             meta[1] = try self.changes(c, line, inner - symbol_w);
@@ -271,7 +273,8 @@ const Builder = struct {
     fn changes(self: *Builder, c: Card, line: f32, width: f32) !tree.UiNode {
         const a = self.in.a;
         const sep: []const u8 = if (c.meta.len > 0 and c.files.len > 0) " · " else "";
-        const all = [_]draw.Run{ .{ .text = c.meta, .role = .muted_fg }, .{ .text = sep, .role = .muted_fg }, .{ .text = c.files, .role = .surface_fg }, .{ .text = if (c.files.len > 0) " " else "" }, .{ .text = c.added, .role = .git_added_fg }, .{ .text = if (c.files.len > 0) " " else "" }, .{ .text = c.removed, .role = .git_deleted_fg } };
+        const after: []const u8 = if (c.project.len > 0 and (c.meta.len > 0 or c.files.len > 0)) " · " else "";
+        const all = [_]draw.Run{ .{ .text = c.project, .role = .surface_fg }, .{ .text = after, .role = .muted_fg }, .{ .text = c.meta, .role = .muted_fg }, .{ .text = sep, .role = .muted_fg }, .{ .text = c.files, .role = .surface_fg }, .{ .text = if (c.files.len > 0) " " else "" }, .{ .text = c.added, .role = .git_added_fg }, .{ .text = if (c.files.len > 0) " " else "" }, .{ .text = c.removed, .role = .git_deleted_fg } };
         const runs = try a.dupe(draw.Run, &all);
         var value: std.ArrayList(u8) = .empty;
         for (runs) |*run| {

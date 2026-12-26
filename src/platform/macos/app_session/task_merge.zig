@@ -127,8 +127,10 @@ const Menu = struct {
 const Finishing = struct {
     job: u64,
     key: u64,
-    /// 총괄이 맡긴 것이다 — 결과를 총괄에게도 말하고, 합쳤으면 닫을 수 있다.
-    chief: bool = false,
+    /// 맡긴 총괄의 터미널(0 = 사용자가 직접) — 결과를 그에게 말하고, 합쳤으면 닫을 수 있다.
+    lead: u64 = 0,
+    /// 미리 맡겨 둔 것이다 — 창을 띄우지 않고 알림으로 말한다. 사용자는 다른 일을 하는 중이다.
+    quiet: bool = false,
     close: bool = false,
     choice: pure.Choice,
     base: []u8,
@@ -192,6 +194,12 @@ pub fn pump(self: *AppSession) void {
 /// 새 폴더의 결과를 볼 만한 터미널인가 — AI 가 떠 있거나, 새 작업의 AI 가 떴다가 꺼졌다.
 pub fn hasAgent(term: *const Term) bool {
     return term.kind == .terminal and (term.agent_kind != .none or (term.task.launched and term.task.ran));
+}
+/// 제 폴더에서 도는 것으로 보이나 — 카드에 단추를 둘지만 정한다(그릴 때마다 부르므로 디스크를 보지 않는다). 진짜 확인은 `order` 가 한다.
+pub fn mayMerge(self: *AppSession, term: *Term) bool {
+    var buf: PathBuf = undefined;
+    const cwd = git_ops.termCwdForDisplay(self, term, &buf) orelse return false;
+    return !root.termCwdIsRemote(term) and std.mem.indexOf(u8, cwd, maru.session.task_launch.container_suffix ++ "/") != null;
 }
 /// 하던 일이 없나. 승인을 기다리는 것은 일하는 **도중**이다 — 그때의 폴더는 반쯤 고친 것이다.
 fn isResting(term: *const Term) bool {
@@ -670,7 +678,8 @@ fn runOrdered(self: *AppSession) void {
         return task_chief.report(self, asked.key, i18n.t(if (survey.base.len == 0) .task_merge_no_base else if (asked.choice == .pull_request) .chief_no_pr else .task_merge_still_working));
     const menu: Menu = .{ .arena = undefined, .key = asked.key, .survey = survey.*, .folder = entry.folder, .gh = gh };
     startFinish(self, &menu, asked.choice) catch return task_chief.report(self, asked.key, i18n.t(.chief_finish_failed));
-    state.finishing.?.chief = true;
+    state.finishing.?.lead = term.task.wrap_lead;
+    state.finishing.?.quiet = true;
     state.finishing.?.close = asked.close;
 }
 
@@ -794,7 +803,7 @@ fn takeFinish(self: *AppSession) void {
     const args: []const i18n.Arg = &.{ .{ .s = done.base }, .{ .s = done.title }, .{ .s = extra }, .{ .s = std.fs.path.basename(done.repo) } };
     // 총괄이 맡긴 것은 총괄이 말한다 — 알림 창까지 띄우면 같은 말이 두 번이고, 떠 있는 동안 닫지도 못한다.
     var said_buf: [1024]u8 = undefined;
-    if (!done.chief or !task_chief.reportAbout(self, done.key, done.title, i18n.format(&said_buf, i18n.t(messageKey(ended.verdict)), args)))
+    if (!done.quiet or !task_chief.reportAbout(self, done.key, done.lead, done.title, i18n.format(&said_buf, i18n.t(messageKey(ended.verdict)), args)))
         self.showResponseNotice(messageKey(ended.verdict), args);
     if (done.close and ended.verdict.landed()) if (termOf(self, done.key)) |term| {
         term.task.wrap = .close;

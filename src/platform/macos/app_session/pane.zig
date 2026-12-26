@@ -461,7 +461,6 @@ pub fn rebootRevivalSpawn(
         out.req.cwd = sm.cwd;
     }
     if (sm.task) |mark| launch.chief = mark.chief;
-    launch.chief_folder = out.req.cwd orelse "";
     try launch.apply(self, found.target, &out.req);
     out.title = ar.provider.label();
     out.command = @tagName(ar.provider);

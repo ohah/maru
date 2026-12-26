@@ -964,10 +964,17 @@ pub const KeyHintConfig = struct {
 pub const AgentConfig = struct {
     claude_dangerous_mode: bool = true,
     codex_dangerous_mode: bool = true,
+    /// 총괄 대화를 무엇으로 돌리나 — `sonnet`·`opus`·`haiku`·`fable` 이나 전체 이름, Codex 는 `codex`·`codex/<모델>`. 빈 값은 소넷이다(작업이 모두
+    /// Codex 면 Codex). 총괄 화면의 단추가 여기에 적는다. 작업들의 모델은 건드리지 않는다. loader `agent.lead-model`.
+    lead_model: []const u8 = "",
+    /// 총괄의 effort(추론 단계) — `low`·`medium`·`high`·`xhigh`·`max`, Codex 는 그 모델이 받는 것. 빈 값은 평소 설정이다. loader `agent.lead-effort`.
+    lead_effort: []const u8 = "",
 
     pub const schema = .{
         .claude_dangerous_mode = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_agent_claude_dangerous_mode },
         .codex_dangerous_mode = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_agent_codex_dangerous_mode },
+        .lead_model = Meta{ .section = .workspace, .doc = .cfg_agent_lead_model },
+        .lead_effort = Meta{ .section = .workspace, .doc = .cfg_agent_lead_effort },
     };
 };
 

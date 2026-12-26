@@ -122,9 +122,9 @@ pub fn resumeFolder(self: *AppSession, folder: []const u8, provider: Provider, n
 }
 
 /// 총괄 대화의 터미널을 띄운다. 인자는 부르는 쪽(`task_chief.zig`)이 `resume_args` 에 다 지어 온다.
-pub fn openChief(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch) !void {
+pub fn openChief(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch) !u64 {
     if (self.tabsBlocked()) return error.TabsBlocked;
-    _ = try open(self, a, launch, .{ .prompt = maru.i18n.t(.chief_title), .cwd = launch.folder, .resumed = true, .chief = true });
+    return open(self, a, launch, .{ .prompt = maru.i18n.t(.chief_title), .cwd = launch.folder, .resumed = true, .chief = true });
 }
 
 const Opening = struct {
@@ -491,6 +491,7 @@ fn notify(self: *AppSession, item: *const Cleanup, key: maru.i18n.Key) void {
 /// 활성 터미널이 선 폴더. 웹·편집기 탭이 활성이면 같은 pane 의 터미널을 본다.
 fn activeCwd(self: *AppSession, buf: *PathBuf) ?[]const u8 {
     if (self.tabs.items.len == 0) return null;
+    if (pane_ops.activePane(self).activeTerm().task.chief) return task_chief.recentFolder(self, buf);
     const cwd = standingAt(self, term_ops.cwdSourceTerm(self) orelse return null, buf) orelse return null;
     return if (kindOf(self, cwd) == .directory) cwd else null;
 }

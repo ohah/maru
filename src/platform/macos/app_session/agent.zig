@@ -87,8 +87,6 @@ pub const AgentResumeLaunch = struct {
     shell_plan: ?maru.agent_shell.Plan = null,
     /// 되살리는 대화가 프로젝트의 총괄이다 — 도구를 다시 붙인다. 못 붙이면 보통 대화로라도 잇는다.
     chief: bool = false,
-    /// 총괄이 서 있던 폴더 — 그 프로젝트의 지침과 기억을 찾는다.
-    chief_folder: []const u8 = "",
     chief_args: ?std.heap.ArenaAllocator = null,
     /// 조립된 provider argv(`argv[0]` 이 provider 실행 파일 이름). 탭 제목·command 이름에 쓴다.
     argv: []const []const u8 = &.{},
@@ -108,12 +106,14 @@ pub const AgentResumeLaunch = struct {
         errdefer self.argv = &.{};
         // argv 조립은 **OS 중립 층**이 소유한다. 여기서 조립하면 "기록된 권한 모드를 그대로 되살린다" 는
         // 규칙이 macOS 파일에만 살아, 다른 플랫폼이 재개를 붙일 때 조용히 빠진다.
-        var args: []const []const u8 = agent_session_archive.resumeArgvFor(target, &self.argv_buf);
+        var talk = target;
+        if (self.chief) talk.model = ""; // 총괄의 모델은 설정이 정한다
+        var args: []const []const u8 = agent_session_archive.resumeArgvFor(talk, &self.argv_buf);
         if (self.chief) {
             self.chief_args = .init(session.allocator);
             const a = self.chief_args.?.allocator();
             const provider: maru.agent_role.Provider = if (target.provider == .codex) .codex else .claude;
-            if (@import("task_chief.zig").options(session, a, provider, self.chief_folder)) |extra| {
+            if (@import("task_chief.zig").options(session, a, provider)) |extra| {
                 args = try std.mem.concat(a, []const u8, &.{ maru.session.task_chief.command(provider), args[1..], extra });
             } else |_| {}
         }
@@ -646,11 +646,15 @@ pub fn noteAgentKind(self: *AppSession, term: *Term, kind: AgentKind, displayed:
     sidebar_ops.rebuildSidebar(self) catch {};
 }
 
-fn rememberEndedTalk(term: *Term, provider: agent_session_archive.Provider) void {
+/// 지금 도는 그 에이전트의 대화 번호(모르면 빈 글).
+pub fn liveTalk(term: *const Term, provider: agent_session_archive.Provider) []const u8 {
     const cache = &term.hook.transcript;
     const live = if (cache.identity_provider == @as(maru.session.agent_transcript.IdentityProvider, if (provider == .codex) .codex else .claude)) cache.identity() else "";
     // 앱을 다시 켠 뒤로 훅이 온 적이 없으면 파일이 알던 것이 그 대화다.
-    const id = if (live.len > 0) live else if (term.rt.saved_resume_provider == provider) term.rt.saved_resume_id_buf[0..term.rt.saved_resume_id_len] else "";
+    return if (live.len > 0) live else if (term.rt.saved_resume_provider == provider) term.rt.saved_resume_id_buf[0..term.rt.saved_resume_id_len] else "";
+}
+fn rememberEndedTalk(term: *Term, provider: agent_session_archive.Provider) void {
+    const id = liveTalk(term, provider);
     term.rt.ended_talk_provider = provider;
     term.rt.ended_talk_len = if (agent_session_archive.isResumableSessionId(id)) @intCast(id.len) else 0;
     @memcpy(term.rt.ended_talk_buf[0..term.rt.ended_talk_len], id[0..term.rt.ended_talk_len]);

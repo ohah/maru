@@ -120,6 +120,8 @@ pub fn pendingNotification(self: *AppSession) ?PendingNotification {
                     continue;
                 }
                 if (!term.rt.live_initialized or term.rt.terminated) continue; // 종료(미reap) Term은 건너뜀(dispatchBell과 동형)
+                // 총괄이나 카드에 맡겨 둔 일(합치기 · 닫기)의 결과. 총괄을 깨워 말하게 하지 않고 앱이 말한다.
+                if (@import("task_chief.zig").takeOutcome(term.surface.id)) |said| if (emitNotification(self, tab, term, focused_term, "", said)) |n| return n;
                 // **훅 모드 Term 은 훅에서 알림이 온다**(계약 §6). 같은 tail(`emitNotification`)을 타므로
                 // 위치 접두·인앱 히스토리·전면 배너 억제가 관측 모드와 똑같이 적용된다.
                 //

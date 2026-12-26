@@ -7460,7 +7460,9 @@ request_id:u64 | stream_id:u64 | payload_len:u32
   실행할 수 있음을 뜻한다. 링크를 **여는** 판정은 콘텐츠와 cwd, 그리고 파일이 실제로 있는 파일시스템을 가진 host가 SSOT다 —
   client가 자기 FS로 stat하면 host 쪽 경로를 잘못 판정한다. hover 밑줄은 이 RPC를 쓰지 않고 screen stream의 `link_spans`
   record로 받는다(매 mouse-move RPC 회피). RPC success wire는 링크가 있으면 정확히 `{text,kind}`(`kind` 0=url,
-  1=file_path), 없거나 미존재 경로면 정확히 `{text:""}`다. 선언 밖 필드·non-empty text의 kind 누락·범위 밖 kind는
+  1=file_path), 없거나 미존재 경로면 정확히 `{text:""}`다. client 가 `scopes` 의 bit7(`link_position_bit`)을 켜서 물었고 경로 뒤에 줄이
+  적혀 있으면 host 는 `line`·`col`(1 부터, `col` 0=모름)을 더한다. 켜지 않은 client 에는 더하지 않는다 — 옛 client 는 선언 밖 필드에서
+  연결을 끊는다. 이 비트를 모르는 옛 host 는 줄 없이 답한다. 선언 밖 필드·non-empty text의 kind 누락·범위 밖 kind는
   같은-major schema drift로 connection을 fail-close한다. capability 없는 구 host에는 이 RPC를 보내지 않고 자동 감지가 비활성이다.
   screen wire의 `run`에는 셀 OSC 8 link id 필드가 없어 **명시 하이퍼링크도 원격에서는 client 셀에 도달하지 않으므로**, host는
   `link_spans`에 자동 감지 span과 OSC 8 span을 함께 싣는다(`scope`의 osc8 비트 — client는 이 비트를 config 프리셋과 무관하게

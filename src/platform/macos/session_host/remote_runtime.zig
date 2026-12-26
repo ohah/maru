@@ -7319,7 +7319,8 @@ pub const RemoteRuntime = struct {
     /// 보낸다("밑줄 보이는 곳 = 열리는 곳" 유지). capability 없는 구 host에는 **보내지 않는다** — 모르는 RPC를 시험하는
     /// 대신 원격 링크 열기를 비활성한다(잘못된 경로를 여는 것보다 안전). 링크가 없거나 미존재 경로면 null.
     /// 반환 텍스트는 caller 소유. docs/link-detection.md §원격(host-backed) 세션.
-    pub const RemoteLink = struct { text: []u8, kind: terminal.LinkKind };
+    /// `line`·`col` 은 1 부터 세고 0 은 모름이다(옛 host 는 늘 모름).
+    pub const RemoteLink = struct { text: []u8, kind: terminal.LinkKind, line: u32 = 0, col: u32 = 0 };
 
     pub fn linkAt(self: *RemoteRuntime, row: u16, col: u16, scopes: u8) client_mod.ClientError!?RemoteLink {
         try self.admitRuntimeOperation();
@@ -7343,7 +7344,8 @@ pub const RemoteRuntime = struct {
         output.* = try runtime.decodeLinkAtResponse(bytes);
     }
 
-    /// `runtime.link_at` success는 링크가 있으면 `{"text":"...","kind":N}`, 없으면 `{"text":""}`다.
+    /// `runtime.link_at` success는 링크가 있으면 `{"text":"...","kind":N}`(줄 자리를 알면 `"line":N,"col":N` 이 더 있다),
+    /// 없으면 `{"text":""}`다.
     /// `decodeSelectedTextResponse`와 **같은 strict 디코더**를 쓰되 이 두 형태만 허용한다. 예전엔 응답 스키마마다 파서를
     /// 골라 썼고, 필드가 정확히 하나인 객체만 받는 파서에 link success를 통과시키려다 정상 응답이 InvalidJson으로 떨어져
     /// 연결이 fail-close됐다(밑줄은 뜨는데 Cmd+클릭만 안 열리던 버그). `{"error":...}`나 빈 text는 "링크 없음"(null)이다.
@@ -7378,7 +7380,7 @@ pub const RemoteRuntime = struct {
             self.poisonConnection(.peer_contract_violation);
             return error.ProtocolError;
         };
-        if (obj.hasUnknownKey(&.{ "text", "kind" })) { // 선언 밖 키 = schema 드리프트.
+        if (obj.hasUnknownKey(&.{ "text", "kind", "line", "col" })) { // 선언 밖 키 = schema 드리프트.
             self.poisonConnection(.peer_contract_violation);
             return error.ProtocolError;
         }
@@ -7395,6 +7397,8 @@ pub const RemoteRuntime = struct {
         return .{
             .text = self.allocator.dupe(u8, text) catch return error.OutOfMemory,
             .kind = kind,
+            .line = std.math.cast(u32, obj.number("line") orelse 0) orelse 0,
+            .col = std.math.cast(u32, obj.number("col") orelse 0) orelse 0,
         };
     }
 
@@ -20258,6 +20262,13 @@ test "remote runtime: decodeLinkAtResponse는 link와 no-link success schema를 
         defer allocator.free(link.text);
         try testing.expectEqualStrings("/tmp/a b.md", link.text);
         try testing.expectEqual(terminal.LinkKind.file_path, link.kind);
+    }
+    // 새 host 는 줄 자리를 더해 주고, 옛 host 의 답(위)은 0 이다.
+    {
+        const link = (try rt.decodeLinkAtResponse("{\"text\":\"/tmp/a.md\",\"kind\":1,\"line\":12,\"col\":5}")).?;
+        defer allocator.free(link.text);
+        try testing.expectEqual(@as(u32, 12), link.line);
+        try testing.expectEqual(@as(u32, 5), link.col);
     }
     // escape된 텍스트(따옴표·백슬래시)도 원문으로 복원된다.
     {

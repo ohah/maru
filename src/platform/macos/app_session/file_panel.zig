@@ -80,6 +80,7 @@ const Tab = app_session_mod.Tab;
 const Term = app_session_mod.Term;
 const dock_layout = app_session_mod.dock_layout;
 const dock_panel = app_session_mod.dock_panel;
+const editor_ops = @import("editor/mod.zig");
 const file_panel_bridge = app_session_mod.file_panel_bridge;
 const file_tree = app_session_mod.file_tree;
 const file_tree_mutation_backend = app_session_mod.file_tree_mutation_backend;
@@ -5201,6 +5202,27 @@ pub fn openFilePanelPathAs(
     const stat = std.Io.Dir.cwd().statFile(self.io, path, .{}) catch return .failed;
     if (stat.kind != .file) return .failed;
     return openFilePanelPathAfterValidation(self, path, open_kind, null);
+}
+
+/// 터미널에서 누른 파일을 연다. `line`·`col` 은 1 부터 세고 0 은 없음이다.
+///
+/// 줄이 적혀 있으면 문서도 원문으로 연다 — `.md`·`.html`·`.svg` 의 기본 화면은 렌더된 것이라 줄로 갈 수 없다. 이미 렌더된
+/// 화면으로 열려 있거나 편집기가 못 읽는 파일이면 파일만 보인다. 폴더는 Finder 몫이라 「지원 안 함」으로 답한다.
+pub fn openLinkedPath(self: *AppSession, path: []const u8, line: u32, col: u32) FilePanelOpenPathResult {
+    const kind = file_panel_bridge.openKindForPath(path) orelse return .unsupported;
+    const stat = std.Io.Dir.cwd().statFile(self.io, path, .{}) catch return .failed;
+    if (stat.kind == .directory) return .unsupported;
+    const as_source = line != 0 and switch (kind) {
+        .text, .markdown, .html, .svg => true,
+        .image, .media, .pdf => false,
+    };
+    if (!as_source) return openFilePanelPathAs(self, path, kind);
+    const result = openFilePanelPathAs(self, path, .text);
+    // 그 탭으로 옮겨 가지 못했으면(다른 칸에서 글자를 조합하는 중이다) 지금 보이는 다른 문서의 커서를 옮기지 않는다.
+    if (result == .opened and pane_ops.activePane(self).activeTerm() == fileTermForPath(self, path)) editor_ops.navigateTo(self, .{
+        .pos = .{ .line = line - 1, .character = col -| 1, .enc = .utf16 },
+    }) catch {};
+    return result;
 }
 
 /// 격리 Markdown renderer 또는 로컬 HTML delegate가 활성화한 링크를 source surface에 고정해 처리한다.

@@ -150,6 +150,7 @@ fn appendRowUtf8(out: *std.ArrayList(u8), allocator: std.mem.Allocator, row_cell
 pub const LinkKind = types.LinkKind;
 pub const LinkScopes = types.LinkScopes;
 pub const LinkScope = types.LinkScope;
+pub const link_position_bit = types.link_position_bit;
 pub const ViewportLink = types.ViewportLink;
 pub const link_scopes_none = types.link_scopes_none;
 pub const link_scopes_web = types.link_scopes_web;
@@ -185,7 +186,30 @@ pub fn linkSpanInWord(word: []const u8, scopes: LinkScopes) ?LinkSpan {
         if (spanIsTruncated(word, s.start, s.end)) return null;
         return .{ .start = s.start, .end = s.end, .kind = .file_path, .scope = s.scope };
     }
+    if (enclosedRange(word)) |inner| if (filePathSpan(word[inner.start..inner.end], scopes)) |s| {
+        const start = inner.start + s.start;
+        const end = inner.start + s.end;
+        if (spanIsTruncated(word, start, end)) return null;
+        return .{ .start = start, .end = end, .kind = .file_path, .scope = s.scope };
+    };
     return null;
+}
+
+/// 첫 여는 괄호나 따옴표 안쪽. `(src/a.ts:12)`, `Read(src/a.ts)`, `"src/a.ts"` 처럼 감싸 찍은 경로를 찾는다. 닫는 짝이 없으면
+/// (쉼표나 공백에서 토큰이 끊긴 경우) 끝까지다.
+fn enclosedRange(word: []const u8) ?struct { start: usize, end: usize } {
+    const open = std.mem.indexOfAny(u8, word, "([{<'\"`") orelse return null;
+    const close: u8 = switch (word[open]) {
+        '(' => ')',
+        '[' => ']',
+        '{' => '}',
+        '<' => '>',
+        else => |quote| quote,
+    };
+    const start = open + 1;
+    const last = std.mem.lastIndexOfScalar(u8, word, close);
+    const end = if (last != null and last.? >= start) last.? else word.len;
+    return if (end > start) .{ .start = start, .end = end } else null;
 }
 
 /// 토큰 안 가장 이른 스킴부터 끝까지를 URL로 본다("dot.http://x"도 스킴부터). 끝의 문장 부호는 다듬되 균형
@@ -315,6 +339,79 @@ fn trimPathTail(word: []const u8) usize {
     // 매달린 ':'(뒤에 숫자 없음)만 제거 — "./Downloads:" → "./Downloads". ":42:10"은 끝이 숫자라 보존.
     while (end > 0 and word[end - 1] == ':') end -= 1;
     return end;
+}
+
+/// 경로 뒤에 붙은 줄 자리. `end` 는 순수 경로의 길이, `line`·`col` 은 1 부터 세고 0 은 없음이다.
+pub const PathPosition = struct { end: usize, line: u32 = 0, col: u32 = 0 };
+
+/// `a.ts:12`, `a.ts:12:5`, `a.ts:12-20`(범위는 첫 줄), `a.ts#L12`, `a.ts#L12-L20` 을 나눈다. u32 를 넘는 수는 0(모름)이다.
+pub fn pathPosition(raw: []const u8) PathPosition {
+    if (std.mem.lastIndexOf(u8, raw, "#L")) |hash| {
+        const line = fragmentLine(raw[hash + 1 ..]);
+        if (line != 0) return .{ .end = hash, .line = line };
+    }
+    var end = raw.len;
+    const last = digitsStart(raw, end);
+    if (last < end and last > 0 and raw[last - 1] == '-') {
+        const first = digitsStart(raw, last - 1);
+        if (first < last - 1 and first > 0 and raw[first - 1] == ':') end = last - 1;
+    }
+    var numbers: [2]u32 = .{ 0, 0 };
+    var count: usize = 0;
+    while (count < numbers.len) : (count += 1) {
+        const start = digitsStart(raw, end);
+        if (start == end or start == 0 or raw[start - 1] != ':') break;
+        numbers[count] = std.fmt.parseInt(u32, raw[start..end], 10) catch 0;
+        end = start - 1;
+    }
+    return if (count == 2) .{ .end = end, .line = numbers[1], .col = numbers[0] } else .{ .end = end, .line = numbers[0] };
+}
+
+/// `end` 바로 앞 숫자 열의 시작(숫자가 없으면 `end`).
+fn digitsStart(raw: []const u8, end: usize) usize {
+    var i = end;
+    while (i > 0 and std.ascii.isDigit(raw[i - 1])) i -= 1;
+    return i;
+}
+
+/// `L12`, `L12C5`, `L12-L20` 의 첫 줄. 그 모양이 아니면 0.
+fn fragmentLine(fragment: []const u8) u32 {
+    if (fragment.len < 2 or fragment[0] != 'L') return 0;
+    if (std.mem.indexOfNone(u8, fragment, "0123456789LC-") != null) return 0;
+    const end = std.mem.indexOfNonePos(u8, fragment, 1, "0123456789") orelse fragment.len;
+    return std.fmt.parseInt(u32, fragment[1..end], 10) catch 0;
+}
+
+/// grep 과 컴파일러가 찍는 `a.ts:12:본문`·`a.ts:12:5:본문` 에서 본문 앞 `:` 의 자리(없으면 null). 그대로는 파일이 아닐 때만 쓴다.
+pub fn matchedLineEnd(raw: []const u8) ?usize {
+    var from: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, raw, from, ':')) |colon| : (from = colon + 1) {
+        const line_end = std.mem.indexOfNonePos(u8, raw, colon + 1, "0123456789") orelse return null;
+        if (line_end == colon + 1 or raw[line_end] != ':') continue;
+        const col_end = std.mem.indexOfNonePos(u8, raw, line_end + 1, "0123456789") orelse return line_end;
+        return if (col_end > line_end + 1 and raw[col_end] == ':') col_end else line_end;
+    }
+    return null;
+}
+
+pub const FileUri = struct { path: []u8, line: u32 };
+
+/// 이 컴퓨터의 `file://` 주소를 경로로 푼다(호출자가 `path` 를 free). 다른 컴퓨터 이름이 든 것과 깨진 주소는 null.
+pub fn fileUriPath(allocator: std.mem.Allocator, uri: []const u8) error{OutOfMemory}!?FileUri {
+    const scheme = "file://";
+    if (!std.ascii.startsWithIgnoreCase(uri, scheme)) return null;
+    const rest = uri[scheme.len..];
+    const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return null;
+    if (slash != 0 and !std.ascii.eqlIgnoreCase(rest[0..slash], "localhost")) return null;
+    const encoded = rest[slash..];
+    const end = std.mem.indexOfAny(u8, encoded, "?#") orelse encoded.len;
+    const line = if (std.mem.indexOfScalar(u8, encoded, '#')) |hash| fragmentLine(encoded[hash + 1 ..]) else 0;
+    const buffer = try allocator.dupe(u8, encoded[0..end]);
+    defer allocator.free(buffer);
+    const path = std.Uri.percentDecodeInPlace(buffer);
+    if (!std.unicode.utf8ValidateSlice(path)) return null;
+    for (path) |byte| if (std.ascii.isControl(byte)) return null;
+    return .{ .path = try allocator.dupe(u8, path), .line = line };
 }
 
 /// 가장 오래된 n개 행이 빠져 abs 좌표가 n칸 당겨질 때 선택을 보정한다(eviction n=1, 하향 트림 n=drop).
@@ -678,7 +775,13 @@ pub fn spanBetweenAbs(self: *const TerminalCore, start: types.SelectionPoint, en
 
 /// 추출한 링크: raw 텍스트(호출자 free) + 종류. file_path는 raw 경로 텍스트(`:line:col` 포함 가능)이고
 /// resolve/존재검증은 core.zig facade(extractUrlAt)가 한다. url은 OSC 8 URI나 스킴 URL을 그대로 담는다.
-pub const ExtractedLink = struct { text: []u8, kind: LinkKind };
+pub const ExtractedLink = struct {
+    text: []u8,
+    kind: LinkKind,
+    /// `a.ts:12:5` 의 줄·칸. 1 부터 세고 0 은 모름이다. core.zig facade(extractUrlAt)가 채운다.
+    line: u32 = 0,
+    col: u32 = 0,
+};
 
 /// Cmd+클릭 위치의 링크를 추출한다(없으면 null). 클릭 셀이 속한 비공백 run(soft-wrap 포함)을 모아
 /// linkSpanInWord(scopes)로 분류한다. OSC 8 명시적 링크가 있으면 그 URI를 그대로(kind=url). 호출자가 free.

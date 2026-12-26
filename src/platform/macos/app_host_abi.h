@@ -39,7 +39,7 @@ uint32_t maru_macos_editor_url_drain(struct MaruAppHostSession *session, uint8_t
 /* v269: DevTools in its own window — maru_macos_devtools_windows / _page / _take_raise / _close and maru_macos_app_session_attach_devtools. */
 /* v270: MARU_WEB_KEY_ROUTE_TO_PAGE — keys the DevTools screen owns (zoom, find, open file …) skip the menu bar. */
 /* v271: maru_macos_app_set_assistive_technology — browser.engine = auto. */
-#define MARU_MACOS_APP_HOST_ABI_VERSION 273u
+#define MARU_MACOS_APP_HOST_ABI_VERSION 274u
 
 /* A request notification carries no borrowed state and may run on a connection thread.
    Register after start; enqueue work on the main queue, never call app operations inline. */
@@ -1424,6 +1424,9 @@ int32_t maru_macos_app_session_provide_file_tree_root_pick(MaruAppHostSession *s
 /* 절대경로를 현재 창 도크에 연다. 반환 0=지원하지 않는 확장자(외부 열기 유지), 1=열림/기존 탭 활성화,
    2=지원 확장자지만 경로·파일·용량/할당 실패. 종류·regular-file·중복 정책은 Zig 단일 출처. v121. */
 uint32_t maru_macos_app_session_open_file_panel_path(MaruAppHostSession *session, const uint8_t *bytes, size_t len);
+/* 마지막 url_at 이 준 파일 링크(*out_kind==1)를 연다. 뒤에 `:줄[:칸]`이 있었으면 그 줄로 간다. 반환은 위와 같다
+   (0 이면 폴더나 외부 앱이 열 파일이라 호출자가 NSWorkspace 로 연다). v274. */
+uint32_t maru_macos_app_session_open_clicked_path(MaruAppHostSession *session);
 /* surface가 도크 entry면 path와 kind를 반환한다(0=도크 아님, 1=markdown/text=신뢰 config, 2=html). path는 Zig
    소유이며 호출 중 복사해서 쓴다. Swift create 전이가 HTML loadFileURL 핀 경로를 얻는 용도. v121.
    text와 markdown은 같은 신뢰 config(1)를 쓰고, 소스 전용 CM6 선택은 file_panel_language의 lang 토큰이 맡는다. */

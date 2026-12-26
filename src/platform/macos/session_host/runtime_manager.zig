@@ -3073,7 +3073,12 @@ pub const RuntimeManager = struct {
         var out: std.Io.Writer.Allocating = .init(allocator);
         defer out.deinit();
         var js: std.json.Stringify = .{ .writer = &out.writer, .options = .{} };
-        js.write(.{ .text = extracted.text, .kind = @backingInt(extracted.kind) }) catch return error.OutOfMemory;
+        const kind = @backingInt(extracted.kind);
+        // 줄 자리는 달라고 한 client 에만 준다 — 옛 client 는 모르는 키를 받으면 연결을 끊는다.
+        if (scopes & terminal.link_position_bit != 0 and extracted.line != 0)
+            js.write(.{ .text = extracted.text, .kind = kind, .line = extracted.line, .col = extracted.col }) catch return error.OutOfMemory
+        else
+            js.write(.{ .text = extracted.text, .kind = kind }) catch return error.OutOfMemory;
         return allocator.dupe(u8, out.written()) catch return error.OutOfMemory;
     }
 
@@ -5579,6 +5584,27 @@ test "runtime manager: link_at extracts a URL from the host core and honors clie
         const body = try ops.link_at(ops.ctx, rid, 0, 10, 0, allocator);
         defer allocator.free(body);
         try std.testing.expect(std.mem.indexOf(u8, body, "https://") == null);
+    }
+    // 줄 번호는 달라고 한 client 에만 준다. 옛 client 는 이 비트를 보내지 않고, 모르는 키를 받으면 연결을 끊는다.
+    {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "a.ts", .data = "x" });
+        var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const root = root_buf[0..try tmp.dir.realPath(std.testing.io, &root_buf)];
+        {
+            surface.lockCore(mgr.io);
+            defer surface.unlockCore(mgr.io);
+            try surface.core.write("\r\n\x1b]7;file://host");
+            try surface.core.write(root);
+            try surface.core.write("\x1b\\./a.ts:12:5");
+        }
+        const plain = try ops.link_at(ops.ctx, rid, 1, 2, full_bits, allocator);
+        defer allocator.free(plain);
+        try std.testing.expect(std.mem.endsWith(u8, plain, "/a.ts\",\"kind\":1}"));
+        const asked = try ops.link_at(ops.ctx, rid, 1, 2, full_bits | terminal.link_position_bit, allocator);
+        defer allocator.free(asked);
+        try std.testing.expect(std.mem.endsWith(u8, asked, "/a.ts\",\"kind\":1,\"line\":12,\"col\":5}"));
     }
     // 없는 runtime_id는 RuntimeNotFound(다른 runtime으로 새지 않는다).
     try std.testing.expectError(error.RuntimeNotFound, ops.link_at(ops.ctx, 0xDEADBEEF, 0, 0, full_bits, allocator));

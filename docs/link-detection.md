@@ -98,8 +98,10 @@
   - 근거와 실측: [windows-platform.md](windows-platform.md) §5.1. 이 술어는 경로 **가드**가 쓰는
     `path_shape.isAbsolute`(OS 무관하게 넓게 거부)와 **일부러 다르다**.
 - **`:line:col` 접미**: `file.zig:10:5`·`app/x.rb:1`의 `:<digits>(:<digits>)?`는 경로의 일부로 **보존**한다
-  (에디터 줄 점프 관례). 단 1차 구현은 **여는 시점에 잘라 순수 경로만** 연다(`NSWorkspace.open`이 기본 앱으로
-  파일을 열 뿐 — 에디터 줄 점프는 후속).
+  (에디터 줄 점프 관례). 여는 시점에 경로와 줄 자리로 나눈다(`selection.pathPosition`) — 아래 §줄로 가기.
+- **감싸 찍은 경로**: 토큰 시작이 경로가 아니면 첫 여는 괄호·따옴표의 **안쪽**을 본다(`enclosedRange`) — `(src/a.ts:12)`,
+  Claude Code 의 `Read(src/a.ts)`, `"src/a.ts"`. 안쪽도 위 규칙을 그대로 지나므로 `(foo/bar)`·`f(x)` 는 링크가 아니다.
+  경로가 괄호로 **시작하는** 이름(`(marketing)/page.tsx`)은 잡지 않는다.
 
 ## resolve와 존재 검증 (클릭 경로)
 
@@ -120,6 +122,24 @@
   스레드가 OSC 7·출력으로 mutate하므로(cwd free+realloc, 스크롤백 evict) 락 없이 읽으면 use-after-free·torn
   read가 난다(`focusedTermCwd`·`copyText`가 같은 위험을 락으로 고친 선례). hover는 매 mouse-move라 클릭보다
   빈번해 노출이 더 크다. 존재검증 `access(F_OK)`는 빠른 syscall이라 락 아래 허용([io-render-threading](plans/io-render-threading.md) §9.1).
+
+### 줄로 가기
+
+| 화면의 글 | 여는 자리 |
+|---|---|
+| `a.ts:12` · `a.ts:12:5` | 12 줄(5 칸) |
+| `a.ts:12-20` · `a.ts#L12` · `a.ts#L12-L20` | 12 줄 — 범위는 첫 줄만 쓴다 |
+| `a.ts:12:본문`(grep) · `a.ts:12:5:error` | 그대로는 없는 파일일 때 본문 앞까지만 다시 묻는다(`matchedLineEnd`) |
+| 숨은 `file:///…/a.ts`(OSC 8), 뒤에 `#L12` 나 `:12` | 이 컴퓨터에 실재하면 위와 같이 연다 |
+
+- 앱은 `openClickedPath`(ABI v274)로 연다. 줄은 편집기의 이동 경로(`navigateTo`)를 그대로 지나므로 접힌 곳을 펴고 화면 안으로 옮긴다.
+- **줄이 적혀 있으면 `.md`·`.html`·`.svg` 도 원문으로 연다** — 기본 화면은 렌더된 것이라 줄로 갈 수 없다. 이미 렌더된 화면으로 열려
+  있으면 그 탭을 앞으로 가져오기만 한다. 줄이 없으면 예전처럼 렌더된 화면이다.
+- **`file://` 는 경로 감지가 켜진 자리에서만 경로로 본다.** plain ssh 너머의 주소를 이 컴퓨터에서 찾으면 다른 파일이다. 다른 컴퓨터 이름이
+  든 주소와 실재하지 않는 파일도 예전처럼 주소 그대로 시스템에 넘긴다.
+- 폴더는 앱이 열지 않고 Finder 로 넘긴다.
+- 영속 세션(host-backed)에서는 host 가 `runtime.link_at` 답에 줄을 더해 준다. **앱만 새것이면 줄 없이 파일만 열린다** — 앱을 올려도 떠 있던
+  세션 프로세스는 옛것이다([영속 세션 호스트](persistent-session-host.md) `runtime_link_at_v1`).
 
 ## hover(밑줄)와 click(열림)은 같은 답을 낸다 (로컬)
 
@@ -298,7 +318,7 @@ build test`·`/repo/src for details` 넷 다 경로만 잡는다.
   보낸다. 파일 open 경로는 ABI에서 종류와 regular-file을 재검증하고, 지원 확장자 검증 실패를 외부 앱으로 우회하지 않는다. `std.fs.path.resolve`는 lexical 정규화라 `../`로
   cwd 밖을 가리킬 수 있으나, 결과는 "기본 앱으로 열기"지 **명령 실행이 아니다**(사용자가 직접 `open <path>` 하는
   것과 같은 권한, 권한 상승 없음). 절대 경로도 stat 게이트를 거치므로 Ghostty(절대 경로를 raw로 여는)보다 엄격하다.
-- **스킴 URL·OSC 8 명시 링크**(`file://` 포함)는 존재 검증 없이 `URL(string:)`로 그대로 연다 — 프로그램이 지정한
+- **스킴 URL·OSC 8 명시 링크**(이 컴퓨터에 실재하는 `file://` 는 빼고 — §줄로 가기)는 존재 검증 없이 `URL(string:)`로 그대로 연다 — 프로그램이 지정한
   것이거나 명확한 스킴이라 신뢰한다. 따라서 `file:///path/X.app` 같은 URI는 `NSWorkspace`의 표준 동작상 **앱이
   실행될 수 있다**(Finder·Ghostty·iTerm2와 동일 — maru가 더 위험하지 않다). 임의 위치의 `.app`이 디스크에 이미
   있어야 하고 사용자가 명시 클릭해야 하므로 실질 추가 공격면은 낮다. 파일 열기 = filesystem capability
@@ -308,15 +328,14 @@ build test`·`/repo/src for details` 넷 다 경로만 잡는다.
 
 - **원격에서는 공백 든 경로가 안 잡힌다** — host의 span 계산은 stat을 하지 않는데(§원격 표) 공백 확장은
   존재검증이 있어야 한다. 로컬만 §공백 든 경로대로 동작한다.
-- **`:line:col` 에디터 점프 미지원**(1차는 파일만 연다). `${EDITOR} +line file`은 별도 기능으로 후속.
+- **폴더 구분자가 없는 이름(`build.zig:12`)은 링크가 아니다.** bare 상대는 구분자가 있어야 후보가 된다(§감지 종류).
 - **`$VAR/` 경로 확장 미지원**(Ghostty는 함). `~/`만 확장. 후속 결정.
 - **원격 hover는 아직 stat을 하지 않는다**(위 §hover와 click). host의 span 계산에 존재검증을 넣을지는 후속.
 - **추가 스킴 일부 미지원**: Ghostty의 `ipfs://`·`ipns://`·`gemini://`·`gopher://`와 colon-form `file:`·`ssh:`는
   데스크톱 사용 빈도가 낮아 뺐다(현재 지원 8종은 §감지 종류 표). 스킴이 더 적은 건 보수적이라 동작상 안전.
 - **스킴 대소문자 구분**: `HTTP://`처럼 대문자 스킴은 감지 안 한다(소문자만). RFC 3986은 case-insensitive지만
   셸·로그 출력이 사실상 소문자라 1차는 소문자만 본다. 후속 결정.
-- **`:line:col`은 2단까지, `:digits`로 끝나는 파일명과 모호**: `a/b.c:12:34:56`(3단 이상)은 resolve가 2단만 떼어
-  미존재로 떨어질 수 있다(안 열림). 또 `logs/a:42`처럼 `:digits`로 끝나는 **실제 파일명**(macOS는 `:`를 허용)은
+- **`:digits`로 끝나는 파일명과 모호**: `logs/a:42`처럼 `:digits`로 끝나는 **실제 파일명**(macOS는 `:`를 허용)은
   줄번호로 오인해 스트립되므로 그 파일을 못 연다. editor 관례(`file:line:col`)를 우선한 트레이드오프 — `:digits`
   파일명은 드물어 실용 영향은 낮다.
 
@@ -362,14 +381,14 @@ build test`·`/repo/src for details` 넷 다 경로만 잡는다.
 
 ## 코드 위치
 
-- 순수 분류: `src/terminal/selection.zig` — `linkSpanInWord`(구 `urlSpanInWord`), `LinkKind`/`LinkScopes`/`LinkSpan`,
+- 순수 분류: `src/terminal/selection.zig` — `linkSpanInWord`(구 `urlSpanInWord`), `pathPosition`·`enclosedRange`·`fileUriPath`, `LinkKind`/`LinkScopes`/`LinkSpan`,
   뷰포트 전체 수집 `collectViewportLinks`(원격 host가 방출할 span 목록을 만드는 단일 출처 — 로컬 조회와 같은 분류기를 쓴다).
 - resolve+stat·facade: `src/terminal/core.zig` — `extractUrlAt`, `resolveClickedPath`, `currentCwd`(OSC 7).
 - 원격(host-backed): wire record `src/session/screen_stream.zig`(`link_spans`), host 방출
   `screen_snapshot.zig`, client 조립 `screen_assembler.zig`·`remote_screen.zig`, 클릭 RPC `remote_runtime.zig`
   (`runtime.link_at`)·`server.zig`. 설계 근거는 위 §원격(host-backed) 세션.
 - 플랫폼: `src/platform/macos/app_session.zig`(`urlAt`·`hoverCursor`·pane 라우팅 `paneTargetAt`·밑줄 `hoverLinkSpanFor`·
-  scopes 빌드·kind·`openFilePanelPath`), `app_host_abi.{zig,h}`(`url_at` out_kind·파일 패널 ABI),
+  scopes 빌드·kind·`openClickedPath`), `app_host_abi.{zig,h}`(`url_at` out_kind·`open_clicked_path`),
   `MaruAppHost.swift`(`handleUrlClick` — 지원 파일 형식은 file Term, 미지원 파일·일반 URL은 시스템 경로). ABI 경계는
   [macOS 앱 호스트 경계](macos-app-host-boundary.md).
 - 열기 대상 라우팅: `src/platform/macos/app_session.zig`(`openTerminalWebLink` — 정책 단일 출처,

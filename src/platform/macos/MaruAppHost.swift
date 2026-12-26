@@ -12333,10 +12333,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         // file-panel.show-explorer-on-open 설정이 정한다. Zig가 확장자·regular-file·중복 활성화를 단일 출처로
         // 판정한다. 1=열림, 2=지원 형식이지만 실패(외부 앱 우회 금지)라 둘 다 클릭을 소비한다.
         if kind == 1 {
-            let pathBytes = Array(text.utf8)
-            let result = pathBytes.withUnsafeBufferPointer { p in
-                maru_macos_app_session_open_file_panel_path(session, p.baseAddress, p.count)
-            }
+            let result = maru_macos_app_session_open_clicked_path(session)
             if result != 0 {
                 if result == 2 { NSSound.beep() }
                 return true

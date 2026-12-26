@@ -35,6 +35,7 @@ pub const LinkScopes = selection.LinkScopes;
 // 원격(host-backed) 세션에서 host가 계산해 client에 실어 보내는 뷰포트 링크 — scope는 client가 자기 config로
 // 거르는 근거다(docs/link-detection.md §원격(host-backed) 세션).
 pub const LinkScope = selection.LinkScope;
+pub const link_position_bit = selection.link_position_bit;
 pub const ViewportLink = selection.ViewportLink;
 pub const ExtractedLink = selection.ExtractedLink;
 pub const link_scopes_none = selection.link_scopes_none;

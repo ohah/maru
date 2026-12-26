@@ -401,6 +401,8 @@ pub const link_scopes_full: LinkScopes = .{ .web = true, .extra_schemes = true, 
 /// 최대 집합으로 계산**하고 span마다 이 값을 실어 보내면, client가 자기 `input.link-detection`으로 거를 수 있다
 /// (docs/link-detection.md §원격(host-backed) 세션 — "host 해석 / client 정책" 분리). 로컬 경로는 이 값을 쓰지 않는다.
 /// wire 인코딩은 이 enum의 `@intFromEnum`을 **비트 위치**로 쓴다(docs/persistent-session-host.md §12 `link_spans`).
+///
+/// 비트 7 은 종류가 아니다 — `link_position_bit`.
 pub const LinkScope = enum(u8) {
     web = 0,
     extra_schemes = 1,
@@ -423,6 +425,13 @@ pub const LinkScope = enum(u8) {
         };
     }
 };
+
+/// 클릭한 링크를 물을 때(`runtime.link_at`) scope 비트에 함께 싣는 「줄 번호도 달라」. host 는 이 비트가 있을 때만 답에 `line`·`col` 을 더한다 —
+/// 선언하지 않은 키를 받은 옛 client 는 연결을 끊는다. 비트를 모르는 옛 host 는 무시하고 줄 없이 답한다.
+pub const link_position_bit: u8 = 1 << 7;
+comptime {
+    for (std.enums.values(LinkScope)) |scope| std.debug.assert(@backingInt(scope) < 7);
+}
 
 /// 뷰포트에서 보이는 링크 하나 — 밑줄 범위(뷰포트 상대) + 종류 + 그 매치를 만든 감지 종류.
 /// `collectViewportLinks`가 채우고, 원격 경로에서 host가 wire로 실어 client의 hover 판정 입력이 된다.

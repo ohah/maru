@@ -76,6 +76,8 @@ pub const OpenableLink = struct {
     kind: selection.LinkKind,
     /// OSC 8 명시 링크처럼 토큰 경계를 못 잡는 경우 null(그때 밑줄은 예전대로 `urlSpanAtAbs`가 계산한다).
     bounds: ?selection.WordBounds,
+    line: u32 = 0,
+    col: u32 = 0,
 };
 
 /// 공백 든 경로를 찾을 때 붙여 볼 세그먼트 상한. `C:\Program Files\Common Files\x.dll`이 2개,
@@ -1239,7 +1241,7 @@ pub const TerminalCore = struct {
     /// 그대로, file_path는 존재하는 절대 경로(없으면 전체 null=일반 클릭). 분류는 selection, resolve는 resolveClickedPath.
     pub fn extractUrlAt(self: *const TerminalCore, allocator: std.mem.Allocator, viewport_row: u16, col: u16, scopes: selection.LinkScopes) !?selection.ExtractedLink {
         const r = (try self.openableLinkAt(allocator, viewport_row, col, scopes)) orelse return null;
-        return .{ .text = r.text, .kind = r.kind };
+        return .{ .text = r.text, .kind = r.kind, .line = r.line, .col = r.col };
     }
 
     /// 열 수 있는 링크 하나 — 텍스트(호출자 소유)와 **화면 범위**를 함께 준다. 밑줄은 그 범위를 그린다.
@@ -1267,10 +1269,17 @@ pub const TerminalCore = struct {
         // (`ESC]8;;uri ST My File ESC]8;; ST`), 그 범위는 셀의 link id가 정한다(`linkBoundsAt`) — 토큰
         // 경계를 끝으로 실으면 밑줄이 첫 단어로 **줄어든다.** null을 주면 밑줄이 예전 경로(`urlSpanAtAbs`)를
         // 쓰고, 그쪽이 link id를 먼저 본다.
-        if (selection.cellHasOsc8Link(self, viewport_row, col))
-            return .{ .text = ext.text, .kind = ext.kind, .bounds = null };
-        const base_bounds = selection.wordBoundsAtPublic(self, viewport_row, col);
-        if (ext.kind == .url) return .{ .text = ext.text, .kind = .url, .bounds = base_bounds };
+        const base_bounds = if (selection.cellHasOsc8Link(self, viewport_row, col))
+            null
+        else
+            selection.wordBoundsAtPublic(self, viewport_row, col);
+        if (ext.kind == .url) {
+            if (self.openableFileUri(allocator, ext.text, scopes)) |file| {
+                allocator.free(ext.text);
+                return .{ .text = file.text, .kind = .file_path, .bounds = base_bounds, .line = file.line, .col = file.col };
+            }
+            return .{ .text = ext.text, .kind = .url, .bounds = base_bounds };
+        }
         defer allocator.free(ext.text);
 
         // 토큰에서 시작해 공백 세그먼트를 붙여 가며 **실재하는 가장 긴 것**을 찾는다.
@@ -1281,8 +1290,8 @@ pub const TerminalCore = struct {
         var bounds = base_bounds orelse return null;
         var best: ?OpenableLink = null;
         errdefer if (best) |b| allocator.free(b.text);
-        if (self.resolveClickedPath(allocator, ext.text) catch null) |abs|
-            best = .{ .text = abs, .kind = .file_path, .bounds = bounds };
+        if (self.openablePath(allocator, ext.text)) |file|
+            best = .{ .text = file.text, .kind = .file_path, .bounds = bounds, .line = file.line, .col = file.col };
 
         var seg: usize = 0;
         var misses: usize = 0;
@@ -1298,15 +1307,41 @@ pub const TerminalCore = struct {
                 misses += 1;
                 continue;
             }
-            const abs = (self.resolveClickedPath(allocator, wider.text) catch null) orelse {
+            const file = self.openablePath(allocator, wider.text) orelse {
                 misses += 1;
                 continue;
             };
             misses = 0;
             if (best) |b| allocator.free(b.text);
-            best = .{ .text = abs, .kind = .file_path, .bounds = bounds };
+            best = .{ .text = file.text, .kind = .file_path, .bounds = bounds, .line = file.line, .col = file.col };
         }
+        if (best == null) if (selection.matchedLineEnd(ext.text)) |end| if (self.openablePath(allocator, ext.text[0..end])) |file| {
+            best = .{ .text = file.text, .kind = .file_path, .bounds = base_bounds, .line = file.line, .col = file.col };
+        };
         return best;
+    }
+
+    /// 실재하는 파일의 절대 경로(호출자 소유)와 그 뒤에 적힌 줄 자리.
+    const OpenablePath = struct { text: []u8, line: u32, col: u32 };
+
+    fn openablePath(self: *const TerminalCore, allocator: std.mem.Allocator, raw: []const u8) ?OpenablePath {
+        const abs = (self.resolveClickedPath(allocator, raw) catch null) orelse return null;
+        const at = selection.pathPosition(raw);
+        return .{ .text = abs, .line = at.line, .col = at.col };
+    }
+
+    /// `file://` 링크가 이 컴퓨터의 실재하는 파일이면 경로 링크와 같이 다룬다 — Claude Code 는 파일 이름에 이 주소를 숨겨 단다.
+    /// 경로 감지가 꺼진 자리(plain ssh·`web`)에서는 예전처럼 주소 그대로 연다: ssh 너머의 경로를 이 컴퓨터에서 찾으면 다른 파일이다.
+    fn openableFileUri(self: *const TerminalCore, allocator: std.mem.Allocator, uri: []const u8, scopes: selection.LinkScopes) ?OpenablePath {
+        if (builtin.os.tag == .windows or !scopes.absolute_path) return null;
+        const target = (selection.fileUriPath(allocator, uri) catch null) orelse return null;
+        defer allocator.free(target.path);
+        var file = self.openablePath(allocator, target.path) orelse return null;
+        if (target.line != 0) {
+            file.line = target.line;
+            file.col = 0;
+        }
+        return file;
     }
 
     /// file_path 링크 raw 텍스트(`:line:col` 포함 가능)를 절대 경로로 resolve하고, 존재하면 그 경로(호출자 소유)를,
@@ -1316,15 +1351,7 @@ pub const TerminalCore = struct {
     /// 호출자(app_session.urlAt)가 lockCore 아래에서 부른다 — reader 스레드가 OSC 7로 cwd를 free+realloc하는 race를
     /// 막는다(focusedTermCwd 선례). 존재검증은 빠른 syscall이라 락 아래 허용(docs/plans/io-render-threading.md §9.1).
     fn resolveClickedPath(self: *const TerminalCore, allocator: std.mem.Allocator, raw: []const u8) !?[]u8 {
-        // 끝의 ":<digits>(:<digits>)?"(에디터 줄/열 점프 관례)를 떼고 순수 경로만 — 1차는 파일만 연다(줄 점프는 후속).
-        var path_end = raw.len;
-        var rounds: usize = 0;
-        while (rounds < 2) : (rounds += 1) {
-            var j = path_end;
-            while (j > 0 and std.ascii.isDigit(raw[j - 1])) j -= 1;
-            if (j < path_end and j > 0 and raw[j - 1] == ':') path_end = j - 1 else break;
-        }
-        const path_part = raw[0..path_end];
+        const path_part = raw[0..selection.pathPosition(raw).end];
         if (path_part.len == 0) return null;
 
         // ~/ → $HOME/... ($HOME은 정적 getenv(libc) — 터미널 코어는 std.Io 인터페이스를 안 든다. 없으면 null).
@@ -6959,6 +6986,11 @@ test "linkSpanInWord classifies extra schemes and file paths, with scope gating"
         // span 밖 U+2026: 스킴 앞(앞 텍스트만 잘림)·콤마 다음(다음 토큰)은 링크 본문과 무관 — 온전한 링크는 그대로.
         .{ .in = "…https://example.com/page", .want = "https://example.com/page", .kind = .url },
         .{ .in = "src/a.zig,…", .want = "src/a.zig", .kind = .file_path },
+        // 감싸 찍은 경로는 안쪽만.
+        .{ .in = "(/etc/hosts)", .want = "/etc/hosts", .kind = .file_path },
+        .{ .in = "[/etc/hosts].", .want = "/etc/hosts", .kind = .file_path },
+        .{ .in = "Update(src/a.ts)", .want = "src/a.ts", .kind = .file_path },
+        .{ .in = "(src/a.ts:12", .want = "src/a.ts:12", .kind = .file_path },
     };
     for (cases) |c| {
         const span = selection.linkSpanInWord(c.in, full) orelse {
@@ -6969,15 +7001,17 @@ test "linkSpanInWord classifies extra schemes and file paths, with scope gating"
         try std.testing.expectEqual(c.kind, span.kind);
     }
 
-    // no-match: 이중슬래시·점 없는 bare·$숫자·mid-word ~·본문 없는 스킴 + 대소문자 스킴·괄호 감싼 경로·빈/단일/비경로.
+    // no-match: 이중슬래시·점 없는 bare·$숫자·mid-word ~·본문 없는 스킴 + 대소문자 스킴·감싼 비경로·빈/단일/비경로.
     const no_match = [_][]const u8{
         "//foo", "foo/bar", "input/output", "$10/bar", "foo~/bar.txt", "https://",
         "HTTP://x.y", // 스킴 대소문자 구분(소문자만) — RFC는 무관하나 셸 출력은 사실상 소문자
         "File://x", // 추가 스킴도 소문자만
         "https://example.com/full/…", // 말줄임된 휴리스틱 URL은 원본 복원 불가 — OSC 8이 있으면 그 경로가 우선
         "src/config/very….zig", // 말줄임된 휴리스틱 파일 경로도 열지 않는다
-        "ftp://", "mailto:", // 추가 스킴 본문 없음(스킴만)
-        "(/etc/hosts)", "[/etc/hosts]", // 괄호/대괄호로 감싸 토큰 시작이 경로 prefix가 아님
+        "ftp://",    "mailto:", // 추가 스킴 본문 없음(스킴만)
+        "(foo/bar)", "f(x)",
+        "()",        "(",
+        "(see/…a.ts)", // 감싼 것이 경로 모양이 아니거나 잘렸다
         "", "a", ".", "..", "~", "foobar", // 빈/단일/슬래시 없는 비경로
     };
     for (no_match) |w| {
@@ -7287,6 +7321,104 @@ test "extractUrlAt: OSC 8 file:// URI is kind=url and bypasses the existence gat
     defer std.testing.allocator.free(got.text);
     try std.testing.expectEqual(selection.LinkKind.url, got.kind);
     try std.testing.expectEqualStrings("file:///nonexistent/x.txt", got.text);
+}
+
+test "pathPosition: 도구가 경로 뒤에 붙이는 줄 자리를 나눈다" {
+    const Case = struct { raw: []const u8, path: []const u8, line: u32 = 0, col: u32 = 0 };
+    for ([_]Case{
+        .{ .raw = "src/a.ts", .path = "src/a.ts" },
+        .{ .raw = "src/a.ts:12", .path = "src/a.ts", .line = 12 },
+        .{ .raw = "src/a.ts:12:5", .path = "src/a.ts", .line = 12, .col = 5 },
+        .{ .raw = "src/a.ts:12-20", .path = "src/a.ts", .line = 12 },
+        .{ .raw = "src/a.ts#L12", .path = "src/a.ts", .line = 12 },
+        .{ .raw = "src/a.ts#L12C3-L20C9", .path = "src/a.ts", .line = 12 },
+        .{ .raw = "log-2026-12", .path = "log-2026-12" },
+        .{ .raw = "a#Later", .path = "a#Later" },
+        .{ .raw = "a#L", .path = "a#L" },
+        .{ .raw = "a.ts:99999999999", .path = "a.ts" },
+        .{ .raw = "42", .path = "42" },
+        .{ .raw = "", .path = "" },
+    }) |case| {
+        const at = selection.pathPosition(case.raw);
+        try std.testing.expectEqualStrings(case.path, case.raw[0..at.end]);
+        try std.testing.expectEqual(case.line, at.line);
+        try std.testing.expectEqual(case.col, at.col);
+    }
+}
+
+test "클릭한 파일 링크: 에이전트와 도구가 찍는 모양에서 파일과 줄을 찾는다" {
+    if (builtin.os.tag == .windows) return error.SkipZigTest;
+    const A = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "src/(group)");
+    for ([_][]const u8{ "src/a.ts", "src/(group)/p.tsx", "src/가 나.ts" }) |name| try tmp.dir.writeFile(io, .{ .sub_path = name, .data = "x" });
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+
+    const Case = struct { text: []const u8, file: ?[]const u8, line: u32 = 0, col: u32 = 0 };
+    for ([_]Case{
+        .{ .text = "src/a.ts:12:5", .file = "src/a.ts", .line = 12, .col = 5 },
+        .{ .text = "src/a.ts:12-20", .file = "src/a.ts", .line = 12 },
+        .{ .text = "(src/a.ts:12)", .file = "src/a.ts", .line = 12 },
+        .{ .text = "Read(src/a.ts)", .file = "src/a.ts" },
+        .{ .text = "`src/a.ts:7`", .file = "src/a.ts", .line = 7 },
+        .{ .text = "src/a.ts:12:const(x)", .file = "src/a.ts", .line = 12 },
+        .{ .text = "src/a.ts:12:5:error", .file = "src/a.ts", .line = 12, .col = 5 },
+        .{ .text = "src/(group)/p.tsx:3", .file = "src/(group)/p.tsx", .line = 3 },
+        .{ .text = "Read(src/(group)/p.tsx)", .file = "src/(group)/p.tsx" },
+        .{ .text = "(src/none.ts:12)", .file = null },
+        .{ .text = "src/none.ts:12:const", .file = null },
+        .{ .text = "\"./src/a.ts\"", .file = "src/a.ts" },
+        .{ .text = "(src/a.ts:12,", .file = "src/a.ts", .line = 12 },
+        .{ .text = "call(src/a.ts:12:5:error)", .file = "src/a.ts", .line = 12, .col = 5 },
+    }) |case| {
+        var core = try TerminalCore.init(A, .{ .cols = 60, .rows = 2 });
+        defer core.deinit();
+        try core.write("\x1b]7;file://host");
+        try core.write(root);
+        try core.write("\x1b\\");
+        try core.write(case.text);
+        const got = try core.extractUrlAt(A, 0, 3, selection.link_scopes_full);
+        defer if (got) |link| A.free(link.text);
+        errdefer std.debug.print("text: {s}\n", .{case.text});
+        const hover = try core.openableLinkAnchorAt(A, 0, 3, selection.link_scopes_full);
+        try std.testing.expectEqual(got != null, hover != null);
+        if (case.file) |file| {
+            try std.testing.expect(got != null);
+            const want = try std.fs.path.join(A, &.{ root, file });
+            defer A.free(want);
+            try std.testing.expectEqual(selection.LinkKind.file_path, got.?.kind);
+            try std.testing.expectEqualStrings(want, got.?.text);
+            try std.testing.expectEqual(case.line, got.?.line);
+            try std.testing.expectEqual(case.col, got.?.col);
+        } else try std.testing.expect(got == null);
+    }
+
+    // 숨은 `file://` 링크: 이 컴퓨터의 파일이면 경로로, 경로 감지가 꺼진 자리나 다른 컴퓨터의 주소면 주소 그대로.
+    const UriCase = struct { host: []const u8, tail: []const u8, scopes: selection.LinkScopes, line: u32 = 0, is_path: bool };
+    for ([_]UriCase{
+        .{ .host = "", .tail = "/src/%EA%B0%80%20%EB%82%98.ts#L9", .scopes = selection.link_scopes_full, .line = 9, .is_path = true },
+        .{ .host = "localhost", .tail = "/src/%EA%B0%80%20%EB%82%98.ts:4", .scopes = selection.link_scopes_full, .line = 4, .is_path = true },
+        .{ .host = "", .tail = "/src/%EA%B0%80%20%EB%82%98.ts", .scopes = selection.link_scopes_web, .is_path = false },
+        .{ .host = "other-mac", .tail = "/src/a.ts", .scopes = selection.link_scopes_full, .is_path = false },
+        .{ .host = "", .tail = "/src/a.ts%00", .scopes = selection.link_scopes_full, .is_path = false },
+    }) |case| {
+        var core = try TerminalCore.init(A, .{ .cols = 20, .rows = 2 });
+        defer core.deinit();
+        const uri = try std.fmt.allocPrint(A, "file://{s}{s}{s}", .{ case.host, root, case.tail });
+        defer A.free(uri);
+        try core.write("\x1b]8;;");
+        try core.write(uri);
+        try core.write("\x1b\\name\x1b]8;;\x1b\\");
+        const got = (try core.extractUrlAt(A, 0, 1, case.scopes)).?;
+        defer A.free(got.text);
+        errdefer std.debug.print("uri: {s}\n", .{uri});
+        try std.testing.expectEqual(case.is_path, got.kind == .file_path);
+        try std.testing.expectEqual(case.line, got.line);
+        if (case.is_path) try std.testing.expect(std.mem.endsWith(u8, got.text, "/src/가 나.ts")) else try std.testing.expectEqualStrings(uri, got.text);
+    }
 }
 
 test "wide glyph (한글) forcing a wrap keeps the link clickable across the wrap (heuristic + OSC 8)" {

@@ -192,7 +192,7 @@ test "BI1: 못 읽어도 줄은 만든다 — 부재가 같은 혼동을 만들�
 }
 
 test "ABI v192 early app log redirect and pre-session exports match the C header" {
-    try std.testing.expectEqual(@as(u32, 273), abi_version);
+    try std.testing.expectEqual(@as(u32, 274), abi_version);
     const Location = session_mod.web_ops.LocationStatus;
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_POSITION), @backingInt(Location.position));
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_UNAVAILABLE), @backingInt(Location.unavailable));
@@ -3284,6 +3284,12 @@ pub export fn maru_macos_app_session_open_file_panel_path(session: ?*AppSession,
     const app_session = session orelse return @backingInt(AppSession.FilePanelOpenPathResult.failed);
     const ptr = bytes orelse return @backingInt(AppSession.FilePanelOpenPathResult.failed);
     return @backingInt(app_session.openFilePanelPath(ptr[0..len]));
+}
+
+// 마지막 url_at 이 준 파일 링크(out_kind=1)를 연다. 뒤에 `:줄`이 있었으면 그 줄로 간다. 반환은 open_file_panel_path 와 같다. (v274)
+pub export fn maru_macos_app_session_open_clicked_path(session: ?*AppSession) u32 {
+    const app_session = session orelse return @backingInt(AppSession.FilePanelOpenPathResult.failed);
+    return @backingInt(app_session.openClickedPath());
 }
 
 // surface가 도크 entry면 borrowed path와 kind(1=markdown, 2=html)를 돌려준다. 0=도크 아님. (v121)

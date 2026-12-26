@@ -366,7 +366,8 @@ fn navButtonAt(x_px: f64, band_x: u32, cw: u32) ?NavButton {
 // v263: P0-3 maru_macos_control_tick (browser-control clock work — wake sleeping Chromium ops, expire, reap, prune — moved out of take_browser_op).
 // v264: browser.permission — maru_macos_app_session_take_osr_agent_allow (an agent-allowed permission request; Swift answers it through the same path as the sheet's Allow button).
 // v265: site permissions window — maru_macos_site_permissions_{refresh,generation,state,count,row,reset,text,footer}.
-pub const abi_version: u32 = 273;
+// v274: maru_macos_app_session_open_clicked_path (a clicked file link opens at its `:line`).
+pub const abi_version: u32 = 274;
 // 166: CIM4b — MaruAppHostDividerSmokeProbe 끝에 탭 드래그 관측 8필드(tab_bar_present/tab_count/tab_first_x_px/
 // tab_slot_w_px/tab_bar_y_px/tab_drag_active/tab_visible_first_id/tab_model_first_id) 추가. 기존 필드 offset과
 // export 시그니처는 불변이지만 **레코드가 40바이트 커진다** — Swift는 이 구조체를 자기 스택에 잡고 Zig가 채우므로,
@@ -4304,6 +4305,11 @@ pub const AppSession = struct {
     pub fn openFilePanelPath(self: *AppSession, path: []const u8) FilePanelOpenPathResult {
         return file_panel_ops.openFilePanelPath(self, path);
     }
+    /// 마지막 `urlAt` 이 준 파일을 연다. 뒤에 줄 번호가 있었으면 그 줄로 간다.
+    pub fn openClickedPath(self: *AppSession) FilePanelOpenPathResult {
+        if (self.url_buffer.len == 0 or self.url_kind != .file_path) return .failed;
+        return file_panel_ops.openLinkedPath(self, self.url_buffer, self.url_line, self.url_col);
+    }
     /// 본문 분리: app_session/term.zig. ABI가 직접 부르므로 진입만 남긴다.
     pub fn pendingClipboard(self: *AppSession) []const u8 {
         return term_ops.pendingClipboard(self);
@@ -7517,6 +7523,9 @@ pub const AppSession = struct {
     // 마지막 urlAt이 돌려준 링크 종류(url=URL(string:), file_path=URL(fileURLWithPath:)). ABI url_at의 out_kind로
     // Swift에 전달해 여는 방식을 가른다(file_path는 resolve된 절대 경로라 fileURLWithPath가 공백/비ASCII를 무손실 처리).
     url_kind: terminal.LinkKind = .url,
+    // 마지막 urlAt 이 돌려준 파일 뒤의 줄·칸(1 부터, 0=없음). `openClickedPath` 가 쓴다.
+    url_line: u32 = 0,
+    url_col: u32 = 0,
     // configPath()가 한 번 계산해 캐시하는 config 파일 경로(소유, destroy까지 유효). 경로 규칙(MARU_CONFIG
     // override·$HOME/.config/maru/config)은 Zig loader(defaultConfigPath)가 단일 출처 — Swift는 Open Config
     // 메뉴에서 이 경로를 받아 파일을 열기만 한다(파일 열기는 OS 동작이라 platform 소유).
@@ -18400,6 +18409,8 @@ pub const AppSession = struct {
     /// Cmd+클릭 위치의 링크(없으면 빈 슬라이스). Swift가 NSWorkspace로 연다 — 링크 인식(단어 경계, soft-wrap
     /// 이어 붙임, 스킴/파일 경로 분류, 끝 문장부호 다듬기, file_path resolve+존재검증)은 core가 소유한다.
     pub fn urlAt(self: *AppSession, x_px: f64, y_px: f64, mods: i32) []const u8 {
+        self.url_line = 0;
+        self.url_col = 0;
         self.url_kind = .url; // 빈 반환 경로에서 이전 클릭의 kind가 남지 않게 리셋(ABI out_kind는 len>0일 때만 유효하나 방어)
         if (!self.surface_initialized) return &.{};
         // config 수식키가 안 눌렸으면 URL을 안 연다(빈 슬라이스 → Swift는 일반 클릭으로 처리). hover 밑줄과 같은
@@ -18436,9 +18447,11 @@ pub const AppSession = struct {
         // 열리는 곳"을 유지한다. capability 없는 구 host면 backend가 null을 줘 일반 클릭으로 흐른다.
         if (is_macos and s.remote != null) {
             if (app_remote_backend) |*rb| {
-                if (rb.linkAtFor(s.id, cell.row, cell.col, packLinkScopes(linkScopesForTerm(self, hit.term)))) |link| {
+                if (rb.linkAtFor(s.id, cell.row, cell.col, packLinkScopes(linkScopesForTerm(self, hit.term)) | terminal.link_position_bit)) |link| {
                     self.url_buffer = link.text; // owned(host 추출 바이트) — 다음 urlAt까지 유효.
                     self.url_kind = link.kind;
+                    self.url_line = link.line;
+                    self.url_col = link.col;
                     return self.url_buffer;
                 }
             }
@@ -18450,6 +18463,8 @@ pub const AppSession = struct {
         const e = ext orelse return &.{};
         self.url_buffer = e.text;
         self.url_kind = e.kind;
+        self.url_line = e.line;
+        self.url_col = e.col;
         return self.url_buffer;
     }
 
@@ -64942,6 +64957,67 @@ test "urlModifierHeld: config url-click-modifier가 mods 비트와 매칭 (F1-5)
     session.loaded_config.config.input.url_click_modifier = .shift;
     try std.testing.expect(session.urlModifierHeld(4));
     try std.testing.expect(!session.urlModifierHeld(8));
+}
+
+test "클릭한 파일 링크는 적힌 줄에서 열리고, 렌더된 문서도 원문으로 연다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const session = try allocator.create(AppSession);
+    defer allocator.destroy(session);
+    try session.init(std.Io.Threaded.global_single_threaded.io(), allocator, .{
+        .abi_version = abi_version,
+        .cols = 60,
+        .rows = 8,
+        .queue_capacity = 16,
+        .command_kind = @backingInt(CommandKind.controlled_smoke),
+    });
+    defer session.deinit();
+    session.window_padding_px = .{};
+    _ = try session.resize(session.sidebar_width_px + 1200, 600, session.scale_milli);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "src/dir.d");
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/a.ts", .data = "one\ntwo\nthree\nfour\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "src/b.md", .data = "# one\n\nthree\n" });
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = root_buf[0..try tmp.dir.realPath(io, &root_buf)];
+
+    const terminal_term = term_ops.activeSurface(session);
+    try terminal_term.core.write("\x1b]7;file://localhost");
+    try terminal_term.core.write(root);
+    try terminal_term.core.write("\x1b\\\x1b[2J\x1b[Hsrc/a.ts:3:2\r\nsrc/b.md:3\r\nsrc/a.ts:900\r\nsrc/a.ts\r\nsrc/dir.d");
+    const first = pane_ops.activePane(session).activeTerm();
+    const click = struct {
+        /// 터미널 탭으로 돌아가 그 줄의 넷째 칸을 누른다. 탭이 늘면 탭 바가 생겨 본문 자리가 바뀌므로 매번 다시 잰다.
+        fn at(s: *AppSession, home: *Term, row: usize) !AppSession.FilePanelOpenPathResult {
+            for (pane_ops.activePane(s).terms.items, 0..) |term, i| if (term == home) s.focusTerm(i);
+            var leaves: std.ArrayList(PaneTree.LeafRect) = .empty;
+            defer leaves.deinit(s.allocator);
+            try tab_ops.activeTabLeafRects(s, s.allocator, s.termRect(), &leaves);
+            const body = pane_ops.paneTermRect(s, leaves.items[0].rect);
+            const x = @as(f64, @floatFromInt(body.x)) + 3.5 * @as(f64, @floatFromInt(s.cell_width_px));
+            const y = @as(f64, @floatFromInt(body.y)) + (@as(f64, @floatFromInt(row)) + 0.5) * @as(f64, @floatFromInt(s.cell_height_px));
+            try std.testing.expect(s.urlAt(x, y, 32).len > 0);
+            return s.openClickedPath();
+        }
+    };
+    const Case = struct { row: usize, offset: usize, terms: usize };
+    for ([_]Case{
+        .{ .row = 0, .offset = 9, .terms = 2 }, // "one\ntwo\nt|hree"
+        .{ .row = 1, .offset = 7, .terms = 3 }, // "# one\n\n|three" — 렌더된 화면이 아니라 원문
+        .{ .row = 2, .offset = 19, .terms = 3 }, // 끝을 넘으면 문서 끝, 이미 연 탭을 다시 쓴다
+        .{ .row = 3, .offset = 19, .terms = 3 }, // 줄이 없으면 있던 자리를 지킨다
+    }) |case| {
+        errdefer std.debug.print("row {d}\n", .{case.row});
+        try std.testing.expectEqual(AppSession.FilePanelOpenPathResult.opened, try click.at(session, first, case.row));
+        const opened = pane_ops.activePane(session).activeTerm();
+        try std.testing.expect(opened.kind == .editor);
+        try std.testing.expectEqual(case.offset, opened.rt.editor_selection.?.focus);
+        try std.testing.expectEqual(case.terms, pane_ops.activePane(session).terms.items.len);
+    }
+    // 폴더는 Finder 가 열 몫이라 앱이 소비하지 않는다.
+    try std.testing.expectEqual(AppSession.FilePanelOpenPathResult.unsupported, try click.at(session, first, 4));
 }
 
 // 링크 클릭·hover는 **포인터 아래 pane**이 소유한다(휠과 같은 paneTargetAt 라우팅). 옛 코드는 활성 pane에

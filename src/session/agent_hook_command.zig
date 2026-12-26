@@ -299,6 +299,8 @@ pub const Event = struct {
     name: []const u8,
     /// `null`이면 matcher 없이 등록한다.
     matcher: ?[]const u8 = null,
+    /// 훅 항목의 `onFailure`. `null`이면 적지 않는다.
+    on_failure: ?[]const u8 = null,
 };
 
 /// 훅을 설치하는 대상. **세트가 provider 마다 다르므로** 이 값이 곧 «어떤 이벤트를 거는가» 를 정한다.
@@ -325,7 +327,9 @@ pub const claude_events = [_]Event{
     .{ .name = "StopFailure" },
     .{ .name = "Notification" },
     .{ .name = "PermissionRequest", .matcher = "*" },
-    .{ .name = "PreToolUse", .matcher = "*" },
+    // Claude 의 Code Mode 는 `PreToolUse` 훅이 `timeout` 을 넘기면 **그 도구를 실행하지 않는다**(「the hook did not finish, so this
+    // call was not run」 — 2026-12-26 실측, 2.1.354). 우리 훅은 기록만 하므로 늦어도 막지 않게 한다.
+    .{ .name = "PreToolUse", .matcher = "*", .on_failure = "continue" },
     // 자식 수를 **세는** 유일한 신뢰 신호다(계약 §2). 자식이 도는 동안 lead 의 `Stop` 은 턴 끝이
     // 아니고, 세지 않으면 «자식이 아직 도는데 완료 알림» 이 나간다. 양 provider 열거에 다 있다(실측).
     .{ .name = "SubagentStart" },
@@ -352,6 +356,8 @@ pub const codex_post_tool_matcher = "^request_user_input$";
 /// 세션이 끝날 때만 오고, 대화형의 «세션은 살아 있고 턴만 실패한» 경우가 바로 그 문제이기 때문이다.
 /// **다음 사람에게**: 이 자리를 다시 파기 전에 §9-10 을 읽어라. 답은 «codex 가 훅을 하나 내어 주기 전까지
 /// 없다» 이고, 그 조사는 이미 소스까지 갔다.
+///
+/// `on_failure` 는 적지 않는다 — Claude 의 칸이고, 모르는 칸을 남의 설정 파일에 시험 삼아 넣지 않는다.
 ///
 /// Interrupt를 제외한 나머지는 claude 와 같은 이름이다(codex 도 `hooks.json` 에는 PascalCase 로 적는다 — 실측).
 pub const codex_events = [_]Event{

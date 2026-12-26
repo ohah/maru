@@ -176,6 +176,18 @@ def verify(cli, root):
     assert json.loads(claude_settings.read_text())['keep'] == 'sentinel'
     assert '# keep sentinel' in codex_config.read_text()
     assert 'MARU_HOOK_V3' in codex_config.read_text() and 'trusted_hash' in codex_config.read_text()
+    # Claude refuses the tool call when a PreToolUse hook times out unless the entry says otherwise.
+    # Entries written before 2026-12-26 lack the key: the next install must repair them by itself.
+    def on_failure():
+        entries = {event: group['hooks'][0].get('onFailure') for event, groups in json.loads(claude_settings.read_text())['hooks'].items() for group in groups}
+        assert entries.pop('PreToolUse') == 'continue' and not any(entries.values()), entries
+    on_failure()
+    assert 'onFailure' not in (hooks / 'codex/hooks.json').read_text()
+    old = json.loads(claude_settings.read_text())
+    del old['hooks']['PreToolUse'][0]['hooks'][0]['onFailure']
+    claude_settings.write_text(json.dumps(old))
+    assert hook_reply(['agent-hooks', 'install', '--provider=claude', '--scope=remote', f'--dir={hook_dir}'])['changed']
+    on_failure()
     reject_hook_duplicates()
     before = hook_state()
     for flag in ['--help', '-h']:

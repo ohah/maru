@@ -170,15 +170,15 @@ pub fn mutates(plan: Plan) bool {
 //
 // **사용자 항목은 순서까지 보존한다**(계약 §5) — 우리 항목만 골라 빼고, 우리 것은 배열 끝에 붙인다.
 
-/// 우리 항목이 **지금 만들 것과 같은가**. 세 값이 모두 맞아야 «최신» 이다.
+/// 우리 항목이 **지금 만들 것과 같은가**. 네 값(커맨드·matcher·`timeout`·`onFailure`)이 모두 맞아야 «최신» 이다.
 ///
 /// 커맨드 바이트만 보면 **matcher 나 timeout 이 어긋난 항목이 최신으로 통과한다** — matcher 가 빠진
 /// `PreToolUse` 는 provider 가 언제 부를지 우리가 정한 바와 달라지고, `timeout` 이 없으면 provider 기본값에
-/// 끌려간다(계약 §4.1 이 «기본값에 맡기지 않는다» 고 정한 그 값이다).
+/// 끌려간다(계약 §4.1 이 «기본값에 맡기지 않는다» 고 정한 그 값이다). `onFailure` 가 빠진 항목은 훅이 늦을 때 도구를 막는다.
 fn entryIsCurrent(
     entry: std.json.ObjectMap,
     want_command: []const u8,
-    want_matcher: ?[]const u8,
+    want: command.Event,
     group: std.json.ObjectMap,
 ) bool {
     const cmd = switch (entry.get("command") orelse return false) {
@@ -191,14 +191,17 @@ fn entryIsCurrent(
         else => false,
     };
     if (!timeout_ok) return false;
-    const have_matcher: ?[]const u8 = switch (group.get("matcher") orelse std.json.Value{ .null = {} }) {
+    return sameText(entry.get("onFailure"), want.on_failure) and sameText(group.get("matcher"), want.matcher);
+}
+
+/// 글이 아닌 값은 «없음» 으로 본다.
+fn sameText(have: ?std.json.Value, want: ?[]const u8) bool {
+    const text: ?[]const u8 = if (have) |value| switch (value) {
         .string => |s| s,
         else => null,
-    };
-    if (want_matcher) |want| {
-        return have_matcher != null and std.mem.eql(u8, have_matcher.?, want);
-    }
-    return have_matcher == null;
+    } else null;
+    if (want) |w| return text != null and std.mem.eql(u8, text.?, w);
+    return text == null;
 }
 
 /// 그 provider·scope 의 세트에서 이 이벤트를 찾는다(없으면 «세트 밖»).
@@ -230,7 +233,6 @@ pub fn scan(provider: command.Provider, scope: command.Scope, hooks_value: ?std.
             else => return null,
         };
         const set_index = setEventIndex(provider, scope, name);
-        const want_matcher: ?[]const u8 = if (set_index) |i| set[i].matcher else null;
         for (groups.items) |group_value| {
             const group = switch (group_value) {
                 .object => |o| o,
@@ -254,7 +256,7 @@ pub fn scan(provider: command.Provider, scope: command.Scope, hooks_value: ?std.
                 known.ours += 1;
                 if (set_index) |i| {
                     covered[i] = true;
-                    if (entryIsCurrent(entry, want_command, want_matcher, group)) known.ours_current += 1;
+                    if (entryIsCurrent(entry, want_command, set[i], group)) known.ours_current += 1;
                 } else {
                     // 세트 밖에 남은 우리 항목. 개수만 비교하면 «다 덮었다» 로 보여 영영 안 지워진다.
                     known.events_outside += 1;
@@ -382,6 +384,7 @@ fn appendOurs(provider: command.Provider, scope: command.Scope, a: std.mem.Alloc
         try entry.put(a, "type", .{ .string = "command" });
         try entry.put(a, "command", .{ .string = want_command });
         try entry.put(a, "timeout", .{ .integer = @as(i64, command.timeout_seconds) });
+        if (e.on_failure) |value| try entry.put(a, "onFailure", .{ .string = value });
 
         var entries: std.json.Array = .init(a);
         try entries.append(.{ .object = entry });
@@ -745,7 +748,7 @@ test "낡은 커맨드는 걷어 내고 다시 넣는다 — 한 벌만 남는�
     try testing.expectEqual(Plan.leave, planForSet(.claude, .local, .{ .known = after }, .ensure));
 }
 
-test "matcher 나 timeout 이 어긋난 항목은 최신이 아니다" {
+test "matcher·timeout·onFailure 가 어긋난 항목은 최신이 아니다" {
     var arena = testArena();
     defer arena.deinit();
     const a = arena.allocator();
@@ -769,12 +772,38 @@ test "matcher 나 timeout 이 어긋난 항목은 최신이 아니다" {
     try testing.expectEqual(@as(usize, 0), s2.ours_current);
     try testing.expectEqual(Plan.refresh, planForSet(.claude, .local, .{ .known = s2 }, .ensure));
 
-    // 대조: 셋 다 맞으면 최신이다(위 둘이 «커맨드가 달라서» 걸린 것이 아님을 증명한다).
-    const ok = try std.fmt.allocPrint(a,
+    // 2026-12-26 이전에 깐 항목이다. 그대로 두면 훅이 늦을 때 Claude 가 도구를 거절하므로 앱이 스스로 고쳐 써야 한다.
+    const no_on_failure = try std.fmt.allocPrint(a,
         \\{{ "hooks": {{ "PreToolUse": [ {{ "matcher": "*", "hooks": [ {{ "type": "command", "command": {f}, "timeout": 2 }} ] }} ] }} }}
     , .{cmd});
-    const s3 = (try scanText(a, ok, want)).?;
-    try testing.expectEqual(@as(usize, 1), s3.ours_current);
+    const s3 = (try scanText(a, no_on_failure, want)).?;
+    try testing.expectEqual(@as(usize, 1), s3.ours);
+    try testing.expectEqual(@as(usize, 0), s3.ours_current);
+    try testing.expectEqual(Plan.refresh, planForSet(.claude, .local, .{ .known = s3 }, .ensure));
+
+    // 대조: 넷 다 맞으면 최신이다(위 셋이 «커맨드가 달라서» 걸린 것이 아님을 증명한다).
+    const ok = try std.fmt.allocPrint(a,
+        \\{{ "hooks": {{ "PreToolUse": [ {{ "matcher": "*", "hooks": [ {{ "type": "command", "command": {f}, "timeout": 2, "onFailure": "continue" }} ] }} ] }} }}
+    , .{cmd});
+    const s4 = (try scanText(a, ok, want)).?;
+    try testing.expectEqual(@as(usize, 1), s4.ours_current);
+}
+
+test "늦어도 도구를 막지 않는다는 표시는 Claude 의 PreToolUse 에만 적는다" {
+    var arena = testArena();
+    defer arena.deinit();
+    const a = arena.allocator();
+    const want = try wantCommand(a);
+    inline for (.{ command.Provider.claude, command.Provider.codex }) |provider| {
+        var hooks: std.json.ObjectMap = .empty;
+        try apply(provider, .remote, a, &hooks, want, .install);
+        for (hooks.keys(), hooks.values()) |name, groups| {
+            const entry = groups.array.items[0].object.get("hooks").?.array.items[0].object;
+            const marked = provider == .claude and std.mem.eql(u8, name, "PreToolUse");
+            try testing.expectEqual(marked, entry.contains("onFailure"));
+            if (marked) try testing.expectEqualStrings("continue", entry.get("onFailure").?.string);
+        }
+    }
 }
 
 test "세트 밖 이벤트에 남은 우리 항목을 걷어 낸다" {

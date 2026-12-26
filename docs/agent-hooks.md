@@ -1344,6 +1344,10 @@ maru의 기존 codex 훅이 이미 이 형태다.
   `__oversized__`로 적지만 guard는 끝까지 읽는다(1024단). 설치된 커맨드의 바이트는 그대로라 재설치도 Codex 재승인도 필요 없다.
   이 감시에는 CLI와 내부 셸 실행 비용이 추가되지만, 셸 입력 처리가 끝난 뒤 별도로 1.5초를 기다리던 시간 예산 결함을 없앤다.
   순수 legacy 생성기와 native 기록 단독 CLI의 기존 동작은 유지한다.
+- **늦어도 도구를 막지 않는다.** Claude 의 `PreToolUse` 항목에는 `"onFailure": "continue"` 를 함께 적는다. Code Mode 의 Claude 는 이 값이 없으면
+  `timeout` 을 넘긴 `PreToolUse` 훅을 거절로 읽어 **도구를 실행하지 않는다**(「the hook did not finish, so this call was not run」, Claude 공식 문서
+  «Tool call refused by a hook»). 바쁜 기계에서 실제로 그랬다(실측 2026-12-26, 2.1.354). 우리 훅은 기록만 하므로 잃는 것은 사건
+  하나여야 한다. 이 값이 없는 항목은 최신이 아니라고 보고 다음 설치가 고쳐 쓴다. 이 칸을 아는 것은 Claude 2.1.295 부터다. Codex 에는 적지 않는다.
 - 우리 pane 칸(`MARU_HOOK_PANE`)이 없으면 **아무것도 하지 않고** 나간다 — maru 밖에서 띄운 세션에는
   남길 pane이 없다. ⚠️ **이 변수는 control-plane selector(`MARU_PANE_ID`)와 갈라져 있다.** 한 변수가 두 일을
   하는 동안은 «훅 신원을 host 소유 값으로 바꾸는 것» 이 곧 «selector 를 거짓말하게 만드는 것» 이었다 —

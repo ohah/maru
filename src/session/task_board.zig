@@ -52,8 +52,10 @@ pub const Meta = struct {
     /// 화면이 다시 그려질 때마다 「방금」으로 돌아간다(사용자 제보 2026-12-25).
     turn_ms: i64 = 0,
     stop_ms: i64 = 0,
-    /// 총괄 대화다(docs/task-chief.md). 앱에 하나다.
+    /// 총괄 대화다(docs/task-chief.md).
     chief: bool = false,
+    /// 총괄이면 어느 프로젝트의 것인가(사용자가 만든 것의 번호). 0 은 모든 작업을 본다.
+    bundle: u32 = 0,
     /// 사용자가 입력창에 쓰던 글.
     draft: Draft = .{},
     /// 총괄에게 맡긴 마무리 — 이 작업이 멈추면 한다(앱을 끄면 잊는다).
@@ -90,6 +92,7 @@ pub const Meta = struct {
             .ran = self.ran,
             .worked = self.worked,
             .chief = self.chief,
+            .bundle = self.bundle,
             .draft = !self.draft.empty(),
             .since_ms = self.since(self.busy),
             .title = self.title(),
@@ -105,6 +108,7 @@ pub const Meta = struct {
         self.ran = from.ran;
         self.worked = from.worked;
         self.chief = from.chief;
+        self.bundle = if (from.chief) from.bundle else 0;
         self.draft = .{ .odd = from.draft };
         if (from.busy) self.turn_ms = from.since_ms else self.stop_ms = from.since_ms;
         if (std.unicode.utf8ValidateSlice(from.title)) self.setTitle(from.title);
@@ -168,11 +172,13 @@ pub const Saved = struct {
     worked: bool = false,
     chief: bool = false,
     draft: bool = false,
+    /// 글자들 바로 뒤의 숫자.
+    bundle: u32 = 0,
     since_ms: i64 = 0,
     title: []const u8 = "",
 
     const letters = "ubslcxprwhd"; // `e`·`t` 는 옛 판이 썼다 — 다른 뜻으로 다시 쓰지 않는다
-    pub const Flags = [letters.len + 1 + 20]u8;
+    pub const Flags = [letters.len + 10 + 1 + 20]u8;
     pub fn flags(self: Saved, buf: *Flags) []const u8 {
         var n: usize = 0;
         const on_list = [letters.len]bool{ self.unread, self.busy, self.settled, self.launched, self.provider == .claude, self.provider == .codex, self.prompted, self.ran, self.worked, self.chief, self.draft };
@@ -180,6 +186,9 @@ pub const Saved = struct {
             buf[n] = c;
             n += 1;
         };
+        if (self.bundle > 0) if (std.fmt.bufPrint(buf[n..], "{d}", .{self.bundle})) |id| {
+            n += id.len;
+        } else |_| {};
         // `@<때>` — 글자들 뒤에 붙인다. 옛 판은 모르는 글자로 보고 건너뛴다.
         if (self.since_ms > 0) if (std.fmt.bufPrint(buf[n..], "@{d}", .{self.since_ms})) |stamp| {
             n += stamp.len;
@@ -195,8 +204,10 @@ pub const Saved = struct {
         }.f;
         const at = std.mem.indexOfScalar(u8, value[0..colon], '@') orelse colon;
         const set = value[0..at];
+        const digits = std.mem.indexOfAny(u8, set, "0123456789") orelse set.len;
+        const bundle = std.fmt.parseInt(u32, set[digits..], 10) catch 0;
         const stamp = if (at < colon) std.fmt.parseInt(i64, value[at + 1 .. colon], 10) catch 0 else 0;
-        return .{ .unread = has(set, 'u'), .busy = has(set, 'b'), .settled = has(set, 's'), .launched = has(set, 'l'), .provider = if (has(set, 'c')) .claude else if (has(set, 'x')) .codex else .none, .prompted = has(set, 'p'), .ran = has(set, 'r'), .worked = has(set, 'w'), .chief = has(set, 'h'), .draft = has(set, 'd'), .since_ms = @max(stamp, 0), .title = value[colon + 1 ..] };
+        return .{ .unread = has(set, 'u'), .busy = has(set, 'b'), .settled = has(set, 's'), .launched = has(set, 'l'), .provider = if (has(set, 'c')) .claude else if (has(set, 'x')) .codex else .none, .prompted = has(set, 'p'), .ran = has(set, 'r'), .worked = has(set, 'w'), .chief = has(set, 'h'), .draft = has(set, 'd'), .bundle = bundle, .since_ms = @max(stamp, 0), .title = value[colon + 1 ..] };
     }
 };
 
@@ -632,11 +643,12 @@ test "task board: 쓰던 글은 그 일이 시작되면 사라지고, 총괄 표
     var line: [64]u8 = undefined;
     m.chief = true;
     m.launched = true;
+    m.bundle = 12;
     m.draft.typed("쓰던 글");
     const text = try std.fmt.bufPrint(&line, "{s}:제목", .{m.saved().?.flags(&buf)});
     var back: Meta = .{};
     back.restore(Saved.parse(text).?);
-    try testing.expect(back.chief and !back.draft.empty());
+    try testing.expect(back.chief and back.bundle == 12 and !back.draft.empty());
     try testing.expect(Saved.parse("het:옛 판").?.chief);
     back.onTransition(.unknown, .idle, false, 7);
     try testing.expect(!back.draft.empty()); // 앱을 켜서 안 것은 새 일이 아니다

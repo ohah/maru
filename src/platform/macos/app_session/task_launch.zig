@@ -127,9 +127,10 @@ pub fn resumeFolder(self: *AppSession, folder: []const u8, provider: Provider, n
 }
 
 /// 총괄 대화의 터미널을 띄운다. 인자는 부르는 쪽(`task_chief.zig`)이 `resume_args` 에 다 지어 온다.
-pub fn openChief(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch) !u64 {
+pub fn openChief(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, bundle: u32) !u64 {
     if (self.tabsBlocked()) return error.TabsBlocked;
-    return open(self, a, launch, .{ .prompt = maru.i18n.t(.chief_title), .cwd = launch.folder, .resumed = true, .chief = true });
+    const name = if (@import("task_project.zig").get(self, bundle)) |e| e.name else maru.i18n.t(.chief_title);
+    return open(self, a, launch, .{ .prompt = name, .bundle = bundle, .cwd = launch.folder, .resumed = true, .chief = true });
 }
 
 const Opening = struct {
@@ -141,6 +142,7 @@ const Opening = struct {
     /// 하던 대화를 잇는다.
     resumed: bool = false,
     chief: bool = false,
+    bundle: u32 = 0,
 };
 
 fn open(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, how: Opening) !u64 {
@@ -173,6 +175,7 @@ fn open(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, how: Openi
     mark.prompted = !how.resumed and std.mem.trim(u8, launch.prompt, " \t\r\n").len > 0;
     mark.worked = how.resumed and !how.chief; // 꺼지면 처음부터가 아니라 다시 그 대화로
     mark.chief = how.chief;
+    mark.bundle = how.bundle;
     if (reserved) |folder| reservations.appendAssumeCapacity(.{ .folder = folder, .surface = tab.activePane().activeTerm().surface.id });
 
     var title_buf: [pure.max_title_bytes]u8 = undefined;

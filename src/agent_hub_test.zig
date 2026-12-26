@@ -10,6 +10,8 @@ comptime {
     _ = @import("session/task_board.zig");
     _ = @import("session/task_merge.zig");
     _ = @import("session/task_chief.zig");
+    _ = @import("session/agent_usage.zig");
+    _ = @import("session/task_project.zig");
     _ = @import("session/task_schedule.zig");
 }
 

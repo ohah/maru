@@ -87,6 +87,7 @@ pub const AgentResumeLaunch = struct {
     shell_plan: ?maru.agent_shell.Plan = null,
     /// 되살리는 대화가 프로젝트의 총괄이다 — 도구를 다시 붙인다. 못 붙이면 보통 대화로라도 잇는다.
     chief: bool = false,
+    chief_bundle: u32 = 0,
     chief_args: ?std.heap.ArenaAllocator = null,
     /// 조립된 provider argv(`argv[0]` 이 provider 실행 파일 이름). 탭 제목·command 이름에 쓴다.
     argv: []const []const u8 = &.{},
@@ -113,7 +114,7 @@ pub const AgentResumeLaunch = struct {
             self.chief_args = .init(session.allocator);
             const a = self.chief_args.?.allocator();
             const provider: maru.agent_role.Provider = if (target.provider == .codex) .codex else .claude;
-            if (@import("task_chief.zig").options(session, a, provider)) |extra| {
+            if (@import("task_chief.zig").options(session, a, provider, self.chief_bundle)) |extra| {
                 args = try std.mem.concat(a, []const u8, &.{ maru.session.task_chief.command(provider), args[1..], extra });
             } else |_| {}
         }
@@ -247,6 +248,21 @@ pub fn rebootResumeTarget(
         },
         .transcript_cwd = parser.cwd,
     };
+}
+
+/// 그 대화의 파일(없으면 null). 모든 프로젝트 폴더를 훑으므로 대화마다 한 번만 부른다.
+pub fn transcriptPath(self: *AppSession, provider: maru.agent_role.Provider, id: []const u8, out: []u8) ?[]const u8 {
+    if (!agent_session_archive.isResumableSessionId(id)) return null;
+    const tr = maru.session.agent_transcript;
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root_path = (if (provider == .codex) codexSessionsRootPath(&root_buf) else claudeProjectsRootPath(&root_buf)) orelse return null;
+    const root = openAgentDirAbsolute(self, root_path, .{ .iterate = true }) orelse return null;
+    defer root.close(self.io);
+    var name_buf: [agent_session_archive.max_session_id_bytes + 8]u8 = undefined;
+    const name = std.fmt.bufPrint(&name_buf, "{s}.jsonl", .{id}) catch return null;
+    var found_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const rel = (if (provider == .codex) tr.findCodexByThreadId(self.io, root, name, &found_buf) else tr.findClaudeById(self.io, root, name, &found_buf)) orelse return null;
+    return std.fmt.bufPrint(out, "{s}/{s}", .{ root_path, rel }) catch null;
 }
 
 /// 저장 파일이 이 칸에 대해 알던 이어갈 에이전트를 **보류 신원**으로 옮겨 둔다(RB2). 복원이 부른다.

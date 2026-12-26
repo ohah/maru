@@ -12,7 +12,9 @@ const pane_ops = @import("pane.zig");
 const task_chief = @import("task_chief.zig");
 const task_list = @import("task_list.zig");
 const task_merge = @import("task_merge.zig");
+const task_project = @import("task_project.zig");
 const task_schedule = @import("task_schedule.zig");
+const task_usage = @import("task_usage.zig");
 const list = maru.chrome.components.task_list;
 const view = maru.chrome.components.project_overview;
 const board = maru.session.task_board;
@@ -30,6 +32,10 @@ pub const State = struct {
     hovered: ?u64 = null,
     /// 이 프로젝트만 보인다(묶음의 `foldKey`). null 이면 모두.
     filter: ?u64 = null,
+    /// 사용량을 작업별로 펴 보인다.
+    usage_open: bool = false,
+    /// 다음에 사용량을 볼 때 — 다 센 동안은 잠깐씩 쉰다.
+    usage_due_ms: u64 = 0,
     /// 「한눈에 보기」를 접었다(이 창이 사는 동안).
     folded: bool = false,
     /// 마지막으로 터미널 격자를 맞춘 폭.
@@ -122,8 +128,13 @@ pub fn goHome(self: *AppSession, activate: bool) void {
 }
 
 /// 총괄 화면을 보고 있으면 지금 보이는 프로젝트(안쪽 null = 모두), 아니면 null.
-pub fn viewing(self: *const AppSession) ??u64 {
-    return if (chief(self) != null) @as(?u64, self.project_view.filter) else null;
+pub fn viewing(self: *AppSession) ??u64 {
+    return if (chief(self) != null) @as(?u64, filterOf(self)) else null;
+}
+/// 만든 프로젝트의 총괄은 늘 제 프로젝트를 보고, 모든 작업을 보는 총괄은 고른 것을 본다.
+pub fn filterOf(self: *AppSession) ?u64 {
+    if (chief(self)) |lead| if (task_project.get(self, lead.task.bundle)) |e| return task_list.foldKey(e.name);
+    return self.project_view.filter;
 }
 /// 어느 프로젝트를 보일지 정한다. 대화는 그대로이고 오른쪽만 바뀐다.
 pub fn show(self: *AppSession, project: ?u64) void {
@@ -216,12 +227,37 @@ pub fn rectOf(self: *const AppSession, want: list.Intent) ?maru.chrome.ui.layout
 pub fn settle(self: *AppSession) void {
     // 나란히 보던 작업을 떠났으면 총괄은 제 탭으로 돌아간다 — 다음에 그 작업을 열 때 총괄까지 따라오지 않게.
     if (!besideTask(self)) goHome(self, false);
+    if (panelWidth(self) > 0) countUsage(self) catch {};
     const want = panelWidth(self);
     if (want == self.project_view.applied) return;
     self.project_view.applied = want;
     if (self.tabs.items.len == 0) return;
     pane_ops.resizeTabPanes(self, self.tabs.items[self.app_window.active_tab]);
     pane_ops.recomputeActivePaneRect(self);
+    self.metal_dirty = true;
+}
+
+/// 보이는 작업들과 그 총괄의 사용량을 조금씩 센다.
+fn countUsage(self: *AppSession) !void {
+    const now = root.monotonicMs();
+    if (now < self.project_view.usage_due_ms) return;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    switch (task_usage.pump(self, try usageTerms(self, arena.allocator()))) {
+        .counted => self.metal_dirty = true,
+        .looked => {},
+        .idle => self.project_view.usage_due_ms = now + 500,
+    }
+}
+fn usageTerms(self: *AppSession, a: std.mem.Allocator) ![]const *Term {
+    var out: std.ArrayList(*Term) = .empty;
+    try out.append(a, chief(self) orelse return &.{});
+    const project: ?[]const u8 = if (filterOf(self)) |wanted| try task_chief.nameOf(wanted, a) else null;
+    for (try task_chief.members(project, a)) |member| try out.append(a, member.term);
+    return out.items;
+}
+pub fn toggleUsage(self: *AppSession) void {
+    self.project_view.usage_open = !self.project_view.usage_open;
     self.metal_dirty = true;
 }
 
@@ -346,7 +382,8 @@ fn build(self: *AppSession, a: std.mem.Allocator, term: *Term) !view.Props {
     const key = term.surface.id;
     // 보던 프로젝트의 작업이 모두 닫혔으면 이름을 알 길이 없다 — 모두 보기로 돌아간다.
     if (self.project_view.filter) |wanted| if (try task_chief.nameOf(wanted, a) == null) show(self, null);
-    const project: ?[]const u8 = if (self.project_view.filter) |wanted| try task_chief.nameOf(wanted, a) else null;
+    const project: ?[]const u8 = if (filterOf(self)) |wanted| try task_chief.nameOf(wanted, a) else null;
+    const many = if (task_project.get(self, term.task.bundle)) |e| e.folders.len > 1 else false; // 폴더가 여럿이면 어느 것인지 적는다
     var answers: std.ArrayList(view.Card) = .empty;
     var review: std.ArrayList(view.Card) = .empty;
     var working: std.ArrayList(view.Card) = .empty;
@@ -355,6 +392,9 @@ fn build(self: *AppSession, a: std.mem.Allocator, term: *Term) !view.Props {
         if (member.term.task.settled and member.term.agent_state != .blocked) continue; // 치운 것은 왼쪽 목록의 「치운 작업」에 있다
         var card, const group = try describe(a, member);
         if (project == null) card.project = try task_list.projectName(member.owner, member.term, a);
+        if (many) if (try task_project.folderOfTerm(a, member)) |folder| {
+            card.project = maru.session.task_project.folderName(folder);
+        };
         try (switch (group) {
             .answers => &answers,
             .review => &review,
@@ -362,7 +402,7 @@ fn build(self: *AppSession, a: std.mem.Allocator, term: *Term) !view.Props {
             .resting => &resting,
         }).append(a, card);
     }
-    if (project == null) for ([_][]view.Card{ answers.items, review.items, working.items, resting.items }) |cards| {
+    if (project == null or many) for ([_][]view.Card{ answers.items, review.items, working.items, resting.items }) |cards| {
         try sortByProject(a, cards); // 한 프로젝트의 것이 이어 서게
     };
     const state = switch (term.agent_state) {
@@ -384,7 +424,7 @@ fn build(self: *AppSession, a: std.mem.Allocator, term: *Term) !view.Props {
     try header.append(a, .{ .label = try std.fmt.allocPrint(a, "{s} ▾", .{try @import("lead_menu.zig").effortLabel(self, a, runner)}), .intent = .{ .lead_effort = key } });
     // 나란히 볼 때는 카드들로 돌아가는 단추다.
     try header.append(a, if (beside)
-        .{ .label = i18n.t(.project_overview_show), .intent = if (self.project_view.filter) |shown| .{ .project = shown } else .lead }
+        .{ .label = i18n.t(.project_overview_show), .intent = if (filterOf(self)) |shown| .{ .project = shown } else .lead }
     else
         .{ .label = i18n.t(if (panelWidth(self) > 0) .project_overview_hide else .project_overview_show), .intent = .overview });
     return .{
@@ -407,8 +447,9 @@ fn build(self: *AppSession, a: std.mem.Allocator, term: *Term) !view.Props {
             .{ .label = i18n.t(.project_working), .cards = working.items },
             .{ .label = i18n.t(.project_resting), .cards = resting.items },
             .{ .label = i18n.t(.schedule_section), .cards = try scheduleCards(self, a, project) },
+            .{ .label = i18n.t(.usage_section), .cards = if (self.project_view.usage_open) try usageCards(self, a) else &.{} },
         }),
-        .notes = if (project) |name| try projectNotes(self, a, name) else &.{}, // 지침과 기억은 프로젝트마다 따로다
+        .notes = try std.mem.concat(a, view.Note, &.{ if (project) |name| try projectNotes(self, a, name) else &.{}, try usageNote(self, a) }), // 지침과 기억은 프로젝트마다 따로다
         .empty = i18n.t(if (project == null) .chief_empty else .project_empty),
         .epoch = 0,
     };
@@ -437,19 +478,70 @@ fn scheduleCards(self: *AppSession, a: std.mem.Allocator, project: ?[]const u8) 
     }
     return out.items;
 }
+/// 많이 쓴 것부터. 총괄도 함께 센다.
+fn usageCards(self: *AppSession, a: std.mem.Allocator) ![]view.Card {
+    var sum: u64 = 0;
+    const Row = struct { term: *Term, total: u64 };
+    var rows: std.ArrayList(Row) = .empty;
+    for (try usageTerms(self, a)) |term| if (task_usage.of(term)) |tally| {
+        try rows.append(a, .{ .term = term, .total = tally.total() });
+        sum += tally.total();
+    };
+    std.mem.sort(Row, rows.items, {}, struct {
+        fn more(_: void, x: Row, y: Row) bool {
+            return x.total > y.total;
+        }
+    }.more);
+    var out: std.ArrayList(view.Card) = .empty;
+    for (rows.items) |row| try out.append(a, .{
+        .key = row.term.surface.id,
+        .marker = .idle,
+        .agent = if (task_chief.runnerOf(row.term) == .codex) .codex else .claude,
+        .title = try a.dupe(u8, for (root.liveWindows()) |window| {
+            if (task_list.titleFor(window, row.term.surface.id)) |name| break name;
+        } else ""),
+        .age = try std.fmt.allocPrint(a, "{s} · {d}%", .{ try task_usage.text(a, row.total), if (sum > 0) row.total * 100 / sum else 0 }),
+        .compact = true,
+    });
+    return out.items;
+}
+/// 모두 얼마나 썼나 한 줄. 센 것이 없으면 내지 않는다.
+fn usageNote(self: *AppSession, a: std.mem.Allocator) ![]const view.Note {
+    var sum: task_usage.Tally = .{};
+    var remote = false;
+    for (try usageTerms(self, a)) |term| {
+        if (task_usage.of(term)) |tally| sum = sum.plus(tally);
+        remote = remote or root.termCwdIsRemote(term);
+    }
+    if (sum.total() == 0) return &.{};
+    const line = i18n.format(try a.alloc(u8, 512), i18n.t(.usage_line), &.{ .{ .s = try task_usage.text(a, sum.total()) }, .{ .s = try task_usage.text(a, sum.cached) }, .{ .s = try task_usage.text(a, sum.fresh) }, .{ .s = try task_usage.text(a, sum.output) } });
+    return a.dupe(view.Note, &.{.{
+        .label = i18n.t(.usage_section),
+        .text = if (remote) try std.fmt.allocPrint(a, "{s} {s}", .{ line, i18n.t(.usage_no_remote) }) else line,
+        .press = .{ .label = i18n.t(if (self.project_view.usage_open) .usage_hide else .usage_show), .intent = .usage },
+    }});
+}
 fn projectNotes(self: *AppSession, a: std.mem.Allocator, project: []const u8) ![]const view.Note {
     const key = task_list.foldKey(project);
+    var out: std.ArrayList(view.Note) = .empty;
+    if (task_project.byKey(self, key)) |e| {
+        try out.append(a, .{ .label = i18n.t(.project_goal), .text = if (e.goal.len > 0) try a.dupe(u8, e.goal) else i18n.t(.project_goal_empty), .press = .{ .label = i18n.t(.project_edit), .intent = .{ .made_edit = key } } });
+        var kept: std.ArrayList(u8) = .empty;
+        for (e.folders) |folder| try kept.print(a, "{s}{s}", .{ if (kept.items.len > 0) " · " else "", maru.session.task_project.folderName(folder) });
+        for (try task_project.files(self, a, e.id)) |name| try kept.print(a, "{s}{s}", .{ if (kept.items.len > 0) " · " else "", name });
+        try out.append(a, .{ .label = i18n.t(.project_files), .text = if (kept.items.len > 0) kept.items else i18n.t(.project_files_empty), .press = .{ .label = i18n.t(.project_files_change), .intent = .{ .made_files = key } } });
+    }
     // 이 컴퓨터에 폴더가 없으면(SSH) 적어 둘 자리도 없다.
-    var folder_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const folder = task_chief.folderOf(project, a, &folder_buf) catch return &.{};
-    refreshNotes(self, a, key, folder);
+    const dir = task_chief.noteDirFor(self, a, project) catch return out.items;
+    refreshNotes(self, a, key, dir);
     const notes = &self.project_view.notes.?;
     const rules = notes.instructions[0..notes.rules_len];
     const memory = notes.memory[0..notes.memory_len];
-    return a.dupe(view.Note, &.{
+    try out.appendSlice(a, &.{
         .{ .label = i18n.t(.project_rules), .text = if (rules.len > 0) rules else i18n.t(.project_rules_empty), .press = .{ .label = i18n.t(.project_edit), .intent = .{ .chief_rules = key } } },
         .{ .label = i18n.t(.project_memory), .text = if (memory.len > 0) memory else i18n.t(.project_memory_empty), .press = .{ .label = i18n.t(.project_edit), .intent = .{ .chief_memory = key } } },
     });
+    return out.items;
 }
 /// 같은 프로젝트의 카드를 처음 나온 자리로 모은다. 묶음 안의 차례는 그대로다.
 fn sortByProject(a: std.mem.Allocator, cards: []view.Card) !void {
@@ -545,13 +637,13 @@ fn describe(a: std.mem.Allocator, member: task_chief.Found) !struct { view.Card,
     return .{ card, if (need == .unread) .review else .resting };
 }
 
-fn refreshNotes(self: *AppSession, a: std.mem.Allocator, key: u64, folder: []const u8) void {
+fn refreshNotes(self: *AppSession, a: std.mem.Allocator, key: u64, dir: []const u8) void {
     const state = &self.project_view;
     const now = root.monotonicMs();
     if (state.notes) |notes| if (notes.key == key and now -| notes.at_ms < notes_every_ms) return;
     state.notes = .{ .key = key, .at_ms = now };
     const kept = &state.notes.?;
-    const notes = task_chief.notes(self, a, folder);
+    const notes = task_chief.notesAt(self, a, dir);
     for ([_][]const u8{ notes.instructions, notes.memory }, [_]*[note_bytes]u8{ &kept.instructions, &kept.memory }, [_]*usize{ &kept.rules_len, &kept.memory_len }) |text, buf, len| {
         const trimmed = std.mem.trim(u8, text, " \t\r\n");
         len.* = board.clampLen(trimmed, note_bytes);

@@ -15,6 +15,7 @@ const task_leftover = @import("task_leftover.zig");
 const command_catalog = @import("../command_catalog.zig");
 const sidebar_ops = @import("sidebar.zig");
 const task_merge = @import("task_merge.zig");
+const task_project = @import("task_project.zig");
 const task_schedule = @import("task_schedule.zig");
 const task_chief = @import("task_chief.zig");
 const lead_menu = @import("lead_menu.zig");
@@ -80,6 +81,8 @@ pub const State = struct {
 
 /// 묶음 이름의 캐시 — 폴더가 바뀔 때만 `.git` 을 다시 찾는다.
 const ProjectName = struct {
+    /// 사용자가 만든 프로젝트의 번호.
+    bundle: u32 = 0,
     cwd_hash: u64,
     buf: [64]u8 = undefined,
     len: u8 = 0,
@@ -240,12 +243,15 @@ pub fn run(self: *AppSession, intent: c.Intent) void {
         .lead_model => |key| lead_menu.openModels(self, key),
         .lead_effort => |key| lead_menu.openEfforts(self, key),
         .lead_projects => |key| lead_menu.openProjects(self, key),
+        .made_files => |project| lead_menu.openFiles(self, project),
+        .made_edit => |project| if (task_project.byKey(self, project)) |e| @import("task_composer.zig").openProject(self, e.id),
         .schedule_run => |id| task_schedule.act(self, id, .run),
         .schedule_toggle => |id| task_schedule.act(self, id, .toggle),
         .schedule_remove => |id| task_schedule.act(self, id, .remove),
         .merge_later => |key| if (findTerm(ownerOf(self, key) orelse return, key)) |found| task_chief.mergeLater(found.term),
         .pick => |pick| task_chief.pickOne(ownerOf(self, pick.key) orelse return, pick.key, pick.number),
         .overview => project_view.toggle(self),
+        .usage => project_view.toggleUsage(self),
         .lead => task_chief.open(self, null),
         .chief_rules => |key| task_chief.openNote(self, key, .instructions),
         .chief_memory => |key| task_chief.openNote(self, key, .memory),
@@ -740,6 +746,12 @@ pub fn noteSpawn(self: *AppSession, term: *Term, cwd: ?[]const u8) void {
     rememberProject(self, term, cwd orelse return, false) catch {};
 }
 
+/// 그 터미널이 든, 사용자가 만든 프로젝트의 번호(없으면 0).
+pub fn bundleOf(self: *AppSession, term: *Term, a: std.mem.Allocator) !u32 {
+    _ = try projectName(self, term, a);
+    return if (self.task_list.projects.getPtr(term.surface.id)) |known| known.bundle else 0;
+}
+
 fn rememberProject(self: *AppSession, term: *Term, cwd: []const u8, remote: bool) !void {
     const hash = std.hash.Wyhash.hash(0, cwd);
     if (self.task_list.projects.count() > 512) self.task_list.projects.clearRetainingCapacity(); // 닫힌 터미널의 자취
@@ -748,8 +760,11 @@ fn rememberProject(self: *AppSession, term: *Term, cwd: []const u8, remote: bool
         entry.value_ptr.* = .{ .cwd_hash = hash };
         var root_buf: [std.fs.max_path_bytes]u8 = undefined;
         const base = if (remote) cwd else mainRepo(self, cwd, &root_buf) orelse cwd;
+        // 사용자가 만든 프로젝트에 든 폴더면 그 이름으로 묶인다.
+        const made = task_project.forFolder(self, base, remote);
+        if (made) |e| entry.value_ptr.bundle = e.id;
         const name = std.fs.path.basename(base);
-        const shown = if (name.len > 0) name else base;
+        const shown = if (made) |e| e.name else if (name.len > 0) name else base;
         const n = board.clampLen(shown, entry.value_ptr.buf.len);
         @memcpy(entry.value_ptr.buf[0..n], shown[0..n]);
         entry.value_ptr.len = @intCast(n);
@@ -787,10 +802,9 @@ fn holdsOneTerminal(tab: *const root.Tab) bool {
 
 /// 줄 제목. 사용자가 붙인 이름 > Claude 가 붙인 요약 > 마지막으로 뜻 있게 시킨 일 > 에이전트 이름.
 fn titleOf(self: *AppSession, tab: *root.Tab, term: *Term) []const u8 {
-    _ = self;
     if (term.surface.custom_name) |name| if (name.len > 0) return name;
     if (holdsOneTerminal(tab)) if (tab.custom_name) |name| if (name.len > 0) return name;
-    if (term.task.chief) return i18n.t(.chief_title);
+    if (term.task.chief) return if (task_project.get(self, term.task.bundle)) |e| e.name else i18n.t(.chief_title);
     if (term.agent_hub_role == .supervisor and term.task.title().len > 0) return term.task.title();
     if (term.agent_kind == .claude) {
         const summary = stripTitleMark(term.rt.observation.window_title.items);
@@ -1040,8 +1054,9 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
     const arranged = try board.arrange(a, found.items, held, state.show_settled);
     // 총괄의 자리는 늘 맨 위다. 살필 작업이 하나라도 있으면 켜기 전에도 보인다.
     const viewing = project_view.viewing(self);
-    if (!searching and found.items.len > 0) {
-        const lead: ?usize = if (arranged.len > 0 and arranged[0] == .chief) arranged[0].chief else null;
+    const made = task_project.items(self);
+    if (!searching and (found.items.len > 0 or made.len > 0)) {
+        const lead = leadIn(found, 0);
         try out.append(a, .{ .lead = .{
             .key = if (lead) |i| found.items[i].key else null,
             .label = i18n.t(.chief_title),
@@ -1049,8 +1064,10 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
             .selected = viewing != null and viewing.? == null,
         } });
     }
+    var shown: std.ArrayList(u64) = .empty; // 머리가 선 프로젝트들
+    var bare = false;
     for (arranged) |line| switch (line) {
-        .chief => |i| if (!searching) try state.order.append(self.allocator, found.items[i].key),
+        .chief => |i| if (!searching) try state.order.append(self.allocator, found.items[i].key), // ⌘1–9 와 앞뒤로 가기에 든다
         .answers => |n| {
             in_answers = true;
             try out.append(a, .{ .head = .{ .label = try std.fmt.allocPrint(a, "{s} {d}", .{ i18n.t(.task_list_answers), n }), .accent = true } });
@@ -1063,12 +1080,15 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
             in_answers = false;
             const key = foldKey(name);
             const folded = !searching and foldedAt(self, key) != null;
+            try shown.append(a, key);
             folded_head = if (folded) out.items.len else null;
-            try out.append(a, .{ .head = .{ .label = name, .key = key, .folded = folded, .selected = viewing != null and viewing.? != null and viewing.?.? == key } });
+            try out.append(a, .{ .head = .{ .label = name, .key = key, .folded = folded, .selected = viewing != null and viewing.? != null and viewing.?.? == key, .made = madeMark(self, found, key) } });
         },
         .settled => |n| {
             in_answers = false;
             folded_head = null;
+            if (!searching) try bareProjects(self, a, found, made, viewing, &shown, out);
+            bare = true;
             try out.append(a, .{ .settled = .{ .label = try std.fmt.allocPrint(a, "{s} {d}", .{ i18n.t(.task_list_settled), n }), .open = state.show_settled } });
         },
         .task => |i| if (folded_head) |at| {
@@ -1082,12 +1102,33 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
             if (!found.items[i].settled) if (try task_merge.line(found.owners[i], a, found.items[i].key, activeKey(self) == found.items[i].key)) |result| try out.append(a, result);
         },
     };
+    if (!bare and !searching) try bareProjects(self, a, found, made, viewing, &shown, out);
     const tasks = out.items.len;
     try task_leftover.appendLines(self, a, if (searching) std.mem.trim(u8, self.sidebar_search_input.query.items, " ") else "", out);
     if (found.items.len > 0 or (searching and out.items.len > tasks)) return;
+    if (!searching and made.len > 0) return;
     if (searching) return out.append(a, .{ .hint = i18n.t(.task_list_no_match) });
     // 처음 여는 사람에게 무엇을 하면 되는지 말한다.
     for ([_]i18n.Key{ .task_list_empty, .task_list_empty_how, .task_list_empty_where }, tasks..) |key, at| try out.insert(a, at, .{ .hint = i18n.t(key) });
+}
+
+/// 그 프로젝트의 총괄이 선 자리(0 은 모든 작업을 보는 총괄).
+fn leadIn(found: Gathered, bundle: u32) ?usize {
+    for (found.items, found.terms, 0..) |item, term, i| if (item.chief and term.task.bundle == bundle) return i;
+    return null;
+}
+/// 사용자가 만든 프로젝트면 그 총괄의 표시(아직 안 켰으면 빈 표시), 아니면 null.
+fn madeMark(self: *AppSession, found: Gathered, key: u64) ?c.Marker {
+    const e = task_project.byKey(self, key) orelse return null;
+    return if (leadIn(found, e.id)) |i| markerOf(found.items[i], found.terms[i]) else .idle;
+}
+/// 만든 프로젝트는 작업이 없거나 모두 위로 올라갔어도 머리가 선다 — 그 총괄로 가는 자리다.
+fn bareProjects(self: *AppSession, a: std.mem.Allocator, found: Gathered, made: []const maru.session.task_project.Entry, viewing: ??u64, shown: *std.ArrayList(u64), out: *std.ArrayList(c.Line)) !void {
+    for (made) |*e| {
+        const key = foldKey(e.name);
+        if (e.archived or std.mem.indexOfScalar(u64, shown.items, key) != null) continue;
+        try out.append(a, .{ .head = .{ .label = e.name, .key = key, .selected = viewing != null and viewing.? != null and viewing.?.? == key, .made = madeMark(self, found, key) } });
+    }
 }
 
 /// 시험이 지금 그려질 줄을 읽는다.

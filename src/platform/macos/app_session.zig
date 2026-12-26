@@ -24485,6 +24485,7 @@ pub const AppSession = struct {
         self.rename_input.deinit(self.allocator); // 인라인 rename 입력(query/preedit) heap 해제
         self.trust_picker_ime.deinit(self.allocator);
         self.task_composer_ime.deinit(self.allocator);
+        self.task_composer_state.deinit();
         self.recovery_picker_ime.deinit(self.allocator);
         self.reference_picker_ime.deinit(self.allocator);
         self.symbol_picker_ime.deinit(self.allocator);
@@ -62548,6 +62549,147 @@ test "agent hub native lead conversation: 모든 프로젝트를 보고, 새 작
     try std.testing.expectError(error.SeveralAgentsShareThatTerminal, stage.call(lead, "tasks.send", .{ .id = id, .text = "C로" }));
 }
 
+test "agent hub native lead conversation: 폴더들을 모아 프로젝트를 만들면 한 묶음이 되고, 제 총괄은 그 작업만 안다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const task_list = @import("app_session/task_list.zig");
+    const made = @import("app_session/task_project.zig");
+    const composer = @import("app_session/task_composer.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    made.clearForTest();
+    defer made.clearForTest();
+    const session = stage.session;
+    const arena = stage.arena.allocator();
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(std.testing.io, &dir_buf)];
+    if (session.config_path_buffer) |old| a.free(old);
+    session.config_path_buffer = try std.fmt.allocPrint(a, "{s}/config", .{dir});
+    // 시험 폴더는 이 저장소 안이라, 저마다 저장소로 만들어야 제 이름의 묶음이 된다.
+    for ([_][]const u8{ "api/.git", "web/.git", "other/.git" }) |name| try tmp.dir.createDirPath(std.testing.io, name);
+    for ([_]*Term{ stage.chief, stage.task, stage.watched }, [_][]const u8{ "other", "api", "web" }) |term, name|
+        try term.surface.core.write(try std.fmt.allocPrint(arena, "\x1b]7;file://localhost{s}/{s}\x07", .{ dir, name }));
+    const other = (try tab_ops.newTab(session)).activePane().activeTerm();
+    fakeAgent(other, .claude, .idle, "work", "done.");
+    try other.surface.core.write(try std.fmt.allocPrint(arena, "\x1b]7;file://localhost{s}/other\x07", .{dir}));
+
+    // 만들기 창: 첫 줄이 이름이고, 이름이 없으면 닫히지 않고 말한다. 쓰다 만 할 일은 닫으면 돌아온다.
+    const picker = &session.chrome_host.task_composer;
+    try picker.field.insertText(a, "쓰다 만 할 일");
+    try std.testing.expect(session.activateSurfaceById(stage.chief.surface.id));
+    composer.openProject(session, 0);
+    try std.testing.expect(picker.open and picker.field.text.items.len == 0 and session.task_composer_state.count == 5); // 폴더 셋 · 모두 · 없이
+    composer.accept(session);
+    try std.testing.expect(picker.open and session.task_composer_state.complaint.? == .made_needs_name);
+    try picker.field.insertText(a, "회사 일\n출시까지 챙기기");
+    const launches = task_chief_ops.testing.launches;
+    picker.selected = 4; // 폴더 없이
+    composer.accept(session);
+    try std.testing.expect(!picker.open and std.mem.eql(u8, picker.field.text.items, "쓰다 만 할 일"));
+    picker.clear();
+    const id = made.items(session)[0].id;
+    try std.testing.expect(task_chief_ops.testing.launches == launches + 1 and task_chief_ops.testing.bundle == id); // 제 총괄이 뜬다
+    try std.testing.expect(std.mem.endsWith(u8, task_chief_ops.testing.folder, "/lead-1"));
+
+    // 총괄이 폴더를 넣으면 그 작업들이 한 묶음이 된다. 폴더에 정해 두었던 것은 따로 남는다.
+    const lead = stage.chief;
+    try std.testing.expectError(error.NoSuchFolder, stage.call(lead, "tasks.project", .{ .project = "회사 일", .folders = "nope" }));
+    _ = try stage.call(lead, "tasks.project", .{ .project = "회사 일", .folders = "api, web" });
+    try std.testing.expectError(error.FolderIsInAnotherProject, stage.call(lead, "tasks.project", .{ .name = "둘째", .folders = "api" }));
+    try std.testing.expectError(error.ProjectNameIsTaken, stage.call(lead, "tasks.project", .{ .name = "회사 일" }));
+    for ([_]*Term{ stage.task, stage.watched }) |term| try std.testing.expectEqualStrings("회사 일", try task_list.projectName(session, term, arena));
+    try std.testing.expectEqualStrings("other", try task_list.projectName(session, other, arena));
+    const key = task_list.foldKey("회사 일");
+    var heads: usize = 0;
+    for (try task_list.linesForTest(session, arena)) |line| if (line == .head) if (line.head.made != null) {
+        try std.testing.expect(line.head.key.? == key and line.head.made.? == .idle);
+        heads += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 1), heads);
+
+    // 제 총괄은 제 작업만 안다. 폴더가 여럿이면 새 작업의 자리를 대야 하고, 남의 폴더에는 띄우지 못한다.
+    lead.task.bundle = id;
+    const listed = (try stage.call(lead, "tasks.list", .{})).object;
+    try std.testing.expectEqualStrings("회사 일", listed.get("viewing").?.string);
+    const tasks = listed.get("projects").?.array.items[0].object.get("tasks").?.array.items;
+    try std.testing.expect(listed.get("projects").?.array.items.len == 1 and tasks.len == 2 and tasks[0].object.get("folder") != null);
+    try std.testing.expectError(error.NoSuchTask, stage.call(lead, "tasks.send", .{ .id = other.surface.id, .text = "x" }));
+    try std.testing.expectError(error.SayWhichFolderOfTheProject, stage.call(lead, "tasks.new", .{ .title = "x", .prompt = "y" }));
+    try std.testing.expectError(error.FolderIsNotInYourProject, stage.call(lead, "tasks.new", .{ .title = "x", .prompt = "y", .project = "other" }));
+    // 지침은 프로젝트의 것이고, 그 폴더에 띄우는 작업이 소개와 함께 받는다. 파일은 복사해 둔다.
+    _ = try stage.call(lead, "tasks.writeNotes", .{ .which = "instructions", .text = "한국어로" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "plan.md", .data = "계획" });
+    const file = try std.fmt.allocPrint(arena, "{s}/plan.md", .{dir});
+    const changed = (try stage.call(lead, "tasks.project", .{ .add_file = file, .goal = "연말까지" })).object;
+    try std.testing.expectEqualStrings("plan.md", changed.get("files").?.array.items[0].string);
+    const api = try std.fmt.allocPrint(arena, "{s}/api", .{dir});
+    const given = task_chief_ops.notes(session, arena, api);
+    try std.testing.expectEqualStrings("한국어로", given.instructions);
+    for ([_][]const u8{ "회사 일", "연말까지", "plan.md" }) |part| try std.testing.expect(std.mem.indexOf(u8, given.about, part) != null);
+    try std.testing.expect(given.files_dir.len > 0 and task_chief_ops.notes(session, arena, dir).about.len == 0);
+    _ = try stage.call(lead, "tasks.project", .{ .remove_file = "plan.md" });
+    try std.testing.expectError(error.NoSuchFile, stage.call(lead, "tasks.project", .{ .remove_file = "../config" }));
+    try std.testing.expect(tmp.dir.access(std.testing.io, "plan.md", .{}) != error.FileNotFound); // 원본은 그대로다
+
+    // 화면: 그 프로젝트만 보이고 목표와 폴더를 고치는 자리가 있다. 껐다 켜도 파일에서 다시 안다.
+    try std.testing.expect(session.activateSurfaceById(lead.surface.id));
+    try std.testing.expectEqual(@as(??u64, key), project_view_ops.viewing(session));
+    const frame = (try project_view_ops.refresh(session, arena)).?;
+    var seen: usize = 0;
+    for (frame.actions) |entry| seen += @intFromBool(entry.intent == .made_edit or entry.intent == .made_files or entry.intent == .chief_rules);
+    try std.testing.expectEqual(@as(usize, 3), seen);
+    made.clearForTest();
+    try std.testing.expectEqualStrings("연말까지", made.items(session)[0].goal);
+    // 알림을 끄고, 보관하면 폴더들은 제 이름으로 돌아가고 총괄은 닫힌다.
+    try std.testing.expect(!made.muted(session, stage.task));
+    _ = try stage.call(lead, "tasks.project", .{ .notifications = false });
+    try std.testing.expect(made.muted(session, stage.task) and !made.muted(session, other));
+    // 제 총괄이 건 예약은 제 프로젝트의 것이고, 이름을 바꿔도 따라온다.
+    const schedule = @import("app_session/task_schedule.zig");
+    schedule.clearForTest();
+    defer schedule.clearForTest();
+    _ = try stage.call(lead, "tasks.schedule", .{ .title = "정리", .note = "정리해 줘", .time = "09:00" });
+    _ = try stage.call(lead, "tasks.project", .{ .project = "회사 일", .name = "새 이름" });
+    try std.testing.expect(schedule.items(session).len == 1 and std.mem.eql(u8, schedule.items(session)[0].project, "새 이름"));
+    try std.testing.expectEqualStrings("새 이름", try task_list.projectName(session, stage.task, arena));
+    _ = try stage.call(lead, "tasks.project", .{ .archived = true });
+    try std.testing.expectEqualStrings("api", try task_list.projectName(session, stage.task, arena));
+    try std.testing.expect(lead.task.wrap == .close);
+    // 보관한 사이 다른 프로젝트에 넣은 폴더는 되살려도 거기 있다.
+    const second = try made.create(session, "둘째", "", &.{api});
+    try made.edit(session, id, .{ .archived = false });
+    try std.testing.expect(made.get(session, id).?.folders.len == 1 and made.forFolder(session, api, false).?.id == second);
+}
+
+test "agent hub native lead conversation: 사용량은 작업과 총괄의 대화 파일에서 세고, 하위 에이전트와 뒤에 붙은 것도 더한다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const usage = @import("app_session/task_usage.zig");
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    usage.clearForTest();
+    defer usage.clearForTest();
+    const session = stage.session;
+    const arena = stage.arena.allocator();
+    const line = "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":100,\"output_tokens\":20}}}\n";
+    try tmp.dir.createDirPath(std.testing.io, "talk/subagents");
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "talk.jsonl", .data = line });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "talk/subagents/agent-1.jsonl", .data = line });
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = buf[0..try tmp.dir.realPath(std.testing.io, &buf)];
+    const counted = try usage.countForTest(session, .claude, try std.fmt.allocPrint(arena, "{s}/talk.jsonl", .{dir}));
+    try std.testing.expectEqual(@as(u64, 240), counted.total());
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "talk.jsonl", .data = line ++ "{\"type\":\"assistant\",\"message\":{\"id\":\"msg_2\",\"usage\":{\"input_tokens\":1,\"cache_read_input_tokens\":5,\"output_tokens\":4}}}\n" });
+    try std.testing.expectEqual(@as(u64, 250), (try usage.countForTest(session, .claude, null)).total());
+    // 대화를 모르는 작업은 0 이 아니라 모른다.
+    try std.testing.expect(usage.of(stage.task) == null);
+    try std.testing.expectEqualStrings("999", try usage.text(arena, 999));
+}
+
 test "agent hub native lead conversation: 예약해 둔 일은 때가 되면 한 번 총괄에게 가고, 앱을 껐다 켜도 남는다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;
@@ -62614,7 +62756,7 @@ test "agent hub native lead conversation: 예약해 둔 일은 때가 되면 한
     lead.task.chief = false;
     const launches = task_chief_ops.testing.launches;
     const viewed = pane_ops.activePane(session).activeTerm();
-    try task_chief_ops.wakeQuietly(session, text);
+    try task_chief_ops.wakeQuietly(session, "", text);
     try std.testing.expect(task_chief_ops.testing.launches == launches + 1 and pane_ops.activePane(session).activeTerm() == viewed);
 }
 
@@ -62637,7 +62779,7 @@ test "agent hub native lead conversation: 이름 줄에서 모델을 고르면 �
 
     // 옆의 목록은 무엇을 볼지다 — 고르면 그 프로젝트만 보인다.
     @import("app_session/task_list.zig").run(session, .{ .lead_projects = key });
-    try std.testing.expect(session.lead_menu.menu.?.values.len == 2 and session.lead_menu.menu.?.values[0].len == 0);
+    try std.testing.expect(session.lead_menu.menu.?.values.len == 3 and session.lead_menu.menu.?.values[0].len == 0 and std.mem.eql(u8, session.lead_menu.menu.?.values[2], "!new"));
     session.chrome_host.context_menu.selected = 1;
     settings_ops.acceptContextMenu(session);
     try std.testing.expectEqual(@as(?u64, @import("app_session/task_list.zig").foldKey(try @import("app_session/task_list.zig").projectName(session, stage.task, arena))), session.project_view.filter);

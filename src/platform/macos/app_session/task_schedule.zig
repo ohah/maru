@@ -6,55 +6,18 @@ const maru = @import("maru");
 const root = @import("../app_session.zig");
 const scm_dock = @import("scm_dock.zig");
 const task_chief = @import("task_chief.zig");
-const task_launch = @import("task_launch.zig");
 const task_list = @import("task_list.zig");
 const pure = maru.session.task_schedule;
 const i18n = maru.i18n;
 const AppSession = root.AppSession;
 
-/// 창보다 오래 살고 모든 창이 함께 본다(메인 스레드에서만 만진다).
 const gpa = std.heap.smp_allocator;
-var arena: ?std.heap.ArenaAllocator = null;
-var file: pure.File = .{};
+const store = @import("json_store.zig").Store(pure, "schedules.json");
 var checked_ms: u64 = 0;
 const every_ms = 5000;
 
-fn path(self: *AppSession, a: std.mem.Allocator) ![]const u8 {
-    return std.fmt.allocPrint(a, "{s}/schedules.json", .{std.fs.path.dirname(self.configPath()) orelse return error.NoConfigFolder});
-}
-/// 처음 한 번 읽는다. 못 읽는 파일은 없는 것으로 보고, 덮어쓰기 전에 옆에 남긴다.
-fn load(self: *AppSession) void {
-    if (arena != null) return;
-    arena = .init(gpa);
-    const a = arena.?.allocator();
-    const at = path(self, a) catch return;
-    const text = task_launch.readFile(self, a, at, 1024 * 1024) orelse return;
-    file = pure.read(a, text) catch {
-        std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = std.fmt.allocPrint(a, "{s}.broken", .{at}) catch return, .data = text }) catch {};
-        return;
-    };
-}
 pub fn items(self: *AppSession) []const pure.Entry {
-    load(self);
-    return file.items;
-}
-/// 목록을 통째로 바꾸고 파일에 적는다. 새 글은 새 아레나에 옮겨 담는다.
-fn replace(self: *AppSession, next_id: u64, wanted: []const pure.Entry) !void {
-    var fresh: std.heap.ArenaAllocator = .init(gpa);
-    errdefer fresh.deinit();
-    const a = fresh.allocator();
-    const text = try pure.write(a, .{ .next_id = next_id, .items = wanted });
-    const copy = try pure.read(a, text);
-    const at = try path(self, a);
-    const cwd = std.Io.Dir.cwd();
-    try cwd.createDirPath(self.io, std.fs.path.dirname(at).?);
-    const part = try std.fmt.allocPrint(a, "{s}.new", .{at});
-    try cwd.writeFile(self.io, .{ .sub_path = part, .data = text });
-    try cwd.rename(part, cwd, at, self.io);
-    if (arena) |*old| old.deinit();
-    arena = fresh;
-    file = copy;
-    for (root.liveWindows()) |window| window.metal_dirty = true;
+    return store.get(self).items;
 }
 
 pub fn offset(unix_s: i64) i64 {
@@ -72,7 +35,7 @@ pub fn pump(self: *AppSession) void {
 }
 /// 차례가 된 것을 한다. 먼저 했다고 적는다 — 깨우다 실패해도 5 초마다 되풀이하지 않게.
 pub fn check(self: *AppSession, now: i64) !void {
-    load(self);
+    const file = store.get(self);
     if (file.items.len == 0) return;
     var scratch: std.heap.ArenaAllocator = .init(gpa);
     defer scratch.deinit();
@@ -92,7 +55,7 @@ pub fn check(self: *AppSession, now: i64) !void {
         try kept.append(a, entry);
     }
     if (!changed) return;
-    try replace(self, file.next_id, kept.items);
+    try store.put(self, .{ .next_id = file.next_id, .items = kept.items });
     for (due.items) |*entry| tell(self, a, entry) catch self.showNoticeFmt(.schedule_failed, &.{.{ .s = entry.title }});
 }
 fn dupe(a: std.mem.Allocator, e: pure.Entry) !pure.Entry {
@@ -110,11 +73,11 @@ fn tell(self: *AppSession, a: std.mem.Allocator, e: *const pure.Entry) !void {
     try text.print(a, "{s}{s}\n- 「{s}」", .{ maru.session.task_chief.schedule_tag, i18n.t(.schedule_due), e.title });
     if (e.project.len > 0) try text.print(a, " · {s}", .{e.project});
     try text.print(a, "\n- {s}: {s}", .{ i18n.t(.chief_follow_note), e.note });
-    try task_chief.wakeQuietly(self, text.items);
+    try task_chief.wakeQuietly(self, e.project, text.items);
 }
 
-fn find(id: u64) ?usize {
-    for (file.items, 0..) |item, i| if (item.id == id) return i;
+fn find(self: *AppSession, id: u64) ?usize {
+    for (items(self), 0..) |item, i| if (item.id == id) return i;
     return null;
 }
 pub const Change = union(enum) { remove, toggle, run };
@@ -123,8 +86,8 @@ pub fn act(self: *AppSession, id: u64, change: Change) void {
     apply(self, id, change) catch self.showNoticeKey(.schedule_not_saved);
 }
 fn apply(self: *AppSession, id: u64, change: Change) !void {
-    load(self);
-    const at = find(id) orelse return;
+    const file = store.get(self);
+    const at = find(self, id) orelse return;
     var scratch: std.heap.ArenaAllocator = .init(gpa);
     defer scratch.deinit();
     const a = scratch.allocator();
@@ -142,25 +105,39 @@ fn apply(self: *AppSession, id: u64, change: Change) !void {
         },
         .run => unreachable,
     }
-    try replace(self, file.next_id, next.items);
+    try store.put(self, .{ .next_id = file.next_id, .items = next.items });
+}
+
+/// 프로젝트의 이름이 바뀌었다 — 그 이름으로 해 둔 예약도 따라간다.
+pub fn renameProject(self: *AppSession, old: []const u8, new: []const u8) !void {
+    const file = store.get(self);
+    var scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch.deinit();
+    const next = try scratch.allocator().dupe(pure.Entry, file.items);
+    var changed = false;
+    for (next) |*e| if (std.mem.eql(u8, e.project, old)) {
+        e.project = new;
+        changed = true;
+    };
+    if (changed) try store.put(self, .{ .next_id = file.next_id, .items = next });
 }
 
 // ── 총괄의 도구 ──
 
-/// `tasks.schedule`: `id` 가 있으면 그것을 고치고(적은 것만), 없으면 새로 만든다.
-pub fn set(self: *AppSession, a: std.mem.Allocator, p: std.json.ObjectMap) !u64 {
-    load(self);
+/// `tasks.schedule`: `id` 가 있으면 그것을 고치고(적은 것만), 없으면 새로 만든다. `own` 은 부른 총괄이 맡은 프로젝트 — 때가 되면 그 총괄이 깨어난다.
+pub fn set(self: *AppSession, a: std.mem.Allocator, p: std.json.ObjectMap, own: ?[]const u8) !u64 {
+    const file = store.get(self);
     const text = struct {
         fn f(map: std.json.ObjectMap, name: []const u8) ?[]const u8 {
             return if (map.get(name)) |v| std.mem.trim(u8, v.string, " \t\r\n") else null;
         }
     }.f;
-    const at: ?usize = if (p.get("id")) |v| find(@import("../control_automation.zig").integer(v)) orelse return error.NoSuchSchedule else null;
+    const at: ?usize = if (p.get("id")) |v| find(self, @import("../control_automation.zig").integer(v)) orelse return error.NoSuchSchedule else null;
     if (at == null and file.items.len >= pure.max_entries) return error.TooManySchedules;
     var e: pure.Entry = if (at) |i| file.items[i] else .{ .id = file.next_id, .title = "", .note = "" };
     if (text(p, "title")) |v| e.title = v;
     if (text(p, "note")) |v| e.note = v;
-    if (text(p, "project")) |v| e.project = v;
+    if (own orelse text(p, "project")) |v| e.project = v;
     if (p.get("on")) |v| e.on = v.bool;
     const timing = p.get("time") != null or p.get("days") != null or p.get("date") != null or p.get("every_minutes") != null;
     if (p.get("every_minutes")) |v| {
@@ -188,12 +165,11 @@ pub fn set(self: *AppSession, a: std.mem.Allocator, p: std.json.ObjectMap) !u64 
     try next.appendSlice(a, file.items);
     if (at) |i| next.items[i] = e else try next.append(a, e);
     const id = e.id;
-    try replace(self, if (at == null) file.next_id + 1 else file.next_id, next.items);
+    try store.put(self, .{ .next_id = if (at == null) file.next_id + 1 else file.next_id, .items = next.items });
     return id;
 }
 pub fn remove(self: *AppSession, id: u64) !void {
-    load(self);
-    if (find(id) == null) return error.NoSuchSchedule;
+    if (find(self, id) == null) return error.NoSuchSchedule;
     return apply(self, id, .remove);
 }
 
@@ -222,8 +198,6 @@ pub fn nextText(self: *AppSession, a: std.mem.Allocator, e: *const pure.Entry) !
 
 pub fn clearForTest() void {
     comptime std.debug.assert(builtin.is_test);
-    if (arena) |*old| old.deinit();
-    arena = null;
-    file = .{};
+    store.clearForTest();
     checked_ms = 0;
 }

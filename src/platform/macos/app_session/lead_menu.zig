@@ -10,6 +10,7 @@ const settings_ops = @import("settings.zig");
 const task_chief = @import("task_chief.zig");
 const task_launch = @import("task_launch.zig");
 const task_list = @import("task_list.zig");
+const task_project = @import("task_project.zig");
 const pure = maru.session.task_chief;
 const i18n = maru.i18n;
 const AppSession = root.AppSession;
@@ -29,7 +30,7 @@ const Menu = struct {
     arena: std.heap.ArenaAllocator,
     /// 총괄의 터미널.
     key: u64,
-    what: enum { model, effort, project, task_model, task_effort },
+    what: enum { model, effort, project, files, task_model, task_effort },
     /// 모델과 effort 면 줄마다 설정에 적을 값, 프로젝트면 그 이름(빈 글 = 모두).
     values: []const []const u8,
     /// 이 목록이 지금 떠 있는 것인지 — 메뉴들이 한 버퍼를 나눠 써서, 다른 것이 열리면 첫 글이 바뀐다.
@@ -178,19 +179,90 @@ pub fn openProjects(self: *AppSession, key: u64) void {
     showProjects(self, key) catch self.showNoticeKey(.lead_model_failed);
 }
 fn showProjects(self: *AppSession, key: u64) !void {
+    const found = task_list.findTerm(self, key) orelse return error.TargetClosed;
     var arena = std.heap.ArenaAllocator.init(self.allocator);
     errdefer arena.deinit();
     const a = arena.allocator();
-    const now = if (self.project_view.filter) |wanted| try task_chief.nameOf(wanted, a) orelse "" else "";
+    const now = if (project_view.filterOf(self)) |wanted| try std.fmt.allocPrint(a, "={s}", .{try task_chief.nameOf(wanted, a) orelse ""}) else "";
     var labels: std.ArrayList([]const u8) = .empty;
     var values: std.ArrayList([]const u8) = .empty;
     try add(a, &labels, &values, now, "", i18n.t(.chief_all));
+    for (task_project.items(self)) |*e| if (!e.archived) try add(a, &labels, &values, now, try std.fmt.allocPrint(a, "={s}", .{e.name}), try a.dupe(u8, e.name));
     next: for (try task_chief.members(null, a)) |member| {
-        const name = try task_list.projectName(member.owner, member.term, a);
+        const name = try std.fmt.allocPrint(a, "={s}", .{try task_list.projectName(member.owner, member.term, a)});
         for (values.items) |known| if (std.mem.eql(u8, known, name)) continue :next;
-        try add(a, &labels, &values, now, name, name);
+        try add(a, &labels, &values, now, name, name[1..]);
     }
+    // 만든 프로젝트를 보고 있으면 그것을 고치는 일들도 여기 있다.
+    if (task_project.get(self, found.term.task.bundle)) |e| {
+        try add(a, &labels, &values, now, "!edit", i18n.t(.made_edit));
+        try add(a, &labels, &values, now, "!mute", i18n.t(if (e.muted) .made_unmute else .made_mute));
+        try add(a, &labels, &values, now, "!archive", i18n.t(.made_archive));
+    }
+    try add(a, &labels, &values, now, "!new", i18n.t(.made_new));
+    for (task_project.items(self)) |*e| if (e.archived) try add(a, &labels, &values, now, try std.fmt.allocPrint(a, "?{d}", .{e.id}), i18n.format(try a.alloc(u8, 160), i18n.t(.made_restore), &.{.{ .s = e.name }}));
     try popUp(self, arena, .{ .lead_projects = key }, key, .project, labels.items, values.items);
+}
+fn acceptProject(self: *AppSession, key: u64, value: []const u8) !void {
+    if (value.len == 0) return task_chief.open(self, null);
+    const found = task_list.findTerm(self, key) orelse return error.TargetClosed;
+    const id = found.term.task.bundle;
+    switch (value[0]) {
+        '=' => task_chief.open(self, task_list.foldKey(value[1..])),
+        '?' => {
+            const back = try std.fmt.parseInt(u32, value[1..], 10);
+            try task_project.edit(self, back, .{ .archived = false });
+            task_chief.open(self, task_list.foldKey((task_project.get(self, back) orelse return).name));
+        },
+        else => if (std.mem.eql(u8, value, "!new")) {
+            @import("task_composer.zig").openProject(self, 0);
+        } else if (std.mem.eql(u8, value, "!edit")) {
+            @import("task_composer.zig").openProject(self, id);
+        } else if (std.mem.eql(u8, value, "!mute")) {
+            try task_project.edit(self, id, .{ .muted = !(task_project.get(self, id) orelse return).muted });
+        } else if (std.mem.eql(u8, value, "!archive")) try task_project.edit(self, id, .{ .archived = true }),
+    }
+}
+
+/// 만든 프로젝트의 폴더와 파일. 폴더는 지금 작업이 선 것들에서 넣고 빼고, 파일은 뺄 수만 있다 — 넣는 것은 총괄에게 말한다(경로를 알아야 한다).
+pub fn openFiles(self: *AppSession, project: u64) void {
+    showFiles(self, project) catch self.showNoticeKey(.lead_model_failed);
+}
+fn showFiles(self: *AppSession, project: u64) !void {
+    const e = task_project.byKey(self, project) orelse return error.NoSuchProject;
+    const lead = project_view.chief(self) orelse return error.NotShown;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    const rules = maru.session.task_project;
+    var labels: std.ArrayList([]const u8) = .empty;
+    var values: std.ArrayList([]const u8) = .empty;
+    try labels.append(a, i18n.t(.project_files_head));
+    var folders: std.ArrayList([]const u8) = .empty;
+    try folders.appendSlice(a, e.folders);
+    next: for (try task_project.openFolders(a)) |folder| {
+        for (folders.items) |known| if (std.mem.eql(u8, known, folder)) continue :next;
+        // 다른 프로젝트에 든 폴더는 옮겨 오지 못한다.
+        const remote = std.mem.startsWith(u8, folder, rules.remote_prefix);
+        if (task_project.forFolder(self, if (remote) folder[rules.remote_prefix.len..] else folder, remote) == null) try folders.append(a, folder);
+    }
+    for (folders.items, 0..) |folder, i| {
+        try labels.append(a, try std.fmt.allocPrint(a, "{s}{s}", .{ if (i < e.folders.len) "✓ " else "  ", rules.folderName(folder) }));
+        try values.append(a, try std.fmt.allocPrint(a, "+{s}", .{folder}));
+    }
+    for (try task_project.files(self, a, e.id)) |name| {
+        try labels.append(a, try std.fmt.allocPrint(a, "✓ {s}", .{name}));
+        try values.append(a, try std.fmt.allocPrint(a, "-{s}", .{name}));
+    }
+    try popUp(self, arena, .{ .made_files = project }, lead.surface.id, .files, labels.items, values.items);
+}
+fn acceptFile(self: *AppSession, key: u64, value: []const u8) !void {
+    const found = task_list.findTerm(self, key) orelse return error.TargetClosed;
+    const id = found.term.task.bundle;
+    if (value[0] == '+') return task_project.toggleFolder(self, id, value[1..]);
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    try task_project.removeFile(self, arena.allocator(), id, value[1..]);
 }
 
 /// 단추 바로 아래에 띄운다. 성공하면 `arena` 를 맡는다.
@@ -251,7 +323,8 @@ pub fn acceptMenu(self: *AppSession) bool {
             setTask(self, if (value[0..colon].len == "codex".len) .codex_model else .claude_model, value[colon + 1 ..]);
         },
         .task_effort => setTask(self, .effort, value),
-        .project => project_view.show(self, if (value.len > 0) task_list.foldKey(value) else null),
+        .project => acceptProject(self, menu.key, value) catch self.showNoticeKey(.made_not_saved),
+        .files => acceptFile(self, menu.key, value) catch self.showNoticeKey(.made_not_saved),
         inline .model, .effort => |what| task_chief.change(self, menu.key, if (what == .model) .model else .effort, value) catch |err| self.showNoticeKey(if (err == error.LeadIsBusy) .lead_model_busy else .lead_model_failed),
     }
     return true;

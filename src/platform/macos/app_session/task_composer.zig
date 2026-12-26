@@ -9,6 +9,7 @@ const task_launch = @import("task_launch.zig");
 const ime = @import("task_composer_ime.zig");
 const task_chief = @import("task_chief.zig");
 const task_list = @import("task_list.zig");
+const task_project = @import("task_project.zig");
 const AppSession = root.AppSession;
 const chrome = maru.chrome;
 const i18n = maru.i18n;
@@ -21,6 +22,8 @@ pub const Method = enum {
     codex_here,
     /// 이 프로젝트의 총괄 대화에 맡긴다 — 없으면 띄운다.
     chief,
+    /// 프로젝트 만들기(또는 고치기)의 줄 — 무엇으로 만드는지는 `State.making` 에 있다.
+    make,
 
     /// 총괄은 프로젝트에 하나라 새 작업의 provider·place 가 없다.
     fn target(self: Method) ?struct { provider: task_launch.Provider, place: task_launch.Place } {
@@ -29,7 +32,7 @@ pub const Method = enum {
             .codex_worktree => .{ .provider = .codex, .place = .worktree },
             .claude_here => .{ .provider = .claude, .place = .here },
             .codex_here => .{ .provider = .codex, .place = .here },
-            .chief => null,
+            .chief, .make => null,
         };
     }
 };
@@ -49,12 +52,32 @@ const Name = struct {
 
 pub const State = struct {
     /// 연 순간에 정한 줄 — 떠 있는 동안 뒤 터미널의 폴더가 바뀌어도 줄이 밑에서 움직이지 않는다.
-    methods: [std.enums.values(Method).len]Method = undefined,
+    methods: [@max(std.enums.values(Method).len, max_rows)]Method = undefined,
     count: usize = 0,
     project: Name = .{},
     folder: Name = .{},
     /// 마지막으로 실행한 줄 — 다음에 열 때 먼저 골라 둔다(이 창이 사는 동안만).
     last: ?Method = null,
+    /// 프로젝트를 만드는 중이다. null 이면 새 작업이다.
+    making: ?Making = null,
+    /// 만들지 못한 까닭 — 글을 고치면 사라진다.
+    complaint: ?i18n.Key = null,
+
+    pub const Making = struct {
+        arena: std.heap.ArenaAllocator,
+        /// 고치는 프로젝트의 번호(0 이면 새로 만든다).
+        id: u32,
+        rows: []const Row,
+        /// 쓰다 만 할 일 글 — 창을 닫으면 돌려놓는다.
+        stash: []const u8,
+    };
+    pub const Row = struct { title: []const u8, folders: []const []const u8 = &.{} };
+    const max_rows = 9;
+
+    pub fn deinit(self: *State) void {
+        if (self.making) |*making| making.arena.deinit();
+        self.making = null;
+    }
 
     /// 새 폴더는 git 저장소에서만 만들 수 있다 — 아니면 그 줄 둘은 내지 않는다.
     pub fn fill(self: *State, project: ?task_launch.Project, cwd: []const u8) void {
@@ -102,6 +125,46 @@ pub const testing = if (builtin.is_test) struct {
     }
 } else struct {};
 
+/// 프로젝트 만들기 — 첫 줄이 이름, 나머지가 목표다. 아래 줄에서 어느 폴더로 시작할지 고른다. `id` 가 있으면 그 프로젝트의 이름과 목표를 고친다.
+pub fn openProject(self: *AppSession, id: u32) void {
+    showProject(self, id) catch self.showNoticeKey(.made_not_saved);
+}
+fn showProject(self: *AppSession, id: u32) !void {
+    const picker = &self.chrome_host.task_composer;
+    if (picker.open) closed(self);
+    self.dismissMessageOverlays();
+    const state = &self.task_composer_state;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    var rows: std.ArrayList(State.Row) = .empty;
+    const e = task_project.get(self, id);
+    if (e != null) try rows.append(a, .{ .title = i18n.t(.made_save) }) else {
+        const rules = maru.session.task_project;
+        var free: std.ArrayList([]const u8) = .empty;
+        for (try task_project.openFolders(a)) |folder| {
+            const remote = std.mem.startsWith(u8, folder, rules.remote_prefix);
+            if (task_project.forFolder(self, if (remote) folder[rules.remote_prefix.len..] else folder, remote) == null) try free.append(a, folder);
+        }
+        for (free.items[0..@min(free.items.len, State.max_rows - 2)]) |folder| try rows.append(a, .{
+            .title = i18n.format(try a.alloc(u8, 256), i18n.t(.made_with), &.{.{ .s = rules.folderName(folder) }}),
+            .folders = try a.dupe([]const u8, &.{folder}),
+        });
+        if (free.items.len > 1) try rows.append(a, .{ .title = i18n.t(.made_with_all), .folders = free.items });
+        try rows.append(a, .{ .title = i18n.t(.made_with_none) });
+    }
+    const stash = try a.dupe(u8, picker.field.text.items);
+    picker.clear();
+    if (e) |known| try picker.field.insertText(self.allocator, if (known.goal.len > 0) try std.fmt.allocPrint(a, "{s}\n{s}", .{ known.name, known.goal }) else known.name);
+    state.deinit();
+    state.making = .{ .arena = arena, .id = id, .rows = rows.items, .stash = stash };
+    state.count = rows.items.len;
+    @memset(state.methods[0..state.count], .make);
+    picker.show();
+    picker.selected = 0;
+    moved(self);
+}
+
 pub fn open(self: *AppSession) void {
     const picker = &self.chrome_host.task_composer;
     if (picker.open) return closed(self);
@@ -126,6 +189,12 @@ pub fn closed(self: *AppSession) void {
     // 조합 중이던 글자도 글이다. 입력기가 이미 놓은 조합이면(확정 거절) 지울 수 없는 글자로 남기지 않는다.
     if (!ime.commitAll(self)) picker.field.preedit.clearRetainingCapacity();
     picker.hide();
+    if (self.task_composer_state.making) |*making| {
+        // 쓰다 만 할 일은 그대로 돌려놓는다.
+        picker.clear();
+        picker.field.insertText(self.allocator, making.stash) catch {};
+        self.task_composer_state.deinit();
+    }
     self.metal_dirty = true;
 }
 
@@ -133,6 +202,7 @@ pub fn closed(self: *AppSession) void {
 const keep_chars = 60;
 
 fn worthKeeping(self: *const AppSession) bool {
+    if (self.task_composer_state.making != null) return false;
     const text = std.mem.trim(u8, self.chrome_host.task_composer.field.text.items, " \t\r\n");
     if (std.mem.indexOfScalar(u8, text, '\n') != null) return true;
     return (std.unicode.utf8CountCodepoints(text) catch text.len) > keep_chars;
@@ -155,6 +225,7 @@ fn moved(self: *AppSession) void {
 /// 글이 바뀐 뒤(입력기도 부른다).
 pub fn textChanged(self: *AppSession) void {
     self.chrome_host.task_composer.focus = .text;
+    self.task_composer_state.complaint = null;
     self.chrome_host.task_composer.cursor = .{};
     moved(self);
 }
@@ -289,6 +360,7 @@ pub fn accept(self: *AppSession) void {
     if (picker.selected >= state.count) return;
     if (!ime.commitAll(self)) return; // 줄을 마우스로 고르면 조합 중이던 글자가 아직 글에 없다
     const method = state.methods[picker.selected];
+    if (method == .make) return makeProject(self, picker.selected);
     state.last = method;
     closed(self); // 먼저 닫는다 — 총괄은 떠 있는 오버레이가 있으면 시작을 거절한다
     const text = std.mem.trim(u8, picker.field.text.items, " \t\r\n");
@@ -297,6 +369,30 @@ pub fn accept(self: *AppSession) void {
         return;
     };
     picker.clear();
+}
+
+/// 이름이 잘못됐으면 창을 닫지 않고 그 자리에서 말한다 — 적은 글이 사라지지 않게.
+fn makeProject(self: *AppSession, row: usize) void {
+    const making = self.task_composer_state.making orelse return;
+    const picker = &self.chrome_host.task_composer;
+    const text = maru.session.task_project.split(picker.field.text.items) orelse return refuse(self, .made_needs_name);
+    const id = if (making.id > 0) id: {
+        task_project.edit(self, making.id, .{ .name = text.name, .goal = text.goal }) catch |err| return refuse(self, reasonOf(err));
+        break :id making.id;
+    } else task_project.create(self, text.name, text.goal, making.rows[row].folders) catch |err| return refuse(self, reasonOf(err));
+    closed(self);
+    if (making.id == 0) task_chief.open(self, task_list.foldKey((task_project.get(self, id) orelse return).name));
+}
+fn reasonOf(err: anyerror) i18n.Key {
+    return switch (err) {
+        error.ProjectNameIsTaken => .made_name_taken,
+        error.BadProjectName, error.GoalTooLong => .made_needs_name,
+        else => .made_not_saved,
+    };
+}
+fn refuse(self: *AppSession, key_: i18n.Key) void {
+    self.task_composer_state.complaint = key_;
+    self.metal_dirty = true;
 }
 
 fn launch(self: *AppSession, method: Method, text: []const u8) !void {
@@ -382,6 +478,17 @@ fn helpFor(self: *const AppSession, arena: std.mem.Allocator, provider: task_lau
 
 fn content(self: *const AppSession, arena: std.mem.Allocator) !view.Content {
     const state = &self.task_composer_state;
+    if (state.making) |*making| {
+        const rows = try arena.alloc(view.Choice, making.rows.len);
+        for (rows, making.rows) |*choice, row| choice.* = .{ .title = row.title, .help = "" };
+        return .{
+            .heading = i18n.t(if (making.id > 0) .made_heading_edit else .made_heading),
+            .project = if (state.complaint) |why| i18n.t(why) else "",
+            .placeholder = i18n.t(.made_ask),
+            .keys = i18n.t(if (making.id > 0) .made_save_keys else .task_new_keys),
+            .choices = rows,
+        };
+    }
     const choices = try arena.alloc(view.Choice, state.count);
     for (choices, state.methods[0..state.count]) |*choice, method| {
         choice.* = if (method.target()) |t| .{

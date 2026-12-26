@@ -143,7 +143,7 @@ pub fn pendingNotification(self: *AppSession) ?PendingNotification {
                         // 총괄이 소식을 옮겨 적은 것뿐이면 알리지 않는다 — 그 작업의 알림이 이미 떴다.
                         const opened = maru.session.task_chief.Opened.of(agent_ops.primaryHookSlot(self, term).transcript.prompt());
                         const echoed = notice.kind == .done and term.task.chief and (opened == .app or opened == .follow_up); // 예약해 둔 일의 답은 알린다
-                        if (!echoed) if (emitNotification(self, tab, term, focused_term, title, notice.body)) |n| return n;
+                        if (!echoed and !@import("task_project.zig").muted(self, term)) if (emitNotification(self, tab, term, focused_term, title, notice.body)) |n| return n;
                     }
                 }
                 // host-backed Term은 코어가 placeholder라 OSC 알림이 host에 있다 — 값싼 코어 drain에서 건너뛰고

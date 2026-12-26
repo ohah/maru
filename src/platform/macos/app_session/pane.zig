@@ -663,7 +663,7 @@ pub fn lowerDividerRules(self: *AppSession, ops: []const chrome.draw.Op, out: *s
 }
 
 pub fn paneBar(self: *const AppSession, rect: maru.session.SplitRect, pane: *Pane) ?PaneBar {
-    if (@import("project_view.zig").chief(self) != null) return null; // 그 자리에는 프로젝트의 이름 줄이 선다
+    if (@import("project_view.zig").leadPane(self) == pane) return null; // 그 자리에는 총괄 화면의 이름 줄이 선다
     const full = paneBarRect(self, rect) orelse return null;
     const cw = self.cell_width_px;
     if (cw == 0) return null;
@@ -2140,11 +2140,15 @@ pub fn computePaneDropDest(self: *AppSession, x_px: f64, y_px: f64) ?PaneDropDes
 /// 워크스페이스만 남으므로 **무동작**(단독 워크스페이스를 옮기는 건 사이드바 카드 재정렬의 몫). 새 탭을 끝에
 /// 붙이고 활성으로 만든다(사이드바 빈 영역 = 목록 아래 = 끝). 단일 출처: docs/tabs-splits-layout.md.
 pub fn promotePaneToNewWorkspace(self: *AppSession, pane: *Pane) void {
+    promotePaneFrom(self, self.app_window.active_tab, pane, true);
+}
+
+/// 위와 같되 어느 탭에서든 뗀다. `activate` 가 아니면 보던 탭은 그대로다.
+pub fn promotePaneFrom(self: *AppSession, src_index: usize, pane: *Pane, activate: bool) void {
     const caret_focus_before = editor_ops.caretFocusId(self);
     defer editor_ops.noteCaretFocusChange(self, caret_focus_before);
-    const src_tab = tab_ops.activeTab(self);
+    const src_tab = self.tabs.items[src_index];
     if (src_tab.panes.items.len <= 1) return; // 단독 pane — 무동작
-    const src_index = self.app_window.active_tab;
     // 1) 실패 가능한 alloc 먼저(트리는 아직 안 건드림) — 새 Tab + 모든 리스트 capacity 예약. 실패하면 pane은
     //    src에 그대로 남는다(원자성). 예약을 다 끝낸 뒤의 단계는 infallible이라 부분 실패가 없다.
     const tab = self.allocator.create(Tab) catch return;
@@ -2165,7 +2169,7 @@ pub fn promotePaneToNewWorkspace(self: *AppSession, pane: *Pane) void {
     };
     // 모든 실패 가능한 예약이 끝났다. pane을 새 workspace의 input owner로 만들기 전에 원 surface의
     // client-local preedit을 확정해, Surface 포인터와 함께 다른 attachment로 이동하지 않게 한다.
-    self.commitComposition();
+    if (activate or src_index == self.app_window.active_tab) self.commitComposition();
     // 2) infallible: src에서 pane을 떼고(형제로 collapse) src 대표 surface를 새 활성 Term으로 재바인딩.
     _ = detachPaneFromTab(self, src_tab, pane); // len>1 확인했으므로 true
     self.hovered_tab = null; // 트리/탭 변경 — stale 호버 정리
@@ -2187,7 +2191,9 @@ pub fn promotePaneToNewWorkspace(self: *AppSession, pane: *Pane) void {
     self.tabs.insertAssumeCapacity(insert_at, tab);
     self.surface_ptrs.insertAssumeCapacity(insert_at, pane.activeTerm().surface);
     self.app_window.tabs = self.surface_ptrs.items; // items 슬라이스 길이 변경 — 새 items로 재바인딩
-    self.app_window.active_tab = insert_at;
+    if (activate) {
+        self.app_window.active_tab = insert_at;
+    } else if (insert_at <= self.app_window.active_tab) self.app_window.active_tab += 1;
     // 4) 양쪽 resize(소스는 형제가 빈자리 확장, 새 탭은 단일 leaf 풀 영역) + 좌표/사이드바 갱신.
     resizeTabPanes(self, src_tab); // 비활성이라 best-effort
     resizeActiveTabPanes(self) catch {};

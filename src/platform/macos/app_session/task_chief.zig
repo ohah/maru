@@ -74,6 +74,7 @@ pub fn start(self: *AppSession, project: ?u64, prompt: []const u8) !void {
     if (find()) |lead| {
         const key = lead.term.surface.id;
         project_view.show(lead.owner, project);
+        project_view.goHome(lead.owner, true);
         if (!task_list.openTask(self, key)) return error.TargetClosed;
         if (lead.term.agent_kind == .none and lead.term.task.ran) return reopen(lead.owner, key, prompt);
         if (prompt.len > 0) try queue(key, prompt, .user);

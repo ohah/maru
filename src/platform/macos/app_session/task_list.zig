@@ -772,10 +772,10 @@ pub fn mainRepo(self: *AppSession, cwd: []const u8, buf: *[std.fs.max_path_bytes
     return buf[0..here.len];
 }
 
-/// 탭의 이름이 곧 이 작업의 이름인가. 곁에 연 비교나 문서는 세지 않는다 — 비교를 열었다고 줄의 이름이 바뀌면 안 된다.
+/// 탭의 이름이 곧 이 작업의 이름인가. 곁에 연 비교나 문서, 나란히 선 총괄은 세지 않는다 — 비교를 열었다고 줄의 이름이 바뀌면 안 된다.
 fn holdsOneTerminal(tab: *const root.Tab) bool {
     var count: usize = 0;
-    for (tab.panes.items) |pane| for (pane.terms.items) |term| if (term.kind == .terminal) {
+    for (tab.panes.items) |pane| for (pane.terms.items) |term| if (term.kind == .terminal and !term.task.chief) {
         count += 1;
     };
     return count == 1;

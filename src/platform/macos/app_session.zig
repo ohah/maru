@@ -62243,11 +62243,35 @@ test "agent hub native lead conversation: 총괄을 보면 프로젝트 화면�
     try std.testing.expectEqual(whole.w, session.termRect().w);
     try At.press(session, .overview);
     try Look.again(&stage);
-    // 카드를 누르면 그 작업으로 가고, 보통 화면으로 돌아온다.
+    // 카드를 누르면 총괄 옆에 그 작업이 열리고 입력은 그 작업으로 간다. 총괄이 왼쪽이고, 카드 대신 이름 줄만 총괄의 칸에 선다.
+    const tabs = session.tabs.items.len;
+    const title = try stage.arena.allocator().dupe(u8, @import("app_session/task_list.zig").titleFor(session, stage.task.surface.id).?);
     try At.press(session, .{ .open = stage.task.surface.id });
-    try std.testing.expect(pane_ops.activePane(session).activeTerm() == stage.task);
     try Look.again(&stage);
-    try std.testing.expect(session.termRect().w == whole.w and pane_ops.paneBar(session, pane_ops.activeLeafRect(session).?, pane_ops.activePane(session)) != null);
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == stage.task and project_view_ops.besideTask(session) and session.tabs.items.len == tabs - 1);
+    const mine = project_view_ops.leadPane(session).?;
+    const right = pane_ops.activeLeafRect(session).?;
+    try std.testing.expect(session.termRect().w == whole.w and right.x > whole.x and right.w < whole.w);
+    try std.testing.expect(pane_ops.paneBar(session, right, pane_ops.activePane(session)) != null and pane_ops.paneBar(session, right, mine) == null);
+    try std.testing.expect(mine.terms.items[0].surface.core.size.cols < layout_math.gridFromRectPx(session.cell_width_px, session.cell_height_px, whole.w, whole.h).cols / 2 + 2);
+    try std.testing.expectEqualStrings(title, @import("app_session/task_list.zig").titleFor(session, stage.task.surface.id).?); // 나란히 섰다고 이름이 바뀌지 않는다
+    try std.testing.expect(!project_view_ops.pointer(session, 1, 0, @floatFromInt(right.x + 40), @floatFromInt(right.y + 10))); // 작업의 탭 줄은 그 작업의 것이다
+    // 다른 작업으로 가면 총괄은 제 탭으로 돌아가고 보던 것은 그대로다.
+    try std.testing.expect(session.activateSurfaceById(stage.watched.surface.id));
+    try Look.again(&stage);
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == stage.watched and session.tabs.items.len == tabs and project_view_ops.leadPane(session) == null);
+    // 나란히 볼 때 「한눈에 보기」를 누르면 카드들로 돌아간다.
+    try std.testing.expect(session.activateSurfaceById(stage.chief.surface.id));
+    try Look.again(&stage);
+    try At.press(session, .{ .open = stage.task.surface.id });
+    try Look.again(&stage);
+    try At.press(session, .lead);
+    try Look.again(&stage);
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == stage.chief and !project_view_ops.besideTask(session) and project_view_ops.panelWidth(session) > 0);
+    // 좁은 창에서는 그 작업으로 가기만 한다.
+    _ = try session.resize(900, 900, 1000);
+    project_view_ops.openBeside(session, stage.task.surface.id);
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == stage.task and !project_view_ops.besideTask(session));
 }
 
 test "agent hub native lead conversation: 도구는 총괄에게만 열리고, 말은 그 AI 가 비었을 때만 들어간다" {

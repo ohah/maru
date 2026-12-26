@@ -45,13 +45,79 @@ pub const State = struct {
 const note_bytes = 400;
 const notes_every_ms = 2000;
 
-/// 지금 프로젝트 화면인가 — 총괄 대화 하나만 든 탭을 보고 있을 때다. 갈라 쓰거나 터미널을 더 열면 보통 탭이다(탭 줄이 있어야 오간다).
-pub fn chief(self: *const AppSession) ?*Term {
+/// 그 탭에 선 총괄의 칸. 혼자이거나 작업과 나란히 설 때다 — 총괄의 칸에 터미널을 더 열거나 작업이 아닌 것과 갈라 쓰면 보통 탭이다(탭 줄이 있어야 오간다).
+fn leadIn(tab: *const root.Tab) ?*root.Pane {
+    const pane = for (tab.panes.items) |pane| {
+        if (pane.terms.items.len == 1 and pane.terms.items[0].task.chief and pane.terms.items[0].kind == .terminal) break pane;
+    } else return null;
+    if (tab.panes.items.len == 1) return pane;
+    for (tab.panes.items) |other| for (other.terms.items) |term| if (!term.task.chief and task_list.isTask(term)) return pane;
+    return null;
+}
+/// 지금 보는 탭의 총괄 칸.
+pub fn leadPane(self: *const AppSession) ?*root.Pane {
     if (!self.surface_initialized or self.chrome_minimal or self.titlebar_strip_px == 0 or self.app_window.active_tab >= self.tabs.items.len) return null;
-    const tab = self.tabs.items[self.app_window.active_tab];
-    if (tab.panes.items.len != 1 or tab.panes.items[0].terms.items.len != 1) return null;
-    const term = tab.panes.items[0].terms.items[0];
-    return if (term.task.chief and term.kind == .terminal) term else null;
+    return leadIn(self.tabs.items[self.app_window.active_tab]);
+}
+/// 지금 총괄 화면인가 — 총괄이 혼자이거나 작업과 나란히 보인다.
+pub fn chief(self: *const AppSession) ?*Term {
+    return (leadPane(self) orelse return null).terms.items[0];
+}
+/// 작업과 나란히 서 있나.
+pub fn besideTask(self: *const AppSession) bool {
+    return leadPane(self) != null and self.tabs.items[self.app_window.active_tab].panes.items.len > 1;
+}
+/// 우리가 그리는 자리 — 혼자면 터미널 영역 전체, 나란히 서면 총괄의 칸이다.
+fn areaOf(self: *const AppSession) Rect {
+    const whole = dock_ops.dockGeometry(self).terminal;
+    if (!besideTask(self)) return whole;
+    const pane = leadPane(self).?;
+    var buf: [4096]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buf);
+    var rects: std.ArrayList(root.PaneTree.LeafRect) = .empty;
+    root.PaneTree.layout(fixed.allocator(), self.tabs.items[self.app_window.active_tab].tree, whole, &rects) catch return .{ .x = whole.x, .y = whole.y, .w = 0, .h = 0 };
+    for (rects.items) |leaf| if (leaf.leaf == pane) return leaf.rect;
+    return .{ .x = whole.x, .y = whole.y, .w = 0, .h = 0 };
+}
+
+/// 그 작업을 총괄 옆에 연다 — 대화를 보면서 그 작업에 바로 답한다. 총괄의 칸이 그 작업의 탭 왼쪽으로 옮겨 가므로 입력기 · 마우스 · 승인 창이 모두 보통 터미널 그대로다.
+/// 창이 좁거나 다른 창의 작업이면 그 작업으로 가기만 한다.
+pub fn openBeside(self: *AppSession, key: u64) void {
+    const pane = leadPane(self) orelse {
+        _ = task_list.openTask(self, key);
+        return;
+    };
+    const found = task_list.findTerm(self, key);
+    if (found == null or besideTask(self) or self.anyOverlayOpen() or dock_ops.dockGeometry(self).terminal.w < points(self, least_talk) * 2) {
+        _ = task_list.openTask(self, key);
+        return;
+    }
+    const target = self.tabs.items[found.?.tab];
+    const beside = found.?.term;
+    pane_ops.mergePaneIntoWorkspace(self, pane, found.?.tab);
+    // 붙이기는 오른쪽에 붙인다 — 대화가 늘 왼쪽이게 바꾼다.
+    if (splitHolding(&target.tree, pane)) |split| if (split.b == .leaf and split.b.leaf == pane) std.mem.swap(root.PaneTree.Node, &split.a, &split.b);
+    _ = task_list.openTask(self, beside.surface.id);
+    pane_ops.resizeTabPanes(self, target);
+    pane_ops.recomputeActivePaneRect(self);
+    self.metal_dirty = true;
+}
+fn splitHolding(node: *root.PaneTree.Node, pane: *const root.Pane) ?*root.PaneTree.Split {
+    if (node.* != .split) return null;
+    const split = node.split;
+    for ([_]*root.PaneTree.Node{ &split.a, &split.b }) |child| {
+        if (child.* == .leaf and child.leaf == pane) return split;
+        if (splitHolding(child, pane)) |inner| return inner;
+    }
+    return null;
+}
+/// 나란히 서 있던 총괄을 제 탭으로 돌려보낸다. `activate` 면 그 탭을 본다.
+pub fn goHome(self: *AppSession, activate: bool) void {
+    for (self.tabs.items, 0..) |tab, i| if (tab.panes.items.len > 1) if (leadIn(tab)) |pane| {
+        pane_ops.promotePaneFrom(self, i, pane, activate);
+        self.metal_dirty = true;
+        return;
+    };
 }
 
 /// 총괄 화면을 보고 있으면 지금 보이는 프로젝트(안쪽 null = 모두), 아니면 null.
@@ -69,12 +135,14 @@ pub fn show(self: *AppSession, project: ?u64) void {
 fn points(self: *const AppSession, pt: u32) u32 {
     return @intCast(@as(u64, pt) * self.scale_milli / 1000);
 }
+/// 대화가 이보다 좁아지면 옆에 아무것도 두지 않는다.
+const least_talk = 430;
 /// 「한눈에 보기」의 폭. 대화가 좁아지면 내지 않는다.
 pub fn panelWidth(self: *const AppSession) u32 {
-    if (self.project_view.folded or chief(self) == null) return 0;
+    if (self.project_view.folded or chief(self) == null or besideTask(self)) return 0;
     const area = dock_ops.dockGeometry(self).terminal;
     const least = points(self, 260);
-    const talk = points(self, 430);
+    const talk = points(self, least_talk);
     if (area.w < least + talk) return 0;
     return @min(@max(area.w * 34 / 100, least), @min(points(self, 380), area.w - talk));
 }
@@ -85,13 +153,13 @@ fn headerHeight(self: *const AppSession) u32 {
 /// 대화 칸 밖의 우리 자리인가(이름 줄과 오른쪽 칸).
 fn owns(self: *const AppSession, x: f64, y: f64) bool {
     if (chief(self) == null or !std.math.isFinite(x) or !std.math.isFinite(y)) return false;
-    const area = dock_ops.dockGeometry(self).terminal;
+    const area = areaOf(self);
     if (!root.layout_math.pointInRect(x, y, area)) return false;
     return y < @as(f64, @floatFromInt(area.y + headerHeight(self))) or x >= @as(f64, @floatFromInt(area.x + area.w - panelWidth(self)));
 }
 fn hitAt(self: *const AppSession, x: f64, y: f64) ?list.Frame.Hit {
     if (!owns(self, x, y)) return null;
-    const area = dock_ops.dockGeometry(self).terminal;
+    const area = areaOf(self);
     const frame = if (self.project_view.frame) |*f| f else return null;
     return frame.hit(x - @as(f64, @floatFromInt(area.x)), y - @as(f64, @floatFromInt(area.y)));
 }
@@ -109,7 +177,10 @@ pub fn hover(self: *AppSession, x: f64, y: f64) ?bool {
 }
 pub fn pointer(self: *AppSession, kind: i32, button: i32, x: f64, y: f64) bool {
     if (self.anyOverlayOpen() or !owns(self, x, y)) return false;
-    if (kind == 1 and button == 0) if (hitAt(self, x, y)) |h| task_list.run(self, h.intent);
+    if (kind == 1 and button == 0) if (hitAt(self, x, y)) |h| switch (h.intent) {
+        .open => |key| openBeside(self, key),
+        else => task_list.run(self, h.intent),
+    };
     return true;
 }
 pub fn scroll(self: *AppSession, lines: i32, x: f64, y: f64) bool {
@@ -129,7 +200,7 @@ pub fn toggle(self: *AppSession) void {
 pub fn rectOf(self: *const AppSession, want: list.Intent) ?maru.chrome.ui.layout.UiRect {
     if (chief(self) == null) return null;
     const frame = if (self.project_view.frame) |*f| f else return null;
-    const area = dock_ops.dockGeometry(self).terminal;
+    const area = areaOf(self);
     for (frame.actions) |entry| if (std.meta.eql(entry.intent, want)) {
         const at = frame.tree.entries[frame.tree.find(entry.id) orelse return null];
         const r = at.rect;
@@ -142,6 +213,8 @@ pub fn rectOf(self: *const AppSession, want: list.Intent) ?maru.chrome.ui.layout
 
 /// tick 이 부른다. 총괄 표식이 서거나 칸을 접어 폭이 달라졌으면 터미널 격자를 다시 맞춘다(탭을 바꿀 때는 `switchTab` 이 한다).
 pub fn settle(self: *AppSession) void {
+    // 나란히 보던 작업을 떠났으면 총괄은 제 탭으로 돌아간다 — 다음에 그 작업을 열 때 총괄까지 따라오지 않게.
+    if (!besideTask(self)) goHome(self, false);
     const want = panelWidth(self);
     if (want == self.project_view.applied) return;
     self.project_view.applied = want;
@@ -170,7 +243,7 @@ pub fn stepSpinner(self: *AppSession) void {
     } else self.metal_dirty = true;
 }
 fn appendQuads(self: *AppSession, out: *std.ArrayList(root.metal_frame.GpuQuad), ops: []const maru.chrome.draw.Op, tk: *const maru.chrome.Tokens) void {
-    const area = dock_ops.dockGeometry(self).terminal;
+    const area = areaOf(self);
     root.chrome_draw_lowering.appendBackgroundQuads(self.allocator, &.{.{ .layer = .sidebar, .ops = ops }}, tk, area.x, area.y, out, root.metal_frame.quad_layer.header);
 }
 
@@ -180,7 +253,7 @@ fn appendQuads(self: *AppSession, out: *std.ArrayList(root.metal_frame.GpuQuad),
 pub fn appendControls(self: *AppSession, a: std.mem.Allocator, out: *std.array_list.Managed(std.json.Value)) !void {
     if (chief(self) == null) return;
     const frame = if (self.project_view.frame) |*value| value else return;
-    const area = dock_ops.dockGeometry(self).terminal;
+    const area = areaOf(self);
     const scale: f64 = 1000.0 / @as(f64, @floatFromInt(@max(self.scale_milli, 1)));
     for (frame.actions) |action| {
         const entry = frame.tree.entries[frame.tree.find(action.id) orelse continue];
@@ -213,7 +286,7 @@ pub fn refresh(self: *AppSession, a: std.mem.Allocator) !?*list.Frame {
         state.spin_quads.clearRetainingCapacity();
         return null;
     };
-    const area = dock_ops.dockGeometry(self).terminal;
+    const area = areaOf(self);
     const header = headerHeight(self);
     if (area.w == 0 or area.h <= header or self.cell_width_px == 0 or self.cell_height_px == 0) return null;
     if (state.frame == null) state.frame = list.Frame.init(self.allocator);
@@ -241,7 +314,7 @@ pub fn collect(self: *AppSession, collected: *std.ArrayList(AppSession.Collected
     defer arena.deinit();
     const a = arena.allocator();
     const frame = (refresh(self, a) catch return) orelse return;
-    const area = dock_ops.dockGeometry(self).terminal;
+    const area = areaOf(self);
     const tk = self.buildChromeTokens();
     const draws = frame.view(a, state.hovered, self.agent_spin_frame, &tk) catch return;
     appendQuads(self, &self.gpu_quads, draws.ops, &tk);
@@ -304,10 +377,15 @@ fn build(self: *AppSession, a: std.mem.Allocator, term: *Term) !view.Props {
     var header: std.ArrayList(view.Press) = .empty;
     if (term.agent_kind == .none and term.task.ran) try header.append(a, .{ .label = i18n.t(.task_list_resume), .intent = .{ .restart = key }, .primary = true });
     const runner: maru.agent_role.Provider = if (task_chief.runnerOf(term) == .codex) .codex else .claude;
-    try header.append(a, .{ .label = try std.fmt.allocPrint(a, "{s} ▾", .{project orelse i18n.t(.chief_all)}), .intent = .{ .lead_projects = key } });
+    const beside = besideTask(self);
+    if (!beside) try header.append(a, .{ .label = try std.fmt.allocPrint(a, "{s} ▾", .{project orelse i18n.t(.chief_all)}), .intent = .{ .lead_projects = key } });
     try header.append(a, .{ .label = try std.fmt.allocPrint(a, "{s} ▾", .{try @import("lead_menu.zig").label(self, a, runner)}), .intent = .{ .lead_model = key } });
     try header.append(a, .{ .label = try std.fmt.allocPrint(a, "{s} ▾", .{try @import("lead_menu.zig").effortLabel(self, a, runner)}), .intent = .{ .lead_effort = key } });
-    try header.append(a, .{ .label = i18n.t(if (panelWidth(self) > 0) .project_overview_hide else .project_overview_show), .intent = .overview });
+    // 나란히 볼 때는 카드들로 돌아가는 단추다.
+    try header.append(a, if (beside)
+        .{ .label = i18n.t(.project_overview_show), .intent = if (self.project_view.filter) |shown| .{ .project = shown } else .lead }
+    else
+        .{ .label = i18n.t(if (panelWidth(self) > 0) .project_overview_hide else .project_overview_show), .intent = .overview });
     return .{
         .width = 0,
         .height = 0,

@@ -20,6 +20,7 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -524,6 +525,8 @@ def restricted(w, how):
 def outage(w, how):
     p = w.open()
     p.ready()
+    # maru ssh 는 2초를 넘긴 접속만 «붙었던 접속» 으로 센다(§10.4). 빠른 러너는 그 전에 여기까지 끝내고 끊어 버린다.
+    p.pump(2.1)
     p.send('tmux -f /dev/null new-session -s work')
     p.expect(r'\[work')
     inside = p.ask('echo $$')
@@ -534,8 +537,8 @@ def outage(w, how):
     p.expect(r'reconnecting in 8s \(attempt 4\)', 40, at)
     w.proxy.refuse = False
     back = len(p.text)
-    p.send('')  # Enter 는 기다리지 않고 바로 다시 붙는다.
-    p.expect(r'\[work', 6, back)
+    p.send('')  # 맥에서는 Enter 가 남은 8초를 건너뛴다. 우분투의 /bin/sh(dash)는 못 건너뛰어 다 기다린다(§10.4).
+    p.expect(r'\[work', 6 if sys.platform == 'darwin' else 20, back)
     p.pump(1)
     assert p.ask('echo $$') == inside, 'tmux 안의 셸이 바뀌었다'
 

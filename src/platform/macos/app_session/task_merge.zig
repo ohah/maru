@@ -15,6 +15,7 @@ const lsp_process = @import("../lsp_process.zig");
 const scm_dock = @import("scm_dock.zig");
 const settings_ops = @import("settings.zig");
 const task_launch = @import("task_launch.zig");
+const task_chief = @import("task_chief.zig");
 const task_list = @import("task_list.zig");
 const term_ops = @import("term.zig");
 const pure = maru.session.task_merge;
@@ -126,6 +127,9 @@ const Menu = struct {
 const Finishing = struct {
     job: u64,
     key: u64,
+    /// 총괄이 맡긴 것이다 — 결과를 총괄에게도 말하고, 합쳤으면 닫을 수 있다.
+    chief: bool = false,
+    close: bool = false,
     choice: pure.Choice,
     base: []u8,
     title: []u8,
@@ -147,6 +151,8 @@ pub const State = struct {
     menu: ?Menu = null,
     /// 「합치기」를 눌러 새로 살피는 중인 작업과 목록을 띄울 자리.
     wanted: ?struct { key: u64, x: i32, y: i32, at_ms: u64 } = null,
+    /// 총괄이 맡겨 새로 살피는 중인 마무리. 목록을 띄우지 않고 바로 한다.
+    ordered: ?struct { key: u64, choice: pure.Choice, close: bool, at_ms: u64 } = null,
     dock_folded: bool = false,
     /// 묶음에서 마지막으로 연 파일(그 작업의 몇 번째).
     dock_selected: ?struct { key: u64, index: u32 } = null,
@@ -180,6 +186,7 @@ pub fn pump(self: *AppSession) void {
     takePr(self);
     askPr(self);
     openWanted(self);
+    runOrdered(self);
 }
 
 /// 새 폴더의 결과를 볼 만한 터미널인가 — AI 가 떠 있거나, 새 작업의 AI 가 떴다가 꺼졌다.
@@ -629,6 +636,43 @@ fn openWanted(self: *AppSession) void {
     openMenu(self, wanted.key, survey.*, entry.folder, path, term.agent_kind != .none and term.agent_state == .idle, wanted.x, wanted.y) catch return;
 }
 
+/// 총괄이 맡긴 마무리를 시작한다. 결과는 나중에 총괄에게 온다(`task_chief.report`).
+pub fn order(self: *AppSession, key: u64, choice: pure.Choice, close: bool) !void {
+    const state = &self.task_merge;
+    if (state.finishing != null or state.wanted != null or state.ordered != null) return error.AnotherTaskIsBeingMerged;
+    const term = termOf(self, key) orelse return error.TargetClosed;
+    if (!isResting(term)) return error.TaskIsStillWorking;
+    var folder_buf: PathBuf = undefined;
+    if (task_launch.taskFolder(self, term, &folder_buf) == null) return error.TaskHasNoFolderOfItsOwn;
+    state.ordered = .{ .key = key, .choice = choice, .close = close, .at_ms = root.monotonicMs() };
+    touch(self, key);
+}
+
+fn runOrdered(self: *AppSession) void {
+    const state = &self.task_merge;
+    const asked = state.ordered orelse return;
+    const entry = entryOf(self, asked.key) orelse {
+        state.ordered = null;
+        return task_chief.report(self, asked.key, i18n.t(.chief_finish_failed));
+    };
+    if (entry.due_ms != null or (state.survey != null and state.survey.?.key == asked.key)) return;
+    const path = if (lsp_client.userEnvironment(self)) |view| view.path else if (root.monotonicMs() -| asked.at_ms < environment_wait_ms) return else "";
+    state.ordered = null;
+    const term = termOf(self, asked.key) orelse return;
+    if (!isResting(term)) return task_chief.report(self, asked.key, i18n.t(.task_merge_still_working));
+    const survey = entry.result() orelse return task_chief.report(self, asked.key, i18n.t(.task_merge_nothing));
+    var gh_buf: PathBuf = undefined;
+    const gh = lsp_process.locate("gh", path, &gh_buf) orelse "";
+    var buf: [3]pure.Choice = undefined;
+    const able = pure.choices(survey.*, gh.len > 0, false, &buf);
+    if (std.mem.indexOfScalar(pure.Choice, able, asked.choice) == null)
+        return task_chief.report(self, asked.key, i18n.t(if (survey.base.len == 0) .task_merge_no_base else if (asked.choice == .pull_request) .chief_no_pr else .task_merge_still_working));
+    const menu: Menu = .{ .arena = undefined, .key = asked.key, .survey = survey.*, .folder = entry.folder, .gh = gh };
+    startFinish(self, &menu, asked.choice) catch return task_chief.report(self, asked.key, i18n.t(.chief_finish_failed));
+    state.finishing.?.chief = true;
+    state.finishing.?.close = asked.close;
+}
+
 fn openMenu(self: *AppSession, key: u64, survey: pure.Survey, folder: []const u8, path: []const u8, ai_ready: bool, x: i32, y: i32) !void {
     const state = &self.task_merge;
     var menu: Menu = .{ .arena = .init(self.allocator), .key = key, .survey = survey, .folder = "", .gh = "" };
@@ -746,7 +790,14 @@ fn takeFinish(self: *AppSession) void {
     git_ops.invalidateTermGitBranches(self);
     git_ops.refreshGitStatus(self);
     // 몇 초 뒤에 오는 답이다 — 그 사이 사용자가 연 입력창·확인창을 닫지 않는다.
-    self.showResponseNotice(messageKey(ended.verdict), &.{ .{ .s = done.base }, .{ .s = done.title }, .{ .s = extra }, .{ .s = std.fs.path.basename(done.repo) } });
+    const args: []const i18n.Arg = &.{ .{ .s = done.base }, .{ .s = done.title }, .{ .s = extra }, .{ .s = std.fs.path.basename(done.repo) } };
+    // 총괄이 맡긴 것은 총괄이 말한다 — 알림 창까지 띄우면 같은 말이 두 번이고, 떠 있는 동안 닫지도 못한다.
+    var said_buf: [1024]u8 = undefined;
+    if (!done.chief or !task_chief.reportAbout(self, done.key, done.title, i18n.format(&said_buf, i18n.t(messageKey(ended.verdict)), args)))
+        self.showResponseNotice(messageKey(ended.verdict), args);
+    if (done.close and ended.verdict.landed()) if (termOf(self, done.key)) |term| {
+        term.task.wrap = .close;
+    };
 }
 
 /// 앞의 두 이름만. 나머지는 수로.

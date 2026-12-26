@@ -28,6 +28,8 @@ pub const Need = enum(u8) {
     }
 };
 
+pub const Wrap = enum { none, merge, pull_request, close };
+
 /// 「새 작업」이 띄운 AI.
 pub const Runner = enum { none, claude, codex };
 
@@ -58,6 +60,12 @@ pub const Meta = struct {
     tell: bool = false,
     /// 사용자가 입력창에 쓰던 글.
     draft: Draft = .{},
+    /// 총괄에게 맡긴 마무리 — 이 작업이 멈추면 한다(앱을 끄면 잊는다).
+    wrap: Wrap = .none,
+    /// 합친 뒤 닫는다.
+    wrap_close: bool = false,
+    /// 하는 중이다 — 결과가 나올 때까지 멈췄다는 소식도 미룬다.
+    wrap_busy: bool = false,
     title_buf: [max_title_bytes]u8 = undefined,
     title_len: u8 = 0,
 

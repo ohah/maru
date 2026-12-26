@@ -87,6 +87,8 @@ pub const AgentResumeLaunch = struct {
     shell_plan: ?maru.agent_shell.Plan = null,
     /// 되살리는 대화가 프로젝트의 총괄이다 — 도구를 다시 붙인다. 못 붙이면 보통 대화로라도 잇는다.
     chief: bool = false,
+    /// 총괄이 서 있던 폴더 — 그 프로젝트의 지침과 기억을 찾는다.
+    chief_folder: []const u8 = "",
     chief_args: ?std.heap.ArenaAllocator = null,
     /// 조립된 provider argv(`argv[0]` 이 provider 실행 파일 이름). 탭 제목·command 이름에 쓴다.
     argv: []const []const u8 = &.{},
@@ -111,8 +113,8 @@ pub const AgentResumeLaunch = struct {
             self.chief_args = .init(session.allocator);
             const a = self.chief_args.?.allocator();
             const provider: maru.agent_role.Provider = if (target.provider == .codex) .codex else .claude;
-            if (@import("task_chief.zig").options(session, a, provider)) |extra| {
-                args = try std.mem.concat(a, []const u8, &.{ args, extra });
+            if (@import("task_chief.zig").options(session, a, provider, self.chief_folder)) |extra| {
+                args = try std.mem.concat(a, []const u8, &.{ maru.session.task_chief.command(provider), args[1..], extra });
             } else |_| {}
         }
         self.argv = args;

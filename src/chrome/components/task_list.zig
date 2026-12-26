@@ -66,7 +66,7 @@ pub const Agent = enum {
         };
     }
 };
-pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, tidy: u64, settled: bool, fold: u64, chief: u64, leftovers: bool, reopen: u64, past_sessions };
+pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, tidy: u64, settled: bool, fold: u64, chief: u64, chief_rules: u64, chief_memory: u64, leftovers: bool, reopen: u64, past_sessions };
 /// 줄 끝의 단추들. **칸이 따로다** — 같은 자리에서 ✓ 가 ✕ 로 바뀌면 치우려다 닫는다.
 pub const Buttons = struct {
     /// 확인하고 치우기.

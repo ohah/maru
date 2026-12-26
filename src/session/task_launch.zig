@@ -139,6 +139,8 @@ pub const Launch = struct {
     branch: []const u8 = "",
     provider: agent_role.Provider,
     prompt: []const u8,
+    /// AI 이름과 할 일 사이에 놓을 인자(프로젝트의 공통 지침).
+    extra: []const []const u8 = &.{},
     /// AI 가 끝난 뒤 남을 사용자의 로그인 셸.
     shell: []const u8,
     /// 폴더를 못 만들었을 때 git 의 말 아래에 보일 한 줄(번역된 글).
@@ -199,7 +201,9 @@ pub const script =
     \\  printf '\n%s\n' "$failed" >&2
     \\  [ -z "$repo" ] || cd "$repo"
     \\fi
-    \\if [ "${2-}" = -- ]; then for MARU_TASK_PROMPT; do :; done; export MARU_TASK_PROMPT; fi
+    \\before= last=
+    \\for word; do before=$last last=$word; done
+    \\if [ "$before" = -- ]; then MARU_TASK_PROMPT=$last; export MARU_TASK_PROMPT; fi
     \\
 ++ agent_shell.integration.renew ++
     \\exec "$shell" "$login" ${inter:+"$inter"}
@@ -231,6 +235,7 @@ pub fn argv(a: std.mem.Allocator, launch: Launch) ![]const []const u8 {
         return out.toOwnedSlice(a);
     }
     try out.append(a, @tagName(launch.provider));
+    try out.appendSlice(a, launch.extra);
     if (try promptArg(a, launch.prompt)) |prompt| try out.appendSlice(a, &.{ "--", prompt });
     return out.toOwnedSlice(a);
 }

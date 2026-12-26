@@ -164,6 +164,9 @@ const claude_rules = [_]Rule{
     // `proceed?` 화면만 덮으므로 이 규칙이 나머지 도구를 덮는다(둘 다 blocker라 어느 쪽이 이겨도 결과는 같다).
     .{ .id = "permission_footer", .state = .blocked, .priority = 999, .region = .footer, .all = &.{ "esc to cancel", "tab to amend" }, .visible_blocker = true },
     .{ .id = "selection_prompt", .state = .blocked, .priority = 990, .region = .screen, .all = &.{ "enter to select", "esc to cancel" }, .max_lines_from_bottom = 10, .visible_blocker = true },
+    // 여러 개를 고르는 질문은 Enter 가 아니라 스페이스로 켠다(실측 2.1.358: `↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel`).
+    // 이 줄이 없어서 묻고 있는데도 「일하는 중」으로 보였다(2026-12-26).
+    .{ .id = "selection_toggle", .state = .blocked, .priority = 990, .region = .screen, .all = &.{ "space to toggle", "esc to cancel" }, .max_lines_from_bottom = 10, .visible_blocker = true },
     // 폴더 신뢰 확인 등 확정형 선택 화면(실측: `❯ 1. Yes…` + `Enter to confirm · Esc to cancel`).
     .{ .id = "confirm_prompt", .state = .blocked, .priority = 985, .region = .screen, .all = &.{ "enter to confirm", "esc to cancel" }, .max_lines_from_bottom = 10, .visible_blocker = true },
     // 입력 줄은 하단 거리가 아니라 구조로 집는다. 사용자 statusLine 커스텀이 상태줄을 여러 줄로 만들면 거리
@@ -1795,4 +1798,10 @@ test "실제 화면 fixture: provider × 상태 조합에 빈칸이 없다" {
     }
     try std.testing.expect(claude_running and claude_idle);
     try std.testing.expect(codex_running and codex_idle);
+}
+
+test "claude: 여러 개 고르는 질문도 답을 기다리는 것이다" {
+    const screen = "  Ask  Size ✔   Toppings   Submit\n  Which toppings?\n  ❯ 1. [ ] Cheese\n    2. [ ] Olives\n       Next\n  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel";
+    const seen = detect(.claude, .{ .screen = screen });
+    try std.testing.expect(seen.state == .blocked and seen.visible_blocker);
 }

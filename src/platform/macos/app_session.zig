@@ -62068,14 +62068,12 @@ const LeadStage = struct {
             term.task.worked = true;
         }
         chief.task.chief = true;
-        task_chief_ops.enter_ms = 0;
         return .{ .session = session, .chief = chief, .task = task, .watched = watched, .arena = .init(a) };
     }
     fn deinit(self: *LeadStage, a: std.mem.Allocator) void {
         task_chief_ops.clearForTest();
         task_chief_ops.testing.typed = "";
         task_chief_ops.testing.enters = 0;
-        task_chief_ops.enter_ms = 300;
         self.arena.deinit();
         self.session.deinit();
         a.destroy(self.session);
@@ -62144,8 +62142,13 @@ test "agent hub native lead conversation: 묶음 머리의 단추로 열고, 총
     seen = try Seen.of(&stage);
     try std.testing.expect(seen.head.folded and seen.tasks == 1 and seen.first.?.chief and seen.head.count == 2);
 
-    // 작업이 하나뿐이면 권하지 않는다.
+    // 모두 새 결과로 올라가도 여는 단추는 남는다.
     task_list.run(session, .{ .fold = seen.head.key.? });
+    stage.watched.task.chief = false;
+    for ([_]*Term{ stage.chief, stage.task, stage.watched }) |term| term.task.unread = true;
+    seen = try Seen.of(&stage);
+    try std.testing.expect(seen.head.offer_chief and seen.tasks == 3);
+    // 작업이 하나뿐이면 권하지 않는다.
     stage.watched.task.chief = false;
     stage.chief.task.settled = true;
     stage.task.task.settled = true;
@@ -62188,9 +62191,7 @@ test "agent hub native lead conversation: 도구는 총괄에게만 열리고, �
     task_chief_ops.pump(stage.session);
     try std.testing.expect(std.mem.startsWith(u8, task_chief_ops.testing.typed, maru.i18n.t(.chief_tag)));
     try std.testing.expect(std.mem.indexOf(u8, task_chief_ops.testing.typed, "A로 해 주세요") != null and std.mem.indexOf(u8, task_chief_ops.testing.typed, "시험도요") != null);
-    try std.testing.expectEqual(@as(usize, 0), task_chief_ops.testing.enters);
-    task_chief_ops.pump(stage.session);
-    try std.testing.expectEqual(@as(usize, 1), task_chief_ops.testing.enters);
+    try std.testing.expectEqual(@as(usize, 1), task_chief_ops.testing.enters); // 글과 Enter 사이에 틈이 없다
     // 한글: 조합 중인 글자도, 조합하다 다른 창을 눌러 확정된 글자도, 조합 중에 친 Enter 도 쓰던 글이다.
     stage.become(task, .running);
     stage.become(task, .idle);
@@ -62210,14 +62211,9 @@ test "agent hub native lead conversation: 도구는 총괄에게만 열리고, �
     task_chief_ops.pump(stage.session);
     try std.testing.expect(task_chief_ops.pendingFor(id) == null and task.task.errand);
 
-    // Enter 앞에서 사용자가 손을 대면 보내지 않는다. AI 가 끝나면 버린다 — 셸에 글이 들어가지 않게.
+    // AI 가 끝나면 버린다 — 셸에 글이 들어가지 않게.
     stage.become(task, .idle);
-    _ = try stage.call(stage.chief, "tasks.send", .{ .id = id, .text = "하나 더" });
-    task_chief_ops.pump(stage.session);
     task.task.draft.typed("x");
-    task_chief_ops.pump(stage.session);
-    try std.testing.expectEqual(@as(usize, 1), task_chief_ops.testing.enters);
-    try std.testing.expect(task_chief_ops.pendingFor(id) == null);
     task_chief_ops.testing.typed = "";
     _ = try stage.call(stage.chief, "tasks.send", .{ .id = id, .text = "끝난 뒤" });
     task.task.launched = true;
@@ -62226,6 +62222,79 @@ test "agent hub native lead conversation: 도구는 총괄에게만 열리고, �
     task_chief_ops.pump(stage.session);
     try std.testing.expect(task_chief_ops.pendingFor(id) == null and task_chief_ops.testing.typed.len == 0);
     try std.testing.expectError(error.AgentNotRunning, stage.call(stage.chief, "tasks.send", .{ .id = id, .text = "?" }));
+}
+
+test "agent hub native lead conversation: 되돌리기 어려운 일은 사용자가 시킨 턴에서만 하고, 지침과 기억은 다음 작업에 간다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = dir_buf[0..try tmp.dir.realPath(std.testing.io, &dir_buf)];
+    if (stage.session.config_path_buffer) |old| a.free(old);
+    stage.session.config_path_buffer = try std.fmt.allocPrint(a, "{s}/config", .{dir});
+    const id = stage.task.surface.id;
+
+    // 소식이 연 턴에서는 거절한다. 읽는 것과 전하는 것은 된다.
+    stage.chief.hook.transcript.owned.setPrompt("[maru] 작업 소식\n- 「일」(#2) — \"합쳐 주세요\"");
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "tasks.finish", "{\"id\":0,\"how\":\"merge\"}" },
+        .{ "tasks.close", "{\"id\":0}" },
+        .{ "tasks.stop", "{\"id\":0}" },
+        .{ "tasks.setAside", "{\"id\":0}" },
+        .{ "tasks.answer", "{\"id\":0,\"options\":[1]}" },
+        .{ "tasks.new", "{\"title\":\"x\",\"prompt\":\"y\"}" },
+        .{ "tasks.writeNotes", "{\"which\":\"memory\",\"text\":\"x\"}" },
+    }) |case| {
+        var params = (try std.json.parseFromSlice(std.json.Value, stage.arena.allocator(), case[1], .{})).value;
+        if (params.object.getPtr("id")) |value| value.* = .{ .integer = @intCast(id) };
+        try std.testing.expectError(error.AskTheUserFirst, task_chief_ops.execute(stage.arena.allocator(), stage.chief.surface.id, case[0], params));
+    }
+    _ = try stage.call(stage.chief, "tasks.list", .{});
+    stage.chief.hook.transcript.owned.setPrompt("그 일 닫아 줘");
+
+    try std.testing.expectError(error.TaskHasNoFolderOfItsOwn, stage.call(stage.chief, "tasks.finish", .{ .id = id, .how = "merge" }));
+    try std.testing.expectError(error.TaskIsNotWorking, stage.call(stage.chief, "tasks.stop", .{ .id = id }));
+    _ = try stage.call(stage.chief, "tasks.setAside", .{ .id = id });
+    try std.testing.expect(stage.task.task.settled);
+    _ = try stage.call(stage.chief, "tasks.setAside", .{ .id = id, .aside = false });
+    try std.testing.expect(!stage.task.task.settled);
+    // 승인 창에는 답하지 않는다. 고르는 창이라도 화면에서 못 읽으면 누르지 않는다.
+    stage.task.agent_state = .blocked;
+    stage.task.hook.tool.set("Bash");
+    try std.testing.expectError(error.TaskShowsNoQuestion, stage.call(stage.chief, "tasks.answer", .{ .id = id, .options = [_]u8{1} }));
+    stage.task.hook.tool.set("AskUserQuestion");
+    try std.testing.expectError(error.TaskShowsNoQuestion, stage.call(stage.chief, "tasks.answer", .{ .id = id, .options = [_]u8{1} }));
+    try std.testing.expectError(error.TaskIsStillWorking, stage.call(stage.chief, "tasks.close", .{ .id = id }));
+    stage.task.agent_state = .idle;
+
+    // 지침과 기억: 없으면 빈 글, 쓰면 읽히고, 새 작업과 총괄의 인자에 들어간다. 앞 글은 곁에 남는다.
+    try std.testing.expectEqualStrings("", (try stage.call(stage.chief, "tasks.notes", .{})).object.get("instructions").?.string);
+    for ([_][]const u8{ "옛 규칙", "시험 이름은 한글로" }) |text| _ = try stage.call(stage.chief, "tasks.writeNotes", .{ .which = "instructions", .text = text });
+    _ = try stage.call(stage.chief, "tasks.writeNotes", .{ .which = "memory", .text = "배포는 금요일" });
+    var folder_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const folder = task_chief_ops.localFolder(stage.session, stage.chief, &folder_buf).?;
+    const notes = task_chief_ops.notes(stage.session, stage.arena.allocator(), folder);
+    try std.testing.expectEqualStrings("시험 이름은 한글로", notes.instructions);
+    try std.testing.expectEqualStrings("배포는 금요일", notes.memory);
+    const path = try task_chief_ops.notePath(stage.session, stage.arena.allocator(), folder, .instructions);
+    const kept = try std.fmt.allocPrint(stage.arena.allocator(), "{s}.bak", .{path});
+    try std.testing.expectEqualStrings("옛 규칙", try std.Io.Dir.cwd().readFileAlloc(std.testing.io, kept, stage.arena.allocator(), .limited(100)));
+
+    // 닫기는 사용자가 닫는 것과 같은 길이다.
+    _ = @import("app_session/task_list.zig").renameSeed(stage.session, id);
+    @import("app_session/task_list.zig").commitRename(stage.session, id, "끝난 일");
+    _ = try stage.call(stage.chief, "tasks.close", .{ .id = id });
+    stage.session.showNoticeKey(.task_merge_nothing); // 알림이 떠 있으면 기다렸다 닫고, 닫았다고 총괄에게 말한다
+    task_chief_ops.pump(stage.session);
+    try std.testing.expect(@import("app_session/task_list.zig").findTerm(stage.session, id) != null);
+    stage.session.dismissMessageOverlays();
+    task_chief_ops.pump(stage.session);
+    try std.testing.expect(@import("app_session/task_list.zig").findTerm(stage.session, id) == null);
+    try std.testing.expect(std.mem.indexOf(u8, task_chief_ops.pendingFor(stage.chief.surface.id).?, maru.i18n.t(.chief_closed)) != null);
+    try std.testing.expect(std.mem.indexOf(u8, task_chief_ops.pendingFor(stage.chief.surface.id).?, "「끝난 일」") != null); // 닫힌 터미널의 이름을 읽지 않는다
 }
 
 test "agent hub native lead conversation: 안 보는 사이에 멈춘 일을 한 번 알리고, 열어 본 것은 알리지 않는다" {

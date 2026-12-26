@@ -80,7 +80,7 @@ const ProjectName = struct {
     cwd_hash: u64,
     buf: [64]u8 = undefined,
     len: u8 = 0,
-    fn text(self: *const ProjectName) []const u8 {
+    pub fn text(self: *const ProjectName) []const u8 {
         return self.buf[0..self.len];
     }
 };
@@ -195,7 +195,7 @@ pub fn pointer(self: *AppSession, kind: i32, button: i32, x: f64, y: f64) bool {
 pub fn run(self: *AppSession, intent: c.Intent) void {
     // 다른 창의 작업이면 그 창을 앞으로 부르고 거기서 한다 — 확인 창이나 도크가 안 보이는 창에 뜨지 않게.
     switch (intent) {
-        .open, .close, .changes, .finish, .tidy, .restart => |key| if (findTerm(self, key) == null) {
+        .open, .close, .changes, .finish, .tidy, .restart, .chief_rules, .chief_memory => |key| if (findTerm(self, key) == null) {
             const owner = ownerOf(self, key) orelse return;
             if (!owner.anyOverlayOpen()) run(owner, intent); // 묻고 있는 것이 있으면 그것부터다
             // 끝난 작업을 닫는 것처럼 물을 것이 없으면 창을 부르지 않는다 — 여러 개를 정리하는데 창이 튀지 않게.
@@ -231,6 +231,8 @@ pub fn run(self: *AppSession, intent: c.Intent) void {
         .tidy => |key| task_merge.tidy(self, key),
         .past_sessions => self.dispatchAppAction(.past_sessions),
         .chief => |group| task_chief.startFor(self, group),
+        .chief_rules => |key| task_chief.openNote(self, key, .instructions),
+        .chief_memory => |key| task_chief.openNote(self, key, .memory),
         .restart => |key| if (openTask(self, key)) {
             if (findTerm(self, key)) |found| if (found.term.task.chief) {
                 task_chief.reopen(self, key, "") catch self.showNoticeKey(.chief_failed);
@@ -424,7 +426,11 @@ pub fn menuItems(self: *AppSession, key: u64, out: [][]const u8) usize {
         put(self, out, &n, .task_merge_changes, .{ .changes = key });
         put(self, out, &n, .task_merge_finish, .{ .finish = key });
     }
-    put(self, out, &n, .task_list_settle, .{ .settle = key });
+    const chief = if (ownerOf(self, key)) |owner| findTerm(owner, key).?.term.task.chief else false;
+    if (chief) {
+        put(self, out, &n, .chief_rules, .{ .chief_rules = key });
+        put(self, out, &n, .chief_memory, .{ .chief_memory = key });
+    } else put(self, out, &n, .task_list_settle, .{ .settle = key });
     put(self, out, &n, .task_list_close, .{ .close = key });
     return n;
 }
@@ -1012,7 +1018,9 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
     // 찾는 중에는 접은 묶음도 펴 보인다 — 찾은 것이 안 보이면 없는 것으로 읽힌다.
     const searching = self.sidebar_search_active and self.sidebar_search_input.query.items.len > 0;
     var folded_head: ?usize = null;
-    for (try board.arrange(a, found.items, held, state.show_settled)) |line| switch (line) {
+    const arranged = try board.arrange(a, found.items, held, state.show_settled);
+    var offered = false;
+    for (arranged) |line| switch (line) {
         .answers => |n| {
             in_answers = true;
             try out.append(a, .{ .head = .{ .label = try std.fmt.allocPrint(a, "{s} {d}", .{ i18n.t(.task_list_answers), n }), .accent = true } });
@@ -1031,6 +1039,8 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
         .settled => |n| {
             in_answers = false;
             folded_head = null;
+            try offerBareProjects(a, found, arranged, out);
+            offered = true;
             try out.append(a, .{ .settled = .{ .label = try std.fmt.allocPrint(a, "{s} {d}", .{ i18n.t(.task_list_settled), n }), .open = state.show_settled } });
         },
         // 접어도 총괄은 남는다 — 접은 프로젝트는 총괄 대화 하나로 본다.
@@ -1046,12 +1056,22 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
             if (!found.items[i].settled) if (try task_merge.line(found.owners[i], a, found.items[i].key, activeKey(self) == found.items[i].key)) |result| try out.append(a, result);
         },
     };
+    if (!offered) try offerBareProjects(a, found, arranged, out);
     const tasks = out.items.len;
     try task_leftover.appendLines(self, a, if (searching) std.mem.trim(u8, self.sidebar_search_input.query.items, " ") else "", out);
     if (found.items.len > 0 or (searching and out.items.len > tasks)) return;
     if (searching) return out.append(a, .{ .hint = i18n.t(.task_list_no_match) });
     // 처음 여는 사람에게 무엇을 하면 되는지 말한다.
     for ([_]i18n.Key{ .task_list_empty, .task_list_empty_how, .task_list_empty_where }, tasks..) |key, at| try out.insert(a, at, .{ .hint = i18n.t(key) });
+}
+
+/// 작업이 모두 위 두 묶음에 올라가 머리가 서지 않은 프로젝트에도 총괄을 여는 자리는 남긴다 — 볼 것이 가장 많은 때다.
+fn offerBareProjects(a: std.mem.Allocator, found: Gathered, lines: []const board.Line, out: *std.ArrayList(c.Line)) !void {
+    next: for (found.items, 0..) |item, i| {
+        for (found.items[0..i]) |before| if (std.mem.eql(u8, before.project, item.project)) continue :next;
+        for (lines) |line| if (line == .project and std.mem.eql(u8, line.project, item.project)) continue :next;
+        if (offersChief(found, item.project)) try out.append(a, .{ .head = .{ .label = item.project, .key = foldKey(item.project), .offer_chief = true } });
+    }
 }
 
 /// 총괄이 없고 살필 작업이 둘은 되는 프로젝트에 권한다. 이 기계의 폴더에 선 것이 하나는 있어야 띄울 자리가 있다.

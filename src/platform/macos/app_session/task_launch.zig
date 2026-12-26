@@ -14,6 +14,7 @@ const pane_ops = @import("pane.zig");
 const scm_dock = @import("scm_dock.zig");
 const sidebar_ops = @import("sidebar.zig");
 const tab_ops = @import("tab.zig");
+const task_chief = @import("task_chief.zig");
 const task_leftover = @import("task_leftover.zig");
 const task_merge = @import("task_merge.zig");
 const task_setup = @import("task_setup.zig");
@@ -95,6 +96,10 @@ pub fn begin(self: *AppSession, request: Request) !u64 {
             launch.setup = try task_setup.read(self, a, repo, name);
         },
     }
+    // 이 프로젝트에 정해 둔 지침과 기억. 못 읽으면 없이 띄운다.
+    var root_buf: PathBuf = undefined;
+    const base = if (launch.repo.len > 0) launch.repo else mainRepo(self, launch.folder, &root_buf) orelse launch.folder;
+    launch.extra = maru.session.task_chief.taskOptions(a, request.provider, task_chief.notes(self, a, base)) catch &.{};
     return open(self, a, launch, .{ .prompt = name, .cwd = if (request.place == .worktree) launch.repo else launch.folder, .reserve = request.place == .worktree });
 }
 

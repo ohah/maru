@@ -5320,8 +5320,8 @@ pub fn build(b: *std.Build) void {
         .filters = &.{"cli.mcp.test."},
     });
     const run_automation_mcp_contracts = b.addRunArtifact(automation_mcp_contracts);
-    run_automation_mcp_contracts.addArg("--maru-expect-tests=64");
-    run_automation_mcp_contracts.addArg("--maru-expect-passed=64");
+    run_automation_mcp_contracts.addArg("--maru-expect-tests=65");
+    run_automation_mcp_contracts.addArg("--maru-expect-passed=65");
     b.step("test-automation-mcp-contracts", "Verify every existing and generated MCP tool signature").dependOn(&run_automation_mcp_contracts.step);
     test_step.dependOn(&run_automation_mcp_contracts.step);
     test_step.dependOn(&run_automation_control.step);

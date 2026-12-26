@@ -611,6 +611,7 @@ fn askFinish(self: *AppSession, key: u64) void {
 
 /// 목록이 뜰 자리 — 결과 띠 바로 아래. 띠가 안 보이면(우클릭 메뉴에서 골랐다) 목록의 왼쪽 위.
 fn barRect(self: *AppSession, key: u64) maru.chrome.ui.layout.UiRect {
+    if (@import("project_view.zig").rectOf(self, .{ .finish = key })) |rect| return rect; // 프로젝트 화면의 카드
     if (self.task_list.frame) |*frame| for (frame.actions) |entry| {
         if (!std.meta.eql(entry.intent, .{ .changes = key })) continue;
         return frame.tree.entries[frame.tree.find(entry.id) orelse break].rect;

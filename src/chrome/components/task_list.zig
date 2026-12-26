@@ -51,14 +51,14 @@ pub const Agent = enum {
     claude,
     codex,
 
-    fn glyph(self: Agent) []const u8 {
+    pub fn glyph(self: Agent) []const u8 {
         return switch (self) {
             .none => "",
             .claude => "✶",
             .codex => "◆",
         };
     }
-    fn color(self: Agent) tokens.ColorRole {
+    pub fn color(self: Agent) tokens.ColorRole {
         return switch (self) {
             .none => .muted_fg,
             .claude => .agent_claude_fg,
@@ -66,7 +66,9 @@ pub const Agent = enum {
         };
     }
 };
-pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, tidy: u64, settled: bool, fold: u64, chief: u64, chief_rules: u64, chief_memory: u64, leftovers: bool, reopen: u64, past_sessions };
+pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, tidy: u64, settled: bool, fold: u64, chief: u64, chief_rules: u64, chief_memory: u64, stop: u64, overview, pick: Pick, leftovers: bool, reopen: u64, past_sessions };
+/// 고르는 창에 답한다 — 그 작업의 몇 번.
+pub const Pick = struct { key: u64, number: u8 };
 /// 줄 끝의 단추들. **칸이 따로다** — 같은 자리에서 ✓ 가 ✕ 로 바뀌면 치우려다 닫는다.
 pub const Buttons = struct {
     /// 확인하고 치우기.
@@ -78,8 +80,6 @@ pub const Task = struct {
     key: u64,
     marker: Marker,
     agent: Agent = .none,
-    /// 프로젝트의 총괄 대화 — 쉬고 있어도 빈자리 대신 제 표시를 둔다.
-    chief: bool = false,
     title: []const u8,
     /// 0 이 아니면 이름을 고치는 중 — 제목 자리를 이만큼(한두 줄) 비워 둔다. 글과 caret 은 host 가 그 위에 그린다.
     edit_lines: u8 = 0,
@@ -106,6 +106,10 @@ pub const Head = struct {
     running: bool = false,
     /// 총괄 대화를 여는 단추를 둔다.
     offer_chief: bool = false,
+    /// 총괄이 있는 프로젝트 — 머리가 곧 프로젝트 화면의 입구다. 작업 줄로는 서지 않는다.
+    lead: ?Lead = null,
+
+    pub const Lead = struct { key: u64, marker: Marker, selected: bool = false };
 };
 /// 멈춘 작업이 바꾼 것 — 그 작업 줄 바로 아래의 띠. 왼쪽을 누르면 변경을 보고, 오른쪽 단추는 합치기 목록을 연다.
 pub const Result = struct {
@@ -259,9 +263,16 @@ pub const Frame = struct {
                 .scroll = .{ .offset_px = offset, .content_h_px = total, .first_item_origin_y_px = -@as(i32, @intCast(offset)) },
             }, rows.items));
         }
-        const root = tree.container(.{ .id = b.id(), .overflow = .clip }, children.items);
+        try self.publish(&candidate, &b, children.items, .{ .width = p.width, .height = p.height, .epoch = p.epoch, .scale_milli = p.scale_milli, .max_scroll = maximum, .scroll_offset = offset });
+    }
+
+    pub const Published = struct { width: f32, height: f32, epoch: u64, scale_milli: u32, max_scroll: u32, scroll_offset: u32 };
+    /// 지은 것을 한 번에 갈아 끼운다. `candidate` 는 지은 조각들의 arena 이고, 성공하면 이 프레임이 갖는다.
+    pub fn publish(self: *Frame, candidate: *std.heap.ArenaAllocator, b: *Builder, children: []const tree.UiNode, p: Published) !void {
+        const a = candidate.allocator();
+        const root = tree.container(.{ .id = b.id(), .overflow = .clip }, children);
         const count: usize = @intCast(b.next - base);
-        var published = try tree.build(root, .{ .root_size = .{ .width = p.width, .height = p.height }, .max_entries = count, .max_depth = 12 }, .{
+        var published = try tree.build(root, .{ .root_size = .{ .width = p.width, .height = p.height }, .max_entries = count, .max_depth = 14 }, .{
             .entries = try a.alloc(tree.RectEntry, count),
             .items = try a.alloc(layout.Item, count),
             .flex_scratch = try a.alloc(layout.FlexScratch, count),
@@ -270,7 +281,7 @@ pub const Frame = struct {
         self.generation +|= 1;
         published.generation = self.generation;
         self.arena.deinit();
-        self.arena = candidate;
+        self.arena = candidate.*;
         self.tree = published;
         self.actions = b.actions.items;
         self.texts = b.texts.items;
@@ -278,8 +289,8 @@ pub const Frame = struct {
         self.titles = b.titles.items;
         self.epoch = p.epoch;
         self.scale_milli = p.scale_milli;
-        self.max_scroll = maximum;
-        self.scroll_offset = offset;
+        self.max_scroll = p.max_scroll;
+        self.scroll_offset = p.scroll_offset;
     }
 
     /// 임시 그리기 저장소는 host 의 프레임 arena 것이다(보관하는 publication 이 아니다).
@@ -401,7 +412,8 @@ fn fixed(height: f32) layout.UiStyle {
 }
 
 const base: u64 = 0x5441534b00000000;
-const Builder = struct {
+/// 프로젝트 화면(`project_overview.zig`)도 이것으로 짓는다.
+pub const Builder = struct {
     a: std.mem.Allocator,
     row: f32,
     next: u64 = base,
@@ -410,15 +422,15 @@ const Builder = struct {
     spinners: std.ArrayList(u64) = .empty,
     titles: std.ArrayList(TitleEntry) = .empty,
 
-    fn id(self: *Builder) u64 {
+    pub fn id(self: *Builder) u64 {
         self.next += 1;
         return self.next;
     }
-    fn spacer(self: *Builder, height: f32) tree.UiNode {
+    pub fn spacer(self: *Builder, height: f32) tree.UiNode {
         return tree.container(.{ .id = self.id(), .style = fixed(height) }, &.{});
     }
     const TextOptions = struct { role: typography.ChromeTextRole = .body, tone: tree.TextTone = .primary, color: ?tokens.ColorRole = null, bold: bool = false, centered: bool = false, width: layout.UiLength = .auto };
-    fn text(self: *Builder, value: []const u8, height: f32, o: TextOptions) !tree.UiNode {
+    pub fn text(self: *Builder, value: []const u8, height: f32, o: TextOptions) !tree.UiNode {
         const node_id = self.id();
         const owned = try self.a.dupe(u8, value);
         try self.texts.append(self.a, .{ .id = node_id, .value = owned, .role = o.role, .bold = o.bold, .centered = o.centered });
@@ -426,11 +438,11 @@ const Builder = struct {
         style.width = o.width;
         return tree.text(.{ .id = node_id, .value = owned, .tone = o.tone, .paint = .{ .foreground = o.color }, .style = style });
     }
-    fn action(self: *Builder, node_id: u64, intent: Intent) !tree.UiAction {
+    pub fn action(self: *Builder, node_id: u64, intent: Intent) !tree.UiAction {
         try self.actions.append(self.a, .{ .id = node_id, .intent = intent });
         return .{ .id = node_id, .enabled = true };
     }
-    fn button(self: *Builder, label: []const u8, value: []const u8, intent: Intent, style: layout.UiStyle, selected: bool, role: typography.ChromeTextRole, look: tree.PaintStyle) !tree.UiNode {
+    pub fn button(self: *Builder, label: []const u8, value: []const u8, intent: Intent, style: layout.UiStyle, selected: bool, role: typography.ChromeTextRole, look: tree.PaintStyle) !tree.UiNode {
         const node_id = self.id();
         const act = try self.action(node_id, intent);
         const content = try self.a.alloc(tree.UiNode, 1);
@@ -491,6 +503,7 @@ const Builder = struct {
             plain.padding = .{ .left = pad, .right = pad };
             return tree.container(.{ .id = self.id(), .style = plain }, only);
         };
+        if (h.lead) |lead| return self.leadHead(h, key, lead, pad, width);
         const node_id = self.id();
         const act = try self.action(node_id, .{ .fold = key });
         const arrow = @round(self.row * 0.8);
@@ -516,6 +529,48 @@ const Builder = struct {
         var style = fixed(height);
         style.padding = .{ .left = pad, .right = pad };
         return tree.card(.{ .id = node_id, .action = act, .cursor = .press, .direction = .row, .style = style, .paint = flat(false), .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .selected = !h.folded, .focusable = true } }, nodes);
+    }
+    /// 프로젝트의 표시 — 이름의 첫 글자를 넣은 네모. 작업 줄의 표시(원·물음표·도는 점)와 모양이 달라 한눈에 프로젝트로 읽힌다.
+    pub fn emblem(self: *Builder, name: []const u8, height: f32, width: f32) !tree.UiNode {
+        const d = @round(self.row * 1.1);
+        const first = name[0..if (name.len == 0) 0 else grapheme.clusterEnd(name, 0)];
+        const letter = if (first.len == 1) try std.ascii.allocUpperString(self.a, first) else first;
+        const inside = try self.a.alloc(tree.UiNode, 1);
+        inside[0] = try self.text(letter, d, .{ .role = .metadata, .color = .terminal_bg, .bold = true, .centered = true, .width = .{ .px = d } });
+        const box = try self.a.alloc(tree.UiNode, 1);
+        var style = fixed(d);
+        style.width = .{ .px = d };
+        style.margin = .{ .top = @round((height - d) / 2), .left = @round(self.row * 0.1) };
+        box[0] = tree.card(.{ .id = self.id(), .style = style, .paint = .{ .background = .surface_fg, .border_widths_px = @splat(0), .corner_radii_px = @splat(@intFromFloat(@max(@round(d * 0.25), 1))) } }, inside); // 주황은 「답 필요」의 색이다
+        var outer = fixed(height);
+        outer.width = .{ .px = width };
+        return tree.container(.{ .id = self.id(), .style = outer }, box);
+    }
+    /// 「▾ [S] shop  ?」 — 왼쪽 화살표는 접고 펴고, 나머지는 프로젝트 화면을 연다. 작업 줄보다 크고 굵어 프로젝트로 읽힌다.
+    fn leadHead(self: *Builder, h: Head, key: u64, lead: Head.Lead, pad: f32, width: f32) !tree.UiNode {
+        const height = @round(self.row * 1.9);
+        const arrow_w = pad + @round(self.row * 0.8);
+        const symbol_w = @round(self.row * 1.5);
+        const mark_w = @round(self.row * 1.3);
+        const total: f32 = if (h.folded) @round(self.row * 1.2) else 0;
+        var arrow_style = fixed(height);
+        arrow_style.width = .{ .px = arrow_w };
+        const row = try self.a.alloc(tree.UiNode, 2);
+        row[0] = try self.button(h.label, if (h.folded) "▸" else "▾", .{ .fold = key }, arrow_style, false, .metadata, .{ .foreground = .muted_fg, .border_widths_px = @splat(0) });
+        const node_id = self.id();
+        const act = try self.action(node_id, .{ .open = lead.key });
+        const nodes = try self.a.alloc(tree.UiNode, 4);
+        nodes[0] = try self.emblem(h.label, height, symbol_w);
+        nodes[1] = try self.text(h.label, height, .{ .role = .control, .bold = true, .width = .{ .px = @max(width - arrow_w - symbol_w - total - mark_w - pad, 0) } });
+        try self.titles.append(self.a, .{ .id = nodes[1].id, .key = lead.key, .selected = lead.selected });
+        nodes[2] = try self.text(if (total > 0) try std.fmt.allocPrint(self.a, "{d}", .{h.count}) else "", height, .{ .role = .metadata, .tone = .muted, .centered = true, .width = .{ .px = total } });
+        nodes[3] = try self.mark(lead.marker, height, mark_w);
+        var style = fixed(height);
+        style.width = .{ .px = @max(width - arrow_w - pad * 0.5, 0) };
+        var look = flat(lead.selected);
+        look.background = if (lead.selected) .tab_active_bg else .surface_bg;
+        row[1] = tree.card(.{ .id = node_id, .action = act, .cursor = .press, .direction = .row, .style = style, .paint = look, .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .selected = lead.selected, .focusable = true } }, nodes);
+        return tree.container(.{ .id = self.id(), .direction = .row, .style = fixed(height) }, row);
     }
     /// 도는 표시가 설 빈 자리. 점은 `Frame.view` 가 도형으로 그린다 — 글자를 바꿔 돌리면 매번 목록 전체의 글자를 다시 계산한다.
     fn spinner(self: *Builder, height: f32, width: f32) !tree.UiNode {
@@ -650,7 +705,7 @@ const Builder = struct {
         body_style.width = .{ .px = body_w };
 
         const cells = try self.a.alloc(tree.UiNode, 2);
-        cells[0] = if (t.chief and (t.marker == .idle or t.marker == .unknown)) try self.text("◎", line, .{ .role = .metadata, .tone = .muted, .width = .{ .px = mark_w } }) else try self.mark(t.marker, line, mark_w);
+        cells[0] = try self.mark(t.marker, line, mark_w);
         cells[1] = tree.container(.{ .id = self.id(), .style = body_style }, texts);
         var style = fixed(height);
         style.padding = .{ .left = pad, .right = pad, .top = @round(pad * 0.75), .bottom = @round(pad * 0.75) };
@@ -744,14 +799,14 @@ const Builder = struct {
         return tree.card(.{ .id = self.id(), .style = outer, .paint = flat(r.selected) }, bar);
     }
     /// 글의 어림 폭(글자 크기의 배수). 여기서는 글꼴을 모른다 — 등폭 글꼴의 한 칸을 0.605 로, 한글은 두 칸으로 센다(실제 화면이 그렇다).
-    fn textEms(value: []const u8) f32 {
+    pub fn textEms(value: []const u8) f32 {
         var ems: f32 = 0;
         var it = (std.unicode.Utf8View.init(value) catch return 0).iterator();
         while (it.nextCodepoint()) |cp| ems += 0.605 * @as(f32, @floatFromInt(@max(width_rules.cellWidth(cp), 1)));
         return ems;
     }
     /// 줄 앞 표시. 답 필요만 색을 채운 배지다.
-    fn mark(self: *Builder, marker: Marker, line: f32, width: f32) !tree.UiNode {
+    pub fn mark(self: *Builder, marker: Marker, line: f32, width: f32) !tree.UiNode {
         if (marker == .running) return self.spinner(line, width);
         if (marker != .waiting and marker != .unread) return self.text(marker.glyph(), line, .{ .role = .metadata, .color = marker.color(), .width = .{ .px = width } });
         // 답 필요 = 물음표 배지, 새 결과 = 작은 원. 크기도 달라 색을 못 가려도 구별된다.

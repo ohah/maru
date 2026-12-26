@@ -117,6 +117,7 @@ const reference_picker = @import("reference_picker.zig");
 const find_ops = @import("app_session/find.zig");
 pub const past_sessions_ops = @import("app_session/past_sessions.zig");
 const task_chief_ops = @import("app_session/task_chief.zig");
+const project_view_ops = @import("app_session/project_view.zig");
 pub const scm_dock_ops = @import("app_session/scm_dock.zig");
 pub const file_tree_dock_ops = @import("app_session/file_tree_dock.zig"); // 파일 탐색기 트리 component 배선(FT1)
 pub const project_search_ops = @import("app_session/editor/search/dock.zig");
@@ -6517,6 +6518,7 @@ pub const AppSession = struct {
     sidebar_rows: std.ArrayList(chrome.components.sidebar.Row) = .empty,
     sidebar_header_publication: chrome.components.sidebar.header.Frame = .{},
     task_list: @import("app_session/task_list.zig").State = .{},
+    project_view: project_view_ops.State = .{},
     task_merge: @import("app_session/task_merge.zig").State = .{},
     /// Stable live pointer, converted to an ordinary workspace index only at capture.
     agent_hub_return_workspace: ?*Tab = null,
@@ -8208,7 +8210,9 @@ pub const AppSession = struct {
         // 상단 타이틀바 띠(titlebar_strip_px)만큼 터미널 영역을 아래로 들인다 — 신호등·헤더 아이콘 줄과 pane 탭 바·
         // 서페이스가 안 겹친다. 사이드바는 별도(좌측 전체 높이) — 띠는 터미널 영역에만. 단일 출처라 grid·
         // 렌더 origin·마우스 hit-test·IME가 함께 띠 아래로 정합한다.
-        return dock_ops.dockGeometry(self).terminal;
+        var rect = dock_ops.dockGeometry(self).terminal;
+        rect.w -|= project_view_ops.panelWidth(self); // 프로젝트 화면의 「한눈에 보기」
+        return rect;
     }
 
     /// layout_math.gridFromBacking(spawn grid)용 padding — window padding에 상단 타이틀바 띠를 top으로 더해 termRect.y 들임과
@@ -13383,6 +13387,7 @@ pub const AppSession = struct {
     /// 호출부가 자기 슬롯을 기억할 필요가 없다.
     fn clearMeasuredTextCaches(self: *AppSession) void {
         MeasuredTextCache.clear(&self.task_list.text_cache, self.allocator);
+        MeasuredTextCache.clear(&self.project_view.text_cache, self.allocator);
         MeasuredTextCache.clear(&self.scm_dock_rich_text_cache, self.allocator);
         MeasuredTextCache.clear(&self.file_tree_rich_text_cache, self.allocator);
         MeasuredTextCache.clear(&self.sidebar_search_text_cache, self.allocator);
@@ -15184,6 +15189,7 @@ pub const AppSession = struct {
         // 슬롯 우측 ✕ zone이고 그 슬롯이 호버 중(✕가 보임)이면 그 탭을 닫고, 아니면 그 탭으로 전환하고
         // 드래그 재정렬을 시작한다(이어지는 drag가 순서를 바꾼다 — 안 움직이면 그냥 클릭=전환). 슬롯 밖
         // (빈 영역)은 무시. 진행 중이던 터미널 드래그 선택은 멈춘다. 사이드바 클릭은 터미널에 안 닿는다.
+        if (project_view_ops.pointer(self, kind, button, x_px, y_px)) return;
         if (sidebar_ops.inSidebar(self, x_px)) {
             if (@import("app_session/task_list.zig").pointer(self, kind, button, x_px, y_px)) return;
             if (kind == 1) {
@@ -18028,6 +18034,10 @@ pub const AppSession = struct {
                 self.clearAllHover();
                 return if (task_list.isControl(self, x_px, y_px)) .link else .default;
             }
+            if (project_view_ops.hover(self, x_px, y_px)) |control| {
+                self.clearAllHover();
+                return if (control) .link else .default;
+            }
         }
         // 0 탭 세션에도 hover 가 온다 — 창 이동·병합이 원래 창을 비운 **뒤** 그 창이 key 를 잃으며
         // `windowDidResignKey` 가 `hover(-1, -1)` 을 보낸다(창은 그다음에 닫힌다). 아래 본문은 여러 곳에서 활성 탭을
@@ -20713,6 +20723,7 @@ pub const AppSession = struct {
         @import("app_session/task_launch.zig").pump(self);
         @import("app_session/task_leftover.zig").pump();
         @import("app_session/task_list.zig").pump(self);
+        project_view_ops.settle(self);
         @import("app_session/task_merge.zig").pump(self);
         inspector_ops.poll(self);
         advanceHostnameFrame(); // 이 프레임의 hostname 은 한 번만 조회한다(`localHostname` 의 근거)
@@ -21256,6 +21267,7 @@ pub const AppSession = struct {
             self.dropQuadsByLayer(3); // 스크롤바(layer3 over)도 per-frame — drop과 append를 짝지어 깜빡임/누적 방지.
             self.dropQuadsByLayer(4); // 알림 종 배지(layer4 header)도 per-frame — 헤더 frame(흰 숫자)과 같은 주기로 갱신.
             if (builtin.os.tag == .macos) @import("app_session/task_list.zig").collect(self, &collected);
+            if (builtin.os.tag == .macos) project_view_ops.collect(self, &collected);
             self.dropQuadsByLayer(renderer.metal_frame.quad_layer.inspector); // 인스펙터 장면도 per-frame — `inspector_ops.collect` 의 append 와 짝짓는다.
             self.dropQuadsByLayer(status_bar_layer); // 상태바 배경(bottom)도 per-frame — drop과 append를 짝짓는다.
             // **그림 뒤판도 per-frame 이다.** 이 줄이 없으면 프레임마다 판이 **하나씩 쌓인다** — 옛 좌표의
@@ -22251,6 +22263,7 @@ pub const AppSession = struct {
             } else if (builtin.os.tag == .macos) {
                 // 작업 목록의 도는 점은 도형이라 아래의 셀 교체에 안 실린다. 글자가 그대로여서 교체를 건너뛸 때도 움직여야 한다.
                 @import("app_session/task_list.zig").stepSpinner(self);
+                project_view_ops.stepSpinner(self);
                 var collected: std.ArrayList(CollectedPane) = .empty;
                 defer {
                     for (collected.items) |*c| c.deinit(self.allocator);
@@ -24147,6 +24160,7 @@ pub const AppSession = struct {
 
     pub fn deinit(self: *AppSession) void {
         self.task_list.deinit(self.allocator);
+        self.project_view.deinit(self.allocator);
         self.task_merge.deinit(self.allocator);
         @import("control_agent_hub.zig").closing(self);
         @import("app_session/editor/parse/client.zig").releaseWindow(self);
@@ -62130,17 +62144,18 @@ test "agent hub native lead conversation: 묶음 머리의 단추로 열고, 총
     try std.testing.expectEqual(@as(?maru.agent_role.Provider, .claude), task_chief_ops.testing.provider);
     try std.testing.expect(std.fs.path.isAbsolute(task_chief_ops.testing.folder));
 
-    // 총괄이 서면 단추가 사라진다. 탭 차례가 어디든 첫 줄이고, 새 결과가 있어도 위로 올라가지 않는다. 치우는 단추도 없다.
+    // 총괄이 서면 단추가 사라지고, 머리가 곧 프로젝트 화면의 입구다. 작업 줄로는 서지 않고, 새 결과가 있어도 위로 올라가지 않는다. 접어도 머리는 남는다.
     stage.watched.task.chief = true;
     stage.watched.task.unread = true;
     session.window_focused = false;
     seen = try Seen.of(&stage);
-    try std.testing.expect(!seen.head.offer_chief and seen.first.?.key == stage.watched.surface.id and seen.first.?.chief);
-    try std.testing.expectEqualStrings(maru.i18n.t(.chief_title), seen.first.?.title);
-    try std.testing.expect(!seen.first.?.buttons.settle and seen.first.?.marker == .unread);
+    const lead = stage.watched.surface.id;
+    try std.testing.expect(!seen.head.offer_chief and seen.head.lead.?.key == lead and seen.head.lead.?.marker == .unread and seen.head.lead.?.selected);
+    try std.testing.expect(seen.tasks == 2 and seen.first.?.key != lead);
+    try std.testing.expect(task_list.renameSeed(session, lead) == null); // 보이는 것은 저장소의 이름이다
     task_list.run(session, .{ .fold = seen.head.key.? });
     seen = try Seen.of(&stage);
-    try std.testing.expect(seen.head.folded and seen.tasks == 1 and seen.first.?.chief and seen.head.count == 2);
+    try std.testing.expect(seen.head.folded and seen.tasks == 0 and seen.head.lead.?.key == lead and seen.head.count == 2);
 
     // 모두 새 결과로 올라가도 여는 단추는 남는다.
     task_list.run(session, .{ .fold = seen.head.key.? });
@@ -62153,6 +62168,69 @@ test "agent hub native lead conversation: 묶음 머리의 단추로 열고, 총
     stage.chief.task.settled = true;
     stage.task.task.settled = true;
     try std.testing.expect(!(try Seen.of(&stage)).head.offer_chief);
+}
+
+test "agent hub native lead conversation: 총괄을 보면 프로젝트 화면이 서고, 카드와 단추가 그 작업의 일을 한다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    const session = stage.session;
+    const overview = chrome.components.task_list.Intent;
+    const At = struct {
+        fn of(s: *AppSession, want: overview) !struct { x: f64, y: f64 } {
+            const frame = &s.project_view.frame.?;
+            const area = dock_ops.dockGeometry(s).terminal;
+            for (frame.actions) |entry| if (std.meta.eql(entry.intent, want)) {
+                const r = frame.tree.entries[frame.tree.find(entry.id).?].rect;
+                const inside: f32 = if (want == .open) 6 else r.width / 2;
+                return .{ .x = @as(f64, @floatFromInt(area.x)) + r.x + inside, .y = @as(f64, @floatFromInt(area.y)) + r.y + (if (want == .open) 6 else r.height / 2) };
+            };
+            return error.NotShown;
+        }
+        fn press(s: *AppSession, want: overview) !void {
+            const at = try of(s, want);
+            s.mouse(1, at.x, at.y, 0, 0);
+        }
+    };
+    // tick 은 부르지 않는다 — 시험 터미널의 짧은 프로그램이 끝나면 그 자리에서 치워진다. 폭 맞추기와 그리기만 따로 한다.
+    const Look = struct {
+        fn again(s: *LeadStage) !void {
+            project_view_ops.settle(s.session);
+            _ = try project_view_ops.refresh(s.session, s.arena.allocator());
+        }
+    };
+    // 보통 작업을 볼 때는 보통 화면이다.
+    const whole = dock_ops.dockGeometry(session).terminal;
+    try std.testing.expectEqual(whole.w, session.termRect().w);
+    try std.testing.expect(session.activateSurfaceById(stage.chief.surface.id));
+    try Look.again(&stage);
+    const panel = project_view_ops.panelWidth(session);
+    try std.testing.expect(panel > 0 and session.termRect().w == whole.w - panel);
+    // 탭 줄은 없고 터미널 격자는 대화 칸에 맞는다.
+    const leaf = pane_ops.activeLeafRect(session).?;
+    try std.testing.expect(pane_ops.paneBar(session, leaf, pane_ops.activePane(session)) == null);
+    const grid = pane_ops.paneTermRect(session, session.termRect());
+    try std.testing.expectEqual(layout_math.gridFromRectPx(session.cell_width_px, session.cell_height_px, grid.w, grid.h).cols, stage.chief.surface.core.size.cols);
+
+    stage.become(stage.task, .running);
+    stage.become(stage.task, .idle);
+    stage.task.hook.transcript.owned.setReplyWithAsk("A로 할까요?", "A로 할까요?");
+    stage.become(stage.watched, .running);
+    try Look.again(&stage);
+    _ = try At.of(session, .{ .stop = stage.watched.surface.id }); // 하는 중인 카드에는 멈추기
+    // 대화 칸의 누름은 가로채지 않고, 접으면 대화가 넓어진다.
+    try std.testing.expect(!project_view_ops.pointer(session, 1, 0, @floatFromInt(whole.x + 40), @floatFromInt(whole.y + 300)));
+    try At.press(session, .overview);
+    try Look.again(&stage);
+    try std.testing.expectEqual(whole.w, session.termRect().w);
+    try At.press(session, .overview);
+    try Look.again(&stage);
+    // 카드를 누르면 그 작업으로 가고, 보통 화면으로 돌아온다.
+    try At.press(session, .{ .open = stage.task.surface.id });
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == stage.task);
+    try Look.again(&stage);
+    try std.testing.expect(session.termRect().w == whole.w and pane_ops.paneBar(session, pane_ops.activeLeafRect(session).?, pane_ops.activePane(session)) != null);
 }
 
 test "agent hub native lead conversation: 도구는 총괄에게만 열리고, 말은 그 AI 가 비었을 때만 들어간다" {

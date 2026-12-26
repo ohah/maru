@@ -572,6 +572,7 @@ pub fn anyAgentRunning(self: *AppSession) bool {
     // 활성 Term만이 아니라 **어느 pane/Term이든**(tabHasRunningAgent) — 백그라운드 Term도 카드 파형을 돌린다(범위 확장).
     if (self.sidebar_collapsed or self.chrome_minimal) return false;
     const task_list = @import("task_list.zig");
+    if (@import("project_view.zig").spins(self)) return true;
     if (task_list.covers(self)) return task_list.spins(self);
     for (self.sidebar_rows.items) |row| switch (row) {
         .card => |c| if (c.tab < self.tabs.items.len and tab_ops.tabHasRunningAgent(self.tabs.items[c.tab])) return true,

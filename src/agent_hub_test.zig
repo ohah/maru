@@ -6,6 +6,7 @@ comptime {
     _ = @import("session/agent_model_catalog.zig");
     _ = @import("session/agent_hub_persist.zig");
     _ = @import("chrome/components/task_list.zig");
+    _ = @import("chrome/components/project_overview.zig");
     _ = @import("session/task_board.zig");
     _ = @import("session/task_merge.zig");
     _ = @import("session/task_chief.zig");

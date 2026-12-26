@@ -403,6 +403,7 @@ pub fn scrollWheel(self: *AppSession, delta_y: f64, delta_x: f64, precise: bool,
     // 스크롤백으로 안 흘린다). 카드가 헤더 아래 뷰포트를 안 넘으면 clamp가 no-op이라 무동작이지만, 그래도 소비해
     // 사이드바 위 휠이 뒤 터미널을 굴리는 위화감을 막는다. 한 줄(cell 높이)을 픽셀 단위로 환산해 스무스 스크롤한다 —
     // 위(lines>0=과거)면 콘텐츠를 아래로(offset↓), 아래면 위로(offset↑). 가로(탭 바)는 사이드바와 무관해 건너뛴다.
+    if (@import("project_view.zig").scroll(self, lines, x_px, y_px)) return;
     if (self.sidebar_width_px > 0 and sidebar_ops.inSidebar(self, x_px)) {
         if (@import("task_list.zig").scroll(self, lines, y_px)) return;
         const max = sidebar_ops.sidebarMaxScroll(self);

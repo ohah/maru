@@ -48,6 +48,7 @@ pub const Tokens = tokens.Tokens;
 
 pub const components = struct {
     pub const task_list = @import("chrome/components/task_list.zig");
+    pub const project_overview = @import("chrome/components/project_overview.zig");
     pub const trust_filter = @import("chrome/components/trust_filter.zig");
     pub const inspector = @import("chrome/components/inspector.zig");
     pub const project_search = @import("chrome/components/project_search.zig");

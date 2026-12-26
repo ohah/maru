@@ -664,6 +664,7 @@ pub fn lowerDividerRules(self: *AppSession, ops: []const chrome.draw.Op, out: *s
 }
 
 pub fn paneBar(self: *const AppSession, rect: maru.session.SplitRect, pane: *Pane) ?PaneBar {
+    if (@import("project_view.zig").chief(self) != null) return null; // 그 자리에는 프로젝트의 이름 줄이 선다
     const full = paneBarRect(self, rect) orelse return null;
     const cw = self.cell_width_px;
     if (cw == 0) return null;

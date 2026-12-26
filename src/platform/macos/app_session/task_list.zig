@@ -16,6 +16,7 @@ const command_catalog = @import("../command_catalog.zig");
 const sidebar_ops = @import("sidebar.zig");
 const task_merge = @import("task_merge.zig");
 const task_chief = @import("task_chief.zig");
+const project_view = @import("project_view.zig");
 const tab_ops = @import("tab.zig");
 const review_pane = @import("review_pane.zig");
 const board = maru.session.task_board;
@@ -111,7 +112,7 @@ fn navTop(self: *const AppSession) u32 {
     return sidebar_ops.sidebarSearchBandTopPx(self) +| self.chromeBarHeightPx();
 }
 
-fn rowHeight(self: *const AppSession) u32 {
+pub fn rowHeight(self: *const AppSession) u32 {
     return maru.chrome.ui.typography.lineHeightPx(.body, self.scale_milli) + @as(u32, @intCast(@divFloor(2 * @as(u64, self.scale_milli) + 999, 1000)));
 }
 
@@ -231,6 +232,11 @@ pub fn run(self: *AppSession, intent: c.Intent) void {
         .tidy => |key| task_merge.tidy(self, key),
         .past_sessions => self.dispatchAppAction(.past_sessions),
         .chief => |group| task_chief.startFor(self, group),
+        .stop => |key| if (findTerm(ownerOf(self, key) orelse return, key)) |found| {
+            _ = task_chief.stop(ownerOf(self, key).?, found.term);
+        },
+        .pick => |pick| task_chief.pickOne(ownerOf(self, pick.key) orelse return, pick.key, pick.number),
+        .overview => project_view.toggle(self),
         .chief_rules => |key| task_chief.openNote(self, key, .instructions),
         .chief_memory => |key| task_chief.openNote(self, key, .memory),
         .restart => |key| if (openTask(self, key)) {
@@ -336,7 +342,7 @@ pub fn wallMs(self: *AppSession) i64 {
     return @intCast(@divFloor(std.Io.Clock.real.now(self.io).nanoseconds, std.time.ns_per_ms));
 }
 
-fn boardState(state: maru.session.agent_observer.State) board.State {
+pub fn boardState(state: maru.session.agent_observer.State) board.State {
     return switch (state) {
         .running => .running,
         .blocked => .blocked,
@@ -421,12 +427,12 @@ pub fn menuItems(self: *AppSession, key: u64, out: [][]const u8) usize {
             at.* += 1;
         }
     }.f;
-    put(self, out, &n, .task_list_rename, null);
+    const chief = if (ownerOf(self, key)) |owner| findTerm(owner, key).?.term.task.chief else false;
+    if (!chief) put(self, out, &n, .task_list_rename, null);
     if (task_merge.offers(ownerOf(self, key) orelse self, key).len > 0) {
         put(self, out, &n, .task_merge_changes, .{ .changes = key });
         put(self, out, &n, .task_merge_finish, .{ .finish = key });
     }
-    const chief = if (ownerOf(self, key)) |owner| findTerm(owner, key).?.term.task.chief else false;
     if (chief) {
         put(self, out, &n, .chief_rules, .{ .chief_rules = key });
         put(self, out, &n, .chief_memory, .{ .chief_memory = key });
@@ -438,6 +444,7 @@ pub fn menuItems(self: *AppSession, key: u64, out: [][]const u8) usize {
 pub fn renameSeed(self: *AppSession, key: u64) ?[]const u8 {
     const owner = ownerOf(self, key) orelse return null;
     const found = findTerm(owner, key).?;
+    if (found.term.task.chief) return null; // 보이는 것은 저장소의 이름이다 — 고칠 이름이 아니다
     const title = titleOf(owner, owner.tabs.items[found.tab], found.term);
     self.task_list.rename_seed = std.hash.Wyhash.hash(0, title);
     return title;
@@ -862,11 +869,10 @@ fn taskLine(self: *AppSession, owner: *AppSession, a: std.mem.Allocator, item: b
         .blocked, .unknown => "",
     });
     if (in_answers or term.agent_state != .running or slot.tool.text().len > 0) try add(&meta, a, since);
-    const held = if (item.chief) task_chief.heldNews(owner, term, a) else 0;
     // 브랜치는 알려 주는 것이 있을 때만 — 기본 브랜치는 모두 같고, 작업 브랜치는 제목과 같은 말이다.
     if (!in_answers) if (git_ops.termGitBranch(owner, term)) |branch| if (!isPlainBranch(branch)) try add(&meta, a, branch);
     const ask = slot.transcript.owned.ask();
-    const detail: []const u8 = if (held > 0) i18n.format(try a.alloc(u8, 128), i18n.t(.chief_held), &.{.{ .d = held }}) else switch (item.need) {
+    const detail: []const u8 = switch (item.need) {
         // 무엇을 승인할지 알면 함께 — 열어 보지 않고도 급한지 가늠한다.
         .blocked => if (slot.tool.text().len > 0) try std.fmt.allocPrint(a, "{s} · {s}", .{ i18n.t(.task_list_approval), slot.tool.text() }) else i18n.t(.task_list_approval),
         .asked => try a.dupe(u8, ask),
@@ -886,7 +892,6 @@ fn taskLine(self: *AppSession, owner: *AppSession, a: std.mem.Allocator, item: b
             .claude => .claude,
             .codex => .codex,
         },
-        .chief = term.task.chief,
         .title = try a.dupe(u8, titleOf(owner, owner.tabs.items[found.tab], term)),
         .edit_lines = editLines(self, item.key),
         .meta = meta.items,
@@ -901,6 +906,13 @@ fn taskLine(self: *AppSession, owner: *AppSession, a: std.mem.Allocator, item: b
         .resumes = term.task.worked,
         .restart = stopped and !item.settled,
     };
+}
+
+/// 도는 중이면 시작한 때부터, 아니면 멈춘 때부터의 짧은 시각. 1 분이 안 됐거나 모르면 빈 글.
+pub fn agoText(a: std.mem.Allocator, owner: *AppSession, term: *Term) ![]const u8 {
+    const began = term.task.since(term.agent_state == .running);
+    var buf: [8]u8 = undefined;
+    return if (began > 0) ageText(a, maru.chrome.components.sidebar.formatRelativeAge(@intCast(@max(wallMs(owner) - began, 0)), &buf)) else "";
 }
 
 fn i18nLine(a: std.mem.Allocator, key: i18n.Key, value: []const u8) ![]const u8 {
@@ -1033,8 +1045,12 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
             in_answers = false;
             const key = foldKey(name);
             const folded = !searching and foldedAt(self, key) != null;
+            // 총괄이 있으면 이 머리가 프로젝트 화면의 입구다. 총괄은 작업 줄로 서지 않는다.
+            const lead: ?c.Head.Lead = for (found.items, found.terms) |item, term| {
+                if (item.chief and std.mem.eql(u8, item.project, name)) break .{ .key = item.key, .marker = markerOf(item, term), .selected = activeKey(self) == item.key };
+            } else null;
             folded_head = if (folded) out.items.len else null;
-            try out.append(a, .{ .head = .{ .label = name, .key = key, .folded = folded, .offer_chief = !folded and offersChief(found, name) } });
+            try out.append(a, .{ .head = .{ .label = name, .key = key, .folded = folded, .offer_chief = !folded and offersChief(found, name), .lead = lead } });
         },
         .settled => |n| {
             in_answers = false;
@@ -1043,9 +1059,9 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
             offered = true;
             try out.append(a, .{ .settled = .{ .label = try std.fmt.allocPrint(a, "{s} {d}", .{ i18n.t(.task_list_settled), n }), .open = state.show_settled } });
         },
-        // 접어도 총괄은 남는다 — 접은 프로젝트는 총괄 대화 하나로 본다.
-        .task => |i| if (folded_head != null and !found.items[i].chief) {
-            const at = folded_head.?;
+        .task => |i| if (found.items[i].chief) {
+            try state.order.append(self.allocator, found.items[i].key); // ⌘1–9 와 앞뒤로 가기에는 든다
+        } else if (folded_head) |at| {
             const head = &out.items[at].head;
             head.count += 1;
             head.unread += @intFromBool(found.items[i].need == .unread);
@@ -1124,6 +1140,7 @@ pub fn controls(self: *AppSession, allocator: std.mem.Allocator) !std.json.Value
             .height = @as(f64, rect.height) * scale,
         }));
     };
+    try project_view.appendControls(self, allocator, &items);
     return ops.json(allocator, .{
         .view = @tagName(mode(self)),
         .controls = items.items,

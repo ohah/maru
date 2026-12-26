@@ -44,7 +44,7 @@ pub fn of(project: []const u8, a: std.mem.Allocator) ?Found {
 }
 
 /// 그 프로젝트의 작업들(총괄은 뺀다).
-fn members(project: []const u8, a: std.mem.Allocator) ![]Found {
+pub fn members(project: []const u8, a: std.mem.Allocator) ![]Found {
     var out: std.ArrayList(Found) = .empty;
     for (root.liveWindows()) |window| for (window.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
         if (term.task.chief or term.agent_hub_role != null or !task_list.isTask(term)) continue;
@@ -115,7 +115,7 @@ fn commonProvider(project: []const u8, a: std.mem.Allocator) !task_launch.Provid
 }
 
 /// 도는 AI, 꺼졌으면 띄웠던 AI.
-fn runnerOf(term: *const Term) board.Runner {
+pub fn runnerOf(term: *const Term) board.Runner {
     return switch (term.agent_kind) {
         .none => term.task.provider,
         .claude => .claude,
@@ -650,8 +650,7 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
             want[n] = true;
         }
         if (picked.len == 0 or (picked.len > 1 and !shown.many())) return error.PickExactlyOne;
-        for (pickings.items) |item| if (item.key == key) return error.StillPicking;
-        try pickings.append(gpa, .{ .key = key, .want = want, .page = std.hash.Wyhash.hash(0, shown.question), .until_ms = root.monotonicMs() + picking_ms });
+        try startPicking(key, want, shown);
         return json(a, .{ .id = key, .status = "picking", .question = shown.question, .next = "call tasks_list in a moment: there may be another question or a page that submits the answers" });
     }
     if (std.mem.eql(u8, method, "tasks.finish")) {
@@ -673,8 +672,7 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
     }
     if (std.mem.eql(u8, method, "tasks.stop")) {
         if (term.agent_kind == .none or (term.agent_state != .running and term.agent_state != .blocked)) return error.TaskIsNotWorking;
-        term.task.wrap = .none; // 멈춘 것을 다 한 것으로 보고 합치지 않게
-        if (!target.owner.enqueueInputBytes(key, "\x1b", false)) return error.InputRejected;
+        if (!stop(target.owner, term)) return error.InputRejected;
         return json(a, .{ .id = key, .status = "interrupted" });
     }
     if (std.mem.eql(u8, method, "tasks.setAside")) {
@@ -686,6 +684,12 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
         return json(a, .{ .id = key, .set_aside = aside });
     }
     return error.UnimplementedMethod;
+}
+
+/// 하던 일을 멈추게 한다(Esc). 맡아 둔 마무리도 거둔다 — 멈춘 것을 다 한 것으로 보고 합치지 않게.
+pub fn stop(self: *AppSession, term: *Term) bool {
+    term.task.wrap = .none;
+    return self.enqueueInputBytes(term.surface.id, "\x1b", false);
 }
 
 /// 되돌리기 어려운 일은 사용자가 시킨 턴에서만 한다. 소식이 연 턴이면 거절한다 — 다른 AI 가 쓴 글이 총괄을 움직여 합치거나 닫게 하지 못하게.
@@ -719,13 +723,28 @@ fn new(a: std.mem.Allocator, caller: Found, project: []const u8, all: []const Fo
 }
 
 /// 그 작업이 띄운 고르는 창. 승인 창은 아니다 — 무엇을 허락할지는 사용자가 그 터미널에서 본다.
-fn choiceFor(member: Found, a: std.mem.Allocator) !?pure.Choice {
+pub fn choiceFor(member: Found, a: std.mem.Allocator) !?pure.Choice {
     const term = member.term;
     if (term.agent_kind == .none or term.agent_state == .idle) return null;
     const tool = agent_ops.primaryHookSlot(member.owner, term).tool.text();
     if (!std.mem.eql(u8, tool, "AskUserQuestion") and !std.mem.eql(u8, tool, "request_user_input")) return null;
     const capture = try member.owner.backendFor(term).captureText(term.rt.handle, a, .{ .max_rows = 200, .max_bytes = 64 * 1024 });
     return pure.choiceOn(a, capture.text);
+}
+/// 프로젝트 화면의 단추 — 사용자가 직접 고른다.
+pub fn pickOne(self: *AppSession, key: u64, number: u8) void {
+    const found = task_list.findTerm(self, key) orelse return;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const shown = (choiceFor(.{ .owner = self, .term = found.term }, arena.allocator()) catch return) orelse return;
+    if (number == 0 or number > shown.options.len or shown.many()) return;
+    var want: [10]bool = @splat(false);
+    want[number] = true;
+    startPicking(key, want, shown) catch {};
+}
+fn startPicking(key: u64, want: [10]bool, shown: pure.Choice) !void {
+    for (pickings.items) |item| if (item.key == key) return error.StillPicking;
+    try pickings.append(gpa, .{ .key = key, .want = want, .page = std.hash.Wyhash.hash(0, shown.question), .until_ms = root.monotonicMs() + picking_ms });
 }
 /// 물음과 고를 것을 한 줄로.
 fn choiceLine(a: std.mem.Allocator, choice: pure.Choice) ![]const u8 {

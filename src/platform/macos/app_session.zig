@@ -62548,6 +62548,76 @@ test "agent hub native lead conversation: 모든 프로젝트를 보고, 새 작
     try std.testing.expectError(error.SeveralAgentsShareThatTerminal, stage.call(lead, "tasks.send", .{ .id = id, .text = "C로" }));
 }
 
+test "agent hub native lead conversation: 예약해 둔 일은 때가 되면 한 번 총괄에게 가고, 앱을 껐다 켜도 남는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const schedule = @import("app_session/task_schedule.zig");
+    const pure = maru.session.task_schedule;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    schedule.clearForTest();
+    defer schedule.clearForTest();
+    const session = stage.session;
+    const lead = stage.chief;
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (session.config_path_buffer) |old| a.free(old);
+    session.config_path_buffer = try std.fmt.allocPrint(a, "{s}/config", .{dir_buf[0..try tmp.dir.realPath(std.testing.io, &dir_buf)]});
+    const now = @import("app_session/task_list.zig").wallMs(session);
+
+    try std.testing.expectError(error.TitleAndNoteAreRequired, stage.call(lead, "tasks.schedule", .{ .time = "17:00" }));
+    try std.testing.expectError(error.TimeMustBeHHMMAndDateYYYYMMDD, stage.call(lead, "tasks.schedule", .{ .title = "x", .note = "y" }));
+    try std.testing.expectError(error.UnknownDays, stage.call(lead, "tasks.schedule", .{ .title = "x", .note = "y", .time = "17:00", .days = "someday" }));
+    try std.testing.expectError(error.ThatTimeHasPassed, stage.call(lead, "tasks.schedule", .{ .title = "x", .note = "y", .time = "17:00", .date = "2020-01-01" }));
+    const made = (try stage.call(lead, "tasks.schedule", .{ .title = "주간 정리", .note = "이번 주에 끝난 것을 정리해 줘", .time = "17:00", .days = "fri" })).object;
+    const id = made.get("id").?.integer;
+    _ = try stage.call(lead, "tasks.schedule", .{ .title = "한 번", .note = "합쳐 줘", .every_minutes = 30 });
+    try std.testing.expectEqual(@as(usize, 2), (try stage.call(lead, "tasks.list", .{})).object.get("schedules").?.array.items.len);
+
+    // 때가 되기 전에는 조용하고, 되면 총괄의 입력창에 한 번 들어간다. 껐다 켠 앱도 파일에서 다시 안다.
+    schedule.clearForTest();
+    const due = pure.next(&schedule.items(session)[0], schedule.offset, now).?;
+    try schedule.check(session, @min(due - 1, now + 1));
+    try std.testing.expect(task_chief_ops.pendingFor(lead.surface.id) == null);
+    _ = try stage.call(lead, "tasks.unschedule", .{ .id = id + 1 });
+    try schedule.check(session, due);
+    try schedule.check(session, due + 1);
+    const text = task_chief_ops.pendingFor(lead.surface.id).?;
+    try std.testing.expect(std.mem.startsWith(u8, text, maru.session.task_chief.schedule_tag) and std.mem.endsWith(u8, text, ": 이번 주에 끝난 것을 정리해 줘"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "주간 정리"));
+    // 그 턴은 사용자가 연 것과 같다. 다만 예약을 스스로 늘리지는 못한다.
+    lead.hook.transcript.owned.setPrompt(text);
+    try std.testing.expectError(error.TaskHasNoFolderOfItsOwn, stage.call(lead, "tasks.finish", .{ .id = stage.task.surface.id, .how = "merge" }));
+    try std.testing.expectError(error.AskTheUserFirst, stage.call(lead, "tasks.schedule", .{ .title = "x", .note = "y", .every_minutes = 30 }));
+    lead.hook.transcript.owned.setPrompt("예약 꺼 줘");
+
+    // 화면의 단추로 끄고 지운다. 카드는 눌러서 갈 곳이 없다.
+    try std.testing.expect(session.activateSurfaceById(lead.surface.id));
+    const frame = (try project_view_ops.refresh(session, stage.arena.allocator())).?;
+    var seen: usize = 0;
+    for (frame.actions) |entry| switch (entry.intent) {
+        .schedule_run, .schedule_toggle, .schedule_remove => |which| {
+            try std.testing.expectEqual(@as(u64, @intCast(id)), which);
+            seen += 1;
+        },
+        .open => |which| try std.testing.expect(which != @as(u64, @intCast(id)) or which == stage.task.surface.id or which == stage.watched.surface.id),
+        else => {},
+    };
+    try std.testing.expectEqual(@as(usize, 3), seen);
+    @import("app_session/task_list.zig").run(session, .{ .schedule_toggle = @intCast(id) });
+    try std.testing.expect(!schedule.items(session)[0].on);
+    @import("app_session/task_list.zig").run(session, .{ .schedule_remove = @intCast(id) });
+    try std.testing.expectEqual(@as(usize, 0), schedule.items(session).len);
+
+    // 총괄이 없으면 보던 화면은 그대로 두고 띄운다.
+    lead.task.chief = false;
+    const launches = task_chief_ops.testing.launches;
+    const viewed = pane_ops.activePane(session).activeTerm();
+    try task_chief_ops.wakeQuietly(session, text);
+    try std.testing.expect(task_chief_ops.testing.launches == launches + 1 and pane_ops.activePane(session).activeTerm() == viewed);
+}
+
 test "agent hub native lead conversation: 이름 줄에서 모델을 고르면 설정에 남고 총괄을 다시 띄운다 — 답하는 중이거나 쓰던 글이 있으면 두지 않는다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;
@@ -62593,6 +62663,19 @@ test "agent hub native lead conversation: 이름 줄에서 모델을 고르면 �
     stage.task.task.chief = true;
     try task_chief_ops.change(session, stage.task.surface.id, .model, "codex/gpt-x");
     try std.testing.expect(task_chief_ops.testing.launches == launches + 2 and task_chief_ops.testing.provider == .codex);
+    // 목록 끝에서 새 작업들의 것으로 넘어간다 — Claude 와 Codex 를 따로 정하고, 총괄은 그대로다.
+    stage.watched.task.chief = true;
+    try std.testing.expect(session.activateSurfaceById(stage.watched.surface.id));
+    _ = try project_view_ops.refresh(session, arena);
+    @import("app_session/task_list.zig").run(session, .{ .lead_model = stage.watched.surface.id });
+    session.chrome_host.context_menu.selected = session.lead_menu.menu.?.values.len; // 머리 다음부터라 마지막 줄이다
+    settings_ops.acceptContextMenu(session);
+    const picks = session.lead_menu.menu.?.values;
+    try std.testing.expectEqualStrings("claude:opus", picks[2]);
+    session.chrome_host.context_menu.selected = 3;
+    settings_ops.acceptContextMenu(session);
+    try std.testing.expectEqualStrings("opus", session.loaded_config.config.agent.task_claude_model);
+    try std.testing.expect(session.loaded_config.config.agent.task_codex_model.len == 0 and task_chief_ops.testing.launches == launches + 2);
     // effort 도 같은 길이다. 고르지 않으면 평소 설정이고, 그 AI 에 없는 단계는 평소대로로 보인다.
     const watched = stage.watched.surface.id;
     stage.watched.task.chief = true;
@@ -62600,7 +62683,7 @@ test "agent hub native lead conversation: 이름 줄에서 모델을 고르면 �
     _ = try project_view_ops.refresh(session, arena);
     try std.testing.expect(std.mem.endsWith(u8, try lead_menu.effortLabel(session, arena, .claude), maru.i18n.t(.lead_effort_usual)));
     @import("app_session/task_list.zig").run(session, .{ .lead_effort = watched });
-    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "", "low", "medium", "high", "xhigh", "max" }), session.lead_menu.menu.?.values);
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "", "low", "medium", "high", "xhigh", "max" }), session.lead_menu.menu.?.values[0..6]);
     session.chrome_host.context_menu.selected = 4; // 머리 · 평소대로 · low · medium 다음
     settings_ops.acceptContextMenu(session);
     try std.testing.expectEqualStrings("high", session.loaded_config.config.agent.lead_effort);

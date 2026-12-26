@@ -29,6 +29,8 @@ pub const Card = struct {
     presses: []const Press = &.{},
     /// 한 줄만 — 할 일이 없는 작업.
     compact: bool = false,
+    /// 눌러서 갈 곳이 없다(예약해 둔 일). 단추만 눌린다.
+    still: bool = false,
 };
 pub const Section = struct { label: []const u8, accent: bool = false, cards: []const Card };
 /// 지침·기억 한 칸: 이름, 앞부분, 고치기.
@@ -217,7 +219,7 @@ const Builder = struct {
         const line = @round(row * 1.05);
         const inset = @round(row * 0.55);
         const inner = @max(width - pad * 2 - inset * 2, 0);
-        const mark_w = @round(row * 1.1);
+        const mark_w: f32 = if (c.marker == .idle) 0 else @round(row * 1.1);
         const waiting = c.marker == .waiting;
         const age_w: f32 = if (c.age.len == 0) 0 else @min(@ceil(list.Builder.textEms(c.age) * self.em) + 2, inner / 3);
         const said = try wrap(a, c.said, self.columns(inner), max_said_lines);
@@ -225,7 +227,7 @@ const Builder = struct {
         const gap = @round(row * 0.35);
 
         const node_id = self.in.id();
-        const act = try self.in.action(node_id, .{ .open = c.key });
+        const act = if (c.still) null else try self.in.action(node_id, .{ .open = c.key });
         var rows: std.ArrayList(tree.UiNode) = .empty;
         const first = try a.alloc(tree.UiNode, 3);
         first[0] = try self.in.mark(c.marker, line, mark_w);
@@ -260,10 +262,10 @@ const Builder = struct {
         card[0] = tree.card(.{
             .id = node_id,
             .action = act,
-            .cursor = .press,
+            .cursor = if (c.still) .auto else .press,
             .style = style,
             .paint = .{ .background = .tab_hover_bg, .border = if (waiting) .accent_bar else .divider, .border_widths_px = @splat(1), .corner_radii_px = @splat(8) },
-            .semantics = .{ .role = .button, .label = try std.fmt.allocPrint(a, "{s}, {s}, {s}", .{ c.title, c.meta, c.said }), .focusable = true },
+            .semantics = .{ .role = if (c.still) .group else .button, .label = try std.fmt.allocPrint(a, "{s}, {s}, {s}", .{ c.title, c.meta, c.said }), .focusable = !c.still },
         }, rows.items);
         var outer = fixed(style.height.px + gap * 1.4);
         outer.padding = .{ .left = pad, .right = pad };

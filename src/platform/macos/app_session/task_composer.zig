@@ -371,13 +371,22 @@ pub fn frame(self: *AppSession, arena: std.mem.Allocator) !?view.Frame {
     return .{ .now = layout(self, arena) orelse return null, .content = try content(self, arena) };
 }
 
+/// 새 작업에 정해 둔 모델과 effort 가 있으면 줄 끝에 함께 말한다.
+fn helpFor(self: *const AppSession, arena: std.mem.Allocator, provider: task_launch.Provider, hint: []const u8) ![]const u8 {
+    const agent = &self.loaded_config.config.agent;
+    const model = if (provider == .codex) agent.task_codex_model else agent.task_claude_model;
+    const effort = maru.session.task_chief.effortFor(provider, agent.task_effort);
+    if (model.len == 0 and effort.len == 0) return hint;
+    return std.fmt.allocPrint(arena, "{s}{s}{s} · {s}", .{ model, if (model.len > 0 and effort.len > 0) " " else "", effort, hint });
+}
+
 fn content(self: *const AppSession, arena: std.mem.Allocator) !view.Content {
     const state = &self.task_composer_state;
     const choices = try arena.alloc(view.Choice, state.count);
     for (choices, state.methods[0..state.count]) |*choice, method| {
         choice.* = if (method.target()) |t| .{
             .title = i18n.format(try arena.alloc(u8, 128), i18n.t(if (t.place == .worktree) .task_new_folder else .task_new_here), &.{.{ .s = t.provider.label() }}),
-            .help = i18n.t(if (t.place == .worktree) .task_new_folder_hint else .task_new_here_hint),
+            .help = try helpFor(self, arena, t.provider, i18n.t(if (t.place == .worktree) .task_new_folder_hint else .task_new_here_hint)),
         } else .{ .title = i18n.t(.task_new_chief), .help = i18n.t(.task_new_chief_hint) };
     }
     return .{

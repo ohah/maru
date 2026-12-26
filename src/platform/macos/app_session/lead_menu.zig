@@ -29,13 +29,15 @@ const Menu = struct {
     arena: std.heap.ArenaAllocator,
     /// 총괄의 터미널.
     key: u64,
-    what: enum { model, effort, project },
+    what: enum { model, effort, project, task_model, task_effort },
     /// 모델과 effort 면 줄마다 설정에 적을 값, 프로젝트면 그 이름(빈 글 = 모두).
     values: []const []const u8,
     /// 이 목록이 지금 떠 있는 것인지 — 메뉴들이 한 버퍼를 나눠 써서, 다른 것이 열리면 첫 글이 바뀐다.
     first: [*]const u8,
 };
-/// 모델과 effort 목록의 고를 수 없는 첫 줄.
+/// 이 값의 줄은 고르는 것이 아니라 새 작업들의 목록으로 넘어간다.
+const more = "\x00more";
+/// 프로젝트 목록 말고는 고를 수 없는 첫 줄이 있다.
 fn headersOf(what: @FieldType(Menu, "what")) usize {
     return if (what == .project) 0 else 1;
 }
@@ -89,7 +91,35 @@ fn showModels(self: *AppSession, key: u64) !void {
     }
     if (provider == .codex and model.len > 0 and !listed) try add(a, &labels, &values, current, current, try std.fmt.allocPrint(a, "Codex {s}", .{model}));
 
+    try add(a, &labels, &values, current, more, i18n.t(.task_model_more));
     try popUp(self, arena, .{ .lead_model = key }, key, .model, labels.items, values.items);
+}
+/// 새 작업들의 모델 — Claude 와 Codex 를 따로 정한다. 값은 `claude:<모델>` · `codex:<모델>` 이다(빈 모델 = 평소대로).
+fn showTaskModels(self: *AppSession, key: u64) !void {
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    const agent = &self.loaded_config.config.agent;
+    var labels: std.ArrayList([]const u8) = .empty;
+    var values: std.ArrayList([]const u8) = .empty;
+    try labels.append(a, i18n.t(.task_model_head));
+    for ([_]task_launch.Provider{ .claude, .codex }) |provider| {
+        const now = if (provider == .codex) agent.task_codex_model else agent.task_claude_model;
+        const known: []const []const u8 = if (provider == .codex) try codexModels(self, a) else &pure.claude_models;
+        var models: std.ArrayList([]const u8) = .empty;
+        try models.append(a, "");
+        // 설정 파일에 직접 적은 이름도 지금 것으로 보인다.
+        if (now.len > 0) for (known) |name| {
+            if (std.mem.eql(u8, name, now)) break;
+        } else try models.append(a, now);
+        try models.appendSlice(a, known);
+        for (models.items) |model| {
+            const shown = if (model.len == 0) i18n.t(.task_model_usual) else if (provider == .claude) claudeName(model) orelse model else model;
+            const row = i18n.format(try a.alloc(u8, 256), i18n.t(if (provider == .codex) .task_model_codex else .task_model_claude), &.{.{ .s = shown }});
+            try add(a, &labels, &values, try std.fmt.allocPrint(a, "{t}:{s}", .{ provider, now }), try std.fmt.allocPrint(a, "{t}:{s}", .{ provider, model }), row);
+        }
+    }
+    try popUp(self, arena, .{ .lead_model = key }, key, .task_model, labels.items, values.items);
 }
 fn add(a: std.mem.Allocator, labels: *std.ArrayList([]const u8), values: *std.ArrayList([]const u8), on: []const u8, value: []const u8, shown: []const u8) !void {
     try labels.append(a, try std.fmt.allocPrint(a, "{s}{s}", .{ if (std.mem.eql(u8, on, value)) "✓ " else "  ", shown }));
@@ -126,7 +156,21 @@ fn showEfforts(self: *AppSession, key: u64) !void {
         },
     };
     for (levels) |level| try add(a, &labels, &values, now, level, level);
+    try add(a, &labels, &values, now, more, i18n.t(.task_effort_more));
     try popUp(self, arena, .{ .lead_effort = key }, key, .effort, labels.items, values.items);
+}
+/// 새 작업들의 effort — Claude 와 Codex 가 함께 쓴다. 그 AI 에 없는 단계면 그 작업은 평소대로다.
+fn showTaskEfforts(self: *AppSession, key: u64) !void {
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    errdefer arena.deinit();
+    const a = arena.allocator();
+    const now = self.loaded_config.config.agent.task_effort;
+    var labels: std.ArrayList([]const u8) = .empty;
+    var values: std.ArrayList([]const u8) = .empty;
+    try labels.append(a, i18n.t(.task_model_head));
+    try add(a, &labels, &values, now, "", i18n.t(.lead_effort_usual_row));
+    for (pure.claude_efforts) |level| try add(a, &labels, &values, now, level, level);
+    try popUp(self, arena, .{ .lead_effort = key }, key, .task_effort, labels.items, values.items);
 }
 
 /// 무엇을 볼지 — 모든 프로젝트나 하나. 왼쪽 목록의 프로젝트 이름과 같은 일이고, 작업이 모두 「답 필요」·「새 결과」로 올라가 이름이 안 보이는 프로젝트도 여기 있다.
@@ -197,9 +241,37 @@ pub fn acceptMenu(self: *AppSession) bool {
     const headers = headersOf(menu.what);
     if (selected < headers or selected - headers >= menu.values.len) return true;
     const value = menu.values[selected - headers];
+    if (std.mem.eql(u8, value, more)) {
+        (if (menu.what == .model) showTaskModels(self, menu.key) else showTaskEfforts(self, menu.key)) catch self.showNoticeKey(.lead_model_failed);
+        return true;
+    }
     switch (menu.what) {
+        .task_model => {
+            const colon = std.mem.indexOfScalar(u8, value, ':').?;
+            setTask(self, if (value[0..colon].len == "codex".len) .codex_model else .claude_model, value[colon + 1 ..]);
+        },
+        .task_effort => setTask(self, .effort, value),
         .project => project_view.show(self, if (value.len > 0) task_list.foldKey(value) else null),
         inline .model, .effort => |what| task_chief.change(self, menu.key, if (what == .model) .model else .effort, value) catch |err| self.showNoticeKey(if (err == error.LeadIsBusy) .lead_model_busy else .lead_model_failed),
     }
     return true;
+}
+
+/// 새 작업들에 쓸 것을 모든 창의 설정에 적는다. 도는 작업에는 닿지 않는다.
+fn setTask(self: *AppSession, what: enum { claude_model, codex_model, effort }, value: []const u8) void {
+    for (root.liveWindows()) |window| {
+        const owned = window.loaded_config.arena.allocator().dupe(u8, value) catch return;
+        const agent = &window.loaded_config.config.agent;
+        (switch (what) {
+            .claude_model => &agent.task_claude_model,
+            .codex_model => &agent.task_codex_model,
+            .effort => &agent.task_effort,
+        }).* = owned;
+    }
+    settings_ops.markConfigKeyDirty(self, switch (what) {
+        .claude_model => "agent.task-claude-model",
+        .codex_model => "agent.task-codex-model",
+        .effort => "agent.task-effort",
+    });
+    self.metal_dirty = true;
 }

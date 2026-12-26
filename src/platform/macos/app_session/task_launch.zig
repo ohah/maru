@@ -40,6 +40,8 @@ pub const Request = struct {
     at: ?[]const u8 = null,
     /// 작업의 이름. 비면 할 일 글에서 짓는다.
     title: []const u8 = "",
+    /// 이 작업만의 모델과 effort. 비면 설정(`agent.task-*`), 그것도 비면 평소대로다.
+    pick: maru.session.task_chief.Pick = .{},
 };
 
 /// 새 작업이 돌 프로젝트 폴더 — 활성 터미널의 git 저장소 루트(연결된 worktree 안이면 **주 저장소** 루트). git 저장소가 아니면
@@ -99,7 +101,10 @@ pub fn begin(self: *AppSession, request: Request) !u64 {
     // 이 프로젝트에 정해 둔 지침과 기억. 못 읽으면 없이 띄운다.
     var root_buf: PathBuf = undefined;
     const base = if (launch.repo.len > 0) launch.repo else mainRepo(self, launch.folder, &root_buf) orelse launch.folder;
-    launch.extra = maru.session.task_chief.taskOptions(a, request.provider, task_chief.notes(self, a, base)) catch &.{};
+    launch.extra = maru.session.task_chief.taskOptions(a, request.provider, task_chief.notes(self, a, base), .{
+        .model = if (request.pick.model.len > 0) request.pick.model else if (request.provider == .codex) config.agent.task_codex_model else config.agent.task_claude_model,
+        .effort = if (request.pick.effort.len > 0) request.pick.effort else config.agent.task_effort,
+    }) catch &.{};
     return open(self, a, launch, .{ .prompt = name, .cwd = if (request.place == .worktree) launch.repo else launch.folder, .reserve = request.place == .worktree });
 }
 

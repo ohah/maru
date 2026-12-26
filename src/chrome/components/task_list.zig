@@ -66,7 +66,7 @@ pub const Agent = enum {
         };
     }
 };
-pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, tidy: u64, settled: bool, fold: u64, project: u64, chief_rules: u64, chief_memory: u64, stop: u64, merge_later: u64, lead_model: u64, lead_effort: u64, lead_projects: u64, overview, lead, pick: Pick, leftovers: bool, reopen: u64, past_sessions };
+pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, tidy: u64, settled: bool, fold: u64, project: u64, chief_rules: u64, chief_memory: u64, stop: u64, merge_later: u64, schedule_run: u64, schedule_toggle: u64, schedule_remove: u64, lead_model: u64, lead_effort: u64, lead_projects: u64, overview, lead, pick: Pick, leftovers: bool, reopen: u64, past_sessions };
 /// 고르는 창에 답한다 — 그 작업의 몇 번.
 pub const Pick = struct { key: u64, number: u8 };
 /// 줄 끝의 단추들. **칸이 따로다** — 같은 자리에서 ✓ 가 ✕ 로 바뀌면 치우려다 닫는다.

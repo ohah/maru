@@ -969,12 +969,20 @@ pub const AgentConfig = struct {
     lead_model: []const u8 = "",
     /// 총괄의 effort(추론 단계) — `low`·`medium`·`high`·`xhigh`·`max`, Codex 는 그 모델이 받는 것. 빈 값은 평소 설정이다. loader `agent.lead-effort`.
     lead_effort: []const u8 = "",
+    /// 새 작업들의 모델과 effort. 빈 값은 그 AI 의 평소 설정이다. 이미 도는 작업에는 닿지 않는다. loader `agent.task-claude-model` · `agent.task-codex-model` ·
+    /// `agent.task-effort`.
+    task_claude_model: []const u8 = "",
+    task_codex_model: []const u8 = "",
+    task_effort: []const u8 = "",
 
     pub const schema = .{
         .claude_dangerous_mode = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_agent_claude_dangerous_mode },
         .codex_dangerous_mode = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_agent_codex_dangerous_mode },
         .lead_model = Meta{ .section = .workspace, .doc = .cfg_agent_lead_model },
         .lead_effort = Meta{ .section = .workspace, .doc = .cfg_agent_lead_effort },
+        .task_claude_model = Meta{ .section = .workspace, .doc = .cfg_agent_task_claude_model },
+        .task_codex_model = Meta{ .section = .workspace, .doc = .cfg_agent_task_codex_model },
+        .task_effort = Meta{ .section = .workspace, .doc = .cfg_agent_task_effort },
     };
 };
 

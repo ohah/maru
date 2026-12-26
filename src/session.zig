@@ -375,6 +375,7 @@ pub const agent_hub_launch = @import("session/agent_hub_launch.zig");
 pub const agent_tools = @import("session/agent_tools.zig");
 pub const agent_draft = @import("session/agent_draft.zig");
 pub const task_chief = @import("session/task_chief.zig");
+pub const task_schedule = @import("session/task_schedule.zig");
 pub const task_launch = @import("session/task_launch.zig");
 pub const task_merge = @import("session/task_merge.zig");
 pub const task_setup = @import("session/task_setup.zig");

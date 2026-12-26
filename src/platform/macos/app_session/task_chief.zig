@@ -16,6 +16,7 @@ const project_view = @import("project_view.zig");
 const task_launch = @import("task_launch.zig");
 const task_list = @import("task_list.zig");
 const task_merge = @import("task_merge.zig");
+const task_schedule = @import("task_schedule.zig");
 const term_ops = @import("term.zig");
 const pure = maru.session.task_chief;
 const board = maru.session.task_board;
@@ -83,9 +84,7 @@ pub fn start(self: *AppSession, project: ?u64, prompt: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(self.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const folder = try std.fmt.allocPrint(a, "{s}/lead", .{std.fs.path.dirname(self.configPath()) orelse return error.NoConfigFolder});
-    try std.Io.Dir.cwd().createDirPath(self.io, folder);
-    _ = try launch(self, a, folder, configured(self).provider orelse try commonProvider(null, a), &.{}, prompt);
+    _ = try launch(self, a, try leadFolder(self, a), configured(self).provider orelse try commonProvider(null, a), &.{}, prompt);
     project_view.show(self, project);
 }
 
@@ -294,6 +293,26 @@ pub fn discovery(a: std.mem.Allocator, out: *std.ArrayList(maru.session.agent_to
     for ([_][:0]const u8{ "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "MARU_SESSION_HOST_ROOT" }) |key| {
         if (std.c.getenv(key)) |value| try out.append(a, .{ .key = key, .value = std.mem.span(value) });
     }
+}
+
+/// 앱이 총괄에게 할 말이 있다(예약해 둔 일). 없으면 띄우고 꺼져 있으면 이어서 켠다 — 어느 쪽이든 사용자가 보던 화면은 그대로다.
+pub fn wakeQuietly(self: *AppSession, text: []const u8) !void {
+    const lead = find();
+    if (lead) |found| if (found.term.agent_kind != .none or !found.term.task.ran) return queue(found.term.surface.id, text, .app);
+    const owner = if (lead) |found| found.owner else self;
+    const viewed = if (owner.tabs.items.len > 0) pane_ops.activePane(owner).activeTerm().surface.id else null;
+    if (lead) |found| try reopen(owner, found.term.surface.id, text) else {
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        _ = try launch(self, a, try leadFolder(self, a), configured(self).provider orelse try commonProvider(null, a), &.{}, text);
+    }
+    if (viewed) |surface| _ = owner.activateSurfaceById(surface);
+}
+fn leadFolder(self: *AppSession, a: std.mem.Allocator) ![]const u8 {
+    const folder = try std.fmt.allocPrint(a, "{s}/lead", .{std.fs.path.dirname(self.configPath()) orelse return error.NoConfigFolder});
+    try std.Io.Dir.cwd().createDirPath(self.io, folder);
+    return folder;
 }
 
 /// 꺼진 총괄을 하던 대화로 다시 띄운다. 남은 셸에 명령을 치지 않고 새 터미널을 연다 — 붙일 인자가 길어 셸마다 인용이 다르다.
@@ -505,6 +524,7 @@ pub fn pump(self: *AppSession) void {
     }
     pumpWraps(self);
     pumpFollowUps(self);
+    task_schedule.pump(self);
     pruneOutcomes();
 }
 
@@ -732,7 +752,7 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
     if (!caller.term.task.chief) return error.NotALeadConversation;
     const all = try members(null, a);
     const viewing: ?[]const u8 = if (caller.owner.project_view.filter) |wanted| try nameOf(wanted, a) else null;
-    if (std.mem.eql(u8, method, "tasks.list")) return json(a, .{ .viewing = viewing, .news = try newsFor(a, source), .projects = try byProject(a, all) });
+    if (std.mem.eql(u8, method, "tasks.list")) return json(a, .{ .viewing = viewing, .news = try newsFor(a, source), .schedules = if (task_schedule.items(caller.owner).len > 0) try schedules(a, caller.owner) else null, .projects = try byProject(a, all) });
     const notes_read = std.mem.eql(u8, method, "tasks.notes");
     if (notes_read or std.mem.eql(u8, method, "tasks.writeNotes") or std.mem.eql(u8, method, "tasks.new")) {
         const named: ?[]const u8 = if (params == .object) if (params.object.get("project")) |v| v.string else null else null;
@@ -750,6 +770,18 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
         }
         const now = notes(caller.owner, a, folder);
         return json(a, .{ .project = project, .instructions = now.instructions, .memory = now.memory, .applies_to = "tasks started from now on" });
+    }
+    if (std.mem.eql(u8, method, "tasks.schedule") or std.mem.eql(u8, method, "tasks.unschedule")) {
+        // 예약은 사용자만 만든다 — 예약된 턴이 예약을 늘려 가지 않게.
+        if (pure.Opened.of(agent_ops.primaryHookSlot(caller.owner, caller.term).transcript.prompt()) != .user) return error.AskTheUserFirst;
+        if (std.mem.eql(u8, method, "tasks.unschedule")) {
+            const id = ops.integer(params.object.get("id").?);
+            try task_schedule.remove(caller.owner, id);
+            return json(a, .{ .id = id, .status = "removed" });
+        }
+        const id = try task_schedule.set(caller.owner, a, params.object);
+        for (try schedules(a, caller.owner)) |entry| if (entry.id == id) return json(a, entry);
+        return error.NoSuchSchedule;
     }
     const key = ops.integer(params.object.get("id").?);
     const target = for (all) |member| {
@@ -887,7 +919,7 @@ pub fn stop(self: *AppSession, term: *Term) bool {
 /// 새 작업 띄우기(`.start`)는 부탁해 둔 일의 차례에서도 된다 — 사용자가 미리 시킨 말이 와 있다.
 fn asked(caller: Found, what: enum { start, command }) !void {
     switch (pure.Opened.of(agent_ops.primaryHookSlot(caller.owner, caller.term).transcript.prompt())) {
-        .user => {},
+        .user, .schedule => {},
         .follow_up => if (what != .start) return error.AskTheUserFirst,
         .app => return error.AskTheUserFirst,
     }
@@ -918,6 +950,21 @@ fn onlyProject(a: std.mem.Allocator, all: []const Found) !?[]const u8 {
         only = name;
     }
     return only;
+}
+
+const Scheduled = struct { id: u64, title: []const u8, note: []const u8, project: ?[]const u8, when: []const u8, next: []const u8, on: bool };
+fn schedules(a: std.mem.Allocator, self: *AppSession) ![]const Scheduled {
+    var out: std.ArrayList(Scheduled) = .empty;
+    for (task_schedule.items(self)) |*e| try out.append(a, .{
+        .id = e.id,
+        .title = try a.dupe(u8, e.title),
+        .note = try pure.quote(a, e.note, 200),
+        .project = if (e.project.len > 0) try a.dupe(u8, e.project) else null,
+        .when = try task_schedule.when(a, e),
+        .next = try task_schedule.nextText(self, a, e),
+        .on = e.on,
+    });
+    return out.items;
 }
 
 const ProjectEntry = struct { project: []const u8, on_another_computer: ?bool = null, tasks: []const Entry };
@@ -963,6 +1010,7 @@ fn new(a: std.mem.Allocator, caller: Found, project: []const u8, folder: []const
         .provider = if (p.get("agent")) |v| std.meta.stringToEnum(task_launch.Provider, v.string).? else try commonProvider(project, a),
         .place = if (own) .worktree else .here,
         .at = folder,
+        .pick = .{ .model = if (p.get("model")) |v| v.string else "", .effort = if (p.get("effort")) |v| v.string else "" },
     });
     if (viewed) |surface| _ = self.activateSurfaceById(surface);
     return json(a, .{ .id = key, .title = title, .status = "starting", .folder = if (own) "own_folder" else "project_folder" });

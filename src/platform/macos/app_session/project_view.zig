@@ -12,6 +12,7 @@ const pane_ops = @import("pane.zig");
 const task_chief = @import("task_chief.zig");
 const task_list = @import("task_list.zig");
 const task_merge = @import("task_merge.zig");
+const task_schedule = @import("task_schedule.zig");
 const list = maru.chrome.components.task_list;
 const view = maru.chrome.components.project_overview;
 const board = maru.session.task_board;
@@ -405,6 +406,7 @@ fn build(self: *AppSession, a: std.mem.Allocator, term: *Term) !view.Props {
             .{ .label = i18n.t(.project_review), .cards = review.items },
             .{ .label = i18n.t(.project_working), .cards = working.items },
             .{ .label = i18n.t(.project_resting), .cards = resting.items },
+            .{ .label = i18n.t(.schedule_section), .cards = try scheduleCards(self, a, project) },
         }),
         .notes = if (project) |name| try projectNotes(self, a, name) else &.{}, // 지침과 기억은 프로젝트마다 따로다
         .empty = i18n.t(if (project == null) .chief_empty else .project_empty),
@@ -412,6 +414,29 @@ fn build(self: *AppSession, a: std.mem.Allocator, term: *Term) !view.Props {
     };
 }
 
+/// 예약해 둔 일. 프로젝트 하나를 볼 때는 그 프로젝트의 것만이다.
+fn scheduleCards(self: *AppSession, a: std.mem.Allocator, project: ?[]const u8) ![]view.Card {
+    var out: std.ArrayList(view.Card) = .empty;
+    for (task_schedule.items(self)) |*e| {
+        if (project) |name| if (!std.mem.eql(u8, e.project, name)) continue;
+        try out.append(a, .{
+            .key = e.id,
+            .marker = .idle,
+            .title = try a.dupe(u8, e.title),
+            .project = if (project == null) try a.dupe(u8, e.project) else "",
+            .said = try a.dupe(u8, e.note),
+            // 한 번만 할 것은 그때가 곧 다음이다.
+            .meta = if (e.on and e.date.len > 0) try task_schedule.when(a, e) else try std.fmt.allocPrint(a, "{s} · {s}", .{ try task_schedule.when(a, e), try task_schedule.nextText(self, a, e) }),
+            .presses = try a.dupe(view.Press, &.{
+                .{ .label = i18n.t(.schedule_run), .intent = .{ .schedule_run = e.id } },
+                .{ .label = i18n.t(if (e.on) .schedule_pause else .schedule_resume), .intent = .{ .schedule_toggle = e.id } },
+                .{ .label = i18n.t(.schedule_remove), .intent = .{ .schedule_remove = e.id } },
+            }),
+            .still = true,
+        });
+    }
+    return out.items;
+}
 fn projectNotes(self: *AppSession, a: std.mem.Allocator, project: []const u8) ![]const view.Note {
     const key = task_list.foldKey(project);
     // 이 컴퓨터에 폴더가 없으면(SSH) 적어 둘 자리도 없다.

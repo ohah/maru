@@ -15,6 +15,7 @@ const task_leftover = @import("task_leftover.zig");
 const command_catalog = @import("../command_catalog.zig");
 const sidebar_ops = @import("sidebar.zig");
 const task_merge = @import("task_merge.zig");
+const task_schedule = @import("task_schedule.zig");
 const task_chief = @import("task_chief.zig");
 const lead_menu = @import("lead_menu.zig");
 const project_view = @import("project_view.zig");
@@ -239,6 +240,9 @@ pub fn run(self: *AppSession, intent: c.Intent) void {
         .lead_model => |key| lead_menu.openModels(self, key),
         .lead_effort => |key| lead_menu.openEfforts(self, key),
         .lead_projects => |key| lead_menu.openProjects(self, key),
+        .schedule_run => |id| task_schedule.act(self, id, .run),
+        .schedule_toggle => |id| task_schedule.act(self, id, .toggle),
+        .schedule_remove => |id| task_schedule.act(self, id, .remove),
         .merge_later => |key| if (findTerm(ownerOf(self, key) orelse return, key)) |found| task_chief.mergeLater(found.term),
         .pick => |pick| task_chief.pickOne(ownerOf(self, pick.key) orelse return, pick.key, pick.number),
         .overview => project_view.toggle(self),

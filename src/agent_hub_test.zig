@@ -10,6 +10,7 @@ comptime {
     _ = @import("session/task_board.zig");
     _ = @import("session/task_merge.zig");
     _ = @import("session/task_chief.zig");
+    _ = @import("session/task_schedule.zig");
 }
 
 test "agent hub task context round trips without changing ordinary request shape" {

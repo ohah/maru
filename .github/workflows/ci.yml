@@ -183,7 +183,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq tmux openssh-server
           python3 tools/ssh/resume_e2e.py --cli zig-out/bin/maru --shell /bin/bash --drop freeze folder tmux claude codex codex_twins opened_together claim_rules
-          python3 tools/ssh/resume_e2e.py --cli zig-out/bin/maru --shell /bin/bash --drop cut tmux claude outage
+          python3 tools/ssh/resume_e2e.py --cli zig-out/bin/maru --shell /bin/bash --drop cut tmux claude outage outage_early
       # 측정 자료나 SDK 없이 판정기의 타입·계수 계약을 지킨다. native 수집은 로컬 별도 실행이다.
       - name: Native parser evidence contracts
         run: python3 -m unittest discover -s tools/editor-native-parse-measure -p 'test_*.py'

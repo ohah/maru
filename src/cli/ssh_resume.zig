@@ -74,6 +74,9 @@ pub fn tokenIsValid(text: []const u8) bool {
 /// 로컬 표식 파일의 이름 앞부분. control socket 과 같은 폴더에 선다. 있으면 «서버에 이 세션의 자리를 적기 시작했다» 는
 /// 뜻이고, 래퍼는 **그때만** 재접속에 resume 명령을 붙인다. 없으면 이 기능이 생기기 전과 똑같이 다시 붙는다.
 pub const marker_prefix = "ssh-resume-";
+/// 이것이 뒤에 붙은 표식은 «이 실행이 서버에 한 번은 붙었다(인증이 끝났다)» 는 뜻이다. 래퍼는 이것이 있으면 재접속을
+/// 포기하지 않는다(§10.4). 자리를 적었다는 표식보다 먼저 서고, 자리를 못 적는 서버에서도 선다.
+pub const attached_suffix = ".up";
 
 pub const WatchArgs = struct {
     ctl: []const u8,

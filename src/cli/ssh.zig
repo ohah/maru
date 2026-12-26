@@ -100,6 +100,7 @@ const notify_lifecycle =
 /// (`date +%s`가 없는 환경에서는 t0이 0이라 이 판정을 건너뛴다 — 그때는 사용자가 Ctrl-C로 끊는다).
 /// **한 번이라도 2초를 넘긴 접속(`lived`)은 포기하지 않는다.** 주소가 맞는 것은 이미 증명됐고, 노트북을 열고 Wi-Fi가
 /// 붙기까지 ssh는 「Network is unreachable」로 곧바로 죽는다. 그것까지 세면 1+2+4초 만에 끝난다(사용자 실측 2026-12-26).
+/// 2초도 안 돼 끊긴 접속은 시간으로는 오타와 못 가른다. 그래서 감시 프로세스가 인증이 끝난 순간 남기는 표식(`was_up`)도 본다.
 ///
 /// **시각은 숫자인지 검사하고 쓴다.** `date`가 숫자가 아닌 것을 내면(`+%s`를 모르는 구현이 인자를 그대로
 /// 되돌리는 경우) `$((t1 - t0))`이 **문법 오류로 셸을 그 자리에서 죽인다** — 적대적 검증에서 실제로 그렇게
@@ -133,7 +134,8 @@ const resume_hooks =
     "unwatch_place() { [ -n \"$wpid\" ] || return 0; kill \"$wpid\" 2>/dev/null; wait \"$wpid\" 2>/dev/null; wpid=; }; " ++
     "has_place() { [ -n \"$rtok\" ] && [ -e \"${ctl%/*}/" ++ ssh_resume.marker_prefix ++ "$rtok\" ] || return 1; " ++
     "ssh -G \"$@\" 2>/dev/null | grep -i '^remotecommand ' | grep -qvi ' none$' && return 1; return 0; }; " ++
-    "forget_place() { [ -z \"$rtok\" ] || rm -f \"${ctl%/*}/" ++ ssh_resume.marker_prefix ++ "$rtok\"; }; ";
+    "was_up() { [ -n \"$rtok\" ] && [ -e \"${ctl%/*}/" ++ ssh_resume.marker_prefix ++ "$rtok" ++ ssh_resume.attached_suffix ++ "\" ]; }; " ++
+    "forget_place() { [ -z \"$rtok\" ] || rm -f \"${ctl%/*}/" ++ ssh_resume.marker_prefix ++ "$rtok\" \"${ctl%/*}/" ++ ssh_resume.marker_prefix ++ "$rtok" ++ ssh_resume.attached_suffix ++ "\"; }; ";
 
 const session_loop =
     // 대기: bash(= macOS의 `/bin/sh`)이고 stdin이 tty면 `read -t`로 기다려 **Enter로 즉시 건너뛸 수 있게**
@@ -183,7 +185,7 @@ const session_loop =
     "printf '\\033[?1004l\\033[?1000l\\033[?1002l\\033[?1003l\\033[?1006l\\033[?2004l\\033[?1l\\033[<16u'; " ++
     "t1=$(date +%s 2>/dev/null || printf 0); case \"$t1\" in ''|*[!0-9]*) t1=0 ;; esac; " ++
     "if [ \"$t0\" != 0 ] && [ \"$t1\" != 0 ] && [ $((t1 - t0)) -lt 2 ]; then short=$((short + 1)); else short=0; delay=1; lived=1; fi; " ++
-    "if [ \"$lived\" = 0 ] && [ \"$short\" -ge 3 ]; then printf 'maru ssh: cannot reach %s -- giving up after %s attempts\\n' \"$dest\" \"$attempt\" >&2; forget_place; return \"$rc\"; fi; " ++
+    "if [ \"$lived\" = 0 ] && [ \"$short\" -ge 3 ] && ! was_up; then printf 'maru ssh: cannot reach %s -- giving up after %s attempts\\n' \"$dest\" \"$attempt\" >&2; forget_place; return \"$rc\"; fi; " ++
     "printf 'maru ssh: connection to %s lost (ssh exit 255)\\n' \"$dest\" >&2; " ++
     "printf 'maru ssh: reconnecting in %ss (attempt %s) -- Enter: now, Ctrl-C: cancel\\n' \"$delay\" \"$attempt\" >&2; " ++
     "wait_retry \"$delay\"; " ++
@@ -1177,6 +1179,25 @@ const place_setup =
     "rcon=1; cmode=1; T=$(mktemp -d); ctl=\"$T/ctl\"; rtok=tok; rcmd='go back'; " ++
     "ssh() { [ \"$1\" = -G ] && { printf '%s\\n' \"$remote_command\"; return 0; }; n=$((n+1)); " ++
     "while [ \"$1\" = -o ]; do shift 2; done; printf 'call%s:' \"$n\"; printf '<%s>' \"$@\"; printf '\\n'; [ \"$n\" -ge 2 ] && return 0; return 255; }; ";
+
+test "재접속 루프(실행): 2초 안에 끊겼어도 인증까지 간 접속은 포기하지 않는다" {
+    // `date` 가 고정이라 모든 세션이 2초 미만이다. 시간만 보면 호스트 오타와 똑같다. 가르는 것은 감시가 남긴 표식 하나다.
+    if (builtin.os.tag != .macos and builtin.os.tag != .linux) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const setup = "rcon=1; cmode=1; T=$(mktemp -d); ctl=\"$T/ctl\"; rtok=tok; trap 'ls \"$T\"; rm -rf \"$T\"; echo swept' EXIT; begin_notify() { :; }; ";
+    const fails = "ssh() { [ \"$1\" = -G ] && return 0; n=$((n+1)); printf 'try%s\n' \"$n\"; [ \"$n\" -ge 6 ] && return 0; return 255; }; ";
+    var buf: [8192]u8 = undefined;
+    const up = try runSessionLoop(a, setup ++ ": >\"$T/ssh-resume-tok.up\"; " ++ fails, &buf);
+    try std.testing.expect(std.mem.indexOf(u8, up, "giving up") == null);
+    try std.testing.expect(std.mem.indexOf(u8, up, "try6") != null);
+    try std.testing.expect(std.mem.indexOf(u8, up, "rc=0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, up, "ssh-resume-tok") == null); // 끝나면 표식도 치운다
+    // 표식이 없으면(한 번도 인증까지 못 갔다) 예전 그대로 3번 만에 그만둔다.
+    var buf2: [8192]u8 = undefined;
+    const never = try runSessionLoop(a, setup ++ fails, &buf2);
+    try std.testing.expect(std.mem.indexOf(u8, never, "giving up") != null);
+    try std.testing.expect(std.mem.indexOf(u8, never, "try4") == null);
+}
 
 test "재접속 루프(실행): 자리를 적어 둔 세션만 다시 붙을 때 돌아가는 명령을 싣는다" {
     // 첫 접속은 평소와 같은 ssh 여야 한다 — 명령을 붙이면 서버가 인사말(motd)을 안 보여 주고 ForceCommand 서버에서는

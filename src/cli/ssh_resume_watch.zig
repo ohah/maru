@@ -13,6 +13,10 @@ const builtin = @import("builtin");
 const resume_plan = @import("ssh_resume.zig");
 
 const tick_ms = 500;
+/// 연결 소켓이 생겼는지 보는 간격. 붙자마자 끊긴 접속도 «붙었던 접속» 으로 남기려면 짧아야 한다. 로컬 파일 하나를 볼 뿐이다.
+/// 서버에 묻는 때(1초 눈금)는 이것 때문에 앞당기지 않는다. 재접속 직후에는 옛 프로그램이 내려가고 새것이 뜨는 중이라,
+/// 그 틈에 watch 가 돌기 시작하면 «셸로 내려갔다» 고 잘못 적는다(실측 2026-12-26: resume_e2e 의 claude/freeze).
+const socket_poll_ms = 100;
 /// claim 하나에 주는 시간. 넘기면 서버가 멎은 것이다.
 const claim_deadline_ms = 20_000;
 /// 연결이 생긴 뒤 이만큼 지나면 이 칸의 셸도 떴다고 본다(remote.sh claim 의 settled). 연결이 이미 있으면 셸은
@@ -82,15 +86,26 @@ const Watch = struct {
         };
     }
 
-    fn claim(self: *const Watch) bool {
+    fn connectionUp(self: *const Watch) bool {
+        std.Io.Dir.accessAbsolute(self.io, self.args.ctl, .{}) catch return false;
+        return true;
+    }
+
+    fn claim(self: *const Watch, dir: std.Io.Dir) bool {
         var tries: u6 = 0;
+        var attached = false;
         var connected: ?std.Io.Timestamp = null;
         while (tries < max_claim_tries) {
             // 소켓은 인증이 끝나야 생긴다. 사용자가 비밀번호를 치는 동안은 묻지 않고 기다린다.
-            std.Io.Dir.accessAbsolute(self.io, self.args.ctl, .{}) catch {
-                if (!self.pause(1000)) return false;
+            const ready = self.connectionUp();
+            if (ready and !attached) attached = self.mark(dir, resume_plan.attached_suffix);
+            if (!ready) {
+                for (0..1000 / socket_poll_ms) |_| {
+                    if (!self.pause(socket_poll_ms)) return false;
+                    if (!attached and self.connectionUp()) attached = self.mark(dir, resume_plan.attached_suffix);
+                }
                 continue;
-            };
+            }
             var since_buf: [24]u8 = undefined;
             const since = std.fmt.bufPrint(&since_buf, "{d}", .{@divTrunc(self.elapsedMs(self.started), 1000) + 1}) catch return false;
             const settled = if (connected) |at| (if (self.elapsedMs(at) >= settle_ms) "1" else "0") else "0";
@@ -117,9 +132,9 @@ const Watch = struct {
         return false;
     }
 
-    fn mark(self: *const Watch, dir: std.Io.Dir) bool {
-        var name_buf: [resume_plan.marker_prefix.len + resume_plan.token_len]u8 = undefined;
-        const name = std.fmt.bufPrint(&name_buf, "{s}{s}", .{ resume_plan.marker_prefix, self.args.token }) catch return false;
+    fn mark(self: *const Watch, dir: std.Io.Dir, suffix: []const u8) bool {
+        var name_buf: [resume_plan.marker_prefix.len + resume_plan.token_len + resume_plan.attached_suffix.len]u8 = undefined;
+        const name = std.fmt.bufPrint(&name_buf, "{s}{s}{s}", .{ resume_plan.marker_prefix, self.args.token, suffix }) catch return false;
         const file = dir.createFile(self.io, name, .{ .permissions = .fromMode(0o600) }) catch return false;
         file.close(self.io);
         return true;
@@ -175,10 +190,10 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, args: resume_plan.WatchArgs
         .started = std.Io.Clock.awake.now(io),
         .control_option = control_option,
     };
-    if (!self.claim()) return;
     var dir = std.Io.Dir.openDirAbsolute(io, std.fs.path.dirname(args.ctl) orelse return, .{ .iterate = true }) catch return;
     defer dir.close(io);
-    if (!self.mark(dir)) return;
+    if (!self.claim(dir)) return;
+    if (!self.mark(dir, "")) return;
     self.sweep(dir);
     self.record(dir);
 }

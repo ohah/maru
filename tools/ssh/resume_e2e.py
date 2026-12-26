@@ -253,8 +253,9 @@ exec $SHELL -l
     def places(self):
         return self.remote / '.cache/maru/ssh-resume'
 
-    def markers(self):
-        return list((self.local / '.cache/maru').glob('ssh-resume-*'))
+    def markers(self, suffix=''):
+        """'' 는 자리를 적었다는 표식, '.up' 은 서버에 한 번 붙었다는 표식이다."""
+        return [f for f in (self.local / '.cache/maru').glob('ssh-resume-*') if f.suffix == suffix]
 
     def wait_state(self, kind, count=1, seconds=40, text=''):
         """서버에 그 자리가 적힐 때까지 기다린다. 적히기 전에 끊으면 새 셸이 뜨는 것이 맞는 동작이다."""
@@ -509,7 +510,7 @@ def turned_off(w, how):
     w.drop(how)
     p.ready()
     assert p.ask('pwd').endswith('/r')
-    assert not w.places().exists() and not w.markers()
+    assert not w.places().exists() and not w.markers() and not w.markers('.up')
 
 
 def restricted(w, how):
@@ -525,8 +526,6 @@ def restricted(w, how):
 def outage(w, how):
     p = w.open()
     p.ready()
-    # maru ssh 는 2초를 넘긴 접속만 «붙었던 접속» 으로 센다(§10.4). 빠른 러너는 그 전에 여기까지 끝내고 끊어 버린다.
-    p.pump(2.1)
     p.send('tmux -f /dev/null new-session -s work')
     p.expect(r'\[work')
     inside = p.ask('echo $$')
@@ -541,6 +540,28 @@ def outage(w, how):
     p.expect(r'\[work', 6 if sys.platform == 'darwin' else 20, back)
     p.pump(1)
     assert p.ask('echo $$') == inside, 'tmux 안의 셸이 바뀌었다'
+
+
+def outage_early(w, how):
+    # 시계를 멈춰 모든 접속이 «2초를 못 넘긴» 것으로 보이게 한다. 붙자마자 끊긴 접속과 같다. 인증까지 갔으므로 포기하면 안 된다.
+    clock = w.root / 'bin/date'
+    clock.write_text('#!/bin/sh\necho 100\n')
+    clock.chmod(0o755)
+    p = w.open()
+    p.ready()
+    end = time.monotonic() + 1
+    while not w.markers('.up'):
+        assert time.monotonic() < end, '붙었다는 표식이 안 섰다'
+        p.pump(0.02)
+    w.proxy.refuse = True
+    at = w.drop(how)[0]
+    p.expect(r'reconnecting in 8s \(attempt 4\)', 40, at)
+    w.proxy.refuse = False
+    p.send('')
+    p.ready()
+    p.send('exit')
+    assert p.finished(15) == 0
+    assert not w.markers('') and not w.markers('.up'), '표식이 남았다'
 
 
 def remote_command(w, how):
@@ -562,11 +583,11 @@ def closed_tab(w, how):
     w.panes.remove(p)
     p.close()
     time.sleep(1.5)
-    assert not w.markers(), w.markers()
+    assert not w.markers() and not w.markers('.up'), w.markers() + w.markers('.up')
     assert not [l for l in w.leftovers() if '__ssh-resume-watch' in l], w.leftovers()
 
 
-CASES = {f.__name__: f for f in (folder, tmux, tmux_exec, tmux_gone, claude, codex, codex_twins, two_panes, opened_together, claim_rules, turned_off, restricted, outage, remote_command, closed_tab)}
+CASES = {f.__name__: f for f in (folder, tmux, tmux_exec, tmux_gone, claude, codex, codex_twins, two_panes, opened_together, claim_rules, turned_off, restricted, outage, outage_early, remote_command, closed_tab)}
 
 
 def main():

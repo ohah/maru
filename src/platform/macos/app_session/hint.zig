@@ -28,6 +28,7 @@ pub fn at(self: *const AppSession) ?Hint {
             .changes => .hint_task_changes,
             .finish => .hint_task_finish,
             .tidy => .hint_task_tidy,
+            .chief => .hint_task_chief,
             // 줄에는 두 줄까지만 보인다 — 비슷하게 시킨 작업은 앞이 같아 뒤를 봐야 가른다.
             .open => |id| {
                 const title = task_list.cutTitle(self, id) orelse return null;

@@ -31,6 +31,7 @@ pub fn run(io: std.Io, allocator: std.mem.Allocator, args: anytype, stdout: *std
     while (args.next()) |a| try collected.append(allocator, a);
     switch (mcp.invocation(collected.items)) {
         .serve => {},
+        .serve_tasks => mcp.toolset = .tasks,
         .help => {
             try stdout.writeAll(mcp.usage);
             return stdout.flush();

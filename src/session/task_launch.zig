@@ -276,7 +276,7 @@ pub fn resumeArgs(a: std.mem.Allocator, provider: agent_role.Provider, shell: []
 
 /// `--` 뒤에 놓일 할 일 글(비면 null). `--` 가 옵션 해석을 끝내지만, claude 의 인자 해석기는 `--` 뒤의 첫 낱말도 하위 명령과
 /// 견준다 — 할 일이 `update` 한 낱말이면 그 명령이 돈다. 낱말 하나뿐이면 빈칸을 붙여 이름과 어긋나게 한다.
-fn promptArg(a: std.mem.Allocator, raw: []const u8) !?[]const u8 {
+pub fn promptArg(a: std.mem.Allocator, raw: []const u8) !?[]const u8 {
     const text = std.mem.trim(u8, raw, " \t\r\n");
     if (text.len == 0) return null;
     if (std.mem.indexOfAny(u8, text, " \t\r\n") == null) return try std.fmt.allocPrint(a, "{s} ", .{text});

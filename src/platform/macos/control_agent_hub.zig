@@ -675,9 +675,7 @@ pub const Instance = struct {
             .{ .key = "MARU_HUB_TASK", .value = try std.fmt.allocPrint(temp, "{d}", .{task orelse 0}) },
             .{ .key = "MARU_HUB_INCARNATION", .value = try std.fmt.allocPrint(temp, "{d}", .{ticket.incarnation}) },
         });
-        for ([_][:0]const u8{ "HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "MARU_SESSION_HOST_ROOT" }) |key| {
-            if (std.c.getenv(key)) |value| try mcp_env.append(temp, .{ .key = key, .value = std.mem.span(value) });
-        }
+        try @import("app_session/task_chief.zig").discovery(temp, &mcp_env);
         const slot_index = self.ticketIndex(ticket) orelse return error.StaleStart;
         const launch_slot = self.slotAt(slot_index);
         var launch = try maru.session.agent_hub_launch.Launch.init(temp, .{

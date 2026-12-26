@@ -7677,6 +7677,11 @@ fn handleAutomationRequest(server: *control_server_mod.ControlServer, refs: []co
                     automationError(server, pending, req.id, err);
                     return true;
                 } };
+            } else if (std.mem.startsWith(u8, req.spec.wire, "tasks.")) blk: {
+                break :blk .{ .value = @import("app_session/task_chief.zig").execute(arena, pending.browser_pane.?, req.spec.wire, req.params) catch |err| {
+                    automationError(server, pending, req.id, err);
+                    return true;
+                } };
             } else automation_ops.execute(arena, refs, req.spec, req.params) catch |err| {
                 automationError(server, pending, req.id, err);
                 return true;

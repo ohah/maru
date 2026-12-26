@@ -66,7 +66,7 @@ pub const Agent = enum {
         };
     }
 };
-pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, tidy: u64, settled: bool, fold: u64, leftovers: bool, reopen: u64, past_sessions };
+pub const Intent = union(enum) { mode: Mode, new_task, open: u64, settle: u64, close: u64, restart: u64, changes: u64, finish: u64, tidy: u64, settled: bool, fold: u64, chief: u64, leftovers: bool, reopen: u64, past_sessions };
 /// 줄 끝의 단추들. **칸이 따로다** — 같은 자리에서 ✓ 가 ✕ 로 바뀌면 치우려다 닫는다.
 pub const Buttons = struct {
     /// 확인하고 치우기.
@@ -78,6 +78,8 @@ pub const Task = struct {
     key: u64,
     marker: Marker,
     agent: Agent = .none,
+    /// 프로젝트의 총괄 대화 — 쉬고 있어도 빈자리 대신 제 표시를 둔다.
+    chief: bool = false,
     title: []const u8,
     /// 0 이 아니면 이름을 고치는 중 — 제목 자리를 이만큼(한두 줄) 비워 둔다. 글과 caret 은 host 가 그 위에 그린다.
     edit_lines: u8 = 0,
@@ -102,6 +104,8 @@ pub const Head = struct {
     count: u32 = 0,
     unread: u32 = 0,
     running: bool = false,
+    /// 총괄 대화를 여는 단추를 둔다.
+    offer_chief: bool = false,
 };
 /// 멈춘 작업이 바꾼 것 — 그 작업 줄 바로 아래의 띠. 왼쪽을 누르면 변경을 보고, 오른쪽 단추는 합치기 목록을 연다.
 pub const Result = struct {
@@ -145,6 +149,7 @@ pub const Labels = struct {
     changes: []const u8 = "",
     finish: []const u8 = "",
     tidy: []const u8 = "",
+    chief: []const u8 = "",
 };
 pub const Props = struct {
     mode: Mode,
@@ -233,7 +238,7 @@ pub const Frame = struct {
             var content: f32 = 0;
             for (p.lines) |line| {
                 const node = switch (line) {
-                    .head => |h| try b.head(h, pad, p.width),
+                    .head => |h| try b.head(h, p.labels, pad, p.width, p.scale_milli),
                     .task => |t| try b.task(t, p.labels, pad, p.width),
                     .result => |r| try b.result(r, p.labels, pad, p.width, p.scale_milli),
                     .settled => |s| try b.settled(s.label, s.open, pad, p.width),
@@ -477,7 +482,7 @@ const Builder = struct {
             .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .focusable = true },
         }, nodes);
     }
-    fn head(self: *Builder, h: Head, pad: f32, width: f32) !tree.UiNode {
+    fn head(self: *Builder, h: Head, labels: Labels, pad: f32, width: f32, scale_milli: u32) !tree.UiNode {
         const height = @round(self.row * 1.4);
         const key = h.key orelse {
             const only = try self.a.alloc(tree.UiNode, 1);
@@ -493,12 +498,21 @@ const Builder = struct {
         const spin: f32 = if (h.folded and h.running) self.row else 0;
         const dots: f32 = if (h.folded and h.unread > 0) @round(self.row * 1.6) else 0;
         const total: f32 = if (h.folded) @round(self.row * 1.2) else 0;
-        const nodes = try self.a.alloc(tree.UiNode, 5);
+        const em = @as(f32, @floatFromInt(typography.token(.metadata).point_size)) * @as(f32, @floatFromInt(scale_milli)) / 1000;
+        const chief: f32 = if (h.offer_chief) @min(@ceil(textEms(labels.chief) * em) + self.row * 0.8, width / 2) else 0;
+        const nodes = try self.a.alloc(tree.UiNode, 6);
         nodes[0] = try self.text(if (h.folded) "▸" else "▾", height, .{ .role = .metadata, .tone = .muted, .width = .{ .px = arrow } });
-        nodes[1] = try self.text(h.label, height, .{ .role = .metadata, .tone = .muted, .bold = true, .width = .{ .px = @max(width - pad * 2 - arrow - spin - dots - total, 0) } });
+        nodes[1] = try self.text(h.label, height, .{ .role = .metadata, .tone = .muted, .bold = true, .width = .{ .px = @max(width - pad * 2 - arrow - spin - dots - total - chief, 0) } });
         nodes[2] = if (spin > 0) try self.spinner(height, spin) else try self.text("", height, .{ .width = .{ .px = 0 } });
         nodes[3] = try self.text(if (dots > 0) try std.fmt.allocPrint(self.a, "● {d}", .{h.unread}) else "", height, .{ .role = .metadata, .color = .diagnostic_info, .width = .{ .px = dots } });
         nodes[4] = try self.text(if (total > 0) try std.fmt.allocPrint(self.a, "{d}", .{h.count}) else "", height, .{ .role = .metadata, .tone = .muted, .centered = true, .width = .{ .px = total } });
+        nodes[5] = if (chief == 0) try self.text("", height, .{ .width = .{ .px = 0 } }) else button: {
+            const inset = @round(height * 0.12);
+            var small = fixed(height - inset * 2);
+            small.width = .{ .px = chief };
+            small.margin = .{ .top = inset };
+            break :button try self.button(labels.chief, labels.chief, .{ .chief = key }, small, false, .metadata, .{ .background = .inset_bg, .foreground = .surface_fg, .border_widths_px = @splat(0), .corner_radii_px = @splat(4) });
+        };
         var style = fixed(height);
         style.padding = .{ .left = pad, .right = pad };
         return tree.card(.{ .id = node_id, .action = act, .cursor = .press, .direction = .row, .style = style, .paint = flat(false), .semantics = .{ .role = .button, .label = nodes[1].props.text.value, .selected = !h.folded, .focusable = true } }, nodes);
@@ -636,7 +650,7 @@ const Builder = struct {
         body_style.width = .{ .px = body_w };
 
         const cells = try self.a.alloc(tree.UiNode, 2);
-        cells[0] = try self.mark(t.marker, line, mark_w);
+        cells[0] = if (t.chief and (t.marker == .idle or t.marker == .unknown)) try self.text("◎", line, .{ .role = .metadata, .tone = .muted, .width = .{ .px = mark_w } }) else try self.mark(t.marker, line, mark_w);
         cells[1] = tree.container(.{ .id = self.id(), .style = body_style }, texts);
         var style = fixed(height);
         style.padding = .{ .left = pad, .right = pad, .top = @round(pad * 0.75), .bottom = @round(pad * 0.75) };

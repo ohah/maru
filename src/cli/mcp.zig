@@ -285,6 +285,19 @@ const automation_tools = blk: {
 };
 pub const tools = existing_tools ++ automation_tools;
 
+/// 이 서버가 내는 도구. `tasks` 는 총괄 대화가 쓰는 것만이다 — 나머지까지 실으면 총괄이 다른 터미널의 키를 직접 누르는 길을 고른다.
+/// 보통 서버에서는 거꾸로 그것들을 뺀다(총괄이 아니면 거절당한다). 프로세스마다 하나다(`run` 이 시작할 때 정한다).
+pub const Toolset = enum { all, tasks };
+pub var toolset: Toolset = .all;
+fn offeredCount() usize {
+    var n: usize = 0;
+    for (&tools) |*tool| n += @intFromBool(offered(tool));
+    return n;
+}
+fn offered(tool: *const Tool) bool {
+    return (toolset == .tasks) == std.mem.startsWith(u8, tool.name, "tasks_");
+}
+
 /// 결과를 그림으로 돌려주는 도구(CLI 가 표준 출력에 PNG 바이트를 쓴다).
 pub fn returnsImage(tool: *const Tool) bool {
     return std.mem.eql(u8, tool.subcommand, "screenshot");
@@ -315,10 +328,11 @@ fn valueDeeperThan(v: std.json.Value, depth: usize, limit: usize) bool {
 
 /// `maru mcp` 의 인자 — 없으면 서버, `--help`·`-h` 면 사용법, 그 밖은 usage 오류(W9f 적대 리뷰 2 회차: 모두 무시해 터미널에서 `--help` 를
 /// 치면 말없이 입력을 기다렸다).
-pub const Invocation = enum { serve, help, bad };
+pub const Invocation = enum { serve, serve_tasks, help, bad };
 
 pub fn invocation(args: []const []const u8) Invocation {
     if (args.len == 0) return .serve;
+    if (args.len == 2 and std.mem.eql(u8, args[0], "--tools") and std.mem.eql(u8, args[1], "tasks")) return .serve_tasks;
     if (args.len == 1 and (std.mem.eql(u8, args[0], "--help") or std.mem.eql(u8, args[0], "-h"))) return .help;
     return .bad;
 }
@@ -332,17 +346,18 @@ pub const ask_wait_text = std.fmt.comptimePrint("{d} minutes", .{ask_wait_minute
 pub const ask_wait_ms: u64 = @as(u64, ask_wait_minutes) * std.time.ms_per_min;
 
 pub const usage =
-    \\usage: maru mcp
+    \\usage: maru mcp [--tools tasks]
     \\Serve browser commands and read-only session metadata as MCP tools over stdio (one JSON-RPC message per line).
     \\Add it to an agent, for example: claude mcp add maru -- maru mcp
     \\
 ++ "Set the agent's tool timeout for this server to at least " ++ ask_wait_text ++ ": a call such as a trace or a large upload takes that long.\n" ++
     \\Run it from a maru pane — requests act for that pane (see `maru browser --help`).
+    \\`--tools tasks` serves only the tools of a project's lead conversation, which Maru starts itself.
     \\
 ;
 
 pub fn findTool(name: []const u8) ?*const Tool {
-    for (&tools) |*t| if (std.mem.eql(u8, t.name, name)) return t;
+    for (&tools) |*t| if (offered(t) and std.mem.eql(u8, t.name, name)) return t;
     return null;
 }
 
@@ -716,7 +731,7 @@ fn initializeResult(gpa: std.mem.Allocator, id: cp.Id, params: ?std.json.Value) 
         s.write(server_version) catch |e| break :blk e;
         s.endObject() catch |e| break :blk e;
         s.objectField("instructions") catch |e| break :blk e;
-        s.write(instructions) catch |e| break :blk e;
+        s.write(if (toolset == .tasks) "Tools for the lead conversation of one Maru project. Your system prompt says how to use them." else instructions) catch |e| break :blk e;
         s.endObject() catch |e| break :blk e;
         s.endObject() catch |e| break :blk e;
     }) catch return error.OutOfMemory;
@@ -903,6 +918,7 @@ fn toolsListResult(gpa: std.mem.Allocator, id: cp.Id) std.mem.Allocator.Error![]
         s.objectField("tools") catch |e| break :blk e;
         s.beginArray() catch |e| break :blk e;
         for (&tools) |*t| {
+            if (!offered(t)) continue;
             s.beginObject() catch |e| break :blk e;
             s.objectField("name") catch |e| break :blk e;
             s.write(t.name) catch |e| break :blk e;
@@ -979,11 +995,30 @@ pub fn toolResult(gpa: std.mem.Allocator, id: cp.Id, text: []const u8, is_error:
 const testing = std.testing;
 const browser = @import("browser.zig");
 
+test "MCP `--tools tasks` 는 총괄의 도구만 내고, 보통 서버는 그것들을 빼고 낸다" {
+    try testing.expectEqual(Invocation.serve_tasks, invocation(&.{ "--tools", "tasks" }));
+    for ([_][]const []const u8{ &.{"--tools"}, &.{ "--tools", "all" }, &.{ "--tools", "tasks", "x" } }) |args| try testing.expectEqual(Invocation.bad, invocation(args));
+    defer toolset = .all;
+    for ([_]Toolset{ .all, .tasks }) |set| {
+        toolset = set;
+        var arena = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena.deinit();
+        const r = (try handleLine(testing.allocator, arena.allocator(), "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}")).reply;
+        defer testing.allocator.free(r);
+        try testing.expectEqual(set == .tasks, std.mem.indexOf(u8, r, "\"tasks_send\"") != null);
+        try testing.expectEqual(set == .all, std.mem.indexOf(u8, r, "\"session_send_keys\"") != null);
+        try testing.expectEqual(set == .all, findTool("browser_open") != null);
+        try testing.expectEqual(set == .tasks, findTool("tasks_list") != null);
+    }
+}
+
 test "automation MCP every command roundtrips through the CLI and rejects injected authority" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    defer toolset = .all;
     for (&automation_registry.specs) |*spec| {
+        toolset = if (std.mem.eql(u8, spec.group, "tasks")) .tasks else .all;
         const tool = findTool(spec.tool).?;
         var params: std.json.ObjectMap = .empty;
         for (spec.fields) |field| {
@@ -1166,7 +1201,7 @@ test "M10: instructions 와 모든 도구 설명(실제 응답)이 클라이언�
         return error.TestUnexpectedResult;
     }
     const listed = try servedToolDescriptions(arena);
-    try testing.expectEqual(tools.len, listed.len);
+    try testing.expectEqual(offeredCount(), listed.len);
     for (listed) |t| {
         const d = t.object.get("description").?.string;
         if (try overClientCap(d)) {
@@ -1246,7 +1281,7 @@ test "W9f: JSON-RPC — initialize 는 아는 판으로, tools/list·ping·모�
         defer testing.allocator.free(r);
         const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, r, .{});
         defer parsed.deinit();
-        try testing.expectEqual(tools.len, parsed.value.object.get("result").?.object.get("tools").?.array.items.len);
+        try testing.expectEqual(offeredCount(), parsed.value.object.get("result").?.object.get("tools").?.array.items.len);
     }
     try testing.expect(try handleLine(testing.allocator, arena, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}") == .none);
     {
@@ -1617,15 +1652,16 @@ test "W9f 적대 리뷰 4 회차: 인자가 틀린 도구 호출은 isError 결�
     defer testing.allocator.free(l);
     const lp = try std.json.parseFromSlice(std.json.Value, testing.allocator, l, .{});
     defer lp.deinit();
-    for (lp.value.object.get("result").?.object.get("tools").?.array.items, 0..) |t, i| {
+    for (lp.value.object.get("result").?.object.get("tools").?.array.items) |t| {
+        const tool = findTool(t.object.get("name").?.string).?;
         const req = t.object.get("inputSchema").?.object.get("required").?.array.items;
         var n: usize = 0;
-        for (tools[i].args) |a| if (a.required) {
+        for (tool.args) |a| if (a.required) {
             n += 1;
         };
         try testing.expectEqual(n, req.len);
         for (req) |k| {
-            const arg = for (tools[i].args) |a| {
+            const arg = for (tool.args) |a| {
                 if (std.mem.eql(u8, a.key, k.string)) break a;
             } else return error.TestUnexpectedResult;
             try testing.expect(arg.required);

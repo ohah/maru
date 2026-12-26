@@ -138,7 +138,9 @@ pub fn pendingNotification(self: *AppSession) ?PendingNotification {
                             .attention => maru.i18n.t(.agent_hook_notice_attention),
                             .none => unreachable,
                         };
-                        if (emitNotification(self, tab, term, focused_term, title, notice.body)) |n| return n;
+                        // 총괄이 소식을 옮겨 적은 것뿐이면 알리지 않는다 — 그 작업의 알림이 이미 떴다.
+                        const echoed = notice.kind == .done and term.task.chief and maru.session.task_chief.isRelayed(agent_ops.primaryHookSlot(self, term).transcript.prompt());
+                        if (!echoed) if (emitNotification(self, tab, term, focused_term, title, notice.body)) |n| return n;
                     }
                 }
                 // host-backed Term은 코어가 placeholder라 OSC 알림이 host에 있다 — 값싼 코어 drain에서 건너뛰고

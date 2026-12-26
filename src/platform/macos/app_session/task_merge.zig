@@ -437,6 +437,12 @@ pub fn mark(self: *AppSession, key: u64) u64 {
     return std.hash.Wyhash.hash(2, std.mem.sliceAsBytes(&[_]u64{ survey.files, survey.added, survey.removed }));
 }
 
+/// 멈춘 작업이 바꾼 파일 수. 모르거나 없으면 null.
+pub fn changedFiles(self: *AppSession, key: u64) ?u64 {
+    if (offers(self, key).len == 0) return null;
+    return entryOf(self, key).?.result().?.files;
+}
+
 /// 작업 줄 아래에 붙을 결과 띠. 도는 중이거나 바뀐 것이 없으면 없다.
 pub fn line(self: *AppSession, a: std.mem.Allocator, key: u64, selected: bool) !?c.Line {
     if (noteFor(self, key)) |note| return .{ .result = .{ .key = key, .note = note, .selected = selected } };

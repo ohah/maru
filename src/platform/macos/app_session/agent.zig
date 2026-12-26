@@ -85,11 +85,16 @@ pub const AgentResumeLaunch = struct {
     shell_args: []const []const u8 = &.{},
     shell_command: ?[]const u8 = null,
     shell_plan: ?maru.agent_shell.Plan = null,
+    /// 되살리는 대화가 프로젝트의 총괄이다 — 도구를 다시 붙인다. 못 붙이면 보통 대화로라도 잇는다.
+    chief: bool = false,
+    chief_args: ?std.heap.ArenaAllocator = null,
     /// 조립된 provider argv(`argv[0]` 이 provider 실행 파일 이름). 탭 제목·command 이름에 쓴다.
     argv: []const []const u8 = &.{},
 
     pub fn deinit(self: *AgentResumeLaunch, allocator: std.mem.Allocator) void {
         _ = allocator;
+        if (self.chief_args) |*arena| arena.deinit();
+        self.chief_args = null;
         if (self.shell_plan) |*plan| plan.deinit();
         self.shell_plan = null;
         self.shell_command = null;
@@ -101,7 +106,15 @@ pub const AgentResumeLaunch = struct {
         errdefer self.argv = &.{};
         // argv 조립은 **OS 중립 층**이 소유한다. 여기서 조립하면 "기록된 권한 모드를 그대로 되살린다" 는
         // 규칙이 macOS 파일에만 살아, 다른 플랫폼이 재개를 붙일 때 조용히 빠진다.
-        const args = agent_session_archive.resumeArgvFor(target, &self.argv_buf);
+        var args: []const []const u8 = agent_session_archive.resumeArgvFor(target, &self.argv_buf);
+        if (self.chief) {
+            self.chief_args = .init(session.allocator);
+            const a = self.chief_args.?.allocator();
+            const provider: maru.agent_role.Provider = if (target.provider == .codex) .codex else .claude;
+            if (@import("task_chief.zig").options(session, a, provider)) |extra| {
+                args = try std.mem.concat(a, []const u8, &.{ args, extra });
+            } else |_| {}
+        }
         self.argv = args;
         if (builtin.is_test) if (test_provider_executable) |fake| {
             req.command = fake;
@@ -614,6 +627,7 @@ pub fn noteAgentKind(self: *AppSession, term: *Term, kind: AgentKind, displayed:
     // 저장돼 재부팅 뒤 엉뚱한 대화를 이어간다. 없음 → 에이전트는 지우지 않는다 — 훅의 `SessionStart` 가 프로세스
     // 판정보다 먼저 올 수 있어, 지우면 방금 받은 새 신원을 잃는다.
     if (prev != .none) {
+        rememberEndedTalk(term, if (prev == .codex) .codex else .claude);
         term.hook.transcript.setIdentity("");
         forgetSavedResume(term);
     }
@@ -627,6 +641,23 @@ pub fn noteAgentKind(self: *AppSession, term: *Term, kind: AgentKind, displayed:
     // displayed와 관계없이 재투영한다 — metal_dirty만으로는 캐시된 행이 추가·제거되지 않는다.
     resetAgentObservationForKindChange(term);
     sidebar_ops.rebuildSidebar(self) catch {};
+}
+
+fn rememberEndedTalk(term: *Term, provider: agent_session_archive.Provider) void {
+    const cache = &term.hook.transcript;
+    const live = if (cache.identity_provider == @as(maru.session.agent_transcript.IdentityProvider, if (provider == .codex) .codex else .claude)) cache.identity() else "";
+    // 앱을 다시 켠 뒤로 훅이 온 적이 없으면 파일이 알던 것이 그 대화다.
+    const id = if (live.len > 0) live else if (term.rt.saved_resume_provider == provider) term.rt.saved_resume_id_buf[0..term.rt.saved_resume_id_len] else "";
+    term.rt.ended_talk_provider = provider;
+    term.rt.ended_talk_len = if (agent_session_archive.isResumableSessionId(id)) @intCast(id.len) else 0;
+    @memcpy(term.rt.ended_talk_buf[0..term.rt.ended_talk_len], id[0..term.rt.ended_talk_len]);
+}
+/// 이 칸에서 끝난 그 에이전트의 대화 번호(모르면 빈 글). 실행 인자가 되므로 모양이 맞는 것만 든다.
+pub fn endedTalk(term: *const Term, provider: maru.agent_role.Provider) []const u8 {
+    return if (term.agent_kind == .none and term.rt.ended_talk_provider == @as(agent_session_archive.Provider, if (provider == .codex) .codex else .claude))
+        term.rt.ended_talk_buf[0..term.rt.ended_talk_len]
+    else
+        "";
 }
 
 pub fn pollAgentKinds(self: *AppSession) void {

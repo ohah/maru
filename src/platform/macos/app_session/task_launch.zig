@@ -102,6 +102,12 @@ pub fn resumeFolder(self: *AppSession, folder: []const u8, provider: Provider, n
     }, .{ .prompt = name, .cwd = folder, .reserve = true, .resumed = true });
 }
 
+/// 총괄 대화의 터미널을 띄운다. 인자는 부르는 쪽(`task_chief.zig`)이 `resume_args` 에 다 지어 온다.
+pub fn openChief(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch) !void {
+    if (self.tabsBlocked()) return error.TabsBlocked;
+    try open(self, a, launch, .{ .prompt = maru.i18n.t(.chief_title), .cwd = launch.folder, .resumed = true, .chief = true });
+}
+
 const Opening = struct {
     /// 할 일 글(이름을 짓는다). 이어 여는 폴더면 그 이름이다.
     prompt: []const u8,
@@ -110,6 +116,7 @@ const Opening = struct {
     reserve: bool = false,
     /// 하던 대화를 잇는다.
     resumed: bool = false,
+    chief: bool = false,
 };
 
 fn open(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, how: Opening) !void {
@@ -140,12 +147,15 @@ fn open(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, how: Openi
         .codex => .codex,
     };
     mark.prompted = !how.resumed and std.mem.trim(u8, how.prompt, " \t\r\n").len > 0;
-    mark.worked = how.resumed; // 꺼지면 처음부터가 아니라 다시 그 대화로
+    mark.worked = how.resumed and !how.chief; // 꺼지면 처음부터가 아니라 다시 그 대화로
+    mark.chief = how.chief;
     if (reserved) |folder| reservations.appendAssumeCapacity(.{ .folder = folder, .surface = tab.activePane().activeTerm().surface.id });
 
     var title_buf: [pure.max_title_bytes]u8 = undefined;
     // 이름은 덤이다 — 못 붙여도 이미 뜬 작업을 무르지 않는다.
     tab.custom_name = self.dupeCustomName(pure.title(how.prompt, &title_buf)) catch null;
+    // 총괄은 하는 말이 바뀌어도 늘 같은 이름이다 — 터미널 탭도 그렇게.
+    if (how.chief) tab.activePane().activeTerm().surface.custom_name = self.dupeCustomName(how.prompt) catch null;
     sidebar_ops.rebuildSidebar(self) catch {};
     self.metal_dirty = true;
     self.workspaceChanged(.naming);

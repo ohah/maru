@@ -909,6 +909,7 @@ pub fn sendCommittedTextTo(self: *AppSession, target_id: u64, bytes: []const u8)
     // handleKeyEvent를 우회하므로 terminal input 회계를 여기서 직접 한다(\n→\r는 1:1이라 byte 수 동일).
     self.total_terminal_input_events += 1;
     self.total_terminal_input_bytes += bytes.len;
+    @import("task_chief.zig").noteTyped(self, target_id, bytes);
     // 선택 해제도 같은 이유로 여기가 사이트다 — macOS는 평범한 글자 입력을 IME 확정으로 커밋해
     // handleKeyEvent를 우회하므로(mouse-hide-while-typing과 같은 사정), 키 경로에만 걸면 실제 타이핑에
     // 반응하지 않는다. 바이트가 **실제로 큐에 수락된 뒤에만** 해제해 폐기된 확정이 하이라이트를 지우지 않게 한다.
@@ -965,6 +966,8 @@ pub fn routeTerminalCommittedWithReplay(self: *AppSession, target_id: u64, text:
     if (!queueInputPair(self, target_id, text, true, replay)) return false;
     self.total_terminal_input_events += 2;
     self.total_terminal_input_bytes += text.len + replay.len;
+    @import("task_chief.zig").noteTyped(self, target_id, text);
+    @import("task_chief.zig").noteKey(self, target_id, event);
     // 확정+replay 쌍도 타이핑이다 — sendCommittedTextTo와 같은 규율로 수락 후에만 선택을 해제한다.
     if (self.loaded_config.config.input.selection_clear_on_typing) term_ops.clearSurfaceSelection(self, target_id);
     self.flushPendingPaste();

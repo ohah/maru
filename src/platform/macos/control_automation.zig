@@ -175,6 +175,7 @@ pub fn execute(a: std.mem.Allocator, refs: []const Ref, spec: *const registry.Sp
                 }
             }
             if (!session.enqueueInputBytes(target, bytes.items, false)) return error.InputRejected;
+            @import("app_session/task_chief.zig").noteTyped(session, target, bytes.items);
             return .{ .value = try json(a, .{ .status = "queued", .id = target, .bytes = bytes.items.len }) };
         }
         if (session.anyOverlayOpen()) return error.OverlayBusy;

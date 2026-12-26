@@ -460,6 +460,7 @@ pub fn rebootRevivalSpawn(
     } else if (restoreCwdReachable(sm.cwd)) {
         out.req.cwd = sm.cwd;
     }
+    if (sm.task) |mark| launch.chief = mark.chief;
     try launch.apply(self, found.target, &out.req);
     out.title = ar.provider.label();
     out.command = launch.argv[0];

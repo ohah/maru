@@ -184,7 +184,8 @@ src/
                         IME 조합 수명, 커밋 텍스트, 키 힌트, 전역 핫키, F12), notification.zig(알림·벨 — OSC 9/777
                         수신과 방출, 이력·읽음 상태, 패널·배지, 벨 플래시, 원격 폴링, F13), agent.zig(에이전트 관측 —
                         상태·종류·트랜스크립트 폴링, 상태줄, 스피너, 사이드바 행, 세션 재개, F14.
-                        지난 대화를 고르는 창은 여기가 아니라 past_sessions.zig 소유다), git.zig(git·SCM — 저장소 탐지,
+                        지난 대화를 고르는 창은 여기가 아니라 past_sessions.zig 소유다), task_chief.zig(프로젝트의 총괄 대화 —
+                        띄우기 · 말 전하기 · 소식 · 총괄의 도구, docs/task-chief.md), git.zig(git·SCM — 저장소 탐지,
                         브랜치·상태 갱신, SCM 뷰 행, diff term, F15), term.zig(term·surface — 생성/파괴·등록·
                         조회·포커스·종료, F16. `Term`/`Surface`가 거의 모든 도메인에 걸리므로 경계를 이름이 아니라
                         내용으로 잡았다), debug_fixtures.zig(`MARU_*` 환경변수 게이트로 사이드바 접힘·가짜 브랜치·

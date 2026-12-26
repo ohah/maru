@@ -1,5 +1,5 @@
 //! 「새 작업」 입력창(⌘⇧N) — 할 일을 여러 줄로 적고, 어느 AI 로 어디서 돌릴지 아래 줄에서 고른다. 그림과 편집은
-//! `chrome/components/task_composer.zig`, AI 를 띄우는 일은 `task_launch.zig`(새 작업)와 `control_agent_hub.zig`(총괄)가 하고,
+//! `chrome/components/task_composer.zig`, AI 를 띄우는 일은 `task_launch.zig`(새 작업)와 `task_chief.zig`(총괄 대화)가 하고,
 //! 여기는 그 둘과 앱(클립보드·끌어 놓기·알림)을 잇는다.
 const std = @import("std");
 const builtin = @import("builtin");
@@ -7,7 +7,7 @@ const maru = @import("maru");
 const root = @import("../app_session.zig");
 const task_launch = @import("task_launch.zig");
 const ime = @import("task_composer_ime.zig");
-const broker = @import("../control_agent_hub.zig");
+const task_chief = @import("task_chief.zig");
 const AppSession = root.AppSession;
 const chrome = maru.chrome;
 const i18n = maru.i18n;
@@ -18,16 +18,17 @@ pub const Method = enum {
     codex_worktree,
     claude_here,
     codex_here,
-    controller,
+    /// 이 프로젝트의 총괄 대화에 맡긴다 — 없으면 띄운다.
+    chief,
 
-    /// 총괄은 따로 뜨므로(`broker.start`) 새 작업의 provider·place 가 없다.
+    /// 총괄은 프로젝트에 하나라 새 작업의 provider·place 가 없다.
     fn target(self: Method) ?struct { provider: task_launch.Provider, place: task_launch.Place } {
         return switch (self) {
             .claude_worktree => .{ .provider = .claude, .place = .worktree },
             .codex_worktree => .{ .provider = .codex, .place = .worktree },
             .claude_here => .{ .provider = .claude, .place = .here },
             .codex_here => .{ .provider = .codex, .place = .here },
-            .controller => null,
+            .chief => null,
         };
     }
 };
@@ -66,7 +67,7 @@ pub const State = struct {
         };
         self.add(.claude_here);
         self.add(.codex_here);
-        self.add(.controller);
+        self.add(.chief);
     }
 
     fn add(self: *State, method: Method) void {
@@ -288,19 +289,18 @@ pub fn accept(self: *AppSession) void {
     closed(self); // 먼저 닫는다 — 총괄은 떠 있는 오버레이가 있으면 시작을 거절한다
     const text = std.mem.trim(u8, picker.field.text.items, " \t\r\n");
     launch(self, method, text) catch {
-        self.showNoticeKey(if (method == .controller) .hub_start_failed else .task_new_failed);
+        self.showNoticeKey(if (method == .chief) .chief_failed else .task_new_failed);
         return;
     };
-    if (method != .controller) picker.clear();
+    picker.clear();
 }
 
 fn launch(self: *AppSession, method: Method, text: []const u8) !void {
     if (builtin.is_test and testing.intercept) return testing.record(method, text);
     if (method.target()) |t| return task_launch.start(self, .{ .prompt = text, .provider = t.provider, .place = t.place });
-    if (broker.canSelectProvider(self, .controller)) {
-        return broker.start(self, .controller, broker.selectedProvider(self, .controller));
-    }
-    if (!broker.focus(self, .controller)) return error.ControllerUnavailable;
+    var folder_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const target = task_launch.project(self, &folder_buf) orelse return error.NoFolder;
+    try task_chief.start(self, target.path, target.name, text);
 }
 
 /// 글 칸은 누르면 커서, 끌면 선택, 두 번 누르면 낱말, 세 번이면 줄이다. 고르는 줄은 누르면 바로 시작하고, 보이는 창 밖이면
@@ -369,13 +369,12 @@ pub fn frame(self: *AppSession, arena: std.mem.Allocator) !?view.Frame {
 
 fn content(self: *const AppSession, arena: std.mem.Allocator) !view.Content {
     const state = &self.task_composer_state;
-    const written = self.chrome_host.task_composer.field.text.items.len > 0;
     const choices = try arena.alloc(view.Choice, state.count);
     for (choices, state.methods[0..state.count]) |*choice, method| {
         choice.* = if (method.target()) |t| .{
             .title = i18n.format(try arena.alloc(u8, 128), i18n.t(if (t.place == .worktree) .task_new_folder else .task_new_here), &.{.{ .s = t.provider.label() }}),
             .help = i18n.t(if (t.place == .worktree) .task_new_folder_hint else .task_new_here_hint),
-        } else .{ .title = i18n.t(.task_new_controller), .help = if (written) i18n.t(.task_new_controller_hint) else "" };
+        } else .{ .title = i18n.t(.task_new_chief), .help = i18n.t(.task_new_chief_hint) };
     }
     return .{
         .heading = i18n.t(.task_new_heading),

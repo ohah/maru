@@ -116,6 +116,7 @@ const symbol_picker = @import("symbol_picker.zig");
 const reference_picker = @import("reference_picker.zig");
 const find_ops = @import("app_session/find.zig");
 pub const past_sessions_ops = @import("app_session/past_sessions.zig");
+const task_chief_ops = @import("app_session/task_chief.zig");
 pub const scm_dock_ops = @import("app_session/scm_dock.zig");
 pub const file_tree_dock_ops = @import("app_session/file_tree_dock.zig"); // 파일 탐색기 트리 component 배선(FT1)
 pub const project_search_ops = @import("app_session/editor/search/dock.zig");
@@ -2581,6 +2582,10 @@ const TermRuntime = struct {
     saved_resume_provider: ?maru.session.agent_session_archive.Provider = null,
     saved_resume_id_buf: [maru.session.agent_session_archive.max_session_id_bytes]u8 = undefined,
     saved_resume_id_len: u8 = 0,
+    /// 이 칸에서 **방금 끝난** 에이전트의 대화 — 「이어서 켜기」가 쓴다. 끝날 때마다 새로 적고(모르면 비운다), 저장하지 않는다.
+    ended_talk_provider: ?maru.session.agent_session_archive.Provider = null,
+    ended_talk_buf: [maru.session.agent_session_archive.max_session_id_bytes]u8 = undefined,
+    ended_talk_len: u8 = 0,
     /// **커널 cwd 폴백 캐시(Term별)** — OSC 7이 빈 Term의 cwd를 `proc_pidinfo`로 물어본 결과
     /// (docs/editor-surface-dock.md §3.5). `proc_pidinfo`는 syscall이라 매 프레임 부를 수 없어 저주기로만
     /// 갱신하고 그 사이에는 이 값을 그대로 쓴다. 경로 길이는 `PATH_MAX`로 정해져 있으므로 인라인 배열이다 —
@@ -13981,6 +13986,7 @@ pub const AppSession = struct {
             .terminal_input => |terminal_input| {
                 self.total_terminal_input_events += 1;
                 self.total_terminal_input_bytes += terminal_input.bytes_len;
+                task_chief_ops.noteKey(self, term_ops.activeSurface(self).id, key_event);
                 self.resetCursorBlink(); // 타이핑 중 커서가 사라지지 않게
                 // 마우스 숨김(mouse-hide-while-typing)은 여기가 아니라 routeCommittedText(IME 확정 경로)에 있다 —
                 // macOS는 평범한 글자 입력을 NSTextInputClient(IME) 트랜잭션으로 처리해 handleKeyEvent를 우회하므로
@@ -16152,6 +16158,7 @@ pub const AppSession = struct {
             defer copy.deinit();
             self.total_terminal_input_events += 1;
             self.total_terminal_input_bytes += copy.bytes.len;
+            task_chief_ops.noteTyped(self, target_id, copy.bytes);
             if (flush) self.flushPendingPaste();
         }
         return true;
@@ -62040,6 +62047,253 @@ test "agent hub native task list shows the tasks of every window and calls the o
     try std.testing.expect(here.metal_dirty and Row.of(here, key) == null and !task_list.openTask(here, key));
 }
 
+/// 총괄 대화 시험의 판 — 한 창, 한 프로젝트, 총괄 하나와 작업 둘. 보고 있는 것은 `watched` 다.
+const LeadStage = struct {
+    session: *AppSession,
+    chief: *Term,
+    task: *Term,
+    watched: *Term,
+    arena: std.heap.ArenaAllocator,
+
+    fn init(a: std.mem.Allocator) !LeadStage {
+        const session = try initSmokeSessionSized(a);
+        _ = try session.resize(1400, 900, 1000);
+        @import("app_session/task_list.zig").setMode(session, .tasks);
+        session.window_focused = true;
+        const chief = pane_ops.activePane(session).activeTerm();
+        const task = (try tab_ops.newTab(session)).activePane().activeTerm();
+        const watched = (try tab_ops.newTab(session)).activePane().activeTerm();
+        for ([_]*Term{ chief, task, watched }) |term| {
+            fakeAgent(term, .claude, .idle, "work", "done.");
+            term.task.worked = true;
+        }
+        chief.task.chief = true;
+        task_chief_ops.enter_ms = 0;
+        return .{ .session = session, .chief = chief, .task = task, .watched = watched, .arena = .init(a) };
+    }
+    fn deinit(self: *LeadStage, a: std.mem.Allocator) void {
+        task_chief_ops.clearForTest();
+        task_chief_ops.testing.typed = "";
+        task_chief_ops.testing.enters = 0;
+        task_chief_ops.enter_ms = 300;
+        self.arena.deinit();
+        self.session.deinit();
+        a.destroy(self.session);
+    }
+    fn call(self: *LeadStage, from: *Term, method: []const u8, params: anytype) !std.json.Value {
+        return task_chief_ops.execute(self.arena.allocator(), from.surface.id, method, try @import("control_automation.zig").json(self.arena.allocator(), params));
+    }
+    /// 상태를 바꾸고, 오래전 일로 만든다(기다리는 시간을 지나게).
+    fn become(self: *LeadStage, term: *Term, state: maru.session.agent_observer.State) void {
+        const before = term.agent_state;
+        term.agent_state = state;
+        @import("app_session/task_list.zig").noteState(self.session, term, before);
+        term.task.stop_ms -|= 60_000;
+    }
+};
+
+test "agent hub native lead conversation: 묶음 머리의 단추로 열고, 총괄은 첫 줄에 붙박여 접어도 남는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const task_list = @import("app_session/task_list.zig");
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    const session = stage.session;
+    const Seen = struct {
+        head: chrome.components.task_list.Head,
+        first: ?chrome.components.task_list.Task,
+        tasks: usize,
+        fn of(s: *LeadStage) !@This() {
+            var out: @This() = .{ .head = .{ .label = "" }, .first = null, .tasks = 0 };
+            for (try task_list.linesForTest(s.session, s.arena.allocator())) |line| switch (line) {
+                .head => |h| if (h.key != null) {
+                    out.head = h;
+                },
+                .task => |t| {
+                    if (out.first == null) out.first = t;
+                    out.tasks += 1;
+                },
+                else => {},
+            };
+            return out;
+        }
+    };
+    stage.chief.task.chief = false;
+    var seen = try Seen.of(&stage);
+    try std.testing.expect(seen.head.offer_chief and seen.tasks == 3);
+    const launches = task_chief_ops.testing.launches;
+    _ = try session.tick();
+    const frame = &session.task_list.frame.?;
+    const r = for (frame.actions) |entry| {
+        if (std.meta.eql(entry.intent, .{ .chief = seen.head.key.? })) break frame.tree.entries[frame.tree.find(entry.id).?].rect;
+    } else return error.NotShown;
+    session.mouse(1, r.x + r.width / 2, r.y + r.height / 2, 0, 0);
+    try std.testing.expectEqual(launches + 1, task_chief_ops.testing.launches);
+    try std.testing.expectEqual(@as(?maru.agent_role.Provider, .claude), task_chief_ops.testing.provider);
+    try std.testing.expect(std.fs.path.isAbsolute(task_chief_ops.testing.folder));
+
+    // 총괄이 서면 단추가 사라진다. 탭 차례가 어디든 첫 줄이고, 새 결과가 있어도 위로 올라가지 않는다. 치우는 단추도 없다.
+    stage.watched.task.chief = true;
+    stage.watched.task.unread = true;
+    session.window_focused = false;
+    seen = try Seen.of(&stage);
+    try std.testing.expect(!seen.head.offer_chief and seen.first.?.key == stage.watched.surface.id and seen.first.?.chief);
+    try std.testing.expectEqualStrings(maru.i18n.t(.chief_title), seen.first.?.title);
+    try std.testing.expect(!seen.first.?.buttons.settle and seen.first.?.marker == .unread);
+    task_list.run(session, .{ .fold = seen.head.key.? });
+    seen = try Seen.of(&stage);
+    try std.testing.expect(seen.head.folded and seen.tasks == 1 and seen.first.?.chief and seen.head.count == 2);
+
+    // 작업이 하나뿐이면 권하지 않는다.
+    task_list.run(session, .{ .fold = seen.head.key.? });
+    stage.watched.task.chief = false;
+    stage.chief.task.settled = true;
+    stage.task.task.settled = true;
+    try std.testing.expect(!(try Seen.of(&stage)).head.offer_chief);
+}
+
+test "agent hub native lead conversation: 도구는 총괄에게만 열리고, 말은 그 AI 가 비었을 때만 들어간다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    const task = stage.task;
+    const id = task.surface.id;
+    task.hook.transcript.owned.setReplyWithAsk("두 길이 있습니다.\nA로 할까요?", "두 길이 있습니다.\nA로 할까요?");
+
+    try std.testing.expectError(error.NotALeadConversation, stage.call(task, "tasks.list", .{}));
+    const list = (try stage.call(stage.chief, "tasks.list", .{})).object;
+    const tasks = list.get("tasks").?.array.items;
+    try std.testing.expectEqual(@as(usize, 2), tasks.len); // 총괄 자신은 없다
+    try std.testing.expectEqualStrings("asked_the_user", tasks[0].object.get("state").?.string);
+    try std.testing.expectEqualStrings("A로 할까요?", tasks[0].object.get("waiting_for").?.string);
+    try std.testing.expect(tasks[0].object.get("message_queued") == null);
+    try std.testing.expectError(error.NoSuchTaskInThisProject, stage.call(stage.chief, "tasks.read", .{ .id = stage.chief.surface.id }));
+    try std.testing.expect((try stage.call(stage.chief, "tasks.read", .{ .id = id, .lines = 5 })).object.get("screen") != null);
+
+    // 승인 창에는 넣지 않는다 — Enter 가 승인이 된다.
+    task.agent_state = .blocked;
+    try std.testing.expectError(error.WaitsForUserApprovalInItsTerminal, stage.call(stage.chief, "tasks.send", .{ .id = id, .text = "네" }));
+    task.agent_state = .idle;
+    try std.testing.expectError(error.EmptyMessage, stage.call(stage.chief, "tasks.send", .{ .id = id, .text = " \n" }));
+
+    // 사용자가 쓰던 글이 있으면 기다린다. 두 번 보내면 한 번에 간다.
+    _ = input_ops.sendCommittedTextTo(stage.session, id, "쓰던");
+    for ([_][]const u8{ "A로 해 주세요", "시험도요" }) |text|
+        try std.testing.expectEqualStrings("queued", (try stage.call(stage.chief, "tasks.send", .{ .id = id, .text = text })).object.get("status").?.string);
+    task_chief_ops.pump(stage.session);
+    try std.testing.expectEqualStrings("", task_chief_ops.testing.typed);
+    try std.testing.expect(((try stage.call(stage.chief, "tasks.list", .{})).object.get("tasks").?.array.items[0]).object.get("message_queued").?.bool);
+    task.task.draft.typed("\x7f\x7f");
+    task_chief_ops.pump(stage.session);
+    try std.testing.expect(std.mem.startsWith(u8, task_chief_ops.testing.typed, maru.i18n.t(.chief_tag)));
+    try std.testing.expect(std.mem.indexOf(u8, task_chief_ops.testing.typed, "A로 해 주세요") != null and std.mem.indexOf(u8, task_chief_ops.testing.typed, "시험도요") != null);
+    try std.testing.expectEqual(@as(usize, 0), task_chief_ops.testing.enters);
+    task_chief_ops.pump(stage.session);
+    try std.testing.expectEqual(@as(usize, 1), task_chief_ops.testing.enters);
+    // 한글: 조합 중인 글자도, 조합하다 다른 창을 눌러 확정된 글자도, 조합 중에 친 Enter 도 쓰던 글이다.
+    stage.become(task, .running);
+    stage.become(task, .idle);
+    try std.testing.expect(stage.session.activateSurfaceById(id) and task_chief_ops.holds(stage.session, task) == null);
+    input_ops.imeBegin(stage.session);
+    input_ops.imeMarked(stage.session, "한");
+    input_ops.imeEnd(stage.session, null);
+    try std.testing.expect(task.task.draft.empty() and task_chief_ops.holds(stage.session, task) == .typing);
+    stage.session.setFocused(false);
+    try std.testing.expect(!task.task.draft.empty());
+    task.task.draft = .{};
+    try std.testing.expect(input_ops.routeTerminalCommittedWithReplay(stage.session, id, "글", .{ .key = .enter }));
+    try std.testing.expect(task_chief_ops.holds(stage.session, task) == .typing);
+    stage.session.setFocused(true);
+    // 그 일을 시작하면 배달이 끝난다. 총괄이 옮긴 말은 그 작업의 제목이 되지 않는다.
+    stage.become(task, .running);
+    task_chief_ops.pump(stage.session);
+    try std.testing.expect(task_chief_ops.pendingFor(id) == null and task.task.errand);
+
+    // Enter 앞에서 사용자가 손을 대면 보내지 않는다. AI 가 끝나면 버린다 — 셸에 글이 들어가지 않게.
+    stage.become(task, .idle);
+    _ = try stage.call(stage.chief, "tasks.send", .{ .id = id, .text = "하나 더" });
+    task_chief_ops.pump(stage.session);
+    task.task.draft.typed("x");
+    task_chief_ops.pump(stage.session);
+    try std.testing.expectEqual(@as(usize, 1), task_chief_ops.testing.enters);
+    try std.testing.expect(task_chief_ops.pendingFor(id) == null);
+    task_chief_ops.testing.typed = "";
+    _ = try stage.call(stage.chief, "tasks.send", .{ .id = id, .text = "끝난 뒤" });
+    task.task.launched = true;
+    task.task.ran = true;
+    task.agent_kind = .none;
+    task_chief_ops.pump(stage.session);
+    try std.testing.expect(task_chief_ops.pendingFor(id) == null and task_chief_ops.testing.typed.len == 0);
+    try std.testing.expectError(error.AgentNotRunning, stage.call(stage.chief, "tasks.send", .{ .id = id, .text = "?" }));
+}
+
+test "agent hub native lead conversation: 안 보는 사이에 멈춘 일을 한 번 알리고, 열어 본 것은 알리지 않는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    const chief = stage.chief.surface.id;
+    // 보고 있던 작업이 끝난 것은 소식이 아니다. 안 보던 것은 소식이고, 막 끝났으면 잠깐 기다린다.
+    for ([_]*Term{ stage.watched, stage.task }) |term| {
+        stage.become(term, .running);
+        stage.become(term, .idle);
+    }
+    stage.task.task.stop_ms += 60_000;
+    task_chief_ops.pump(stage.session);
+    try std.testing.expect(task_chief_ops.pendingFor(chief) == null and stage.task.task.tell);
+    stage.task.task.stop_ms -= 60_000;
+    stage.task.hook.transcript.owned.setReplyWithAsk("다 고쳤습니다. \"좋다\"고 하세요.", "다 고쳤습니다. \"좋다\"고 하세요.");
+    task_chief_ops.pump(stage.session);
+    const text = task_chief_ops.pendingFor(chief).?;
+    try std.testing.expect(std.mem.startsWith(u8, text, maru.session.task_chief.app_tag));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "\n")); // 하나뿐이다
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"다 고쳤습니다. '좋다'고 하세요.\"") != null);
+    for (0..4) |_| task_chief_ops.pump(stage.session);
+    try std.testing.expect(!stage.task.task.tell and task_chief_ops.testing.enters == 1);
+    stage.become(stage.chief, .running);
+    task_chief_ops.pump(stage.session);
+    stage.become(stage.chief, .idle);
+    for (0..4) |_| task_chief_ops.pump(stage.session);
+    try std.testing.expectEqual(@as(usize, 1), task_chief_ops.testing.enters); // 같은 일을 두 번 알리지 않는다
+
+    // 열어 본 뒤에는 알릴 것이 없다. 총괄에 쓰던 글이 있으면 기다리고, 그 줄이 그렇다고 말한다.
+    stage.become(stage.task, .running);
+    stage.become(stage.task, .idle);
+    stage.task.task.unread = false;
+    task_chief_ops.pump(stage.session);
+    try std.testing.expect(task_chief_ops.pendingFor(chief) == null and !stage.task.task.tell);
+    stage.become(stage.task, .running);
+    stage.become(stage.task, .blocked);
+    stage.chief.task.draft.typed("쓰던 글");
+    task_chief_ops.pump(stage.session);
+    try std.testing.expect(task_chief_ops.pendingFor(chief) == null);
+    try std.testing.expectEqual(@as(u32, 1), task_chief_ops.heldNews(stage.session, stage.chief, stage.arena.allocator()));
+    stage.chief.task.draft = .{};
+    task_chief_ops.pump(stage.session);
+    try std.testing.expect(task_chief_ops.pendingFor(chief) != null);
+}
+
+test "agent hub native: 끝난 AI 의 대화 번호를 남겨 이어서 켜고, 다음 AI 의 것과 섞지 않는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const term = pane_ops.activePane(session).activeTerm();
+    const id = "11111111-2222-4333-8444-555555555555";
+    agent_ops.noteAgentKind(session, term, .claude, false);
+    // 앱을 다시 켠 뒤 훅이 아직 오지 않았으면 파일이 알던 번호가 그 대화다.
+    agent_ops.rememberSavedResume(term, .{ .provider = .claude, .session_id = id });
+    try std.testing.expectEqualStrings("", agent_ops.endedTalk(term, .claude)); // 도는 동안에는 없다
+    agent_ops.noteAgentKind(session, term, .none, false);
+    try std.testing.expectEqualStrings(id, agent_ops.endedTalk(term, .claude));
+    try std.testing.expectEqualStrings("", agent_ops.endedTalk(term, .codex));
+    agent_ops.noteAgentKind(session, term, .claude, false);
+    agent_ops.noteAgentKind(session, term, .none, false);
+    try std.testing.expectEqualStrings("", agent_ops.endedTalk(term, .claude));
+}
+
 test "agent hub native hint: 글자 없는 단추에 올리면 설명이 뜨고, 옮기거나 떠나면 바뀐다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;
@@ -96639,7 +96893,7 @@ test "task composer: 열면 방법 줄이 나오고 새 폴더 줄은 git 저장
     defer arena.deinit();
     const state = &session.task_composer_state;
     state.fill(.{ .path = "/w/shop", .name = "shop", .is_repo = false }, "/w/shop/src");
-    try std.testing.expectEqualSlices(composer.Method, &.{ .claude_here, .codex_here, .controller }, state.methods[0..state.count]);
+    try std.testing.expectEqualSlices(composer.Method, &.{ .claude_here, .codex_here, .chief }, state.methods[0..state.count]);
     state.fill(.{ .path = "/w/shop", .name = "shop", .is_repo = true }, "/w/shop/src");
     const content = (try composer.frame(session, arena.allocator())).?.content;
     try std.testing.expectEqual(@as(usize, 5), content.choices.len);
@@ -96648,10 +96902,7 @@ test "task composer: 열면 방법 줄이 나오고 새 폴더 줄은 git 저장
     try std.testing.expectEqualStrings(maru.i18n.t(.task_new_folder_hint), content.choices[0].help);
     try std.testing.expectEqualStrings(maru.i18n.t(.task_new_here_hint), content.choices[2].help);
     try std.testing.expectEqualStrings("shop", content.project);
-    // 총괄에게는 글이 가지 않는다 — 글이 있을 때만 알린다.
-    try std.testing.expectEqualStrings("", content.choices[4].help);
-    session.pasteText("x", false);
-    try std.testing.expectEqualStrings(maru.i18n.t(.task_new_controller_hint), (try composer.frame(session, arena.allocator())).?.content.choices[4].help);
+    try std.testing.expectEqualStrings(maru.i18n.t(.task_new_chief), content.choices[4].title);
 }
 
 test "task composer: 글을 쳐도 고른 줄이 그대로이고 한글 조합·붙여넣기가 커서 자리에 여러 줄로 들어간다" {

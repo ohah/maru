@@ -2,6 +2,7 @@
 //! The platform supplies a verified Maru executable and wraps argv with its existing login shell.
 const std = @import("std");
 const hub = @import("model.zig");
+const agent_tools = @import("../agent_tools.zig");
 
 pub const Options = struct {
     provider: hub.Provider,
@@ -12,7 +13,7 @@ pub const Options = struct {
     mcp_env: []const Environment = &.{},
     dangerous_mode: bool = true,
 };
-pub const Environment = struct { key: []const u8, value: []const u8 };
+pub const Environment = agent_tools.Environment;
 
 pub const Launch = struct {
     arena: std.heap.ArenaAllocator,
@@ -42,47 +43,10 @@ pub const Launch = struct {
         errdefer arena.deinit();
         const a = arena.allocator();
         var args: std.ArrayList([]const u8) = .empty;
-        switch (options.provider) {
-            .codex => {
-                try args.append(a, "codex");
-                if (options.role == .supervisor) try args.append(a, "exec");
-                const command = try std.json.Stringify.valueAlloc(a, options.maru_executable, .{});
-                try args.appendSlice(a, &.{
-                    "-c", try std.fmt.allocPrint(a, "mcp_servers.maru_hub.command={s}", .{command}),
-                    "-c", "mcp_servers.maru_hub.args=[\"mcp\"]",
-                    // Keep automatic hub-tool approval independent of provider permission mode.
-                    // Maru still verifies caller identity and the task lease.
-                    "-c", "mcp_servers.maru_hub.default_tools_approval_mode=\"approve\"",
-                });
-                // Codex stdio uses an environment allowlist. Forward the source selector and
-                // set the task/discovery context explicitly; ambient inheritance is insufficient.
-                // Contract: https://developers.openai.com/codex/mcp/ (env and env_vars).
-                try args.appendSlice(a, &.{ "-c", "mcp_servers.maru_hub.env_vars=[\"MARU_PANE_ID\",\"MARU_HOOK_INSTANCE\",\"MARU_HOOK_PANE\"]" });
-                for (options.mcp_env) |entry| {
-                    const value = try std.json.Stringify.valueAlloc(a, entry.value, .{});
-                    try args.appendSlice(a, &.{ "-c", try std.fmt.allocPrint(a, "mcp_servers.maru_hub.env.{s}={s}", .{ entry.key, value }) });
-                }
-            },
-            .claude => {
-                try args.append(a, "claude");
-                if (options.role == .supervisor) try args.append(a, "--print");
-                var environment: std.json.ObjectMap = .empty;
-                // Claude expands these in the provider's environment, after PTY
-                // creation. The GUI's own hook identity belongs to a different pane.
-                // Contract: https://code.claude.com/docs/en/mcp#environment-variable-expansion-in-mcp-json
-                try environment.put(a, "MARU_HOOK_INSTANCE", .{ .string = "${MARU_HOOK_INSTANCE:-}" });
-                try environment.put(a, "MARU_HOOK_PANE", .{ .string = "${MARU_HOOK_PANE:-}" });
-                for (options.mcp_env) |entry| try environment.put(a, entry.key, .{ .string = entry.value });
-                const config = try std.json.Stringify.valueAlloc(a, .{ .mcpServers = .{
-                    .maru_hub = .{ .command = options.maru_executable, .args = [_][]const u8{"mcp"}, .env = std.json.Value{ .object = environment } },
-                } }, .{});
-                try args.appendSlice(a, &.{ "--mcp-config", config });
-                // A globally installed server with the same name must not replace the
-                // invocation-local buddy CLI. This per-server allowlist is independent of
-                // the user-selected provider-wide permission mode.
-                try args.appendSlice(a, &.{ "--strict-mcp-config", "--allowedTools", "mcp__maru_hub__*" });
-            },
-        }
+        try args.append(a, @tagName(options.provider));
+        if (options.role == .supervisor) try args.append(a, if (options.provider == .codex) "exec" else "--print");
+        // A globally installed server with the same name must not replace the invocation-local buddy CLI (`only`).
+        try agent_tools.append(a, &args, options.provider, .{ .name = "maru_hub", .executable = options.maru_executable, .args = &.{"mcp"}, .env = options.mcp_env, .only = true });
         // This is an invocation-local user preference, separate from Maru task
         // delegation. It never rewrites the provider's global configuration.
         if (options.dangerous_mode) try args.append(a, if (options.provider == .codex) "--dangerously-bypass-approvals-and-sandbox" else "--dangerously-skip-permissions");

@@ -15,6 +15,7 @@ const task_leftover = @import("task_leftover.zig");
 const command_catalog = @import("../command_catalog.zig");
 const sidebar_ops = @import("sidebar.zig");
 const task_merge = @import("task_merge.zig");
+const task_chief = @import("task_chief.zig");
 const tab_ops = @import("tab.zig");
 const review_pane = @import("review_pane.zig");
 const board = maru.session.task_board;
@@ -229,7 +230,13 @@ pub fn run(self: *AppSession, intent: c.Intent) void {
         .finish => |key| task_merge.run(self, .finish, key),
         .tidy => |key| task_merge.tidy(self, key),
         .past_sessions => self.dispatchAppAction(.past_sessions),
+        .chief => |group| task_chief.startFor(self, group),
         .restart => |key| if (openTask(self, key)) {
+            if (findTerm(self, key)) |found| if (found.term.task.chief) {
+                task_chief.reopen(self, key, "") catch self.showNoticeKey(.chief_failed);
+                self.metal_dirty = true;
+                return;
+            };
             self.task_list.restart = .{ .key = key, .at_ms = root.monotonicMs() };
         },
     }
@@ -265,7 +272,7 @@ pub fn scroll(self: *AppSession, lines: i32, y: f64) bool {
 }
 
 const Found = struct { term: *Term, tab: usize, pane: usize, index: usize };
-fn findTerm(self: *AppSession, key: u64) ?Found {
+pub fn findTerm(self: *AppSession, key: u64) ?Found {
     for (self.tabs.items, 0..) |tab, ti| for (tab.panes.items, 0..) |pane, pi| for (pane.terms.items, 0..) |term, i| {
         if (term.surface.id == key) return .{ .term = term, .tab = ti, .pane = pi, .index = i };
     };
@@ -323,7 +330,7 @@ pub fn watching(self: *AppSession, term: *Term) bool {
     return self.window_focused and self.surface_initialized and activeKey(self) == term.surface.id and visible(self, term);
 }
 
-fn wallMs(self: *AppSession) i64 {
+pub fn wallMs(self: *AppSession) i64 {
     return @intCast(@divFloor(std.Io.Clock.real.now(self.io).nanoseconds, std.time.ns_per_ms));
 }
 
@@ -450,7 +457,7 @@ fn setName(self: *AppSession, slot: *?[]const u8, name: []const u8) !void {
     slot.* = next;
 }
 
-fn foldKey(name: []const u8) u64 {
+pub fn foldKey(name: []const u8) u64 {
     return std.hash.Wyhash.hash(0, name);
 }
 fn foldedAt(self: *const AppSession, key: u64) ?usize {
@@ -544,16 +551,13 @@ fn pumpRestart(self: *AppSession) void {
     var arena = std.heap.ArenaAllocator.init(self.allocator);
     defer arena.deinit();
     const provider: maru.agent_role.Provider = if (term.task.provider == .codex) .codex else .claude;
-    const cache = &agent_ops.primaryHookSlot(self, term).transcript;
-    const known = cache.identity_provider == @as(@TypeOf(cache.identity_provider), if (provider == .codex) .codex else .claude);
-    const id = if (known) cache.identity() else "";
     var folder_buf: [std.fs.max_path_bytes]u8 = undefined;
     const line = maru.session.task_launch.restartLine(arena.allocator(), .{
         .provider = provider,
         .shell = root.resolveConfiguredShell(self.loaded_config.config.shell.command),
         .prompted = term.task.prompted,
         .worked = term.task.worked,
-        .session_id = if (maru.session.agent_session_archive.isResumableSessionId(id)) id else "",
+        .session_id = agent_ops.endedTalk(term, provider),
         .own_folder = @import("task_launch.zig").taskFolder(self, term, &folder_buf) != null,
     }) catch return;
     switch (term_ops.typeCommandIfAtPrompt(self, line)) {
@@ -584,11 +588,13 @@ pub fn pump(self: *AppSession) void {
     pumpRestart(self);
     review_pane.pump(self);
     followOthers(self);
+    task_chief.pump(self);
     // 줄이 사라졌으면(굴림·접기·닫힘·화면 전환) 이름 상자도 거둔다 — 상자는 안 보이는데 키만 먹는 일을 막는다.
     if (self.rename) |target| if (target == .task and self.task_list.frame != null and titleRect(self, target.task) == null) settings_ops.closeRename(self);
     var h = std.hash.Wyhash.init(0);
     for (self.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
         if (term.task.launched and term.agent_kind != .none) term.task.ran = true;
+        if (term.agent_kind == .none) term.task.draft = .{}; // 셸에 친 것이다
         const mark = term.task.saved() orelse continue;
         var flags: board.Saved.Flags = undefined;
         h.update(std.mem.asBytes(&term.surface.id));
@@ -652,11 +658,11 @@ pub fn openFirstMatch(self: *AppSession) bool {
 
 const Gathered = struct { items: []board.Item, terms: []*Term, owners: []*AppSession };
 
-fn hasExited(term: *const Term) bool {
+pub fn hasExited(term: *const Term) bool {
     return term.rt.terminated or term.surface.process_state == .exited;
 }
 
-fn isTask(term: *const Term) bool {
+pub fn isTask(term: *const Term) bool {
     return term.agent_kind != .none or term.agent_hub_role != null or term.task.launched;
 }
 
@@ -679,8 +685,8 @@ fn gatherWindow(self: *AppSession, a: std.mem.Allocator, query: []const u8, out:
     for ([_]?maru.session.agent_hub.Role{ null, .controller, .supervisor }) |role| for (self.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
         if (!isTask(term) or term.agent_hub_role != role) continue;
         const slot = agent_ops.primaryHookSlot(self, term);
-        // 실행에 준 지시는 우리가 지어낸 긴 글이라 제목이 되지 않는다 — 시킨 일의 이름을 그대로 둔다.
-        if (role == null) term.task.notePrompt(slot.transcript.prompt());
+        // 실행에 준 지시는 우리가 지어낸 긴 글이라 제목이 되지 않는다 — 시킨 일의 이름을 그대로 둔다. 총괄이 옮긴 말도 제목이 아니다.
+        if (role == null and !maru.session.task_chief.isRelayed(slot.transcript.prompt())) term.task.notePrompt(slot.transcript.prompt());
         if (watching(self, term)) term.task.unread = false;
         const project = try projectName(self, term, a);
         if (query.len > 0 and std.ascii.findIgnoreCase(titleOf(self, tab, term), query) == null and std.ascii.findIgnoreCase(project, query) == null) continue;
@@ -691,6 +697,7 @@ fn gatherWindow(self: *AppSession, a: std.mem.Allocator, query: []const u8, out:
             // 끝난 실행은 저절로 치운 작업으로 간다(결과는 총괄이 모은다). 남겨 두면 시킬 때마다 줄이 쌓인다.
             .settled = (term.task.settled and term.agent_state != .blocked) or (role == .supervisor and hasExited(term)),
             .since = term.task.stop_ms,
+            .chief = term.task.chief,
         });
         try out.terms.append(a, term);
         try out.owners.append(a, self);
@@ -698,7 +705,7 @@ fn gatherWindow(self: *AppSession, a: std.mem.Allocator, query: []const u8, out:
 }
 
 /// 묶음 이름: git 저장소의 이름(작업 폴더·연결된 worktree 는 **주 저장소** 이름), 아니면 폴더 이름.
-fn projectName(self: *AppSession, term: *Term, a: std.mem.Allocator) ![]const u8 {
+pub fn projectName(self: *AppSession, term: *Term, a: std.mem.Allocator) ![]const u8 {
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
     // 막 뜬 터미널은 폴더를 아직 모른다. 띄운 폴더(`noteSpawn`)나 마지막으로 안 것을 쓴다 — 안 그러면 「그 밖」에 섰다가
     // 잠시 뒤 제 묶음으로 옮겨 가, 누르려던 줄이 도망간다.
@@ -730,7 +737,7 @@ fn rememberProject(self: *AppSession, term: *Term, cwd: []const u8, remote: bool
 }
 
 /// `cwd` 가 든 저장소의 주 작업 폴더. `.git` 이 파일이면(연결된 worktree) `<주 저장소>/.git/worktrees/<이름>` 을 가리킨다.
-fn mainRepo(self: *AppSession, cwd: []const u8, buf: *[std.fs.max_path_bytes]u8) ?[]const u8 {
+pub fn mainRepo(self: *AppSession, cwd: []const u8, buf: *[std.fs.max_path_bytes]u8) ?[]const u8 {
     var here_buf: [std.fs.max_path_bytes]u8 = undefined;
     const here = AppSession.repoRootFor(cwd, &here_buf) orelse return null;
     var path_buf: [std.fs.max_path_bytes]u8 = undefined;
@@ -763,6 +770,7 @@ fn titleOf(self: *AppSession, tab: *root.Tab, term: *Term) []const u8 {
     _ = self;
     if (term.surface.custom_name) |name| if (name.len > 0) return name;
     if (holdsOneTerminal(tab)) if (tab.custom_name) |name| if (name.len > 0) return name;
+    if (term.task.chief) return i18n.t(.chief_title);
     if (term.agent_hub_role == .supervisor and term.task.title().len > 0) return term.task.title();
     if (term.agent_kind == .claude) {
         const summary = stripTitleMark(term.rt.observation.window_title.items);
@@ -775,6 +783,11 @@ fn titleOf(self: *AppSession, tab: *root.Tab, term: *Term) []const u8 {
         .codex => "Codex",
         .none => i18n.t(.task_list_starting),
     };
+}
+/// 줄에 보이는 제목 그대로.
+pub fn titleFor(self: *AppSession, key: u64) ?[]const u8 {
+    const found = findTerm(self, key) orelse return null;
+    return titleOf(self, self.tabs.items[found.tab], found.term);
 }
 /// 이 작업만의 제목 — 커밋 글과 PR 제목이 된다. 아직 이름이 없으면(어느 AI 인지만 안다) null.
 pub fn ownTitle(self: *AppSession, key: u64) ?[]const u8 {
@@ -843,10 +856,11 @@ fn taskLine(self: *AppSession, owner: *AppSession, a: std.mem.Allocator, item: b
         .blocked, .unknown => "",
     });
     if (in_answers or term.agent_state != .running or slot.tool.text().len > 0) try add(&meta, a, since);
+    const held = if (item.chief) task_chief.heldNews(owner, term, a) else 0;
     // 브랜치는 알려 주는 것이 있을 때만 — 기본 브랜치는 모두 같고, 작업 브랜치는 제목과 같은 말이다.
     if (!in_answers) if (git_ops.termGitBranch(owner, term)) |branch| if (!isPlainBranch(branch)) try add(&meta, a, branch);
     const ask = slot.transcript.owned.ask();
-    const detail: []const u8 = switch (item.need) {
+    const detail: []const u8 = if (held > 0) i18n.format(try a.alloc(u8, 128), i18n.t(.chief_held), &.{.{ .d = held }}) else switch (item.need) {
         // 무엇을 승인할지 알면 함께 — 열어 보지 않고도 급한지 가늠한다.
         .blocked => if (slot.tool.text().len > 0) try std.fmt.allocPrint(a, "{s} · {s}", .{ i18n.t(.task_list_approval), slot.tool.text() }) else i18n.t(.task_list_approval),
         .asked => try a.dupe(u8, ask),
@@ -866,6 +880,7 @@ fn taskLine(self: *AppSession, owner: *AppSession, a: std.mem.Allocator, item: b
             .claude => .claude,
             .codex => .codex,
         },
+        .chief = term.task.chief,
         .title = try a.dupe(u8, titleOf(owner, owner.tabs.items[found.tab], term)),
         .edit_lines = editLines(self, item.key),
         .meta = meta.items,
@@ -874,7 +889,7 @@ fn taskLine(self: *AppSession, owner: *AppSession, a: std.mem.Allocator, item: b
         // 보고 있는 작업은 닫을 수 있고, 나를 기다리는 작업은 치울 수 있다.
         .buttons = .{
             // 나를 기다리는 것은 늘, 이미 본 것은 올리거나 골랐을 때. 도는 것은 치울 것이 없다.
-            .settle = !item.settled and (item.need == .asked or item.need == .unread or (reached and term.agent_state == .idle)),
+            .settle = !item.settled and !item.chief and (item.need == .asked or item.need == .unread or (reached and term.agent_state == .idle)),
             .close = reached,
         },
         .resumes = term.task.worked,
@@ -946,7 +961,7 @@ pub fn collect(self: *AppSession, collected: *std.ArrayList(AppSession.Collected
         .nav_height = @max(navHeight(self), 1),
         .row_height = rowHeight(self),
         .scale_milli = self.scale_milli,
-        .labels = .{ .tasks = tasks_label, .workspaces = i18n.t(.hub_workspaces), .new_task = i18n.t(.task_list_new), .new_task_key = new_key, .settle = i18n.t(.task_list_settle), .close = i18n.t(.task_list_close), .restart = i18n.t(.task_list_restart), .resume_ = i18n.t(.task_list_resume), .changes = i18n.t(.task_merge_changes), .finish = i18n.t(.task_merge_finish), .tidy = i18n.t(.task_merge_tidy_short) },
+        .labels = .{ .tasks = tasks_label, .workspaces = i18n.t(.hub_workspaces), .new_task = i18n.t(.task_list_new), .new_task_key = new_key, .settle = i18n.t(.task_list_settle), .close = i18n.t(.task_list_close), .restart = i18n.t(.task_list_restart), .resume_ = i18n.t(.task_list_resume), .changes = i18n.t(.task_merge_changes), .finish = i18n.t(.task_merge_finish), .tidy = i18n.t(.task_merge_tidy_short), .chief = i18n.t(.chief_button) },
         .lines = lines.items,
         .waiting = waiting > 0,
         .scroll_offset = state.scroll,
@@ -1011,14 +1026,16 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
             const key = foldKey(name);
             const folded = !searching and foldedAt(self, key) != null;
             folded_head = if (folded) out.items.len else null;
-            try out.append(a, .{ .head = .{ .label = name, .key = key, .folded = folded } });
+            try out.append(a, .{ .head = .{ .label = name, .key = key, .folded = folded, .offer_chief = !folded and offersChief(found, name) } });
         },
         .settled => |n| {
             in_answers = false;
             folded_head = null;
             try out.append(a, .{ .settled = .{ .label = try std.fmt.allocPrint(a, "{s} {d}", .{ i18n.t(.task_list_settled), n }), .open = state.show_settled } });
         },
-        .task => |i| if (folded_head) |at| {
+        // 접어도 총괄은 남는다 — 접은 프로젝트는 총괄 대화 하나로 본다.
+        .task => |i| if (folded_head != null and !found.items[i].chief) {
+            const at = folded_head.?;
             const head = &out.items[at].head;
             head.count += 1;
             head.unread += @intFromBool(found.items[i].need == .unread);
@@ -1035,6 +1052,19 @@ fn buildLines(self: *AppSession, a: std.mem.Allocator, found: Gathered, out: *st
     if (searching) return out.append(a, .{ .hint = i18n.t(.task_list_no_match) });
     // 처음 여는 사람에게 무엇을 하면 되는지 말한다.
     for ([_]i18n.Key{ .task_list_empty, .task_list_empty_how, .task_list_empty_where }, tasks..) |key, at| try out.insert(a, at, .{ .hint = i18n.t(key) });
+}
+
+/// 총괄이 없고 살필 작업이 둘은 되는 프로젝트에 권한다. 이 기계의 폴더에 선 것이 하나는 있어야 띄울 자리가 있다.
+fn offersChief(found: Gathered, project: []const u8) bool {
+    var count: usize = 0;
+    var local = false;
+    for (found.items, found.terms) |item, term| {
+        if (term.agent_hub_role != null or !std.mem.eql(u8, item.project, project)) continue;
+        if (item.chief) return false;
+        count += @intFromBool(!item.settled);
+        local = local or !root.termCwdIsRemote(term);
+    }
+    return count >= 2 and local;
 }
 
 /// 시험이 지금 그려질 줄을 읽는다.

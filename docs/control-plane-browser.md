@@ -113,7 +113,7 @@ Phase 5 첫 슬라이스. **실 WKWebView 실행 없이**(=5d) `browser.*`의 **
 
 에이전트가 브라우저 제어를 **도구**로 쓰는 두 입구. 둘 다 `maru browser` 러너를 그대로 돌린다 — 요청 모양·인가(1g pane 신원 — 확인 모달은 2026-11-16 걷혔다)·출력이 CLI 와 같다.
 
-- **`maru mcp`** — stdio MCP 서버(줄 하나에 JSON-RPC 메시지 하나). 에이전트 설정 예: `claude mcp add maru -- maru mcp`. 인자는 받지 않는다(`--help`·`-h` 는 사용법, 그 밖은 usage 오류).
+- **`maru mcp`** — stdio MCP 서버(줄 하나에 JSON-RPC 메시지 하나). 에이전트 설정 예: `claude mcp add maru -- maru mcp`. 인자는 `--tools tasks`(프로젝트의 [총괄 대화](task-chief.md)가 쓰는 도구만 낸다 — maru 가 스스로 띄울 때 붙인다)뿐이고 다른 것은 받지 않는다(`--help`·`-h` 는 사용법, 그 밖은 usage 오류).
   - 읽기 전용 `sessions_list {window?}`·`session_get {id}`도 제공한다. 기존 세션 CLI의 파서·인가·출력을 재사용하며 inspection·터미널 출력·입력·종료는 공개하지 않는다.
   - `initialize` 는 클라이언트가 청한 판이 아는 것(`2025-06-18`·`2024-11-05`)이면 그것, 아니면 최신으로 답한다(`2025-03-26` 은 batch 받기를 요구해 알리지 않는다 — batch 배열은 `-32600`). `ping`, `tools/list`, `tools/call`. 그 밖의 메서드는 `-32601`, 알림은 답하지 않는다, id 가 null 인 요청은 `-32600`.
   - 도구 이름은 `browser_<하위 명령>`(`browser_list`·`browser_open`·`browser_close`·`browser_show`·`browser_downloads`·`browser_download`·`browser_dialog`·`browser_handle_dialog`·`browser_permissions`·`browser_permission`·`browser_upload`·`browser_network_requests`·`browser_network_request`·`browser_network_record`·`browser_network_block`·`browser_network_mock`·`browser_emulate`·`browser_trace_start`·`browser_trace_stop`·`browser_navigate`·`browser_get_url`·`browser_click`·`browser_type`·`browser_scroll`·`browser_hover`·`browser_press`·`browser_wait`·`browser_snapshot`·`browser_console`·`browser_back`·`browser_forward`·`browser_reload`·`browser_exec`·`browser_screenshot`). 인자 스키마는 `additionalProperties:false` — 모르는 키·틀린 형·빠진 필수는 실행 전에 거절한다.

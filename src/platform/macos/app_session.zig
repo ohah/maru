@@ -62275,6 +62275,34 @@ test "agent hub native lead conversation: 총괄을 보면 프로젝트 화면�
     try std.testing.expect(pane_ops.activePane(session).activeTerm() == stage.task and !project_view_ops.besideTask(session));
 }
 
+test "agent hub native lead conversation: 맨 뒤 탭의 총괄에서 작업을 옆에 열어도 사라진 탭을 읽지 않는다" {
+    // 증명하는 것(사용자 크래시 2026-12-27, 세 번): 총괄의 탭이 맨 뒤이고 Chromium 엔진이 켜져 있을 때 카드를 누르면 앱이 죽었다. 총괄의 칸이 작업의
+    // 탭으로 옮겨 가며 제 탭은 사라지는데, 보던 탭의 번호가 그 자리에 남아 목록 밖을 가리켰다. 엔진이 켜져 있어야 그 번호로 활성 칸을 읽는다.
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const engine = web_osr.setDecidedForTest(true);
+    defer _ = web_osr.setDecidedForTest(engine);
+    // 총괄이 맨 뒤 · 맨 앞 · 가운데(작업이 앞 · 뒤)일 때를 모두 본다 — 사라진 자리 뒤의 번호는 하나씩 당겨진다.
+    for ([_][2]usize{ .{ 2, 0 }, .{ 2, 1 }, .{ 0, 1 }, .{ 0, 2 }, .{ 1, 0 }, .{ 1, 2 } }) |at| {
+        var stage = try LeadStage.init(a);
+        defer stage.deinit(a);
+        const session = stage.session;
+        stage.chief.task.chief = false;
+        const lead = session.tabs.items[at[0]].activePane().activeTerm();
+        const task = session.tabs.items[at[1]].activePane().activeTerm();
+        lead.task.chief = true;
+        const home = session.tabs.items[at[0]];
+        const target = session.tabs.items[at[1]];
+        try std.testing.expect(tab_ops.switchTab(session, at[0]) and session.agent_hub_return_workspace == home);
+        project_view_ops.openBeside(session, task.surface.id);
+        try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+        try std.testing.expect(tab_ops.activeTab(session) == target and pane_ops.activePane(session).activeTerm() == task);
+        try std.testing.expect(project_view_ops.besideTask(session) and project_view_ops.chief(session).? == lead);
+        try std.testing.expect(session.agent_hub_return_workspace == target); // 풀린 탭을 돌아갈 곳으로 들고 있지 않는다
+        for (session.tabs.items, session.surface_ptrs.items) |tab, surface| try std.testing.expect(tab.activeTerm().surface == surface);
+    }
+}
+
 test "agent hub native lead conversation: 도구는 총괄에게만 열리고, 말은 그 AI 가 비었을 때만 들어간다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;

@@ -1746,6 +1746,10 @@ pub fn mergePaneIntoWorkspace(self: *AppSession, pane: *Pane, target_index: usiz
         _ = self.tabs.orderedRemove(src_index);
         _ = self.surface_ptrs.orderedRemove(src_index);
         self.app_window.tabs = self.surface_ptrs.items;
+        // **보던 탭이 방금 사라졌다 — 번호를 곧바로 옮긴다**(closeTab 과 같은 규율). 그대로 두면 그 탭이 맨 뒤였을 때 번호가 목록 밖을 가리키고,
+        // 아래에서 활성 탭을 읽는 첫 코드가 이미 푼 탭을 읽는다(사용자 크래시 2026-12-27: 총괄에서 카드를 누르면 switchTab 의 조합 확정이 읽었다).
+        self.app_window.active_tab = if (target_index > src_index) target_index - 1 else target_index;
+        if (self.agent_hub_return_workspace == src_tab) self.agent_hub_return_workspace = null; // 아래에서 푼다
     } else {
         _ = detachPaneFromTab(self, src_tab, pane);
         self.surface_ptrs.items[src_index] = src_tab.activeTerm().surface;
@@ -1757,7 +1761,7 @@ pub fn mergePaneIntoWorkspace(self: *AppSession, pane: *Pane, target_index: usiz
     self.hovered_file_header_mode = null; // 파일 헤더 mode 호버도 같은 자리에서 정리(stale 강조 방지)
     target_tab.panes.appendAssumeCapacity(pane);
     target_tab.active_pane = target_tab.panes.items.len - 1;
-    const landed_index = if (source_workspace_removed and target_index > src_index) target_index - 1 else target_index;
+    const landed_index = if (source_workspace_removed) self.app_window.active_tab else target_index;
     self.surface_ptrs.items[landed_index] = target_tab.activeTerm().surface;
     if (source_workspace_removed) {
         // src_tab은 이제 collection 밖의 빈 workspace shell이다. tree의 leaf와 panes 항목은 target이 소유하므로
@@ -1786,8 +1790,17 @@ pub fn mergePaneIntoWorkspace(self: *AppSession, pane: *Pane, target_index: usiz
         self.floatLocalPinsAllGroups();
     }
     // 4) 소스 resize(형제 확장) 후 target을 활성으로 전환(switchTab이 target resize+좌표+사이드바 재빌드).
-    if (!source_workspace_removed) resizeTabPanes(self, src_tab);
-    _ = tab_ops.switchTab(self, landed_index);
+    if (source_workspace_removed) {
+        // 번호는 위에서 이미 옮겼으니 switchTab 에는 «같은 탭» 이다. 보던 탭이 바뀔 때의 정리는 여기서 한다. 번호를 다시 읽는 것은 바로 위의
+        // 그룹 정리가 탭 순서를 바꿀 수 있어서다(활성 탭은 포인터로 따라간다).
+        self.invalidatePositionalPendingClose();
+        dock_ops.dropPendingDockFocusIfHidden(self);
+        _ = tab_ops.switchTab(self, self.app_window.active_tab);
+        self.workspaceChanged(.topology);
+    } else {
+        resizeTabPanes(self, src_tab);
+        _ = tab_ops.switchTab(self, landed_index);
+    }
     self.metal_dirty = true;
 }
 

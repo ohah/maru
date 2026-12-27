@@ -24870,6 +24870,28 @@ fn noteReconnectTickState(state: ReconnectTickState) void {
     }
 }
 
+/// capture 밖에서 끊긴 연결을 같은 tick 의 재접속 admission 으로 잇는다. 재접속은 incident 게시에서만 시작하므로, 게시 없이 끊긴 연결은
+/// 예전에는 앱을 다시 켤 때까지 그대로였다. 실패하면 다음 tick 에 다시 하고, 같은 실패가 이어지는 동안은 한 줄만 남긴다.
+fn publishUnpublishedPoison(backend: *session_host.remote_term_backend.RemoteTermBackend) void {
+    const adapter = backend.unpublishedPoisonAdapter() orelse return;
+    const reason = adapter.unpublishedPoisonReason() orelse return;
+    const Last = struct {
+        var failure: ?anyerror = null;
+    };
+    const published = app_process_incident_owner.publishLatchedPoison(adapter) catch |err| {
+        if (Last.failure == null or Last.failure.? != err)
+            std.log.err("unpublished poison could not be published: host={x:0>32} reason={s} error={s}", .{ adapter.hostId(), @tagName(reason), @errorName(err) });
+        Last.failure = err;
+        return;
+    } orelse return;
+    Last.failure = null;
+    std.log.warn("unpublished poison published late: host={x:0>32} reason={s} incident_seq={d}", .{
+        adapter.hostId(),
+        @tagName(reason),
+        published.publication.incident_id.sequence,
+    });
+}
+
 pub fn tickReconnectProductCoordinator() ReconnectProductTurnOutcome {
     if (comptime !is_macos) return .inactive;
     const owner_thread = app_process_incident_owner_thread.load(.acquire);
@@ -24894,6 +24916,7 @@ pub fn tickReconnectProductCoordinator() ReconnectProductTurnOutcome {
         return .inactive;
     }
     noteReconnectTickState(.active);
+    publishUnpublishedPoison(backend);
     const phase = session_host.attach_phase_deadline.PhaseDeadline.start(
         backend.io,
         .connect_hello,

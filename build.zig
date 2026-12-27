@@ -11981,7 +11981,7 @@ pub fn build(b: *std.Build) void {
             .filters = &.{"CR6e-c3c"},
         });
         const run_cr6e_c3c_tests = b.addRunArtifact(cr6e_c3c_tests);
-        run_cr6e_c3c_tests.addArg("--maru-expect-tests=4");
+        run_cr6e_c3c_tests.addArg("--maru-expect-tests=6");
         session_host_cr6e_c3c_step.dependOn(&run_cr6e_c3c_tests.step);
 
         const cr6e_c3c_boundary_tests = addProjectTest(b, .{

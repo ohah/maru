@@ -3825,6 +3825,45 @@ pub const RemoteTermBackend = struct {
         );
     }
 
+    /// 끊겼는데 incident 로 게시되지 않은 host 연결 하나. 앱 전역 재접속 tick 이 게시해 admission 을 만든다.
+    ///
+    /// **진행 중인 재접속이 있으면 고르지 않는다.** 같은 host 의 admission 이 묶인 동안 새 incident 를 넣으면 coordinator 가 앞 job 에 합쳐
+    /// 소비해 버리고, job 이 끝난 뒤에는 다시 붙일 근거가 남지 않는다. 끝난 job 이 남아 있는 동안(`.busy`)도 같다. 놓치는 것은 없다 —
+    /// 게시되지 않은 채 남으므로 job 이 사라진 다음 tick 에 다시 고른다.
+    pub fn unpublishedPoisonAdapter(self: *RemoteTermBackend) ?*host_adapter_mod.HostAdapter {
+        if (self.app_quit_shutdown_deadline_ns != 0 or self.app_quit_routing_tombstoned or
+            self.app_quit_connections_terminalized) return null;
+        if (self.host_reconnect_preparing or self.host_reconnect_job != null) return null;
+        const pool = self.host_pool orelse return null;
+        // 매 frame 돈다. host 는 보통 하나이므로 같은 host 를 runtime 수만큼 다시 묻지 않는다.
+        var checked_host: u128 = 0;
+        var iterator = self.runtimes.iterator();
+        while (iterator.next()) |row| {
+            const host_id = row.value_ptr.host_id;
+            if (host_id == checked_host) continue;
+            checked_host = host_id;
+            const adapter = pool.get(host_id) orelse continue;
+            if (adapter.unpublishedPoisonReason() == null) continue;
+            if (self.hostAcceptsReconnectAdmission(host_id, pool.adapterGeneration(host_id) orelse continue))
+                return adapter;
+        }
+        return null;
+    }
+
+    /// 게시하면 `bindPreparedReconnectAdmission` 이 버리지 않고 받을 host 인가. 게시는 한 번뿐이라 버려질 때 하면 되돌릴 수 없다.
+    fn hostAcceptsReconnectAdmission(self: *RemoteTermBackend, host_id: u128, adapter_generation: u64) bool {
+        var live = false;
+        var iterator = self.runtimes.iterator();
+        while (iterator.next()) |row| {
+            if (row.value_ptr.host_id != host_id) continue;
+            if (RemoteRuntime.backend_api.hasBoundReconnectAdmission(row.value_ptr.runtime)) return false;
+            if (RemoteRuntime.backend_api.confirmedRuntimeGone(row.value_ptr.runtime)) continue;
+            if (row.value_ptr.host_adapter_generation != adapter_generation) return false;
+            live = true;
+        }
+        return live;
+    }
+
     /// Coalescing never binds a second resident lease. It is legal only while every same-host
     /// runtime still carries the first c1 snapshot's exact admission identity, and exactly one of
     /// them carries the host's single resident charge.
@@ -6241,6 +6280,21 @@ fn addOwnedClient(pool: *AdapterPool, allocator: std.mem.Allocator, source: *cli
     return host_id;
 }
 
+/// 제품(`publishManagedRemoteAdapter`)처럼 incident 바인딩을 가진 연결을 등록한다. 바인딩이 없으면 끊김을 게시할 수 없다.
+fn addManagedClient(pool: *AdapterPool, allocator: std.mem.Allocator, source: *client_mod.Client) !u128 {
+    errdefer source.deinit();
+    const host_id = source.host_id;
+    const adapter = try allocator.create(HostAdapter);
+    var pool_owns = false;
+    errdefer if (!pool_owns) allocator.destroy(adapter);
+    var permit: maru.observability.incident_binding_contract.PreparedHostPublication = .{};
+    try pool.prepareOwnedPublication(host_id, adapter, &permit);
+    try HostAdapter.initManagedInPlace(adapter, allocator, source, &permit);
+    pool.commitOwnedPublication(adapter, &permit);
+    pool_owns = true;
+    return host_id;
+}
+
 fn b5TestBackend(allocator: std.mem.Allocator) RemoteTermBackend {
     return .{
         .allocator = allocator,
@@ -7539,7 +7593,10 @@ fn runCr4aActualIssuerReplacementStage(selected: Cr4aActualIssuerCandidateCase) 
     };
     var pool = AdapterPool.init(allocator);
     defer pool.deinit();
-    try testing.expectEqual(host_id, try addOwnedClient(&pool, allocator, &initial));
+    try testing.expectEqual(host_id, if (selected == .coordinator_success)
+        try addManagedClient(&pool, allocator, &initial)
+    else
+        try addOwnedClient(&pool, allocator, &initial));
     try pool.setSpawnHost(host_id);
 
     var surface_runtime = SurfaceRuntime.init(allocator);

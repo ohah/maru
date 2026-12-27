@@ -150,8 +150,7 @@ pub fn publishCanonical(
     try client_slot.beginIncidentClientOperation(query, &owner.publication.client);
     errdefer finishClient(&owner.publication.client);
     const client: *const client_mod.Client = @ptrFromInt(owner.publication.client.authority.client_addr);
-    const first = client.first_poison_reason == null and client.first_incident_id.sequence == 0 and
-        std.meta.eql(client.incident_repeat_key, publication.IncidentRepeatKey{});
+    const first = client_slot.firstIncidentAdmissible(client, input.reason_raw);
     const repeat = client.first_poison_reason != null and client.first_incident_id.sequence != 0 and
         publication.validRepeatKeyShape(client.incident_repeat_key, @intFromPtr(&client.incident_repeat_key)) and
         std.mem.eql(u8, &client.incident_repeat_key.fingerprint, &input_fingerprint);

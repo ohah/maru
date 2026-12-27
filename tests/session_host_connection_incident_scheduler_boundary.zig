@@ -179,7 +179,8 @@ test "CR0b 경계는 중립 schema와 단일 incident writer owner만 연다" {
     try std.testing.expectEqual(@as(usize, 1), count(gui_owner, "@import(\"incident_runtime.zig\")"));
     try std.testing.expectEqual(@as(usize, 1), count(gui_owner, "@import(\"process_seal_service.zig\")"));
     try std.testing.expectEqual(@as(usize, 4), count(gui_owner, "test \"CR0b GUI incident owner prerequisite는"));
-    try std.testing.expectEqual(@as(usize, 1), count(gui_owner, "test \"CR0b managed public poison은"));
+    try std.testing.expectEqual(@as(usize, 1), count(gui_owner, "test \"CR0b managed public poison은 canonical"));
+    try std.testing.expectEqual(@as(usize, 1), count(gui_owner, "test \"CR0b managed public poison은 capture 밖에서 끊긴 연결도"));
     try std.testing.expectEqual(@as(usize, 1), count(gui_owner, "pub fn publishManagedPoison("));
     try std.testing.expectEqual(@as(usize, 2), count(gui_owner, "fn publishPreparedManagedPoison("));
     try std.testing.expectEqual(@as(usize, 1), count(gui_owner, "pub fn installPublicationPort("));
@@ -400,11 +401,12 @@ test "CR0b 경계는 중립 schema와 단일 incident writer owner만 연다" {
     defer allocator.free(session_host_barrel);
     try std.testing.expectEqual(@as(usize, 1), count(session_host_barrel, "@import(\"session_host/app_process_incident_owner.zig\")"));
     try std.testing.expectEqual(
-        @as(usize, 2),
+        // +1(2026-12-27): 재접속 coordinator 의 실제 daemon 시험이 owner 를 세워 늦은 게시부터 재접속까지 돈다.
+        @as(usize, 3),
         try countProductSourcesExcept(allocator, "app_process_incident_owner.zig", "platform/macos/session_host/app_process_incident_owner.zig"),
     );
     try std.testing.expectEqual(
-        @as(usize, 12),
+        @as(usize, 13),
         try countProductSourcesExcept(allocator, "AppProcessIncidentOwner", "platform/macos/session_host/app_process_incident_owner.zig"),
     );
     try std.testing.expectEqual(

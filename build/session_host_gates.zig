@@ -424,7 +424,7 @@ pub fn register(b: *std.Build, ctx: Context) void {
             .filters = &.{"CR0b managed public poison은"},
         });
         const run_cr0b_managed_poison_caller_tests = b.addRunArtifact(cr0b_managed_poison_caller_tests);
-        run_cr0b_managed_poison_caller_tests.addArg("--maru-expect-tests=1");
+        run_cr0b_managed_poison_caller_tests.addArg("--maru-expect-tests=2");
         run_cr0b_managed_poison_caller_tests.setCwd(b.path("."));
         session_host_cr0b_step.dependOn(&run_cr0b_managed_poison_caller_tests.step);
         const cr0b_prepared_execution_poison_tests = addProjectTest(b, .{

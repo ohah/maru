@@ -3885,6 +3885,19 @@ pub fn consumeManagedPoison(
     prepared.* = consumed;
 }
 
+/// 이 사유로 **첫 incident** 를 게시할 수 있는 Client 인가. 게시 판정 · bind · commit 이 함께 부르는 단일 출처다.
+///
+/// 보통은 아직 사유가 없는 연결이다. 그런데 capture 밖에서 끊긴 연결은 사유만 latch 되고 incident 가 없다. 예전에는 그런 Client 를 영영
+/// 거절해 재접속 admission 이 생기지 않았고, 세션은 앱을 다시 켜야 돌아왔다. 이제 **이미 다 닫힌 연결이고 사유가 같을 때만** 뒤늦게 받는다.
+/// 사유가 다르면 최초 원인을 덮는 것이므로 거절한다.
+pub fn firstIncidentAdmissible(client: *const client_mod.Client, reason_raw: u8) bool {
+    if (client.first_incident_id.sequence != 0 or
+        !std.meta.eql(client.incident_repeat_key, incident_publication_contract.IncidentRepeatKey{})) return false;
+    const latched = client.first_poison_reason orelse return true;
+    return @backingInt(latched) == reason_raw and client.unusable and client.fd == -1 and
+        client.pending_outbound == null;
+}
+
 pub fn managedPoisonWillPublishFirst(
     self: *ClientSlot,
     prepared: *const incident_publication_contract.PreparedManagedPoison,
@@ -3894,8 +3907,7 @@ pub fn managedPoisonWillPublishFirst(
     try beginIncidentClientOperation(query, &operation);
     defer finishIncidentClientOperationNoFail(&operation);
     const client: *const client_mod.Client = @ptrFromInt(operation.authority.client_addr);
-    return client.first_poison_reason == null and client.first_incident_id.sequence == 0 and
-        std.meta.eql(client.incident_repeat_key, incident_publication_contract.IncidentRepeatKey{});
+    return firstIncidentAdmissible(client, prepared.input.reason_raw);
 }
 
 /// First incident commit가 끝난 뒤 exact Client operation 아래 terminal state를 게시한다.
@@ -4043,9 +4055,7 @@ pub fn bindIncidentClientPublication(
         std.enums.fromInt(client_poison.ConnectionReason, commit.reason_raw) == null)
         return error.InvalidOwner;
     const client = &operation.node.client;
-    if (client.first_poison_reason != null or client.first_incident_id.sequence != 0 or
-        !std.meta.eql(client.incident_repeat_key, incident_publication_contract.IncidentRepeatKey{}))
-        return error.InvalidOwner;
+    if (!firstIncidentAdmissible(client, commit.reason_raw)) return error.InvalidOwner;
     prepared.commit_digest = incidentCommitDigest(commit);
     const key: incident_publication_contract.IncidentRepeatKey = .{
         .self_addr = @intFromPtr(&client.incident_repeat_key),
@@ -4105,8 +4115,7 @@ pub fn commitFirstIncidentClientPublicationNoFail(
         !std.mem.eql(u8, &prepared.commit_digest, &incidentCommitDigest(commit)))
         incidentOperationProofLoss("commit digest");
     const client = &operation.node.client;
-    if (client.first_poison_reason != null or client.first_incident_id.sequence != 0 or
-        !std.meta.eql(client.incident_repeat_key, incident_publication_contract.IncidentRepeatKey{}))
+    if (!firstIncidentAdmissible(client, commit.reason_raw))
         incidentOperationProofLoss("commit destination");
     var key: incident_publication_contract.IncidentRepeatKey = .{
         .self_addr = @intFromPtr(&client.incident_repeat_key),
@@ -15155,6 +15164,18 @@ pub const ClientSlot = struct {
     /// 이 연결로 **새 runtime 을 띄울 수 있는가** — admission 이 열려 있고 연결이 poison·미전송 없이 쓸 수 있다.
     /// 호스트는 살아 있는데 이 연결만 닫힌 adapter 를 spawn host 로 세우면 spawn 이 `AdminBusy` 로 실패한다
     /// (`mapCurrentBorrowError`). 읽기만 하며 상태를 바꾸지 않는다.
+    /// capture 밖에서 끊겨 사유만 남고 incident 가 없는 현재 Client 의 사유. 재접속은 incident 게시에서만 시작하므로, 이 값이 있으면
+    /// 아무도 이 연결을 다시 붙이지 않는다(`publishLatchedPoison` 이 뒤늦게 게시한다).
+    pub fn unpublishedPoisonReason(self: *const ClientSlot) ?client_poison.ConnectionReason {
+        if (!self.valid()) return null;
+        if (!admissionLifecycleRawValid(&self.current.admission_lifecycle)) return null;
+        if (self.current.admission_lifecycle != .open) return null;
+        const client = &self.current.client;
+        const reason = client.first_poison_reason orelse return null;
+        if (!incident_binding_contract.validBindingShape(client.incident_binding)) return null;
+        return if (firstIncidentAdmissible(client, @backingInt(reason))) reason else null;
+    }
+
     pub fn spawnConnectionUsable(self: *const ClientSlot) bool {
         if (!self.valid()) return false;
         if (!admissionLifecycleRawValid(&self.current.admission_lifecycle)) return false;

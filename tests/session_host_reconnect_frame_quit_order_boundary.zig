@@ -119,6 +119,16 @@ test "CR6e-c3c boundary keeps one app-global frame caller and quit-before-backen
         "\npub fn shutdownReconnectProductCoordinator()",
     ) orelse return error.MissingFrameOwner;
     try std.testing.expectEqual(@as(usize, 1), count(product_tick, "attach_phase_deadline.PhaseDeadline.start("));
+    // 게시되지 않은 끊김은 이 tick 만 재접속으로 잇는다. owner · coordinator 준비를 확인한 뒤, turn 앞에서 한 번 부른다 —
+    // 빠지면 capture 밖에서 끊긴 세션은 앱을 다시 켤 때까지 그대로다.
+    try std.testing.expectEqual(@as(usize, 1), count(product_tick, "    publishUnpublishedPoison(backend);\n"));
+    const ready_at = std.mem.indexOf(u8, product_tick, "noteReconnectTickState(.active);") orelse return error.MissingFrameOwner;
+    const publish_at = std.mem.indexOf(u8, product_tick, "publishUnpublishedPoison(backend);") orelse return error.MissingFrameOwner;
+    const turn_at = std.mem.indexOf(u8, product_tick, "app_reconnect_product_coordinator.turnOne(") orelse return error.MissingFrameOwner;
+    try std.testing.expect(ready_at < publish_at and publish_at < turn_at);
+    const publish_body = between(app, "fn publishUnpublishedPoison(", "\n}\n") orelse return error.MissingFrameOwner;
+    try std.testing.expectEqual(@as(usize, 1), count(publish_body, "const adapter = backend.unpublishedPoisonAdapter() orelse return;"));
+    try std.testing.expectEqual(@as(usize, 1), count(publish_body, "app_process_incident_owner.publishLatchedPoison(adapter)"));
 
     const appkit_gate = between(
         build,

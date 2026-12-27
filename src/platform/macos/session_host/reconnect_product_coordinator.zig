@@ -997,6 +997,144 @@ fn actualProductQuitHook(
     try std.testing.expectEqual(@as(usize, 0), (try budget.snapshot()).live_entries);
 }
 
+test "CR6e-c3c app-global turn 은 게시 없이 끊긴 연결도 찾아 실제 daemon 에 다시 붙인다" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    try backend_mod.RemoteTermBackend.testing_api.runActualReconnectCoordinatorFixture(
+        actualUnpublishedPoisonHook,
+    );
+}
+
+/// 제품 tick(`tickReconnectProductCoordinator`)과 같은 순서로 «고르기 → 게시 → turnOne» 을 돈다.
+fn actualUnpublishedPoisonHook(
+    backend: *backend_mod.RemoteTermBackend,
+    fixture: backend_mod.RemoteTermBackend.testing_api.ActualReconnectFixture,
+) !void {
+    const testing = std.testing;
+    const host_adapter = @import("host_adapter.zig");
+    try host_adapter.HostAdapter.initializeProcessRuntime();
+    const identity = host_adapter.HostAdapter.publicationProcessIdentity() orelse
+        return error.TestUnexpectedResult;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try testing.expectEqual(@as(c_int, 0), std.c.fchmod(tmp.dir.handle, 0o700));
+    const owner_fd = std.c.dup(tmp.dir.handle);
+    if (owner_fd < 0) return error.TestUnexpectedResult;
+    defer _ = std.c.close(owner_fd);
+    var owner: @import("app_process_incident_owner.zig").AppProcessIncidentOwner = .{};
+    try owner.ensureReady(testing.allocator, owner_fd, identity.process_nonce, 0xC6E3);
+    var owner_settled = false;
+    defer if (!owner_settled) {
+        _ = owner.shutdown() catch {};
+    };
+    var coordinator: Coordinator = .{};
+    try coordinator.initInPlace(testing.allocator, testing.io, fixture.cache_base, identity.process_nonce);
+    defer if (coordinator.ready)
+        coordinator.shutdownProductAndDeinit(backend, &owner.reconnect_budget) catch
+            @panic("c3c unpublished poison coordinator shutdown failed");
+
+    const adapter = backend.host_pool.?.get(fixture.host_id).?;
+    const client = host_adapter.HostAdapter.testing.rawClient(adapter);
+    try testing.expect(backend.unpublishedPoisonAdapter() == null);
+
+    // 소켓이 끊긴 뒤 처음 만난 것이 capture 없는 요청(`requestResync`)이다. 사유만 latch 되고 incident 가 없다.
+    try testing.expectEqual(@as(c_int, 0), std.c.shutdown(client.fd, 2));
+    if (backend.runtimes.get(1).?.runtime.requestResync()) |_| return error.TestUnexpectedResult else |_| {}
+    try testing.expect(client.first_poison_reason != null);
+    try testing.expect(client.unusable);
+    try testing.expectEqual(@as(u64, 0), client.first_incident_id.sequence);
+    // 게시하지 않으면 coordinator 는 몇 바퀴를 돌아도 할 일이 없다. 고치기 전의 모습이다.
+    for (0..3) |_| try testing.expectEqual(
+        TurnResult.idle,
+        try coordinator.turnOne(backend, &owner.reconnect_admissions, &owner.reconnect_budget, std.math.maxInt(u64)),
+    );
+    try testing.expectEqual(fixture.connection_generation, adapter.connectionGeneration());
+
+    // 앱이 끝나는 중이거나 다른 재접속이 준비 중이면 고르지 않는다.
+    backend.host_reconnect_preparing = true;
+    try testing.expect(backend.unpublishedPoisonAdapter() == null);
+    backend.host_reconnect_preparing = false;
+    backend.app_quit_shutdown_deadline_ns = 1;
+    try testing.expect(backend.unpublishedPoisonAdapter() == null);
+    backend.app_quit_shutdown_deadline_ns = 0;
+
+    var published: usize = 0;
+    var completed = false;
+    for (0..100_000) |_| {
+        if (backend.unpublishedPoisonAdapter()) |candidate| {
+            try testing.expectEqual(adapter, candidate);
+            if ((try owner.publishLatchedPoison(candidate)) != null) published += 1;
+        }
+        _ = try coordinator.turnOne(
+            backend,
+            &owner.reconnect_admissions,
+            &owner.reconnect_budget,
+            std.math.maxInt(u64),
+        );
+        if (published != 0 and (try owner.reconnect_budget.snapshot()).live_entries == 0 and
+            try coordinator.jobs.activeCount() == 0)
+        {
+            completed = true;
+            break;
+        }
+        std.Thread.yield() catch {};
+    }
+    try testing.expect(completed);
+    try testing.expectEqual(@as(usize, 1), published);
+    // 같은 daemon 에 다음 연결 세대로 다시 붙었고, 그 연결은 새 요청을 받는다.
+    try testing.expectEqual(fixture.connection_generation + 1, adapter.connectionGeneration());
+    try testing.expect(adapter.spawnConnectionUsable());
+    try testing.expect(backend.unpublishedPoisonAdapter() == null);
+    try testing.expectEqual(@as(u8, 0), owner.reconnect_admissions.count);
+    try backend.runtimes.get(1).?.runtime.requestResync();
+
+    try coordinator.shutdownProductAndDeinit(backend, &owner.reconnect_budget);
+    try testing.expectEqual(@import("incident_runtime.zig").ShutdownResult.joined, try owner.shutdown());
+    owner_settled = true;
+}
+
+test "CR6e-c3c 재접속이 이미 묶인 host 는 게시 없이 끊긴 연결로 다시 고르지 않는다" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    try backend_mod.RemoteTermBackend.testing_api.runActualReconnectCoordinatorFixture(
+        actualBoundHostHook,
+    );
+}
+
+fn actualBoundHostHook(
+    backend: *backend_mod.RemoteTermBackend,
+    fixture: backend_mod.RemoteTermBackend.testing_api.ActualReconnectFixture,
+) !void {
+    const testing = std.testing;
+    const host_adapter = @import("host_adapter.zig");
+    try host_adapter.HostAdapter.initializeProcessRuntime();
+    const identity = host_adapter.HostAdapter.publicationProcessIdentity() orelse
+        return error.TestUnexpectedResult;
+    var admissions: admission_mod.Owner = .{};
+    try admissions.initInPlace(identity.process_nonce);
+    var budget: budget_mod.ReconnectAdmissionBudget = .{};
+    try budget.initInPlace(identity.process_nonce);
+    defer budget.deinit() catch @panic("c3c bound host budget leak");
+    var coordinator: Coordinator = .{};
+    try coordinator.initInPlace(testing.allocator, testing.io, fixture.cache_base, identity.process_nonce);
+    const adapter = backend.host_pool.?.get(fixture.host_id).?;
+    adapter.poisonAfterUnpublishedCapture(@backingInt(@import("client_poison.zig").ConnectionReason.connection_eof));
+    try testing.expectEqual(adapter, backend.unpublishedPoisonAdapter().?);
+    try admitFixture(
+        &admissions,
+        fixture.host_id,
+        fixture.host_adapter_generation,
+        fixture.connection_generation,
+        1,
+    );
+    try testing.expectEqual(
+        AdmissionResult.admitted,
+        try coordinator.admitOne(backend, &admissions, &budget, std.math.maxInt(u64)),
+    );
+    try testing.expect(backend.unpublishedPoisonAdapter() == null);
+    try coordinator.shutdownProductAndDeinit(backend, &budget);
+    // 묶임이 풀리면 아직 게시되지 않은 채이므로 다시 고른다. 미룬 것이지 버린 것이 아니다.
+    try testing.expectEqual(adapter, backend.unpublishedPoisonAdapter().?);
+}
+
 fn admitFixture(
     admissions: *admission_mod.Owner,
     host_id: u128,

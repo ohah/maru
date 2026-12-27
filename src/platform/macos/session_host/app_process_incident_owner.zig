@@ -345,6 +345,20 @@ pub const AppProcessIncidentOwner = struct {
         return self.publishPreparedManagedPoison(adapter, &prepared);
     }
 
+    /// capture 밖에서 끊긴 연결을 뒤늦게 게시해 재접속 admission 을 남긴다. 게시할 것이 없으면 `null` 이다.
+    /// 실패 자리는 이미 지나갔으므로 사유는 Client 가 latch 한 것을 그대로 쓰고, source site 는 찾아낸 자리(`remote_backend`)를 적는다.
+    pub fn publishLatchedPoison(
+        self: *AppProcessIncidentOwner,
+        adapter: *host_adapter_mod.HostAdapter,
+    ) PublicationError!?publication.IncidentCommitResult {
+        const reason = adapter.unpublishedPoisonReason() orelse return null;
+        return try self.publishManagedPoison(adapter, .{
+            .reason_raw = @backingInt(reason),
+            .source_site_raw = @backingInt(@import("maru").observability.connection_incident.SourceSite.remote_backend),
+            .controller_generation = 0,
+        });
+    }
+
     fn publishPreparedManagedPoison(
         self: *AppProcessIncidentOwner,
         adapter: *host_adapter_mod.HostAdapter,
@@ -629,6 +643,88 @@ test "CR0b managed public poison은 canonical suffix만 호출한다" {
     try std.testing.expectEqual(@as(u8, 1), owner.reconnect_admissions.count);
     try owner.reconnect_admissions.consume(admission);
     try std.testing.expect((try owner.reconnect_admissions.peek()) == null);
+    const shutdown_outcome = try owner.shutdown();
+    owner_settled = true;
+    try std.testing.expectEqual(runtime_mod.ShutdownResult.joined, shutdown_outcome);
+}
+
+test "CR0b managed public poison은 capture 밖에서 끊긴 연결도 latch 된 사유로 한 번 뒤늦게 게시한다" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    const Pool = @import("host_pool.zig").HostPool(host_adapter_mod.HostAdapter);
+    const client_mod = @import("client.zig");
+    const protocol = @import("protocol.zig");
+    const screen_stream = @import("maru").session.screen_stream;
+    const incident = @import("maru").observability.connection_incident;
+    try host_adapter_mod.HostAdapter.initializeProcessRuntime();
+    const identity = host_adapter_mod.HostAdapter.publicationProcessIdentity() orelse return error.TestUnexpectedResult;
+    var directory = try testDirectory();
+    defer directory.dir.cleanup();
+    defer _ = c.close(directory.fd);
+    var owner: AppProcessIncidentOwner = .{};
+    try owner.ensureReady(std.testing.allocator, directory.fd, identity.process_nonce, 0xA103);
+    var owner_settled = false;
+    defer if (!owner_settled) {
+        _ = owner.shutdown() catch {};
+    };
+    var pool = Pool.init(std.testing.allocator);
+    defer pool.deinit();
+    var fds: [2]c.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM, 0, &fds));
+    defer _ = c.close(fds[1]);
+    const adapter = try std.testing.allocator.create(host_adapter_mod.HostAdapter);
+    var pool_owns = false;
+    errdefer if (!pool_owns) std.testing.allocator.destroy(adapter);
+    var source: client_mod.Client = .{
+        .allocator = std.testing.allocator,
+        .fd = fds[0],
+        .host_id = 0xA104,
+        .wire_major = protocol.version_major,
+        .screen_codec_version = screen_stream.codec_version,
+        .parser = @import("framing.zig").FrameParser.init(std.testing.allocator),
+    };
+    var permit: @import("maru").observability.incident_binding_contract.PreparedHostPublication = .{};
+    try pool.prepareOwnedPublication(source.host_id, adapter, &permit);
+    try host_adapter_mod.HostAdapter.initManagedInPlace(adapter, std.testing.allocator, &source, &permit);
+    pool.commitOwnedPublication(adapter, &permit);
+    pool_owns = true;
+
+    // 멀쩡한 연결은 건드리지 않는다.
+    try std.testing.expect(adapter.unpublishedPoisonReason() == null);
+    try std.testing.expect((try owner.publishLatchedPoison(adapter)) == null);
+    try std.testing.expect(!adapter.slot.logicalClientConst().unusable);
+
+    // capture 없이 끊는다. 사유만 남고 incident 도 admission 도 없다.
+    const latched: incident.ConnectionReason = .local_queue_exhausted;
+    adapter.poisonAfterUnpublishedCapture(@backingInt(latched));
+    const client = host_adapter_mod.HostAdapter.testing.rawClient(adapter);
+    try std.testing.expect(client.unusable);
+    try std.testing.expectEqual(@as(c.fd_t, -1), client.fd);
+    try std.testing.expectEqual(@as(u64, 0), client.first_incident_id.sequence);
+    try std.testing.expectEqual(@as(u8, 0), owner.reconnect_admissions.count);
+    try std.testing.expectEqual(@backingInt(latched), @backingInt(adapter.unpublishedPoisonReason().?));
+
+    // 다른 사유로는 게시하지 못한다. 최초 원인을 덮기 때문이다.
+    try std.testing.expectError(error.InvalidOwner, owner.publishManagedPoison(adapter, .{
+        .reason_raw = @backingInt(incident.ConnectionReason.connection_eof),
+        .source_site_raw = @backingInt(incident.SourceSite.client_read),
+        .controller_generation = 0,
+    }));
+    try std.testing.expectEqual(@as(u64, 0), client.first_incident_id.sequence);
+    try std.testing.expectEqual(@as(u8, 0), owner.reconnect_admissions.count);
+
+    const published = (try owner.publishLatchedPoison(adapter)).?;
+    try std.testing.expectEqual(@backingInt(publication.PublicationKind.first), published.kind_raw);
+    try std.testing.expectEqual(published.publication.incident_id, client.first_incident_id);
+    try std.testing.expectEqual(@backingInt(latched), @backingInt(client.first_poison_reason.?));
+    const admission = (try owner.reconnect_admissions.peek()).?;
+    try std.testing.expectEqual(client.first_incident_id, admission.incident_id);
+    try std.testing.expectEqual(client.incident_binding.connection_generation, admission.connection_generation);
+
+    // 한 번 게시하면 다시 고르지 않는다. 매 tick 묻는 자리라 두 번 넣으면 재접속이 겹친다.
+    try std.testing.expect(adapter.unpublishedPoisonReason() == null);
+    try std.testing.expect((try owner.publishLatchedPoison(adapter)) == null);
+    try std.testing.expectEqual(@as(u8, 1), owner.reconnect_admissions.count);
+    try owner.reconnect_admissions.consume(admission);
     const shutdown_outcome = try owner.shutdown();
     owner_settled = true;
     try std.testing.expectEqual(runtime_mod.ShutdownResult.joined, shutdown_outcome);

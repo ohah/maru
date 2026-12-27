@@ -320,7 +320,8 @@ caller 7의 선행 ingest는 `RemoteRuntime.callDecoded`가 새 request를 쓰�
 단계다. 이 단계도 소켓을 직접 읽으므로 EOF·partial frame을 read pump보다 먼저 만날 수 있다. 그래서 caller 5와 같은 read
 capture(`SourceSite.client_read`)를 그 구간에만 결속하고, ingest가 unwind된 뒤 같은 publication port로 게시한다. capture 없이
 만나면 `Client.poison`이 first reason만 latch하고 incident를 남기지 않는데, 그 Client는 이후 `publishCanonical`이
-first도 repeat도 아닌 것으로 거절해 reconnect admission이 영영 생기지 않는다(2026-10-22 실측: GUI가 50분 넘게 재접속하지 않음).
+first도 repeat도 아닌 것으로 거절해 reconnect admission이 영영 생기지 않았다(2026-10-22 실측: GUI가 50분 넘게 재접속하지 않음).
+지금은 caller 12가 뒤늦게 받지만, 그 자리에서 게시해야 실패 순간의 진단 값이 남는다.
 
 caller 8·9는 blocking admin RPC다. 새 탭의 `runtime.spawn_full`(`spawnGenerationRuntimeWithManagedPoison`)과 복구 세션
 활성화의 `host.info`·`runtime.get`(`adminCallUntilWithManagedPoison`)은 prepared execution capture도 read pump capture도 없는
@@ -341,6 +342,20 @@ RemoteRuntime이 operation 밖에서 client call capture(`SourceSite.client_writ
 capture가 걸려 있거나 publication port가 없으면 걸지 않고 옛 동작대로 간다 — 송신이 관측 장치 때문에 실패하지 않는다.
 incident의 source site는 capture 단위다: `pumpDelta` 안의 송신 EPIPE는 `client_read`, `flushQueuedInputBlocking` 구간 안에서
 만난 deadline 응답 read의 EOF는 `client_write`로 기록될 수 있다. reason(`outbound_write_ambiguous` 등)이 실제 자리를 가른다.
+
+caller 12는 **어느 capture도 받지 못한 끊김**이다. attach와 첫 화면을 읽는 구간, resync 요청(`callOrdered`), attachment가 직접 부르는
+`poisonConnection`(큐 포화 · 계약 위반 등)은 사유만 latch한다. 자리마다 capture를 더하는 대신, 앱 전역 재접속 tick이 turn 앞에서
+게시되지 않은 연결을 하나 골라(`RemoteTermBackend.unpublishedPoisonAdapter`) latch된 사유 그대로 뒤늦게 게시한다
+(`publishLatchedPoison`, `SourceSite.remote_backend`, controller generation 0). 그래서 새 poison 자리가 capture 없이 생겨도 재접속은 시작된다.
+first 판정(`firstIncidentAdmissible`)은 사유가 없는 Client와, **이미 다 닫혔고 사유가 같은** Client만 받는다. 사유가 다르면 최초 원인을 덮는
+것이므로 거절한다. 다음 때는 고르지 않는다.
+
+- 앱이 끝나는 중이다.
+- 재접속 job이 준비 · 진행 중이거나 끝난 채 남아 있다. 이때 넣은 incident는 앞 job에 합쳐져 소비되고, 다시 붙일 근거가 사라진다.
+- 같은 host의 runtime에 admission이 이미 묶여 있거나, 살아 있는 runtime이 없다.
+
+앞의 두 경우와 묶인 admission은 미루는 것이다. 게시되지 않은 채 남으므로 걸림이 사라진 다음 tick이 다시 고른다. 진단 값은 실패 순간의
+것이 아니다. 시각은 게시한 때이고, parser phase는 `terminal`, outbound는 이미 비어 있다.
 
 coordinator는 held Client contextual state로 first/repeat를 선택한다. caller가 kind boolean을 제출하지 않는다. pristine
 first fields만 `.first`, exact sealed repeat key와 같은 fingerprint만 `.repeat`이며, 다른 fingerprint는 mutation 0 typed reject다.

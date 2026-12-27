@@ -2433,6 +2433,7 @@ provisioned Developer ID·Notification Center 등 아래의 외부 release gate 
   | caller 9 | `CR0b admin callUntil 응답 EOF는 canonical suffix와 reconnect admission을 남긴다` |
   | caller 10 | `CR0b mutation 송신 EPIPE는 canonical suffix와 reconnect admission을 남긴다` |
   | caller 11 | `CR0b read pump 구간 송신 EPIPE는 pump capture로 canonical suffix를 호출한다` |
+  | caller 12 | `CR0b managed public poison은 capture 밖에서 끊긴 연결도 latch 된 사유로 한 번 뒤늦게 게시한다` |
   | bootstrap 1 | `CR0b GUI current first는 managed adapter 전에 process owner를 한 번 설치한다` |
   | bootstrap 2 | `CR0b GUI restore first 뒤 current는 같은 process owner를 쓴다` |
   | bootstrap 3 | `CR0b GUI multiple window와 adapter는 process owner를 재사용한다` |
@@ -2519,6 +2520,11 @@ provisioned Developer ID·Notification Center 등 아래의 외부 release gate 
   `pumpDelta`가 소켓을 읽기 전에 resync 송신에서 EPIPE를 만나면, `poisonWhilePreparedExecutionHeld`가 read pump capture
   (`SourceSite.client_read`, attachment controller generation)로 `outbound_write_ambiguous`를 받고 pump unwind 뒤 같은 suffix를
   exact 1회 게시한다.
+  caller 12 gate는 capture 없이 끊긴 연결에서 다른 사유의 게시가 거절되고, latch된 사유로는 first incident와 reconnect admission이
+  exact 1회 생기며, 멀쩡한 연결과 이미 게시한 연결에는 아무 일도 없음을 검증한다. 실제 daemon에 붙은 runtime 셋의 연결을 끊고
+  `requestResync`가 먼저 그 끊김을 만나게 한 뒤, 제품 tick과 같은 순서로 돌아 다음 연결 세대로 다시 붙는 데까지는
+  `test-session-host-cr6e-c3c`가 잰다. 같은 gate가 앱 종료 · 재접속 준비 · 묶인 admission 동안 고르지 않음과, 묶임이 풀리면 다시
+  고름을 함께 고정한다. attach 구간과 `poisonConnection`이 부르는 자리 하나하나를 따로 끊어 보지는 않는다. 셋 다 같은 Client 상태로 모인다.
   선행 publication-port substrate는 GUI owner bootstrap 성공 뒤 final owner 주소만 keyed seal로 게시하고, current owner thread의 timestamp
   조회만 허용하며 foreign thread와 termination revoke 뒤 조회를 graph 역참조 전에 거부한다. raw registry/runtime pointer는 port에 없다.
   reconnect admission owner prerequisite 2개는 fixed-cap 64 inline final-address row와 pointer-free projection으로 first reconnect

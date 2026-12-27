@@ -1758,6 +1758,8 @@ test "CR3a-2c2b3b declaration baseline admits only the doc-first owner delta" {
                 .{ .parent = "ClientSlot", .kind = "fn", .visibility = "pub", .modifier = "", .name = "preflightAttachmentConnectionUsable" },
                 // 재사용 host 채택 전 생존 판정(single_host_policy). 읽기 전용 — admission open 과 위 preflight 를 합친다.
                 .{ .parent = "ClientSlot", .kind = "fn", .visibility = "pub", .modifier = "", .name = "spawnConnectionUsable" },
+                // 늦은 게시(2026-12-27): 끊겼는데 incident 가 없는 현재 Client 의 사유를 읽기만 한다.
+                .{ .parent = "ClientSlot", .kind = "fn", .visibility = "pub", .modifier = "", .name = "unpublishedPoisonReason" },
                 .{ .parent = "ClientSlot", .kind = "fn", .visibility = "pub", .modifier = "", .name = "preflightAttachmentDrop" },
                 .{ .parent = "ClientSlot", .kind = "fn", .visibility = "pub", .modifier = "", .name = "readInitialSnapshotGuardedUntil" },
                 .{ .parent = "ClientSlot", .kind = "fn", .visibility = "private", .modifier = "", .name = "readInitialSnapshotGuardedInternal" },
@@ -2335,6 +2337,8 @@ test "CR3a-2c2b3b declaration baseline admits only the doc-first owner delta" {
                 .{ .parent = "root", .kind = "fn", .visibility = "private", .modifier = "", .name = "incidentOutboundPhase" },
                 .{ .parent = "root", .kind = "fn", .visibility = "private", .modifier = "", .name = "prepareManagedPoisonPinned" },
                 .{ .parent = "root", .kind = "fn", .visibility = "pub", .modifier = "", .name = "managedPoisonQuery" },
+                // 늦은 게시(2026-12-27): 사유만 latch 된 닫힌 Client 도 같은 사유면 first 로 받는 판정의 단일 출처.
+                .{ .parent = "root", .kind = "fn", .visibility = "pub", .modifier = "", .name = "firstIncidentAdmissible" },
                 .{ .parent = "root", .kind = "fn", .visibility = "pub", .modifier = "", .name = "managedPoisonWillPublishFirst" },
                 .{ .parent = "root", .kind = "fn", .visibility = "pub", .modifier = "", .name = "consumeManagedPoison" },
                 .{ .parent = "root", .kind = "fn", .visibility = "pub", .modifier = "", .name = "terminalizeManagedPoisonNoFail" },

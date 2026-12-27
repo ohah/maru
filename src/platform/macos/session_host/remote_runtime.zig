@@ -418,7 +418,7 @@ const RuntimeConnection = union(enum) {
 /// Blocking admin RPC(`runtime.spawn_full`·`host.info`·`runtime.get`)의 poison 을 capture 로 받아 operation 밖에서
 /// canonical port 로 게시한다(CR0b caller 8·9). 이 RPC 들은 prepared execution capture 도 read pump capture 도
 /// 없는 plain `Client.call`/`callUntil` 이라, capture 없이 응답을 읽다 EOF 를 먼저 만나면 사유만 latch 되고
-/// `publishCanonical` 이 그 Client 를 영영 거절한다 — 재접속 admission 이 생기지 않는다. 2026-10-22: host 가 끊은
+/// `publishCanonical` 이 그 Client 를 영영 거절했다 — 재접속 admission 이 생기지 않았다. 2026-10-22: host 가 끊은
 /// 직후 새 탭을 열면 이 상태가 된다는 것을 임시 판정자로 실측했다(`incident_seq=0 admissions=0`).
 fn publishClientCallPoisonCapture(
     adapter: *host_adapter_mod.HostAdapter,

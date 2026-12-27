@@ -6468,6 +6468,7 @@ c3b 전체는 제품 배선과 synthetic actual-socket fixture까지
 
 ```mermaid
 flowchart TD
+    U[게시되지 않은 끊김 최대 하나 게시] --> A
     A[completion 최대 하나 claim] --> B[logical 또는 connected completion 정산]
     B --> C[진행 중 CR5 job closed state 최대 한 단계]
     C --> D[reconnect admission 최대 하나 예약]
@@ -6479,6 +6480,8 @@ frame ABI는 connect·hello·backoff·join을 실행하지 않고, 새 reconnect
 `attach_phase_deadline.budget_ns`의 5초 absolute deadline을 overflow 검사해 한 번 만들며 coalesce·worker·retry는 그
 scalar를 연장하지 않는다. coordinator가 pristine이거나 keep-alive backend/incident publisher가 아직 없으면 무동작이고,
 partial bootstrap·foreign thread·owner 주소 drift는 runtime/backend/admission mutation 전에 fail-closed한다.
+turn 앞의 게시는 capture 밖에서 끊겨 incident가 없는 연결을 같은 turn의 admission으로 잇는다. 규칙은
+[trace-replay](trace-replay.md)의 caller 12가 소유한다.
 연결 단절 후 CR5가 대체 generation을 게시하기 전의 전환 구간에는 current attachment의
 screen이 없을 수 있다. 이때 `dumpRecentText` 같은 읽기 facade는 nullable screen을 강제 역참조하지
 않고 `ConnectionClosed`를 반환한다. AppKit probe는 이 결과를 "아직 재접속 화면이 아님"으로

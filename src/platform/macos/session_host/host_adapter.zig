@@ -414,6 +414,11 @@ pub const HostAdapter = struct {
         return self.slot.preflightAttachmentConnectionUsable();
     }
 
+    /// 끊겼는데 게시되지 않은 사유(`ClientSlot.unpublishedPoisonReason`).
+    pub fn unpublishedPoisonReason(self: *const HostAdapter) ?@import("client_poison.zig").ConnectionReason {
+        return self.slot.unpublishedPoisonReason();
+    }
+
     /// 이 adapter 로 새 runtime 을 띄울 수 있는가(`ClientSlot.spawnConnectionUsable`).
     pub fn spawnConnectionUsable(self: *const HostAdapter) bool {
         return self.slot.spawnConnectionUsable();

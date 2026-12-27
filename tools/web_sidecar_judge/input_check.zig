@@ -26,6 +26,8 @@
 //!                      이 규칙이 바뀌면 여기서 드러난다
 //!   input-edit-keys    macOS 편집 키 — ⌘←·⌃E·⌘⌫ 가 textarea 에서 줄 처음·끝·지우기로 동작하고, 커서가 이미 처음인 ⌘← 도 칸이 쓴다
 //!   input-history-key  칸 밖의 안 쓴 ⌘←·⌘→ 만 `history_key` 로 한 번씩 온다(⌘⇧←·⌘↑·에이전트 press 모양은 아니다)
+//!   input-time         AppKit 의 지금 이벤트가 문서보다 낡아도 누름·키·휠의 `event.timeStamp` 가 지금이고, 그때마다 주소를 바꾸고
+//!                      (`pushState`) 화면을 다시 그리는 페이지의 렌더러가 살아 있다(`event_time.zig` — Slack 이 죽던 길)
 //!   input-routed       같은 페이지를 연 둘째 브라우저(입력칸에 포커스까지 둠)는 준비 뒤 제목을 **하나도** 내지 않는다 —
 //!                      판정 내내 둘째의 모든 제목을 세고 끝에 한 번 더 비운다
 
@@ -267,6 +269,7 @@ pub fn run(report: Report, host_path: [:0]const u8, profile_arg: [:0]const u8, p
     try host.send(.shutdown);
     while (host.next(wait_ms) catch null) |_| {}
     _ = host.wait(wait_ms);
+    try eventTimes(report, host_path, profile_arg, port, &detail_buf);
 }
 
 /// W4c 특수 키 규칙. 브라우저 3·4 에서 따로 잰다(둘째 브라우저 새는 판정과 섞이지 않게 `other` 가 아닌 id).
@@ -348,6 +351,63 @@ fn editKeys(report: Report, host: *Host, port: u16, detail_buf: []u8) !void {
     try host.send(.{ .destroy_browser = b });
     report(from_agent == 0 and seen.back == 1 and seen.forward == 1, "input-history-key", std.fmt.bufPrint(detail_buf, "칸 밖: 에이전트 모양 {d} · ⌘←·⌘→·⌘⇧←·⌘↑ 뒤 뒤로 {d}·앞으로 {d}(각 1)", .{ from_agent, seen.back, seen.forward }) catch "");
 }
+
+/// 넣은 입력의 시각(`event_time.zig`). `/softnav` 는 누름·키·휠마다 `pushState` 하고 화면을 다시 그린 뒤 「sn <차례> <종류> now」 를 제목으로 낸다 —
+/// 시각이 지금에서 0.5 초 넘게 어긋나면 「now」 대신 어긋난 ms 다. host 는 따로 띄운다 — AppKit 이 낡은 이벤트를 쥔 채여야 마우스 쪽도 드러난다.
+fn eventTimes(report: Report, host_path: [:0]const u8, profile_arg: [:0]const u8, port: u16, detail_buf: []u8) !void {
+    var u: [256]u8 = undefined;
+    var stale_host = try Host.spawnWith(host_path, profile_arg, null, &.{"MARU_WEB_TEST_STALE_EVENT=1"});
+    const host = &stale_host;
+    try browsers_check.handshake(host);
+    const b: protocol.message.BrowserId = 1;
+    try host.send(.{ .create_browser = .{ .browser = b, .size = size, .hidden = false, .url = browsers_check.url(&u, port, "/softnav") } });
+    if (!waitFor(host, .{ .title = .{ .browser = b, .text = "sn-ready" } })) return error.SoftNavPageNotReady;
+    try host.send(.{ .set_focus = .{ .browser = b, .value = true } });
+    const point: Point = .{ .x = 100, .y = 30 };
+    var seen: SoftNav = .{};
+    for (0..2) |_| {
+        try host.send(.{ .mouse = .{ .browser = b, .kind = .down, .point = point, .click_count = 1 } });
+        try host.send(.{ .mouse = .{ .browser = b, .kind = .up, .point = point, .click_count = 1 } });
+        seen.step(host, b);
+    }
+    try typeOn(host, b, 0, 'a');
+    seen.step(host, b);
+    try host.send(.{ .wheel = .{ .browser = b, .point = point, .delta_x = 0, .delta_y = -40 } });
+    seen.step(host, b);
+    try host.send(.shutdown);
+    while (host.next(wait_ms) catch null) |_| {}
+    _ = host.wait(wait_ms);
+    const wants = [_][]const u8{ "sn 1 click now", "sn 2 click now", "sn 3 keydown now", "sn 4 wheel now" };
+    var ok = !seen.gone and seen.count == wants.len;
+    for (wants, 0..) |want, i| ok = ok and std.mem.eql(u8, seen.at(i), want);
+    report(ok, "input-time", std.fmt.bufPrint(detail_buf, "누름 「{s}」 · 누름 「{s}」 · 키 「{s}」 · 휠 「{s}」 · 렌더러 죽음 {}", .{ seen.at(0), seen.at(1), seen.at(2), seen.at(3), seen.gone }) catch "");
+}
+
+/// `/softnav` 의 제목을 입력마다 하나씩 읽는다 — 렌더러가 죽으면 거기서 멈춘다.
+const SoftNav = struct {
+    gone: bool = false,
+    count: u8 = 0,
+    buf: [4][32]u8 = undefined,
+    len: [4]usize = @splat(0),
+
+    fn step(self: *SoftNav, host: *Host, browser: protocol.message.BrowserId) void {
+        const deadline = os.nowMs() + wait_ms;
+        while (!self.gone and os.nowMs() < deadline) {
+            const m = (host.next(50) catch null) orelse continue;
+            count(m);
+            if (m == .renderer_gone and m.renderer_gone.browser == browser) self.gone = true;
+            if (m != .title_changed or m.title_changed.browser != browser or !std.mem.startsWith(u8, m.title_changed.text, "sn ")) continue;
+            const i = self.count;
+            self.len[i] = @min(m.title_changed.text.len, self.buf[i].len);
+            @memcpy(self.buf[i][0..self.len[i]], m.title_changed.text[0..self.len[i]]);
+            self.count += 1;
+            return;
+        }
+    }
+    fn at(self: *const SoftNav, i: usize) []const u8 {
+        return self.buf[i][0..self.len[i]];
+    }
+};
 
 /// 안 쓴 ⌘←·⌘→ 를 세며 읽는다.
 const Unused = struct {

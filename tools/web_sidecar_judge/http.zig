@@ -449,6 +449,7 @@ fn page(path: []const u8, query: []const u8, buf: []u8) ![]const u8 {
     if (std.mem.eql(u8, path, "/upload-inner")) return upload_inner_page;
     if (std.mem.eql(u8, path, "/input")) return input_page;
     if (std.mem.eql(u8, path, "/keys")) return keys_page;
+    if (std.mem.eql(u8, path, "/softnav")) return softnav_page;
     if (std.mem.eql(u8, path, "/sel")) return select_page;
     if (std.mem.eql(u8, path, "/tip") or std.mem.eql(u8, path, "/tip2")) return tooltip_page;
     if (std.mem.eql(u8, path, "/find")) return find_page; // P0-2 — `find_check`
@@ -671,6 +672,17 @@ const input_page =
     \\document.documentElement.addEventListener('mouseleave',function(){t('leave')});
     \\requestAnimationFrame(function(){requestAnimationFrame(function(){t('input-ready')})});
     \\</script>
+;
+
+/// 넣은 입력의 시각 판정(`input_check.zig` 의 `eventTimes`) — 누름·키·휠마다 주소와 화면을 바꾸는 한 장짜리 앱. 시각은 문서를 연 지 1.5 초 뒤부터 본다.
+const softnav_page =
+    \\<!doctype html><title>loading</title><style>body{margin:0;font:40px sans-serif}#b{position:absolute;left:0;top:0;width:300px;height:60px}#m{position:absolute;left:0;top:80px;width:640px}</style>
+    \\<button id=b>go</button><div id=m>first screen</div>
+    \\<script>var n=0,m=document.getElementById('m');
+    \\function go(e){n++;var k=n,late=performance.now()-e.timeStamp,when=Math.abs(late)<500?'now':'late='+Math.round(late);history.pushState({},'','/softnav?'+k);m.innerHTML='<p>'+('screen '+k+' ').repeat(40)+'</p>';
+    \\requestAnimationFrame(function(){requestAnimationFrame(function(){setTimeout(function(){document.title='sn '+k+' '+e.type+' '+when},300)})})}
+    \\document.getElementById('b').addEventListener('click',go);addEventListener('keydown',go);addEventListener('wheel',go);
+    \\setTimeout(function(){document.title='sn-ready'},1500)</script>
 ;
 
 /// W6a 팝업 판정(`popup_check.zig`) — `<select>` 하나(view 10,10 200×30). 고르면 `sel:<값>` 제목, 첫 프레임 뒤 `sel-ready`.

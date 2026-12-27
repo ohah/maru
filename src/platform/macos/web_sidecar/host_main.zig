@@ -26,6 +26,7 @@ const preferences = @import("preferences.zig");
 const print = @import("print.zig");
 const watchdog = @import("watchdog.zig");
 const network = @import("network.zig");
+const event_time = @import("event_time.zig");
 
 /// 종료 코드. maru 는 이 값으로 알림을 못 받은 실패(채널이 없거나 닫힌 뒤)를 가른다.
 pub const ExitCode = enum(u8) {
@@ -103,6 +104,7 @@ fn run(init: std.process.Init) ExitCode {
         }
         return fail(.cef_initialize_failed, .cef_initialize_failed, "cef_initialize failed");
     }
+    if (!event_time.install()) std.debug.print("maru-web-host: input events keep AppKit's last timestamp\n", .{});
     // 브라우저를 만들기 전에 — 명령은 메시지 루프가 돌아야 처리된다.
     // 결정 전 다운로드를 받아 둘 곳 — 프로필 안 0700(W10b, `preferences.zig`). 만들지 못하면 Chromium 기본(~/Downloads)으로 둔다.
     var staging_buf: [1100]u8 = undefined;

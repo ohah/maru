@@ -19,6 +19,7 @@ const registry_mod = @import("registry.zig");
 const input_map = @import("input_map.zig");
 const tooltip = @import("tooltip.zig");
 const new_tab = @import("new_tab.zig");
+const event_time = @import("event_time.zig");
 
 const message = protocol.message;
 const Message = message.Message;
@@ -59,6 +60,8 @@ pub fn handle(msg: Message) bool {
             defer object.release(host);
             @import("datalist.zig").onScrolled(value.browser); // W6m③: 바깥 스크롤 상자도 iframe 목록의 원점을 낡게 한다
             var event = mouseEvent(value.point, value.modifiers);
+            const at = event_time.Scope.begin();
+            defer at.end();
             host.*.send_mouse_wheel_event.?(host, &event, value.delta_x, value.delta_y);
         },
         .key => |value| if (hostOf(value.browser)) |host| {
@@ -78,6 +81,8 @@ pub fn handle(msg: Message) bool {
             event.native_key_code = value.native_key_code;
             event.character = value.character;
             event.unmodified_character = value.unmodified_character;
+            const at = event_time.Scope.begin();
+            defer at.end();
             host.*.send_key_event.?(host, &event);
         },
         .ime_set_composition => |value| if (hostOf(value.browser)) |host| {
@@ -178,6 +183,8 @@ fn onKeyEvent(_: [*c]c.cef_keyboard_handler_t, browser: [*c]c.cef_browser_t, eve
 
 fn mouse(host: [*c]c.cef_browser_host_t, value: message.Mouse) void {
     var event = mouseEvent(value.point, value.modifiers);
+    const at = event_time.Scope.begin();
+    defer at.end();
     switch (value.kind) {
         .move => host.*.send_mouse_move_event.?(host, &event, 0),
         .leave => host.*.send_mouse_move_event.?(host, &event, 1),

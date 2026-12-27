@@ -58,6 +58,8 @@ pub const HookSlot = struct {
     remote_live_seen: bool = false,
 
     turn_seq: u64 = 0,
+    /// Slack 화면을 마지막으로 보인 턴(`turn_seq` — docs/slack-follow.md). 그 턴에 사람이 화면을 닫았는지 이것으로 안다.
+    slack_turn: ?u64 = null,
     /// lead 의 턴이 **열린 시각**(wall clock ns, 0=닫혀 있거나 모름). 훅 payload 에는 시각이 없어
     /// (provider 가 안 싣는다) 「이 턴이 얼마나 오래 열려 있었나」 를 답할 근거가 없었다 — 파일
     /// mtime 은 로그 전체의 마지막 쓰기라 개별 턴의 것이 아니다.
@@ -135,6 +137,8 @@ pub fn Model(comptime Rt: type) type {
             /// W9b③: 이 웹 탭을 연 에이전트 pane 의 surface id(0 = 사람이 연 탭). 그 pane 만 이 탭을 닫을 수 있다(`browser.close`). 탭을
             /// pane·창으로 옮겨도 따라간다(Term 포인터가 옮겨 간다). 메모리에만 — 복원한 탭은 사람의 탭이다.
             agent_opener: u64 = 0,
+            /// 에이전트가 읽은 Slack 자리를 따라가는 탭인가와 다음에 갈 자리(docs/slack-follow.md). 메모리에만.
+            slack: @import("slack_follow.zig").Follow = .{},
             /// 런타임 부착(PTY 세션·pump·생애 플래그) — generic `Rt`로 주입. platform이 `TermRuntime`을 넣는다.
             rt: Rt = .{},
             /// git 브랜치 표시 캐시(owned, cwd 파생). termGitBranch가 cwd 변경 또는 주기 만료에 재계산. destroyTerm이 해제.

@@ -470,6 +470,42 @@ fn createTabWithView(
     return tab;
 }
 
+/// 브라우저 탭 하나만 든 워크스페이스를 만든다. 사람이 아니라 maru 가 여는 것이라 보던 화면·포커스·치던 글은 그대로다(`promotePaneFrom` 의
+/// `activate` 가 거짓일 때와 같은 자리에 같은 뒷정리로 넣는다).
+pub fn insertBrowserWorkspace(self: *AppSession, name: []const u8, url: []const u8) !*Term {
+    const term = try web_ops.createWebTerm(self, .browser);
+    errdefer term_ops.destroyTerm(self, term);
+    term.pending_url = try self.allocator.dupe(u8, url); // 이제 탭이 놓는다(`destroyTerm`·소비)
+    const pane = try self.allocator.create(Pane);
+    errdefer self.allocator.destroy(pane);
+    pane.* = .{};
+    errdefer pane.terms.deinit(self.allocator);
+    try pane.terms.append(self.allocator, term);
+    const tab = try self.allocator.create(Tab);
+    errdefer self.allocator.destroy(tab);
+    tab.* = .{};
+    errdefer tab.panes.deinit(self.allocator);
+    try tab.panes.append(self.allocator, pane);
+    tab.tree = .{ .leaf = pane };
+    const label = try self.allocator.dupe(u8, name);
+    errdefer self.allocator.free(label);
+    try self.tabs.ensureUnusedCapacity(self.allocator, 1);
+    try self.surface_ptrs.ensureUnusedCapacity(self.allocator, 1);
+    // 이 아래는 실패하지 않는다.
+    tab.custom_name = label;
+    const at = workspaceInsertionIndex(self);
+    self.tabs.insertAssumeCapacity(at, tab);
+    self.surface_ptrs.insertAssumeCapacity(at, term.surface);
+    self.app_window.tabs = self.surface_ptrs.items; // 저장 자리가 바뀌었을 수 있다
+    if (at <= self.app_window.active_tab) self.app_window.active_tab += 1;
+    self.hovered_tab = null; // 번호가 밀렸다
+    pane_ops.resizeTabPanes(self, tab);
+    self.metal_dirty = true;
+    sidebar_ops.rebuildSidebar(self) catch {};
+    self.workspaceChanged(.topology);
+    return term;
+}
+
 /// Same terminal runtime, a separate presentation category. Creation and marking
 /// finish in one GUI transaction before a new frame can be published.
 pub fn createAgentTab(self: *AppSession, request: maru.pty.SpawnRequest, size: terminal.Size, queue_capacity: usize, title: []const u8, command: []const u8, identity: maru.session.workspace.AgentView) !*Tab {

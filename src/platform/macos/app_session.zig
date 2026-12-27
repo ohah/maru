@@ -98123,3 +98123,247 @@ test "task composer: 글 칸은 누르고 끌어 고르고, 고르는 줄을 누
     try std.testing.expectEqual(@as(usize, 1), composer.testing.launches);
     try std.testing.expectEqual(chosen, composer.testing.method.?);
 }
+
+// ── Slack 화면 따라가기(docs/slack-follow.md) ───────────────────────────────────────────────────────────────────────
+
+const SlackFollowFixture = struct {
+    const ops = @import("app_session/slack_follow.zig");
+    const thread_tool = "mcp__plugin_slack_slack__slack_read_thread";
+    const channel_tool = "mcp__codex_apps__slack__slack_read_channel";
+
+    session: *AppSession,
+    claude: *Term,
+
+    fn init(session: *AppSession) !SlackFollowFixture {
+        ops.testForget();
+        _ = web_osr.setDecidedForTest(true);
+        session.loaded_config.config.agent.slack_follow = true;
+        const claude = pane_ops.activePane(session).activeTerm();
+        claude.agent_kind = .claude;
+        const fx: SlackFollowFixture = .{ .session = session, .claude = claude };
+        try fx.prompt();
+        return fx;
+    }
+
+    /// 훅이 적은 줄 그대로 먹인다(파서부터 배선까지).
+    fn line(self: SlackFollowFixture, text: []const u8) !void {
+        const ev = maru.session.agent_hook_event.parseLine(text) orelse return error.TestUnexpectedResult;
+        _ = agent_ops.testApplyHookEvent(self.session, self.claude, ev);
+    }
+
+    fn prompt(self: SlackFollowFixture) !void {
+        try self.line("claude\t{\"hook_event_name\":\"UserPromptSubmit\",\"prompt\":\"check slack\"}");
+    }
+
+    fn read(self: SlackFollowFixture, tool: []const u8, channel: []const u8, ts: []const u8) !void {
+        var buf: [512]u8 = undefined;
+        try self.line(try std.fmt.bufPrint(&buf, "claude\t{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"{s}\",\"tool_input\":{{\"limit\":100,\"channel_id\":\"{s}\",\"message_ts\":\"{s}\"}}}}", .{ tool, channel, ts }));
+    }
+
+    /// 다른 창이 가져갈 틈과 앞 이동의 여유가 모두 지난 뒤의 tick.
+    fn later(session: *AppSession, after_ms: i64) void {
+        ops.tick(session, @as(i64, @intCast(monotonicMs())) + after_ms);
+    }
+
+    /// 그 탭의 페이지가 그 주소에 있다.
+    fn at(session: *AppSession, sid: u64, url: []const u8) !void {
+        try web_osr.testHold(std.testing.allocator, sid);
+        web_osr.testRunning(sid);
+        web_ops.setWebNavState(session, sid, false, false, url);
+        // 불러왔으니 첫 주소는 쓰였다(제품은 창 tick 의 `sendOsrNavigations` 가 비운다).
+        const term = term_ops.termBySurfaceId(session, sid) orelse return error.TestUnexpectedResult;
+        if (term.pending_url) |first| std.testing.allocator.free(first);
+        term.pending_url = null;
+    }
+};
+
+test "slack follow: 읽은 스레드가 제 워크스페이스에 뜬다 — 보던 화면은 그대로고, 그 워크스페이스를 볼 때 간다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const fx = try SlackFollowFixture.init(session);
+    const home = maru.session.slack_follow.home;
+    const mine = tab_ops.activeTab(session);
+
+    // 켜 두지 않으면 아무 일도 없다. 기본은 끔이다.
+    try std.testing.expect(!(maru.config.theme.AgentConfig{}).slack_follow);
+    session.loaded_config.config.agent.slack_follow = false;
+    try fx.read(SlackFollowFixture.thread_tool, "C1", "1.1");
+    SlackFollowFixture.later(session, 1000);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+    session.loaded_config.config.agent.slack_follow = true;
+
+    // 앱을 켤 때 따라잡는 지난 기록으로도 열지 않는다.
+    fx.claude.hook.backlog_catchup = true;
+    try fx.read(SlackFollowFixture.thread_tool, "C1", "1.1");
+    fx.claude.hook.backlog_catchup = false;
+    SlackFollowFixture.later(session, 1000);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+
+    // 창 tick 이 연다(제품의 배선). 다른 창이 가져갈 틈은 준다.
+    try fx.read(SlackFollowFixture.thread_tool, "C1", "1.1");
+    web_ops.tickWebOsr(session);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+    var idle: [0]std.c.pollfd = .{};
+    _ = std.c.poll(&idle, 0, 350);
+    web_ops.tickWebOsr(session);
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+    try std.testing.expectEqual(mine, tab_ops.activeTab(session)); // 보던 화면 그대로
+    try std.testing.expectEqual(session.tabs.items.len, session.app_window.tabs.len);
+    const slack = for (session.tabs.items) |tab| {
+        if (tab != mine) break tab;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("Slack", slack.custom_name.?);
+    const page = slack.activeTerm();
+    const sid = page.surfaceId();
+    try std.testing.expectEqualStrings(home, page.pending_url.?);
+
+    // 이어 읽어도 하나뿐이고, 가려진 동안은 옮기지 않는다.
+    try SlackFollowFixture.at(session, sid, home ++ "/T1/C9");
+    try fx.read(SlackFollowFixture.thread_tool, "C2", "2.2");
+    SlackFollowFixture.later(session, 5000);
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+    try std.testing.expectEqual(@as(?[]const u8, null), web_osr.testLastUrl(sid));
+
+    // 그 워크스페이스를 보면 마지막에 읽은 자리로 간다.
+    try std.testing.expect(tab_ops.switchTab(session, std.mem.indexOfScalar(*Tab, session.tabs.items, slack).?));
+    SlackFollowFixture.later(session, 5000);
+    try std.testing.expectEqualStrings(home ++ "/T1/C2/thread/C2-2.2", web_osr.testLastUrl(sid).?);
+
+    // 보고 있는 동안은 읽는 대로 따라간다. 사람이 그 페이지에 키를 두면 떠날 때까지 기다린다.
+    try fx.read(SlackFollowFixture.channel_tool, "C3", "");
+    session.osr_key_target = sid;
+    SlackFollowFixture.later(session, 10_000);
+    try std.testing.expectEqualStrings(home ++ "/T1/C2/thread/C2-2.2", web_osr.testLastUrl(sid).?);
+    session.osr_key_target = 0;
+    SlackFollowFixture.later(session, 10_000);
+    try std.testing.expectEqualStrings(home ++ "/T1/C3", web_osr.testLastUrl(sid).?);
+
+    // 끄면 남은 자리도 잊는다.
+    try fx.read(SlackFollowFixture.channel_tool, "C4", "");
+    SlackFollowFixture.later(session, 10_001); // 앞 이동에서 얼마 안 지났다 — 아직 대기
+    session.loaded_config.config.agent.slack_follow = false;
+    SlackFollowFixture.later(session, 20_000);
+    session.loaded_config.config.agent.slack_follow = true;
+    SlackFollowFixture.later(session, 20_000);
+    try std.testing.expectEqualStrings(home ++ "/T1/C3", web_osr.testLastUrl(sid).?);
+}
+
+test "slack follow: 사람이 닫으면 그 턴에는 되살아나지 않고, 대화상자가 떠 있으면 닫힐 때까지 열지 않는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const fx = try SlackFollowFixture.init(session);
+
+    session.chrome_host.confirm.open = true;
+    try fx.read(SlackFollowFixture.thread_tool, "C1", "1.1");
+    SlackFollowFixture.later(session, 1000);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+    try fx.read(SlackFollowFixture.thread_tool, "C1", "2.2"); // 같은 턴의 둘째 읽기 — 아직 열지 못했을 뿐, 닫은 것이 아니다
+    session.chrome_host.confirm.open = false;
+    SlackFollowFixture.later(session, 1000);
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+    try std.testing.expectEqualStrings("2.2", session.tabs.items[1].activeTerm().slack.pending.?.thread());
+
+    tab_ops.closeTab(session, 1);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+    try fx.read(SlackFollowFixture.thread_tool, "C1", "3.3");
+    SlackFollowFixture.later(session, 1000);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+
+    try fx.prompt(); // 새로 시킨 일이면 다시 보인다
+    try fx.read(SlackFollowFixture.thread_tool, "C1", "4.4");
+    SlackFollowFixture.later(session, 1000);
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+}
+
+test "slack follow: 새 워크스페이스는 사용자가 만든 묶음에 섞이지 않고, 앞에 끼어도 보던 워크스페이스를 놓치지 않는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const grouped = try tab_ops.newTab(session);
+    grouped.group_start = try allocator.dupe(u8, "group");
+    try std.testing.expectEqual(grouped, tab_ops.activeTab(session));
+    const fx = try SlackFollowFixture.init(session);
+
+    try fx.read(SlackFollowFixture.thread_tool, "C1", "1.1");
+    SlackFollowFixture.later(session, 1000);
+    try std.testing.expectEqual(@as(usize, 3), session.tabs.items.len);
+    try std.testing.expectEqualStrings("Slack", session.tabs.items[1].custom_name.?); // 묶음 앞
+    try std.testing.expectEqual(grouped, tab_ops.activeTab(session));
+    try std.testing.expectEqual(grouped.activeTerm().surface, session.app_window.active().?);
+}
+
+test "slack follow: 사람이 연 Slack 탭이 있으면 그것을 쓴다 — 터미널 옆이든 다른 창이든, 보이는 것이 먼저다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    const other = try w6jSession(allocator);
+    defer allocator.destroy(other);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    defer other.deinit();
+    const fx = try SlackFollowFixture.init(session);
+    other.loaded_config.config.agent.slack_follow = true;
+    const home = maru.session.slack_follow.home;
+
+    // 다른 창에 있다 — 읽은 창은 열지 않고 그 창이 옮긴다.
+    const there = try pane_ops.appendWebTermInActivePane(other, .browser);
+    try SlackFollowFixture.at(other, there, home ++ "/T1/C9");
+    try fx.read(SlackFollowFixture.thread_tool, "C1", "1.1");
+    SlackFollowFixture.later(session, 0);
+    SlackFollowFixture.later(other, 0);
+    SlackFollowFixture.later(session, 1000);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+    try std.testing.expectEqualStrings(home ++ "/T1/C1/thread/C1-1.1", web_osr.testLastUrl(there).?);
+
+    // 이 창에 둘이 있다 — 뒤에 가린 것 말고 보이는 것이 따라간다. Slack 이 아닌 탭은 건드리지 않는다.
+    const behind = try pane_ops.appendWebTermInActivePane(session, .browser);
+    try SlackFollowFixture.at(session, behind, home ++ "/T1/C9");
+    const elsewhere = try pane_ops.appendWebTermInActivePane(session, .browser);
+    try SlackFollowFixture.at(session, elsewhere, "https://example.test/client/T1/C9");
+    const front = try pane_ops.appendWebTermInActivePane(session, .browser);
+    try SlackFollowFixture.at(session, front, home ++ "/T1/C9");
+    try fx.read(SlackFollowFixture.channel_tool, "C5", "");
+    SlackFollowFixture.later(session, 0);
+    try std.testing.expectEqualStrings(home ++ "/T1/C5", web_osr.testLastUrl(front).?);
+    try std.testing.expectEqual(@as(?[]const u8, null), web_osr.testLastUrl(behind));
+    try std.testing.expectEqual(@as(?[]const u8, null), web_osr.testLastUrl(elsewhere));
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+}
+
+test "slack follow: 앱을 다시 켜 되살린 Slack 탭도 알아보고, 그 탭이 옛 주소를 불러온 뒤에 옮긴다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const fx = try SlackFollowFixture.init(session);
+    const home = maru.session.slack_follow.home;
+    const sid = try pane_ops.appendWebTermInActivePane(session, .browser);
+    const page = pane_ops.activePane(session).activeTerm();
+    page.pending_url = try allocator.dupe(u8, home ++ "/T1/C9"); // 복원이 싣는 자리
+
+    try fx.read(SlackFollowFixture.thread_tool, "C1", "1.1");
+    SlackFollowFixture.later(session, 1000);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len); // 하나 더 열지 않는다
+    try std.testing.expect(page.slack.pending != null); // 아직이다
+    allocator.free(page.pending_url.?);
+    page.pending_url = null;
+    SlackFollowFixture.later(session, 1000); // 불러오는 중 — 주소를 모른다
+    try std.testing.expect(page.slack.pending != null);
+    try SlackFollowFixture.at(session, sid, home ++ "/T1/C9");
+    SlackFollowFixture.later(session, 1000);
+    try std.testing.expectEqualStrings(home ++ "/T1/C1/thread/C1-1.1", web_osr.testLastUrl(sid).?);
+}

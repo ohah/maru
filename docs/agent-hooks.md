@@ -930,6 +930,9 @@ matcher의 정규식과 일반 함수 도구의 Pre/Post 훅은 [공식 Hooks �
 
 Codex 의 진행 중 라벨은 `description` 이 없으므로 **도구 이름**까지만 쓴다(명령 원문은 길고 민감하다).
 
+MCP 도구(`mcp__…`)의 `tool_input` 은 두 provider 모두 **그 도구의 인자 그대로**다(실측 2026-12-27). maru 는 거기서 Slack 읽기 도구의 `channel_id`·`message_ts` 둘만
+꺼낸다([Slack 화면 따라가기](slack-follow.md)).
+
 **세트는 한 번에 확정한다.** Codex는 `~/.codex/config.toml`의
 `[hooks.state."<hooks.json 절대경로>:<이벤트 snake_case>:<그룹 인덱스>:<핸들러 인덱스>"] trusted_hash`로
 훅을 신뢰한다. 그 값이 **훅 내용을 따라 바뀌므로** 나중에 이벤트를 더하면 **사용자에게 재승인을 다시

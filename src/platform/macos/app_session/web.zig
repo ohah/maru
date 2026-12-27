@@ -608,6 +608,7 @@ pub fn tickWebOsr(self: *AppSession) void {
         };
     }
     tickOsrDialog(self);
+    @import("slack_follow.zig").tick(self, now_ms); // 에이전트가 읽은 Slack 자리로(docs/slack-follow.md)
     // P0-3: 사람과 복원이 세운 이동을 보낸다 — 예전에는 Swift 가 tick 뒤에 부르는 take 안에서 나갔다(WebKit 을 걷어내면 그 take 가 사라진다).
     // 맨 끝인 이유: 이 tick 에 닫힌 탭(`osrClosePageClosedTab` 등 → `dropAddrEditIfSurface`)의 대기는 이미 비워져 보내지 않는다.
     sendOsrNavigations(self);

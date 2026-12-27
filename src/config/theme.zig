@@ -978,6 +978,9 @@ pub const AgentConfig = struct {
     /// 없는 Claude 는 처음에 책임을 묻는 창에서 Enter 를 누르면 꺼진다. loader `agent.task-claude-dangerous-mode` · `agent.task-codex-dangerous-mode`.
     task_claude_dangerous_mode: bool = false,
     task_codex_dangerous_mode: bool = false,
+    /// 에이전트가 MCP 로 읽은 Slack 채널·스레드를 maru 의 Slack 탭에 보인다(docs/slack-follow.md). 기본은 끔이다 — Slack 은 화면에 연 채널을
+    /// 읽은 것으로 친다. loader `agent.slack-follow`.
+    slack_follow: bool = false,
 
     pub const schema = .{
         .claude_dangerous_mode = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_agent_claude_dangerous_mode },
@@ -989,6 +992,7 @@ pub const AgentConfig = struct {
         .task_effort = Meta{ .section = .workspace, .doc = .cfg_agent_task_effort },
         .task_claude_dangerous_mode = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_agent_task_claude_dangerous_mode },
         .task_codex_dangerous_mode = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_agent_task_codex_dangerous_mode },
+        .slack_follow = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_agent_slack_follow },
     };
 };
 

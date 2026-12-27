@@ -13,6 +13,8 @@ comptime {
     _ = @import("session/agent_usage.zig");
     _ = @import("session/task_project.zig");
     _ = @import("session/task_schedule.zig");
+    _ = @import("session/slack_follow.zig");
+    _ = @import("session/agent_hook_event.zig");
 }
 
 test "agent hub task context round trips without changing ordinary request shape" {

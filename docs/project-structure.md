@@ -188,7 +188,7 @@ src/
                         띄우기 · 말 전하기 · 소식 · 총괄의 도구, docs/task-chief.md), project_view.zig(프로젝트 화면 —
                         이름 줄과 「한눈에 보기」, 그림은 chrome/components/project_overview.zig),
                         lead_menu.zig(총괄 화면의 목록들 — 볼 프로젝트 · 모델 · effort), task_schedule.zig(예약해 둔 일), task_project.zig(사용자가 만든 프로젝트),
-                        task_usage.zig(작업별 사용량), json_store.zig(설정 폴더의 작은 JSON 파일), git.zig(git·SCM — 저장소 탐지,
+                        task_usage.zig(작업별 사용량), slack_follow.zig(에이전트가 읽은 Slack 자리, docs/slack-follow.md), json_store.zig(설정 폴더의 작은 JSON 파일), git.zig(git·SCM — 저장소 탐지,
                         브랜치·상태 갱신, SCM 뷰 행, diff term, F15), term.zig(term·surface — 생성/파괴·등록·
                         조회·포커스·종료, F16. `Term`/`Surface`가 거의 모든 도메인에 걸리므로 경계를 이름이 아니라
                         내용으로 잡았다), debug_fixtures.zig(`MARU_*` 환경변수 게이트로 사이드바 접힘·가짜 브랜치·

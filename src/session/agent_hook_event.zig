@@ -117,6 +117,10 @@ pub const Event = struct {
     notice_text: []const u8 = "",
     /// `tool_input.description` — 사람이 읽는 도구 설명. 진행 중 배지가 쓴다(명령 원문은 길고 민감해 쓰지 않는다).
     tool_description: []const u8 = "",
+    /// `tool_input.channel_id`·`message_ts` — Slack MCP 의 읽기 도구가 싣는 자리(docs/slack-follow.md). 이 둘만 꺼낸다: 나머지 인자는 메시지
+    /// 원문일 수 있다. 글자를 거르는 것은 `slack_follow.Target.fromTool` 이다.
+    tool_channel: []const u8 = "",
+    tool_message_ts: []const u8 = "",
     /// 도구 호출 식별자. `PreToolUse` 와 `PostToolUse` 가 **같은 값**을 실어 질문과 답을 짝짓는다. claude 는
     /// `toolu_…`, codex 는 `exec-<uuid>` 모양이다.
     tool_use_id: []const u8 = "",
@@ -384,6 +388,10 @@ pub fn parseLine(line: []const u8) ?Event {
             while (scan.nextKey()) |inner| {
                 if (std.mem.eql(u8, inner, "description")) {
                     ev.tool_description = scan.stringValue() orelse return null;
+                } else if (scan.peek() == '"' and std.mem.eql(u8, inner, "channel_id")) {
+                    ev.tool_channel = scan.stringValue() orelse return null;
+                } else if (scan.peek() == '"' and std.mem.eql(u8, inner, "message_ts")) {
+                    ev.tool_message_ts = scan.stringValue() orelse return null;
                 } else if (!scan.skipValue()) return null;
             }
             if (scan.failed) return null;
@@ -859,6 +867,16 @@ test "Stop의 재진입 가드와 background_tasks 원문을 읽는다" {
     const ev2 = parseLine(idle).?;
     try testing.expectEqualStrings("[]", ev2.background_tasks_raw);
     try testing.expect(ev2.stop_hook_active);
+}
+
+test "slack follow: 읽기 도구가 싣는 자리를 꺼내고, 글이 아닌 값은 그 자리만 비운다" {
+    const read = parseLine("claude\t{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__plugin_slack_slack__slack_read_thread\",\"tool_input\":{\"channel_id\":\"C052SP71M2B\",\"message_ts\":\"1797210479.141449\",\"limit\":100}}").?;
+    try testing.expectEqualStrings("C052SP71M2B", read.tool_channel);
+    try testing.expectEqualStrings("1797210479.141449", read.tool_message_ts);
+    const odd = parseLine("claude\t{\"hook_event_name\":\"PreToolUse\",\"tool_input\":{\"channel_id\":7,\"message_ts\":null,\"nested\":{\"channel_id\":\"C1\"}},\"tool_name\":\"other\",\"channel_id\":\"C2\"}").?;
+    try testing.expectEqualStrings("", odd.tool_channel);
+    try testing.expectEqualStrings("", odd.tool_message_ts);
+    try testing.expectEqualStrings("other", odd.tool_name);
 }
 
 test "tool_input 안의 키만 인정한다 — 값에 든 같은 단어에 걸리지 않는다" {

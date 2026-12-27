@@ -373,6 +373,7 @@ pub const agent_hub_persist = @import("session/agent_hub_persist.zig");
 pub const agent_model_catalog = @import("session/agent_model_catalog.zig");
 pub const agent_hub_launch = @import("session/agent_hub_launch.zig");
 pub const agent_tools = @import("session/agent_tools.zig");
+pub const slack_follow = @import("session/slack_follow.zig"); // 에이전트가 읽은 Slack 자리(docs/slack-follow.md, 순수)
 pub const agent_usage = @import("session/agent_usage.zig");
 pub const agent_draft = @import("session/agent_draft.zig");
 pub const task_chief = @import("session/task_chief.zig");

@@ -8,6 +8,7 @@
 - [필수 프로젝트 규칙](docs/project-rules.md)
 - [PR 체크리스트](docs/pr-checklist.md)
 - [작업 목록 — 에이전트를 「일」로 관리하기](docs/task-list.md)
+- [Slack 화면 따라가기 — 에이전트가 읽은 Slack 을 브라우저 탭에 함께 보이기](docs/slack-follow.md)
 - [고정 에이전트 허브](docs/agent-control-hub.md) — [구현·검증](docs/plans/agent-control-hub.md)
 - [파일/폴더 구조](docs/project-structure.md)
 - [실제 구현 계획 — 단계·이니셔티브별 계획 인덱스](docs/implementation-plan.md) (개별 계획은 `docs/plans/` 아래)

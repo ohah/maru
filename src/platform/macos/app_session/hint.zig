@@ -50,7 +50,7 @@ pub fn at(self: *const AppSession) ?Hint {
             .slack, .notion, .jira => {
                 const service = services.serviceOf(region).?;
                 const plate = services.plateOf(self, service) orelse return null;
-                return .{ .title = service.label(), .rect = .{ .x = @intFromFloat(plate.x), .y = @intFromFloat(plate.y), .w = @intFromFloat(plate.w), .h = @intFromFloat(plate.h) } };
+                return .{ .title = service.label(), .action = services.actionOf(service), .rect = .{ .x = @intFromFloat(plate.x), .y = @intFromFloat(plate.y), .w = @intFromFloat(plate.w), .h = @intFromFloat(plate.h) } };
             },
             .search, .none => null,
         };
@@ -72,7 +72,7 @@ pub fn at(self: *const AppSession) ?Hint {
 
 /// 툴팁 글 — 단축키가 있으면 뒤에 붙인다.
 pub fn text(self: *const AppSession, hint: Hint, buf: []u8) []const u8 {
-    const said = i18n.t(hint.key orelse return hint.title);
+    const said = if (hint.key) |key| i18n.t(key) else hint.title;
     const chord = command_catalog.chordForAction(self.loaded_config.keyBindingResolver(), hint.action orelse return said) orelse return said;
     var key_buf: [command_catalog.max_chord_display_len]u8 = undefined;
     return std.fmt.bufPrint(buf, "{s}  {s}", .{ said, command_catalog.formatChord(chord, &key_buf) }) catch said;

@@ -11293,6 +11293,9 @@ pub const AppSession = struct {
             .next_waiting_task => @import("app_session/task_list.zig").focusNextWaiting(self),
             .toggle_task_list => @import("app_session/task_list.zig").toggle(self),
             .show_task_changes => @import("app_session/task_merge.zig").showActive(self),
+            .show_slack => service_view_ops.call(self, .slack),
+            .show_notion => service_view_ops.call(self, .notion),
+            .show_jira => service_view_ops.call(self, .jira),
             .toggle_devtools => _ = web_ops.osrToggleDevtools(self), // Chromium 탭의 DevTools(WebKit·터미널이면 무동작)
             .install_cli => self.installCli(), // maru CLI를 PATH에 symlink(결과 notice)
             // Find 토글(⌘F). 열려 있으면 닫고, 아니면 연다(상태머신은 FindState). **여는 UI는 하나이고, 질의가
@@ -98427,6 +98430,53 @@ test "service view: 서비스 화면을 보는 동안 사이드바를 접고 나
     try Fx.click(session, .slack);
     try std.testing.expect(tab_ops.activeTab(session).service != null and !session.sidebar_collapsed);
     try Seen.sizes(&.{ first, second, third }, grid);
+}
+
+test "service view: 단축키는 아이콘을 누른 것과 같다 — 페이지에 글을 쓰는 중에도 앱이 받고, 꺼 둔 아이콘이면 켜는 곳을 알린다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const Fx = ServiceViewFixture;
+    const Service = maru.session.service_view.Service;
+    const Key = struct {
+        fn of(service: Service) maru.terminal.KeyEvent {
+            const char: u21 = switch (service) {
+                .slack => 's',
+                .notion => 'n',
+                .jira => 'j',
+            };
+            return .{ .key = .{ .char = char }, .modifiers = .{ .control = true, .command = true } };
+        }
+    };
+    const home = tab_ops.activeTab(session);
+    // 꺼 둔 채 부르면 화면을 만들지 않고 알린다.
+    for (Service.all) |service| {
+        _ = try session.handleKeyEvent(Key.of(service));
+        try std.testing.expect(session.chrome_host.notice.open and std.mem.startsWith(u8, session.chrome_host.notice.message, service.label()));
+        session.chrome_host.notice.open = false;
+    }
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+
+    _ = try Fx.init(session);
+    for (Service.all) |service| {
+        // 설명에 그 키가 붙는다.
+        session.hovered_header_region = Fx.ops.regionOf(service);
+        const said = web_ops.osrTooltip(session).text;
+        try std.testing.expect(std.mem.startsWith(u8, said, service.label()) and std.mem.indexOf(u8, said, "⌃⌘") != null);
+        session.hovered_header_region = null;
+        _ = try session.handleKeyEvent(Key.of(service));
+        const tab = Fx.tabOf(session, service) orelse return error.TestUnexpectedResult;
+        try std.testing.expect(tab_ops.activeTab(session) == tab and session.sidebar_collapsed);
+        // 그 화면이 키를 쥐고 있어도 페이지로 가지 않는다.
+        try std.testing.expectEqual(config_mod.keybinding.WebKeyRoute.app_action, session.webKeyRoute(tab.activeTerm().surfaceId(), Key.of(service)));
+    }
+    // 보고 있는 것을 다시 부르면 돌아간다.
+    session.dispatchAppAction(Fx.ops.actionOf(.jira));
+    try std.testing.expect(tab_ops.activeTab(session) == home and !session.sidebar_collapsed);
+    try std.testing.expect(!session.chrome_host.notice.open);
 }
 
 test "service view: 켠 아이콘만 서고, 폭이 모자라면 뒤에서부터 빠지며, 접은 사이드바에서도 눌린다" {

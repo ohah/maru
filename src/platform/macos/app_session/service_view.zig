@@ -137,6 +137,21 @@ pub fn press(self: *AppSession, service: Service) void {
     if (inbox.get(service) != null) enter(self, tab);
 }
 
+/// 단축키 · 메뉴 · 명령 목록에서 불렀다 — 아이콘을 누른 것과 같다. 아이콘을 켜지 않았으면 조용히 있지 않고 켜는 곳을 알린다.
+pub fn call(self: *AppSession, service: Service) void {
+    if (enabled(self, service)) return press(self, service);
+    if (!self.tabsBlocked()) self.showNoticeFmt(.service_view_off, &.{.{ .s = service.label() }});
+}
+
+/// 그 화면을 부르는 동작(단축키를 찾는 데 쓴다).
+pub fn actionOf(service: Service) maru.config.Action {
+    return switch (service) {
+        .slack => .show_slack,
+        .notion => .show_notion,
+        .jira => .show_jira,
+    };
+}
+
 fn enter(self: *AppSession, tab: *Tab) void {
     tab.service.?.entering = true;
     // 링크로 연 다른 탭을 보고 있었으면 그 서비스의 탭을 앞에 놓는다.

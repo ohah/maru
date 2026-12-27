@@ -458,6 +458,10 @@ pub const default_app_bindings = [_]AppBinding{
     .{ .chord = .{ .modifiers = .{ .command = true, .shift = true }, .key = .{ .char = 'H' } }, .action = .past_sessions }, // Cmd+Shift+H: 이전 대화
     .{ .chord = .{ .modifiers = .{ .command = true, .shift = true }, .key = .{ .char = 'U' } }, .action = .next_waiting_task }, // Cmd+Shift+U: 나를 기다리는 다음 작업
     .{ .chord = .{ .modifiers = .{ .command = true, .shift = true }, .key = .{ .char = 'L' } }, .action = .toggle_task_list }, // Cmd+Shift+L: 작업 ↔ 워크스페이스
+    // 서비스 화면(docs/service-views.md) — 이름의 첫 글자. ⌘⌥N·⌘⇧N·⌘⇧J 는 이미 쓰고, ⌃⌘ 와 이 글자들은 macOS 가 전역으로 쓰지 않는다.
+    .{ .chord = .{ .modifiers = .{ .control = true, .command = true }, .key = .{ .char = 'S' } }, .action = .show_slack },
+    .{ .chord = .{ .modifiers = .{ .control = true, .command = true }, .key = .{ .char = 'N' } }, .action = .show_notion },
+    .{ .chord = .{ .modifiers = .{ .control = true, .command = true }, .key = .{ .char = 'J' } }, .action = .show_jira },
     // Cmd+F: 스크롤백 Find 토글(macOS 보편 Find 단축키 — Terminal.app/iTerm2/브라우저 관례). 'f'→'F' fold,
     // 모디파이어 정확 비교(셸 Ctrl+F[커서 전진]와 안 겹친다). Find 열림 동안엔 handleKeyEvent가 키를 검색 입력으로
     // 가로채 이 경로 안 탄다(Enter=다음 매치, Shift+Enter=이전, Esc=닫기).

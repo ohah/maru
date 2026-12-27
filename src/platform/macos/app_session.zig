@@ -98383,13 +98383,33 @@ test "service view: 서비스 화면을 보는 동안 사이드바를 접고 나
     try std.testing.expect(!session.sidebar_collapsed and session.sidebar_width_px == wide);
     try Seen.sizes(&.{ first, second, third }, grid);
 
-    // 보는 동안 사람이 편 사이드바는 접지 않고, 나올 때도 그대로다.
+    // 보는 동안 사람이 편 사이드바는 저절로 접지 않는다. 아이콘을 누르면 그 화면에 남은 채 다시 접고, 돌아가는 것은 다음 누름이다.
     try Fx.click(session, .slack);
+    const slack = tab_ops.activeTab(session);
+    const full = session.active_pane_rect;
     sidebar_ops.toggleSidebarCollapsed(session);
     Fx.later(session, 0);
-    try std.testing.expect(!session.sidebar_collapsed);
+    try std.testing.expect(!session.sidebar_collapsed and session.active_pane_rect.x > full.x);
     try Fx.click(session, .slack);
+    try std.testing.expect(session.sidebar_collapsed and session.sidebar_width_px == 0);
+    try std.testing.expectEqual(slack, tab_ops.activeTab(session));
+    try std.testing.expectEqual(full, session.active_pane_rect);
+    try Fx.click(session, .slack);
+    try std.testing.expect(!session.sidebar_collapsed and session.sidebar_width_px == wide);
+    try std.testing.expectEqual(third, tab_ops.activeTab(session));
+    // 다른 서비스로 건너가는 누름도 접는다. 편 채 목록에서 워크스페이스를 고르면 편 그대로고, 다시 누르면 접힌다.
+    try Fx.click(session, .slack);
+    sidebar_ops.toggleSidebarCollapsed(session);
+    try Fx.click(session, .jira);
+    try std.testing.expect(session.sidebar_collapsed and tab_ops.activeTab(session).service.?.service == .jira);
+    sidebar_ops.toggleSidebarCollapsed(session);
+    try std.testing.expect(tab_ops.switchTab(session, std.mem.indexOfScalar(*Tab, session.tabs.items, third).?));
+    try std.testing.expect(!session.sidebar_collapsed and session.sidebar_width_px == wide);
+    try Fx.click(session, .jira);
+    try std.testing.expect(session.sidebar_collapsed);
+    try Fx.click(session, .jira);
     try std.testing.expect(!session.sidebar_collapsed);
+    try Seen.sizes(&.{ first, second, third }, grid);
     // 사람이 미리 접어 둔 사이드바는 나와도 펴지 않는다.
     sidebar_ops.toggleSidebarCollapsed(session);
     try Fx.click(session, .slack);

@@ -96513,6 +96513,68 @@ test "task launch: project 는 연결된 worktree 안에서 주 저장소를 내
     try std.testing.expectEqual(cases.len + 1, session.tabs.items.len);
 }
 
+test "task launch: 권한을 묻지 않게 켜 둔 AI 만 그 인자로 뜨고, 이어 켜는 총괄은 기록된 권한 대신 그것을 쓴다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var fx: TaskLaunchFixture = undefined;
+    try fx.init(a);
+    defer fx.deinit();
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    session.loaded_config.config.shell.command = fx.shellPath();
+    const agent = &session.loaded_config.config.agent;
+    try std.testing.expect(!agent.task_claude_dangerous_mode and !agent.task_codex_dangerous_mode); // 켜 두지 않으면 평소 설정대로다
+    // 가짜 AI 가 받은 인자를 적는다. 다 적은 뒤에 이름을 바꿔 반쯤 쓴 것을 읽지 않는다.
+    var root_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const root = try fx.path(&root_buf, "");
+    for ([_][]const u8{ "claude", "codex" }) |name| {
+        const body = try std.fmt.allocPrint(a, "#!/bin/sh\nprintf '%s|' {s} \"$@\" >'{s}args.part'\nmv '{s}args.part' '{s}args'\n", .{ name, root, root, root });
+        defer a.free(body);
+        var name_buf: [16]u8 = undefined;
+        try fx.tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.bufPrint(&name_buf, "bin/{s}", .{name}), .data = body });
+        var file_buf: [std.fs.max_path_bytes]u8 = undefined;
+        const file = try std.fmt.bufPrintSentinel(&file_buf, "{s}bin/{s}", .{ root, name }, 0);
+        try std.testing.expectEqual(@as(c_int, 0), std.c.chmod(file.ptr, 0o755));
+    }
+    var at_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const at = try fx.path(&at_buf, "my repo");
+    const Said = struct {
+        fn there(f: *const TaskLaunchFixture) bool {
+            return f.exists("args");
+        }
+    };
+    const rows = [_]struct { provider: maru.agent_role.Provider, claude: bool, codex: bool, want: []const u8 }{
+        .{ .provider = .claude, .claude = false, .codex = true, .want = "claude|--|Fix it, now!|" },
+        .{ .provider = .claude, .claude = true, .codex = false, .want = "claude|--dangerously-skip-permissions|--|Fix it, now!|" },
+        .{ .provider = .codex, .claude = true, .codex = false, .want = "codex|--|Fix it, now!|" },
+        .{ .provider = .codex, .claude = false, .codex = true, .want = "codex|--dangerously-bypass-approvals-and-sandbox|--|Fix it, now!|" },
+    };
+    for (rows) |row| {
+        agent.task_claude_dangerous_mode = row.claude;
+        agent.task_codex_dangerous_mode = row.codex;
+        try task_launch_ops.start(session, .{ .prompt = "Fix it, now!", .provider = row.provider, .place = .here, .at = at });
+        try taskLaunchTickUntil(session, &fx, Said.there);
+        const got = try fx.tmp.dir.readFileAlloc(io, "args", a, .limited(4096));
+        defer a.free(got);
+        try std.testing.expectEqualStrings(row.want, got);
+        try fx.tmp.dir.deleteFile(io, "args");
+
+        // 총괄도 같은 설정을 따른다. 묻지 않고 켤 때는 대화에 기록된 권한을 함께 주지 않는다 — Codex 는 겹치면 켜지지 않는다.
+        try std.testing.expectEqual(if (row.provider == .codex) row.codex else row.claude, task_chief_ops.pickOf(session, row.provider).unattended);
+        const recorded: maru.session.agent_session_archive.ResumeTarget = .{
+            .provider = if (row.provider == .codex) .codex else .claude,
+            .session_id = "s",
+            .permission = if (row.provider == .codex) .{ .codex = .{ .approval = .on_request } } else .{ .claude = .auto },
+            .model = "old",
+        };
+        const talk = task_chief_ops.talkOf(session, row.provider, recorded);
+        try std.testing.expect(talk.model.len == 0 and std.mem.eql(u8, talk.session_id, "s"));
+        try std.testing.expectEqual(task_chief_ops.unattended(session, row.provider), talk.permission == .unknown);
+    }
+}
+
 test "task launch: 총괄이 새 작업을 제 폴더에 띄우고, 보던 화면은 옮기지 않는다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;

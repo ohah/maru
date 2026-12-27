@@ -49,7 +49,7 @@ pub const Launch = struct {
         try agent_tools.append(a, &args, options.provider, .{ .name = "maru_hub", .executable = options.maru_executable, .args = &.{"mcp"}, .env = options.mcp_env, .only = true });
         // This is an invocation-local user preference, separate from Maru task
         // delegation. It never rewrites the provider's global configuration.
-        if (options.dangerous_mode) try args.append(a, if (options.provider == .codex) "--dangerously-bypass-approvals-and-sandbox" else "--dangerously-skip-permissions");
+        if (options.dangerous_mode) try args.append(a, options.provider.unattendedFlag());
         if (options.model.len != 0) try args.appendSlice(a, &.{ "--model", try a.dupe(u8, options.model) });
         // End option parsing: a user request beginning with '-' remains prompt data.
         try args.appendSlice(a, &.{ "--", try a.dupe(u8, options.prompt) });

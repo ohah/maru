@@ -20,6 +20,14 @@ pub const Provider = enum {
             .codex => "Codex",
         };
     }
+
+    /// 권한을 묻지 않고 켜는 인자. 이어 여는 대화에 기록된 권한 모드와 **함께 주지 않는다** — Codex 는 `--ask-for-approval` 과 겹치면 켜지지도 않는다.
+    pub fn unattendedFlag(self: Provider) []const u8 {
+        return switch (self) {
+            .claude => "--dangerously-skip-permissions",
+            .codex => "--dangerously-bypass-approvals-and-sandbox",
+        };
+    }
 };
 
 // Shared provider argv token used by both session state and chrome model choices.

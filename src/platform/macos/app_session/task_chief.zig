@@ -108,6 +108,12 @@ pub fn configured(self: *const AppSession) pure.LeadModel {
     return .parse(self.loaded_config.config.agent.lead_model);
 }
 
+/// 총괄과 새 작업의 그 AI 를 권한을 묻지 않고 켜나(설정 `agent.task-*-dangerous-mode`).
+pub fn unattended(self: *const AppSession, provider: task_launch.Provider) bool {
+    const agent = &self.loaded_config.config.agent;
+    return if (provider == .codex) agent.task_codex_dangerous_mode else agent.task_claude_dangerous_mode;
+}
+
 /// 총괄의 모델이나 effort 를 바꾼다. 설정에 남기고, 떠 있으면 하던 대화를 이어 다시 띄운다. 다른 AI 로 바꾸면 새 대화다 — 앞 대화는 「이전 대화」에 있다.
 pub fn change(self: *AppSession, key: u64, what: enum { model, effort }, value: []const u8) !void {
     const found = task_list.findTerm(self, key) orelse return error.TargetClosed;
@@ -232,10 +238,23 @@ pub fn options(self: *AppSession, a: std.mem.Allocator, provider: task_launch.Pr
     if (!root.isExecutablePath(executable)) return error.CliNotFound;
     var env: std.ArrayList(maru.session.agent_tools.Environment) = .empty;
     try discovery(a, &env);
-    // 설정이 다른 AI 의 것이면(그 사이 바꿨다) 이 AI 의 기본이다.
+    return pure.options(a, provider, executable, env.items, pickOf(self, provider), try leadFolders(self, a, bundle), if (task_project.get(self, bundle)) |e| try task_project.about(self, a, e, true) else "");
+}
+/// 총괄을 그 AI 로 켤 때의 모델 · effort · 권한. 설정이 다른 AI 의 것이면(그 사이 바꿨다) 이 AI 의 기본이다.
+pub fn pickOf(self: *const AppSession, provider: task_launch.Provider) pure.Pick {
     const chosen = configured(self);
-    const model = if (chosen.provider == null or chosen.provider.? == provider) chosen.model else "";
-    return pure.options(a, provider, executable, env.items, .{ .model = model, .effort = self.loaded_config.config.agent.lead_effort }, try leadFolders(self, a, bundle), if (task_project.get(self, bundle)) |e| try task_project.about(self, a, e, true) else "");
+    return .{
+        .model = if (chosen.provider == null or chosen.provider.? == provider) chosen.model else "",
+        .effort = self.loaded_config.config.agent.lead_effort,
+        .unattended = unattended(self, provider),
+    };
+}
+/// 이어 띄울 총괄의 대화에서 기록 대신 설정이 정하는 것을 뺀다 — 모델과, 묻지 않고 켤 때는 권한(기록된 모드와 함께 주지 않는다, `unattendedFlag`).
+pub fn talkOf(self: *const AppSession, provider: task_launch.Provider, recorded: archive.ResumeTarget) archive.ResumeTarget {
+    var talk = recorded;
+    talk.model = "";
+    if (unattended(self, provider)) talk.permission = .unknown;
+    return talk;
 }
 /// 총괄이 묻지 않고 읽을 수 있는 폴더들: 만든 프로젝트면 그 폴더들과 넣어 둔 파일, 아니면 지금 작업이 선 이 컴퓨터의 폴더들.
 fn leadFolders(self: *AppSession, a: std.mem.Allocator, bundle: u32) ![]const []const u8 {
@@ -385,9 +404,7 @@ fn relaunch(self: *AppSession, key: u64, provider: task_launch.Provider, id: []c
     else
         null;
     const placed = if (talk) |t| placed: {
-        var target = t.target;
-        target.model = ""; // 총괄의 모델은 설정이 정한다
-        break :placed try launch(self, a, folder, provider, archive.resumeArgvFor(target, &argv_buf)[1..], prompt, bundle); // 명령 이름은 `pure.command` 가 붙인다
+        break :placed try launch(self, a, folder, provider, archive.resumeArgvFor(talkOf(self, provider, t.target), &argv_buf)[1..], prompt, bundle); // 명령 이름은 `pure.command` 가 붙인다
     } else try launch(self, a, folder, provider, &.{}, prompt, bundle);
     inherit(key, placed);
     // 새 자리가 생긴 뒤에 옛 자리를 닫는다 — 못 띄웠으면 남아 있어야 다시 누를 수 있다.

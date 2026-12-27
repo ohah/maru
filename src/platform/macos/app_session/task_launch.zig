@@ -104,6 +104,7 @@ pub fn begin(self: *AppSession, request: Request) !u64 {
     launch.extra = maru.session.task_chief.taskOptions(a, request.provider, task_chief.notes(self, a, base), .{
         .model = if (request.pick.model.len > 0) request.pick.model else if (request.provider == .codex) config.agent.task_codex_model else config.agent.task_claude_model,
         .effort = if (request.pick.effort.len > 0) request.pick.effort else config.agent.task_effort,
+        .unattended = task_chief.unattended(self, request.provider),
     }) catch &.{};
     return open(self, a, launch, .{ .prompt = name, .cwd = if (request.place == .worktree) launch.repo else launch.folder, .reserve = request.place == .worktree });
 }
@@ -122,7 +123,7 @@ pub fn resumeFolder(self: *AppSession, folder: []const u8, provider: Provider, n
         .prompt = "",
         .shell = shell,
         .failed_text = maru.i18n.t(.task_folder_add_failed),
-        .resume_args = try pure.resumeArgs(a, provider, shell),
+        .resume_args = try pure.resumeArgs(a, provider, shell, task_chief.unattended(self, provider)),
     }, .{ .prompt = name, .cwd = folder, .reserve = true, .resumed = true });
 }
 

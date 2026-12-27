@@ -252,26 +252,29 @@ pub const Restart = struct {
     session_id: []const u8 = "",
     /// 이 작업만 쓰는 폴더인가 — 그러면 그 폴더의 마지막 대화가 곧 이 작업이다. 아니면 고르게 한다.
     own_folder: bool,
+    /// 권한을 묻지 않고 켠다(설정 `agent.task-*-dangerous-mode`).
+    unattended: bool = false,
 };
 pub fn restartLine(a: std.mem.Allocator, r: Restart) ![]const u8 {
-    if (r.worked) return switch (r.provider) {
-        .claude => if (r.session_id.len > 0) std.fmt.allocPrint(a, "claude --resume {s}", .{r.session_id}) else if (r.own_folder) "claude --continue" else "claude --resume",
-        .codex => if (r.session_id.len > 0) std.fmt.allocPrint(a, "codex resume {s}", .{r.session_id}) else if (r.own_folder) "codex resume --last" else "codex resume",
-    };
-    if (!r.prompted) return @tagName(r.provider);
+    const flag = if (r.unattended) try std.fmt.allocPrint(a, " {s}", .{r.provider.unattendedFlag()}) else "";
+    if (r.worked) return std.mem.concat(a, u8, &.{ switch (r.provider) {
+        .claude => if (r.session_id.len > 0) try std.fmt.allocPrint(a, "claude --resume {s}", .{r.session_id}) else if (r.own_folder) "claude --continue" else "claude --resume",
+        .codex => if (r.session_id.len > 0) try std.fmt.allocPrint(a, "codex resume {s}", .{r.session_id}) else if (r.own_folder) "codex resume --last" else "codex resume",
+    }, flag });
+    if (!r.prompted) return std.mem.concat(a, u8, &.{ @tagName(r.provider), flag });
     const prompt = switch (agent_shell.family(r.shell) orelse return error.UnsupportedResumeShell) {
         .posix, .fish => "\"$" ++ prompt_env ++ "\"",
         .csh => "$" ++ prompt_env ++ ":q", // 큰따옴표 안의 줄바꿈을 csh 는 못 읽는다
         .nushell => "$env." ++ prompt_env,
         .powershell => "$env:" ++ prompt_env,
     };
-    return std.fmt.allocPrint(a, "{s} -- {s}", .{ @tagName(r.provider), prompt });
+    return std.fmt.allocPrint(a, "{s}{s} -- {s}", .{ @tagName(r.provider), flag, prompt });
 }
 const prompt_env = "MARU_TASK_PROMPT";
 
 /// 남은 작업 폴더에서 하던 대화를 잇는 인자 — 「다시 시작」과 같은 규칙이다(그 폴더의 마지막 대화가 곧 그 작업이다).
-pub fn resumeArgs(a: std.mem.Allocator, provider: agent_role.Provider, shell: []const u8) ![]const []const u8 {
-    const line = try restartLine(a, .{ .provider = provider, .shell = shell, .prompted = false, .worked = true, .own_folder = true });
+pub fn resumeArgs(a: std.mem.Allocator, provider: agent_role.Provider, shell: []const u8, unattended: bool) ![]const []const u8 {
+    const line = try restartLine(a, .{ .provider = provider, .shell = shell, .prompted = false, .worked = true, .own_folder = true, .unattended = unattended });
     var out: std.ArrayList([]const u8) = .empty;
     errdefer out.deinit(a);
     var words = std.mem.tokenizeScalar(u8, line, ' '); // 고정된 낱말들뿐이다 — 대화 번호도 사용자의 글도 들지 않는다
@@ -386,7 +389,7 @@ test "task launch argv: 값은 위치 인자로만, `-` 로 시작하는 글도 
         try testing.expectEqualStrings("-i", args[11]);
         try testing.expectEqualStrings(task_setup.script, args[13]);
         try testing.expectEqualStrings(@tagName(provider), args[22]);
-        try testing.expectEqualStrings("--", args[23]); // 권한은 사용자의 평소 설정을 따른다 — 플래그를 끼우지 않는다
+        try testing.expectEqualStrings("--", args[23]); // 켜 두지 않았으면 권한은 사용자의 평소 설정을 따른다 — 플래그를 끼우지 않는다
         try testing.expectEqualStrings(prompt, args[24]);
         try testing.expectEqual(@as(usize, 25), args.len);
         // 기존 셸 계획이 그대로 받는다.
@@ -401,9 +404,10 @@ test "task launch argv: 값은 위치 인자로만, `-` 로 시작하는 글도 
     const word = try argv(a, .{ .folder = "/w", .provider = .claude, .prompt = "update", .shell = "/bin/zsh", .failed_text = "" });
     try testing.expectEqualStrings("update ", word[word.len - 1]);
     // 남은 폴더를 이어 열 때는 할 일을 다시 주지 않는다.
-    const again = try argv(a, .{ .folder = "/w", .provider = .codex, .prompt = "x", .shell = "/bin/zsh", .failed_text = "", .resume_args = try resumeArgs(a, .codex, "/bin/zsh") });
+    const again = try argv(a, .{ .folder = "/w", .provider = .codex, .prompt = "x", .shell = "/bin/zsh", .failed_text = "", .resume_args = try resumeArgs(a, .codex, "/bin/zsh", false) });
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "codex", "resume", "--last" }), again[22..]);
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "claude", "--continue" }), try resumeArgs(a, .claude, "/bin/zsh"));
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "claude", "--continue" }), try resumeArgs(a, .claude, "/bin/zsh", false));
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "claude", "--continue", "--dangerously-skip-permissions" }), try resumeArgs(a, .claude, "/bin/zsh", true));
     try testing.expectError(error.UnsupportedResumeShell, argv(a, .{ .folder = "/w", .provider = .claude, .prompt = "", .shell = "/bin/elvish", .failed_text = "" }));
 }
 
@@ -413,6 +417,15 @@ test "task launch 다시 시작: 시작 전이면 같은 할 일, 일했으면 �
     const a = arena.allocator();
     const fresh: Restart = .{ .provider = .claude, .shell = "/bin/zsh", .prompted = true, .worked = false, .own_folder = true };
     try testing.expectEqualStrings("claude -- \"$MARU_TASK_PROMPT\"", try restartLine(a, fresh));
+    // 권한을 묻지 않게 켜 두었으면 다시 켤 때도 그렇다 — 할 일을 가르는 `--` 보다 앞이다.
+    var open = fresh;
+    open.unattended = true;
+    try testing.expectEqualStrings("claude --dangerously-skip-permissions -- \"$MARU_TASK_PROMPT\"", try restartLine(a, open));
+    open.prompted = false;
+    try testing.expectEqualStrings("claude --dangerously-skip-permissions", try restartLine(a, open));
+    open.worked = true;
+    open.provider = .codex;
+    try testing.expectEqualStrings("codex resume --last --dangerously-bypass-approvals-and-sandbox", try restartLine(a, open));
     for ([_][2][]const u8{ .{ "/bin/tcsh", "claude -- $MARU_TASK_PROMPT:q" }, .{ "/opt/homebrew/bin/nu", "claude -- $env.MARU_TASK_PROMPT" } }) |row| {
         var other = fresh;
         other.shell = row[0];

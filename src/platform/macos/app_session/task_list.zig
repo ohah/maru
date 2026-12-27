@@ -585,6 +585,7 @@ fn pumpRestart(self: *AppSession) void {
         .worked = term.task.worked,
         .session_id = agent_ops.endedTalk(term, provider),
         .own_folder = @import("task_launch.zig").taskFolder(self, term, &folder_buf) != null,
+        .unattended = @import("task_chief.zig").unattended(self, provider),
     }) catch return;
     switch (term_ops.typeCommandIfAtPrompt(self, line)) {
         .typed => _ = self.enqueueInputBytes(asked.key, "\r", false), // 단추를 눌렀으니 실행까지 한다

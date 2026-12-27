@@ -107,14 +107,14 @@ pub const AgentResumeLaunch = struct {
         errdefer self.argv = &.{};
         // argv 조립은 **OS 중립 층**이 소유한다. 여기서 조립하면 "기록된 권한 모드를 그대로 되살린다" 는
         // 규칙이 macOS 파일에만 살아, 다른 플랫폼이 재개를 붙일 때 조용히 빠진다.
-        var talk = target;
-        if (self.chief) talk.model = ""; // 총괄의 모델은 설정이 정한다
+        const task_chief = @import("task_chief.zig");
+        const provider: maru.agent_role.Provider = if (target.provider == .codex) .codex else .claude;
+        const talk = if (self.chief) task_chief.talkOf(session, provider, target) else target;
         var args: []const []const u8 = agent_session_archive.resumeArgvFor(talk, &self.argv_buf);
         if (self.chief) {
             self.chief_args = .init(session.allocator);
             const a = self.chief_args.?.allocator();
-            const provider: maru.agent_role.Provider = if (target.provider == .codex) .codex else .claude;
-            if (@import("task_chief.zig").options(session, a, provider, self.chief_bundle)) |extra| {
+            if (task_chief.options(session, a, provider, self.chief_bundle)) |extra| {
                 args = try std.mem.concat(a, []const u8, &.{ maru.session.task_chief.command(provider), args[1..], extra });
             } else |_| {}
         }

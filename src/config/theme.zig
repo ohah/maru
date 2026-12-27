@@ -974,6 +974,10 @@ pub const AgentConfig = struct {
     task_claude_model: []const u8 = "",
     task_codex_model: []const u8 = "",
     task_effort: []const u8 = "",
+    /// 총괄 대화와 새 작업을 권한을 묻지 않고 띄운다. 기본은 끔이다 — 남의 평소 설정보다 넓은 권한을 몰래 주지 않고, 그 방식을 한 번도 받아들인 적이
+    /// 없는 Claude 는 처음에 책임을 묻는 창에서 Enter 를 누르면 꺼진다. loader `agent.task-claude-dangerous-mode` · `agent.task-codex-dangerous-mode`.
+    task_claude_dangerous_mode: bool = false,
+    task_codex_dangerous_mode: bool = false,
 
     pub const schema = .{
         .claude_dangerous_mode = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_agent_claude_dangerous_mode },
@@ -983,6 +987,8 @@ pub const AgentConfig = struct {
         .task_claude_model = Meta{ .section = .workspace, .doc = .cfg_agent_task_claude_model },
         .task_codex_model = Meta{ .section = .workspace, .doc = .cfg_agent_task_codex_model },
         .task_effort = Meta{ .section = .workspace, .doc = .cfg_agent_task_effort },
+        .task_claude_dangerous_mode = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_agent_task_claude_dangerous_mode },
+        .task_codex_dangerous_mode = Meta{ .section = .workspace, .widget = .toggle, .doc = .cfg_agent_task_codex_dangerous_mode },
     };
 };
 

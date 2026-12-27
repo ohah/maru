@@ -77,9 +77,11 @@ pub fn taskOptions(a: std.mem.Allocator, provider: Provider, notes: Notes, pick:
     if (text.len > 0) try out.appendSlice(a, try guide(a, provider, text));
     return out.items;
 }
-pub const Pick = struct { model: []const u8 = "", effort: []const u8 = "" };
+/// `unattended` 는 권한을 묻지 않고 켠다(설정 `agent.task-*-dangerous-mode` 만이 정한다 — 총괄의 도구로는 켜지 못한다).
+pub const Pick = struct { model: []const u8 = "", effort: []const u8 = "", unattended: bool = false };
 /// 고른 모델과 effort 를 그 AI 의 인자로. 비었거나 이름이 아닌 것은 넣지 않는다 — 평소 설정대로다.
 fn pickArgs(a: std.mem.Allocator, out: *std.ArrayList([]const u8), provider: Provider, pick: Pick) !void {
+    if (pick.unattended) try out.append(a, provider.unattendedFlag());
     if (isModel(pick.model)) try out.appendSlice(a, &.{ "--model", pick.model });
     const effort = effortFor(provider, pick.effort);
     if (effort.len > 0) switch (provider) {
@@ -153,7 +155,7 @@ pub fn options(a: std.mem.Allocator, provider: Provider, executable: []const u8,
     var out: std.ArrayList([]const u8) = .empty;
     // 총괄이 늘 쓰는 도구라 처음부터 싣는다 — 쓸 때마다 「도구 찾기」를 한 번 더 부르지 않는다.
     try agent_tools.append(a, &out, provider, .{ .name = server_name, .executable = executable, .args = &.{ "mcp", "--tools", "tasks" }, .env = env, .upfront = true });
-    try pickArgs(a, &out, provider, .{ .model = if (pick.model.len == 0 and provider == .claude) default_claude_model else pick.model, .effort = pick.effort });
+    try pickArgs(a, &out, provider, .{ .model = if (pick.model.len == 0 and provider == .claude) default_claude_model else pick.model, .effort = pick.effort, .unattended = pick.unattended });
     if (provider == .claude) for (folders) |folder| try out.appendSlice(a, &.{ "--add-dir", folder });
     try out.appendSlice(a, try guide(a, provider, if (about.len > 0) try std.mem.concat(a, u8, &.{ instructions, "\n", about }) else instructions));
     return out.toOwnedSlice(a);
@@ -314,7 +316,7 @@ test "task chief: 도구와 지침을 이번 실행에만 붙이고, 값은 셸 
     try testing.expectEqualStrings("tasks", server.get("args").?.array.items[2].string);
     try testing.expectEqualStrings("/h \"x\"", server.get("env").?.object.get("HOME").?.string);
     try testing.expectEqualStrings("${MARU_HOOK_PANE:-}", server.get("env").?.object.get("MARU_HOOK_PANE").?.string);
-    // 사용자의 도구 · 서버 · 지침을 끄지 않고, 권한 확인을 건너뛰지도 않는다.
+    // 사용자의 도구 · 서버 · 지침을 끄지 않고, 켜 두지 않았으면 권한 확인을 건너뛰지도 않는다.
     for (claude) |arg| for ([_][]const u8{ "--strict-mcp-config", "--tools", "--system-prompt" }) |cut| try testing.expect(!std.mem.eql(u8, arg, cut) and !std.mem.startsWith(u8, arg, "--dangerously"));
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "--allowedTools", "mcp__maru_tasks__*", "--model", "sonnet", "--effort", "high", "--add-dir", "/a b", "--append-system-prompt", instructions }), claude[2..]);
     try testing.expect(server.get("alwaysLoad").?.bool);
@@ -336,6 +338,13 @@ test "task chief: 도구와 지침을 이번 실행에만 붙이고, 값은 셸 
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "--model", "opus", "--effort", "max", "--append-system-prompt" }), task[0..5]);
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "--model", "gpt-x", "-c", "model_reasoning_effort=\"ultra\"" }), try taskOptions(a, .codex, .{}, .{ .model = "gpt-x", .effort = "ultra" }));
     try testing.expect(std.mem.indexOf(u8, task[5], "규칙").? < std.mem.indexOf(u8, task[5], "사실").?);
+    // 켜 두면 그 AI 의 인자 하나가 총괄에도 작업에도 붙는다. 할 일을 가르는 `--` 보다는 늘 앞이다.
+    for ([_]Provider{ .claude, .codex }, [_][]const u8{ "--dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox" }) |provider, flag| {
+        try testing.expectEqualDeep(@as([]const []const u8, &.{flag}), try taskOptions(a, provider, .{}, .{ .unattended = true }));
+        var found: usize = 0;
+        for (try options(a, provider, exe, &.{}, .{ .unattended = true }, &.{}, "")) |arg| found += @intFromBool(std.mem.eql(u8, arg, flag));
+        try testing.expectEqual(@as(usize, 1), found);
+    }
 }
 
 test "task chief: 설정에 적힌 모델 이름이 AI 와 모델로 갈리고, 옵션 모양의 글은 이름이 아니다" {

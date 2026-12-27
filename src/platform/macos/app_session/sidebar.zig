@@ -2898,7 +2898,7 @@ pub fn buildSidebarHeaderDrawList(self: *AppSession, part: HeaderPart) !?rendere
     // 아이콘 glyph col은 sidebar.headerIconCol 단일 출처(배지·hit-test와 공유 — 종은 2칸 이모지라 별도 cols-12).
     if (part == .icons) {
         // **공유 모듈이 그린다** — 종·◧·⚙·＋ 의 열과 배지 규칙은 `cell_text` 가 단일 출처로 소유한다.
-        if (try cell_text.appendSidebarHeaderIcons(self.allocator, &cells, cols, fg, self.notification_unread)) _ = try services.appendIcons(self, &cells, fg);
+        if (try cell_text.appendSidebarHeaderIcons(self.allocator, &cells, cols, fg, self.notification_unread)) _ = try services.appendIcons(self, &cells);
         return renderer.DrawList{
             .size = .{ .cols = cols, .rows = 1 },
             .cursor = .{ .row = 0, .col = 0 },
@@ -3033,7 +3033,7 @@ pub fn buildCollapsedToggleDrawList(self: *AppSession) !?renderer.DrawList {
     // 같은 세로 자리(`sidebarHeaderIconRowTopPx` — 셀 origin_y)에 선다.
     try appendBellAndBadge(self, &cells, bell_col, fg, false); // 접힘: 종 좌측 텍스트 배지(터미널 위라 quad 부적합)
     try cells.append(self.allocator, .{ .row = 0, .col = btn_col, .codepoint = sidebar_toggle_codepoint, .style = .{ .foreground = fg } });
-    const last_col = try services.appendIcons(self, &cells, fg) orelse btn_col;
+    const last_col = try services.appendIcons(self, &cells) orelse btn_col;
     return renderer.DrawList{
         .size = .{ .cols = last_col + 2, .rows = 1 }, // 가장 오른쪽 아이콘(1칸) + 여유 1칸
         .cursor = .{ .row = 0, .col = 0 },

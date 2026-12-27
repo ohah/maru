@@ -98373,6 +98373,67 @@ test "service view: 켠 아이콘만 서고, 폭이 모자라면 뒤에서부터
     try std.testing.expect(tab_ops.activeTab(session).service != null and session.sidebar_collapsed);
 }
 
+test "service view: 로고는 제 색으로 겹쳐 그리고 톱니와 같은 크기다 — 대비 하한이 그 색을 바꾸지 않는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest; // 실 CoreText 투영
+    const allocator = std.testing.allocator;
+    const session = try soTestSession(allocator);
+    defer allocator.destroy(session);
+    defer session.deinit();
+    const ops = ServiceViewFixture.ops;
+    ops.testForget();
+    ServiceViewFixture.enable(session);
+    const Service = maru.session.service_view.Service;
+    const Layer = struct { u21, u32 };
+    const slack = [_]Layer{
+        .{ icons.codepoint(.service_slack_blue), 0x36C5F0 },
+        .{ icons.codepoint(.service_slack_green), 0x2EB67D },
+        .{ icons.codepoint(.service_slack_yellow), 0xECB22E },
+        .{ icons.codepoint(.service_slack_red), 0xE01E5A },
+    };
+    // 바탕이 먼저다 — 뒤집히면 Notion 은 흰 상자, Jira 는 파란 상자만 남는다.
+    const notion = [_]Layer{ .{ icons.codepoint(.service_notion), 0xFFFFFF }, .{ icons.codepoint(.service_notion_ink), 0 } };
+    const jira = [_]Layer{ .{ icons.codepoint(.service_jira), 0x1868DB }, .{ icons.codepoint(.service_jira_mark), 0xFFFFFF } };
+    _ = try session.resize(2400, 1400, 2000);
+    for ([_]f32{ 1, 21 }) |min_contrast| for ([_]bool{ false, true }) |collapsed| {
+        session.appearance.theme.min_contrast = min_contrast;
+        if (session.sidebar_collapsed != collapsed) sidebar_ops.toggleSidebarCollapsed(session);
+        session.metal_dirty = true;
+        for (0..4) |_| {
+            _ = try session.tick();
+            if (!session.metal_dirty) break;
+        }
+        // 크기의 기준은 늘 보이는 ◧ 다.
+        var toggle: ?[4]f32 = null;
+        for (session.metal_buffer.cells) |c| {
+            if (c.codepoint != maru.cell_text.sidebar_toggle_codepoint or c.row != 0 or c.origin_x != 0) continue;
+            toggle = metal_frame.cellRasterIconQuadPx(c, session.cell_width_px, session.cell_height_px);
+        }
+        const want = toggle orelse return error.TestUnexpectedResult;
+        try std.testing.expect(want[2] > @as(f32, @floatFromInt(session.cell_width_px)));
+        for (Service.all) |service| {
+            const layers: []const Layer = switch (service) {
+                .slack => &slack,
+                .notion => &notion,
+                .jira => &jira,
+            };
+            const col = ops.iconCol(session, service) orelse return error.TestUnexpectedResult;
+            var seen: usize = 0;
+            for (session.metal_buffer.cells) |c| {
+                if (c.row != 0 or c.origin_x != 0 or c.col != col or c.reserved != metal_frame.native_cell_role_cell_raster_icon) continue;
+                if (seen >= layers.len) return error.TestUnexpectedResult;
+                try std.testing.expectEqual(layers[seen][0], @as(u21, @intCast(c.codepoint)));
+                try std.testing.expectEqual(layers[seen][1], c.foreground & 0xFF_FFFF);
+                const drawn = metal_frame.cellRasterIconQuadPx(c, session.cell_width_px, session.cell_height_px);
+                try std.testing.expectEqual(want[1], drawn[1]);
+                try std.testing.expectEqual(want[2], drawn[2]);
+                try std.testing.expectEqual(want[3], drawn[3]);
+                seen += 1;
+            }
+            try std.testing.expectEqual(layers.len, seen);
+        }
+    };
+}
+
 test "service view: 읽은 자리는 점으로만 알리고, 화면은 열 때와 보이는 동안에만 옮긴다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
@@ -98405,7 +98466,13 @@ test "service view: 읽은 자리는 점으로만 알리고, 화면은 열 때�
     const quiet = session.gpu_quads.items.len;
     try fx.read(Fx.thread_tool, "C1", "1.1");
     web_ops.tickWebOsr(session);
-    try std.testing.expectEqual(quiet + 1, session.gpu_quads.items.len);
+    try std.testing.expectEqual(quiet + 2, session.gpu_quads.items.len);
+    // 점은 사이드바 색 테두리 위에 선다 — 로고와 색이 비슷해도 보인다.
+    const accent = packOpaqueRgb(session.buildChromeTokens().palette.get(.accent_bar));
+    const rimmed = for (session.gpu_quads.items[1..], session.gpu_quads.items[0 .. session.gpu_quads.items.len - 1]) |dot, rim| {
+        if (dot.fill_color0 == accent and rim.fill_color0 == sidebar_ops.sidebarBg(session) and rim.x < dot.x and rim.y < dot.y and rim.x + rim.w > dot.x + dot.w and rim.y + rim.h > dot.y + dot.h) break true;
+    } else false;
+    try std.testing.expect(rimmed);
     try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
     try std.testing.expectEqual(mine, tab_ops.activeTab(session));
 

@@ -250,17 +250,36 @@ pub fn iconCol(self: *const AppSession, service: Service) ?u16 {
     return if (before < room) @intCast(last - icon_pitch * (room - 1 - before)) else null;
 }
 
-/// 헤더의 글자 셀에 아이콘을 더한다. 마지막 아이콘의 열을 돌려준다(하나도 없으면 null).
-pub fn appendIcons(self: *const AppSession, cells: *std.ArrayList(maru.renderer.DrawCell), color: maru.terminal.Color) !?u16 {
+/// 로고의 한 겹. 등록 아이콘은 한 가지 색으로만 칠해지므로, 여러 색인 로고는 색마다 나눈 그림을 같은 칸에 아래부터 겹친다.
+const Layer = struct { icon: maru.icons.Icon, color: maru.color.Rgb };
+
+fn logo(service: Service) []const Layer {
+    return switch (service) {
+        .slack => &.{
+            .{ .icon = .service_slack_blue, .color = .{ .r = 0x36, .g = 0xC5, .b = 0xF0 } },
+            .{ .icon = .service_slack_green, .color = .{ .r = 0x2E, .g = 0xB6, .b = 0x7D } },
+            .{ .icon = .service_slack_yellow, .color = .{ .r = 0xEC, .g = 0xB2, .b = 0x2E } },
+            .{ .icon = .service_slack_red, .color = .{ .r = 0xE0, .g = 0x1E, .b = 0x5A } },
+        },
+        .notion => &.{
+            .{ .icon = .service_notion, .color = .{ .r = 0xFF, .g = 0xFF, .b = 0xFF } },
+            .{ .icon = .service_notion_ink, .color = .{ .r = 0, .g = 0, .b = 0 } },
+        },
+        .jira => &.{
+            .{ .icon = .service_jira, .color = .{ .r = 0x18, .g = 0x68, .b = 0xDB } },
+            .{ .icon = .service_jira_mark, .color = .{ .r = 0xFF, .g = 0xFF, .b = 0xFF } },
+        },
+    };
+}
+
+/// 헤더의 글자 셀에 로고를 더한다. 색은 테마가 아니라 로고의 것이다. 마지막 로고의 열을 돌려준다(하나도 없으면 null).
+pub fn appendIcons(self: *const AppSession, cells: *std.ArrayList(maru.renderer.DrawCell)) !?u16 {
     var last: ?u16 = null;
     for (Service.all) |service| {
         const col = iconCol(self, service) orelse continue;
-        const icon: maru.icons.Icon = switch (service) {
-            .slack => .service_slack,
-            .notion => .service_notion,
-            .jira => .service_jira,
-        };
-        try cells.append(self.allocator, .{ .row = 0, .col = col, .codepoint = maru.icons.codepoint(icon), .style = .{ .foreground = color } });
+        for (logo(service)) |layer| {
+            try cells.append(self.allocator, .{ .row = 0, .col = col, .codepoint = maru.icons.codepoint(layer.icon), .style = .{ .foreground = .{ .rgb = layer.color } } });
+        }
         last = col;
     }
     return last;
@@ -301,6 +320,8 @@ pub fn appendQuads(self: *AppSession) void {
         // 그림의 오른쪽 위 모서리. 판 밖으로 나가지 않는다.
         const x = @min(plate.x + plate.w / 2.0 + ink * 0.5, plate.x + plate.w - size / 2.0);
         const y = @max(plate.y + plate.h / 2.0 - ink * 0.5, plate.y + size / 2.0);
+        const rim = size + 2.0 * @max(1.0, @round(size * 0.18)); // 로고의 색에 묻히지 않게 사이드바 색으로 두른다
+        quad(self, x - rim / 2.0, y - rim / 2.0, rim, rim, rim / 2.0, sidebar_ops.sidebarBg(self));
         quad(self, x - size / 2.0, y - size / 2.0, size, size, size / 2.0, root.packOpaqueRgb(self.buildChromeTokens().palette.get(.accent_bar)));
     }
 }

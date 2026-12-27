@@ -119,10 +119,19 @@ license-inventory를 함께 갱신한다. 버전·라이선스·한쪽 아키텍
 | 공통/파일 형식 | `recent.svg`, `folder-open.svg`, `file.svg`, `file-code.svg`, `document.svg`, `image.svg`, `file-config.svg`, `archive.svg`, `package.svg`, `web.svg`, `data.svg` |
 | 의미 폴더 | `folder-source.svg`, `folder-test.svg`, `folder-docs.svg`, `folder-assets.svg`, `folder-config.svg`, `folder-dependency.svg`, `folder-output.svg` |
 
-### Maru 자작 서비스 아이콘
+### 서비스 로고
 
-`service-slack.svg`(해시)·`service-notion.svg`(상자 속 N)·`service-jira.svg`(마름모)는 [서비스 화면](service-views.md)용으로 처음 만든 **Maru 원본 자산**이다(MIT). 세 회사의
-로고를 복사하거나 변형하지 않았다 — 상표가 있는 로고 대신 알아볼 만한 표식을 따로 그렸다.
+[서비스 화면](service-views.md)을 여는 아이콘이다. 색마다 파일을 나눴을 뿐 모양은 원본 그대로다. 나눈 파일을 겹치면 로고 하나가 된다.
+
+| 로고 | 파일 | 라이선스 | 상표 | 출처 |
+| --- | --- | --- | --- | --- |
+| Slack | `service-slack-blue.svg` · `-green` · `-yellow` · `-red` | 상표(아래) | Slack Technologies, LLC | <https://slack.com/media-kit> 의 마크(경로는 <https://github.com/pheralb/svgl> 의 사본) |
+| Notion | `service-notion.svg`(바탕) · `service-notion-ink.svg`(선) | 상표(아래) | Notion Labs, Inc. | 〃 |
+| Jira | `service-jira.svg`(바탕) · `service-jira-mark.svg`(표식) | Apache-2.0 | Atlassian | `@atlaskit/logo` 23.4.1 의 `JiraIcon` |
+
+- **상표 주의**: 저작권 라이선스와 별개로 세 로고는 각 회사의 상표다. 그 서비스의 화면을 여는 아이콘으로만 쓰고, 모양이나 색을 바꾸지 않으며, Maru 가 그 회사의 제품이거나 제휴한 것처럼 보이는 자리에 쓰지 않는다.
+- Jira 는 Atlassian 이 npm 에 올린 패키지에서 가져왔다(Apache-2.0, © Atlassian). 두 경로를 파일로 나눈 것 말고는 바꾸지 않았다. 라이선스 전문은
+  `assets/icons/LICENSE-atlaskit-logo.txt` 에 둔다.
 
 ### Maru 자작 방향키 아이콘
 

@@ -1,5 +1,4 @@
-<!-- Maru 자작. Notion 화면을 여는 아이콘 — 문서 테두리 안의 글자 N 이고 Notion 로고가 아니다. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
-  <rect x="1.75" y="1.75" width="12.5" height="12.5" rx="2.6" fill="none" stroke="black" stroke-width="1.5"/>
-  <path fill="none" stroke="black" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M5.6 11.1V4.9l4.8 6.2V4.9"/>
+<!-- Notion 로고의 흰 바탕. Notion Labs, Inc. 의 상표다(docs/third-party-licenses.md). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 0 268 268" width="16" height="16">
+  <path fill="black" d="M16.092 11.538 164.09.608c18.179-1.56 22.85-.508 34.28 7.801l47.243 33.282C253.406 47.414 256 48.975 256 55.207v182.527c0 11.439-4.155 18.205-18.696 19.24L65.44 267.378c-10.913.517-16.11-1.043-21.825-8.327L8.826 213.814C2.586 205.487 0 199.254 0 191.97V29.726c0-9.352 4.155-17.153 16.092-18.188Z"/>
 </svg>

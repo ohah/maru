@@ -134,12 +134,22 @@ pub const Icon = enum(u21) {
     kind_property = 0xF003A,
     /// standard: assets/icons/kind-word.svg (0xF003B)
     kind_word = 0xF003B,
-    /// standard: assets/icons/service-slack.svg (0xF003C)
-    service_slack = 0xF003C,
-    /// standard: assets/icons/service-notion.svg (0xF003D)
-    service_notion = 0xF003D,
-    /// standard: assets/icons/service-jira.svg (0xF003E)
-    service_jira = 0xF003E,
+    /// standard: assets/icons/service-slack-blue.svg (0xF003C)
+    service_slack_blue = 0xF003C,
+    /// standard: assets/icons/service-slack-green.svg (0xF003D)
+    service_slack_green = 0xF003D,
+    /// standard: assets/icons/service-slack-yellow.svg (0xF003E)
+    service_slack_yellow = 0xF003E,
+    /// standard: assets/icons/service-slack-red.svg (0xF003F)
+    service_slack_red = 0xF003F,
+    /// standard: assets/icons/service-notion.svg (0xF0040)
+    service_notion = 0xF0040,
+    /// standard: assets/icons/service-notion-ink.svg (0xF0041)
+    service_notion_ink = 0xF0041,
+    /// standard: assets/icons/service-jira.svg (0xF0042)
+    service_jira = 0xF0042,
+    /// standard: assets/icons/service-jira-mark.svg (0xF0043)
+    service_jira_mark = 0xF0043,
 };
 
 /// 이 아이콘에 그 fit의 **자산이 실재하는가**. `codepointFit`은 없는 조합을 기본으로 폴백하므로,
@@ -201,9 +211,14 @@ pub fn hasFit(icon: Icon, fit: Fit) bool {
         .kind_snippet => fit == .standard,
         .kind_property => fit == .standard,
         .kind_word => fit == .standard,
-        .service_slack => fit == .standard,
+        .service_slack_blue => fit == .standard,
+        .service_slack_green => fit == .standard,
+        .service_slack_yellow => fit == .standard,
+        .service_slack_red => fit == .standard,
         .service_notion => fit == .standard,
+        .service_notion_ink => fit == .standard,
         .service_jira => fit == .standard,
+        .service_jira_mark => fit == .standard,
     };
 }
 
@@ -285,9 +300,14 @@ pub fn utf8(icon: Icon) []const u8 {
         .kind_snippet => "\u{F0039}",
         .kind_property => "\u{F003A}",
         .kind_word => "\u{F003B}",
-        .service_slack => "\u{F003C}",
-        .service_notion => "\u{F003D}",
-        .service_jira => "\u{F003E}",
+        .service_slack_blue => "\u{F003C}",
+        .service_slack_green => "\u{F003D}",
+        .service_slack_yellow => "\u{F003E}",
+        .service_slack_red => "\u{F003F}",
+        .service_notion => "\u{F0040}",
+        .service_notion_ink => "\u{F0041}",
+        .service_jira => "\u{F0042}",
+        .service_jira_mark => "\u{F0043}",
     };
 }
 
@@ -369,9 +389,14 @@ pub fn fromCodepoint(cp: u21) ?Resolved {
         0xF0039 => .{ .icon = .kind_snippet, .fit = .standard },
         0xF003A => .{ .icon = .kind_property, .fit = .standard },
         0xF003B => .{ .icon = .kind_word, .fit = .standard },
-        0xF003C => .{ .icon = .service_slack, .fit = .standard },
-        0xF003D => .{ .icon = .service_notion, .fit = .standard },
-        0xF003E => .{ .icon = .service_jira, .fit = .standard },
+        0xF003C => .{ .icon = .service_slack_blue, .fit = .standard },
+        0xF003D => .{ .icon = .service_slack_green, .fit = .standard },
+        0xF003E => .{ .icon = .service_slack_yellow, .fit = .standard },
+        0xF003F => .{ .icon = .service_slack_red, .fit = .standard },
+        0xF0040 => .{ .icon = .service_notion, .fit = .standard },
+        0xF0041 => .{ .icon = .service_notion_ink, .fit = .standard },
+        0xF0042 => .{ .icon = .service_jira, .fit = .standard },
+        0xF0043 => .{ .icon = .service_jira_mark, .fit = .standard },
         else => null,
     };
 }

@@ -150,9 +150,14 @@ ICONS = [
     ("kind_snippet", FIT_STANDARD, 0xF0039, "assets/icons/kind-snippet.svg"),
     ("kind_property", FIT_STANDARD, 0xF003A, "assets/icons/kind-property.svg"),
     ("kind_word", FIT_STANDARD, 0xF003B, "assets/icons/kind-word.svg"),
-    ("service_slack", FIT_STANDARD, 0xF003C, "assets/icons/service-slack.svg"),
-    ("service_notion", FIT_STANDARD, 0xF003D, "assets/icons/service-notion.svg"),
-    ("service_jira", FIT_STANDARD, 0xF003E, "assets/icons/service-jira.svg"),
+    ("service_slack_blue", FIT_STANDARD, 0xF003C, "assets/icons/service-slack-blue.svg"),
+    ("service_slack_green", FIT_STANDARD, 0xF003D, "assets/icons/service-slack-green.svg"),
+    ("service_slack_yellow", FIT_STANDARD, 0xF003E, "assets/icons/service-slack-yellow.svg"),
+    ("service_slack_red", FIT_STANDARD, 0xF003F, "assets/icons/service-slack-red.svg"),
+    ("service_notion", FIT_STANDARD, 0xF0040, "assets/icons/service-notion.svg"),
+    ("service_notion_ink", FIT_STANDARD, 0xF0041, "assets/icons/service-notion-ink.svg"),
+    ("service_jira", FIT_STANDARD, 0xF0042, "assets/icons/service-jira.svg"),
+    ("service_jira_mark", FIT_STANDARD, 0xF0043, "assets/icons/service-jira-mark.svg"),
 ]
 
 

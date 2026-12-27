@@ -1,5 +1,4 @@
-<!-- Maru 자작. Jira 화면을 여는 아이콘 — 이슈 하나를 뜻하는 마름모이고 Jira 로고가 아니다. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
-  <rect x="3.45" y="3.45" width="9.1" height="9.1" rx="1.5" transform="rotate(45 8 8)" fill="none" stroke="black" stroke-width="1.5"/>
-  <rect x="6.3" y="6.3" width="3.4" height="3.4" rx=".6" transform="rotate(45 8 8)" fill="black"/>
+<!-- Jira 로고의 파란 바탕. @atlaskit/logo 23.4.1(Apache-2.0), Atlassian 의 상표다(docs/third-party-licenses.md). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16">
+  <path fill="black" d="M0 6a6 6 0 0 1 6-6h12a6 6 0 0 1 6 6v12a6 6 0 0 1-6 6H6a6 6 0 0 1-6-6z"/>
 </svg>

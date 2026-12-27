@@ -2558,6 +2558,9 @@ host root의 실제 AppKit 앱과 foreground PTY에서 CLI·MCP를 실행한다.
 
 `tools/test-agent-view-app.py --app <앱 실행 파일> --cli <동일 빌드 maru> --output <새 경로> --screenshot`는
 격리 AppKit/PTY에서 총괄·실행이 작업 목록의 줄로 보이고 눌러서 그 터미널로 가는지, 숨기기·Cmd+W·동일 프로세스·저장 복원을 검사한다.
+작업 프로세스가 MCP로 자기 Pane을 분할하면 별도 CLI 관측자가 워크스페이스 분류, 형제 터미널 생성,
+⌘1~3 전환, 실행 기록의 대상, 종료와 재시작 뒤 남은 탭을 대조한다. `result.json`에 검사 결과를,
+`split-layout.json`에 분할 직후 구조를 기록한다. 화면은 `agents.png`와 `split.png`로 남긴다.
 `tools/test-automation-close-app.py`의 같은 인자는 CLI/MCP 종료가 running-job 확인창 없이 정확한
 프로세스를 끝내고 일반 GUI 종료 확인은 유지하는지 검사한다. 두 도구 모두 fixture provider로 실제 AI와 구별한다.
 

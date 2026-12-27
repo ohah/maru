@@ -118,6 +118,8 @@ pub fn execute(a: std.mem.Allocator, refs: []const Ref, spec: *const registry.Sp
             const tab = session.tabs.items[index];
             if (tab.custom_name) |old| session.allocator.free(old);
             tab.custom_name = owned;
+            @import("app_session/sidebar.zig").rebuildSidebar(session) catch {};
+            session.workspaceChanged(.naming);
             session.metal_dirty = true;
             return .{ .value = try json(a, .{ .status = "applied" }) };
         }
@@ -181,17 +183,31 @@ pub fn execute(a: std.mem.Allocator, refs: []const Ref, spec: *const registry.Sp
         if (session.anyOverlayOpen()) return error.OverlayBusy;
         if (is(method, "session.close") or is(method, "pane.close")) {
             const previous = pane_ops.activePane(session).activeTerm().surface.id;
-            if (!session.activateSurfaceById(target)) return error.TargetClosed;
-            // Close policy still resolves the selected native scope, but closing a
-            // background target must not leave the user's unrelated workspace selected.
-            defer if (!session.ended_seen and previous != target) {
-                _ = session.activateSurfaceById(previous);
-            };
-            try session.requestAutomationClose(if (is(method, "pane.close")) .pane_or_tab else .term_or_pane);
+            const whole_pane = is(method, "pane.close");
+            if (previous != target and term.kind == .terminal and (!whole_pane or location.pane.terms.items.len == 1)) {
+                // A terminal can be removed by identity without changing focus or committing IME.
+                try session.requestAutomationTerminalClose(location);
+            } else {
+                // Editor/browser and multi-term guards resolve the selected native scope.
+                const return_to = session.agent_hub_return_workspace;
+                if (!session.activateSurfaceById(target)) return error.TargetClosed;
+                defer if (!session.ended_seen and previous != target and session.activateSurfaceById(previous)) {
+                    if (@import("app_session/agent_view.zig").active(session) != null) {
+                        session.agent_hub_return_workspace = for (session.tabs.items) |tab| {
+                            if (tab == return_to and tab.agent_view == null) break tab;
+                        } else null;
+                    }
+                };
+                try session.requestAutomationClose(if (whole_pane) .pane_or_tab else .term_or_pane);
+            }
             return .{ .value = try json(a, .{ .status = if (term_ops.findTermWhere(session, target, matchesSurface) == null) "closed" else "closing", .id = target }) };
         }
         if (!session.activateSurfaceById(target)) return error.TargetClosed;
         if (is(method, "session.focus") or is(method, "pane.focus")) return .host;
+        // A focus of the already active surface is a no-op. Admission must still
+        // precede the first mutation or the reply could identify the old terminal.
+        if ((is(method, "pane.split") or is(method, "session.spawn") or is(method, "pane.move")) and
+            !session.tryCommitComposition()) return error.FocusRejected;
         if (is(method, "pane.split")) {
             try pane_ops.splitActivePane(session, if (is(p.get("direction").?.string, "horizontal")) .horizontal else .vertical);
             return .{ .value = try json(a, .{ .status = "applied", .id = pane_ops.activePane(session).activeTerm().surface.id }) };
@@ -201,6 +217,8 @@ pub fn execute(a: std.mem.Allocator, refs: []const Ref, spec: *const registry.Sp
             const split = parentSplit(tab.tree, location.pane) orelse return error.NoParentSplit;
             split.ratio = @floatCast(number(p.get("ratio").?));
             pane_ops.resizeTabPanes(session, tab);
+            pane_ops.recomputeActivePaneRect(session);
+            session.workspaceChanged(.topology);
             session.metal_dirty = true;
             return .{ .value = try json(a, .{ .status = "applied" }) };
         }

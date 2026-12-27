@@ -239,6 +239,7 @@ pub fn noteEditorFocus(self: *AppSession, term: *Term) void {
 
 pub fn focusTerm(self: *AppSession, term_index: usize) void {
     _ = tryFocusTerm(self, term_index);
+    @import("agent_view.zig").afterTermInsert(self);
 }
 
 /// Composite activation must stop rather than use a destination index in the previous pane.

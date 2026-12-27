@@ -89,6 +89,13 @@ def provider(root, executable, kind, argv):
         if (root / 'scenario').read_text() not in ('stop-idle', 'worker-exit-idle'):
             mcp.call('hub_status', {})
         (root / f'worker-ready-{task}').touch()
+        if (root / 'scenario').read_text() == 'agent-view' and task == 1:
+            # The actual lease holder creates the split. The observer separately
+            # verifies the published layout, so an MCP success reply is insufficient.
+            wait((root / 'split-request').exists, 120)
+            worker = mcp.call('hub_status', {})['supervisor']['surface']
+            split = mcp.call('pane_split', dict(id=worker, direction='horizontal'))
+            publish_json(root / 'worker-split.json', split)
         wait(lambda: (root / 'release-worker').exists(), 180)
         state = mcp.call('hub_status', {})
         (root / f'worker-hub-{task}.json').write_text(json.dumps(state))
@@ -253,6 +260,8 @@ def run(args, exercise=None, driver_file=None):
     if getattr(args, 'screenshot', False):
         capture_script = root / 'capture-input.txt'
         capture_lines = f'waitfile {root}/capture-ready\ninspect-main-capture {root}/agents.ppm\n'
+        if args.scenario == 'agent-view':
+            capture_lines += f'waitfile {root}/split-ready\ninspect-main-capture {root}/split.ppm\n'
         if getattr(args, 'resize_stress', False):
             capture_lines += f'waitfile {root}/resize-capture-ready\ninspect-main-capture {root}/resize.ppm\n'
         capture_script.write_text(capture_lines)
@@ -327,6 +336,9 @@ def run(args, exercise=None, driver_file=None):
             (root / 'saved-before-stop.json').write_text(json.dumps(saved, indent=2))
             pids = [v['pid'] for v in launches.values()] + [r['leader'] for r in saved['runtimes'] if r['leader'] > 1]
             (root / 'processes-before-stop.txt').write_text(subprocess.run(['ps', '-p', ','.join(map(str, pids)), '-o', 'pid=,ppid=,pgid=,sess=,stat=,comm='], capture_output=True, text=True).stdout)
+            # Keep the actual first-click context. An inactive app can consume
+            # a mouse down even when the CLI reports a successful dispatch.
+            publish_json(root / 'windows-before-stop.json', d.ask('windows', 'list'))
             (root / 'panes-before-stop.json').write_text(json.dumps(d.ask('panes', 'list')))
             worker = next(v for v in launches.values() if v['task'] == 1)
             surface = seeded['supervisor']['surface']

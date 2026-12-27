@@ -294,6 +294,7 @@ pub fn dividerAtPoint(self: *AppSession, x_px: f64, y_px: f64) ?struct { seg: ch
 /// pane 진입점과 term 진입점이 이 함수를 공유해 분기가 한 곳에만 있다.
 pub fn createRestoredTerm(self: *AppSession, sm: maru.session.workspace.Surface) !*Term {
     const term = try createRestoredTermInner(self, sm);
+    term.agent_record = sm.agent_record;
     // RB2: 저장 파일이 알던 이어갈 에이전트를 **보류 신원**으로 옮긴다(재접속·부활 모두). 묘비는 그 안에서 도는 것이 없다.
     if (!term.rt.ended_placeholder) {
         agent_ops.rememberSavedResume(term, sm.agent_resume);
@@ -1741,6 +1742,7 @@ pub fn mergePaneIntoWorkspace(self: *AppSession, pane: *Pane, target_index: usiz
     const source_workspace_removed = src_tab.panes.items.len == 1;
     if (source_workspace_removed) {
         self.cancelPointerGesture();
+        if (self.agent_hub_return_workspace == src_tab) self.agent_hub_return_workspace = null;
         _ = self.inheritGroupMarker(src_index);
         _ = self.reestablishTopLevelBoundaryOnMove(src_index);
         _ = self.tabs.orderedRemove(src_index);
@@ -1749,7 +1751,6 @@ pub fn mergePaneIntoWorkspace(self: *AppSession, pane: *Pane, target_index: usiz
         // **보던 탭이 방금 사라졌다 — 번호를 곧바로 옮긴다**(closeTab 과 같은 규율). 그대로 두면 그 탭이 맨 뒤였을 때 번호가 목록 밖을 가리키고,
         // 아래에서 활성 탭을 읽는 첫 코드가 이미 푼 탭을 읽는다(사용자 크래시 2026-12-27: 그때는 총괄에서 카드를 누르면 이 길이었고, switchTab 의 조합 확정이 읽었다).
         self.app_window.active_tab = if (target_index > src_index) target_index - 1 else target_index;
-        if (self.agent_hub_return_workspace == src_tab) self.agent_hub_return_workspace = null; // 아래에서 푼다
     } else {
         _ = detachPaneFromTab(self, src_tab, pane);
         self.surface_ptrs.items[src_index] = src_tab.activeTerm().surface;
@@ -1796,11 +1797,11 @@ pub fn mergePaneIntoWorkspace(self: *AppSession, pane: *Pane, target_index: usiz
         self.invalidatePositionalPendingClose();
         dock_ops.dropPendingDockFocusIfHidden(self);
         _ = tab_ops.switchTab(self, self.app_window.active_tab);
-        self.workspaceChanged(.topology);
     } else {
         resizeTabPanes(self, src_tab);
         _ = tab_ops.switchTab(self, landed_index);
     }
+    self.workspaceChanged(.topology);
     self.metal_dirty = true;
 }
 
@@ -2203,12 +2204,13 @@ pub fn promotePaneFrom(self: *AppSession, src_index: usize, pane: *Pane, activat
     tab.panes.appendAssumeCapacity(pane);
     tab.active_pane = 0;
     tab.tree = .{ .leaf = pane };
-    const insert_at = self.firstGroupStartInRegion(tab_ops.countPinnedTabs(self), self.tabs.items.len) orelse self.tabs.items.len;
+    const insert_at = tab_ops.workspaceInsertionIndex(self);
     self.tabs.insertAssumeCapacity(insert_at, tab);
     self.surface_ptrs.insertAssumeCapacity(insert_at, pane.activeTerm().surface);
     self.app_window.tabs = self.surface_ptrs.items; // items 슬라이스 길이 변경 — 새 items로 재바인딩
     if (activate) {
         self.app_window.active_tab = insert_at;
+        @import("agent_view.zig").noteSelection(self, null, tab);
     } else if (insert_at <= self.app_window.active_tab) self.app_window.active_tab += 1;
     // 4) 양쪽 resize(소스는 형제가 빈자리 확장, 새 탭은 단일 leaf 풀 영역) + 좌표/사이드바 갱신.
     resizeTabPanes(self, src_tab); // 비활성이라 best-effort
@@ -2216,6 +2218,7 @@ pub fn promotePaneFrom(self: *AppSession, src_index: usize, pane: *Pane, activat
     recomputeActivePaneRect(self);
     self.metal_dirty = true;
     sidebar_ops.rebuildSidebar(self) catch {};
+    self.workspaceChanged(.topology);
 }
 
 /// panel leaf 하나에서 tab bar, 실제 본문 외곽, terminal cell grid를 한 번만 투영한다. focus border는 body,

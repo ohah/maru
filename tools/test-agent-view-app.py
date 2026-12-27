@@ -32,6 +32,14 @@ def exercise(root, runtime, d, panes, args, app, launch):
         assert predicate, name
         cases.append(dict(case=name, passed=True))
 
+    def capture(name, signal):
+        if not args.screenshot:
+            return
+        (root / signal).touch()
+        path = root / f'{name}.ppm'
+        base.wait(lambda: base.helper(root).ppm_is_complete(path))
+        subprocess.run(['sips', '-s', 'format', 'png', str(path), '--out', str(path.with_suffix('.png'))], check=True, capture_output=True)
+
     def workspaces():
         return d.ask('workspaces', 'list')
 
@@ -43,6 +51,13 @@ def exercise(root, runtime, d, panes, args, app, launch):
 
     def click(surface):
         base.open_task(d, window, surface)
+
+    def view(name):
+        # 왼쪽부터 작업, 워크스페이스 차례다.
+        tabs = sorted((c for c in base.task_controls(d, window)['controls'] if c['intent'] == 'mode'), key=lambda c: c['x'])
+        target = tabs[('tasks', 'workspaces').index(name)]
+        d.ask('app', 'click', window, target['x'], target['y'])
+        base.wait(lambda: base.task_controls(d, window)['view'] == name, 8)
 
     d.ask('hub', 'start', 'controller', '--window', window)
     base.wait((root / 'worker-ready-1').exists)
@@ -88,11 +103,51 @@ def exercise(root, runtime, d, panes, args, app, launch):
         os.kill(record['pid'], 0)
     check('display toggles keep queue and running task', [t['status'] for t in d.ask('hub', 'status')['tasks']] == ['running', 'queued'])
     d.ask('hub', 'show', 'controller')
-    if args.screenshot:
-        (root / 'capture-ready').touch()
-        base.wait(lambda: base.helper(root).ppm_is_complete(root / 'agents.ppm'))
-        subprocess.run(['sips', '-s', 'format', 'png', str(root / 'agents.ppm'), '--out', str(root / 'agents.png')], check=True, capture_output=True)
+    capture('agents', 'capture-ready')
+    (root / 'split-request').touch()
+    base.wait((root / 'worker-split.json').exists)
+    child = json.loads((root / 'worker-split.json').read_text())['id']
+    split = d.ask('panes', 'list')
+    owner = next(p for p in split if p['surface'] == worker)
+    target = next(p for p in split if p['surface'] == child)
+    check('worker MCP split retains exact parent', target['workspace'] == owner['workspace'] and target['pane'] != owner['pane'])
+    check('split is a selectable workspace', any(w['index'] == target['workspace'] and w['category'] == 'workspace' for w in workspaces()))
+    check('conversation remains dedicated', sum(w['category'] == 'agent' for w in workspaces()) == 1)
+    d.ask('workspace', 'rename', window, target['workspace'], 'Agent split')
+    resized = d.ask('pane', 'resize', child, '.4')
+    check('workspace divider adjusts on the exact child', resized['status'] == 'applied' and active() == child)
+    sibling = d.ask('session', 'spawn', child, '--kind=terminal')['id']
+    check('spawn selects the new terminal in the split', active() == sibling)
+    view('workspaces')  # 작업 목록이 보일 때의 ⌘숫자는 작업을 연다(docs/task-list.md)
+    d.ask('app', 'send-keys', window, 'D-1')
+    check('Cmd 1 selects the original workspace', active() == ordinary)
+    d.ask('app', 'send-keys', window, 'D-2')
+    check('Cmd 2 selects the split with the same terminal', active() == sibling)
+    d.ask('app', 'send-keys', window, 'D-3')
+    check('Cmd 3 cannot reveal a hidden conversation', active() == sibling)
+    view('tasks')
+    check('task list includes only actual providers', base.wait(lambda: set(rows()) == {controller, worker}, 8))
+    click(worker)
+    check('task row selects the provider instead of its active sibling', active() == worker)
+    d.ask('session', 'focus', sibling)
+    check('hide never hides a mixed workspace', not d.ask('hub', 'hide')['hidden'] and active() == sibling)
+    d.ask('hub', 'show', 'controller')
+    d.ask('hub', 'hide')
+    check('return selects the previously focused split terminal', active() == sibling)
+    base.publish_json(root / 'split-layout.json', dict(workspaces=workspaces(), panes=d.ask('panes', 'list')))
+    capture('split', 'split-ready')
+    extra = d.ask('session', 'spawn', sibling, '--kind=terminal')['id']
+    d.ask('session', 'focus', sibling)
+    d.ask('session', 'focus', ordinary)
+    d.ask('hub', 'show', 'controller')
+    d.ask('session', 'close', extra)
+    base.wait(lambda: all(s['id'] != extra for p in d.ask('panes', 'list') for s in p['surfaces']))
+    check('background terminal close keeps conversation focus', active() == controller)
+    d.ask('hub', 'hide')
+    check('background terminal close preserves return workspace', active() == ordinary)
+    check('background terminal close preserves selected sibling', sibling in {p['surface'] for p in d.ask('panes', 'list')})
     # Termination is intentionally independent from hiding the presentation.
+    d.ask('hub', 'show', 'controller')
     d.ask('hub', 'stop', 'supervisor')
     def stopped():
         s = d.ask('hub', 'status')
@@ -103,9 +158,12 @@ def exercise(root, runtime, d, panes, args, app, launch):
     check('automated stop observes native worker process exit', True)
     os.kill(next(record['pid'] for record in baseline.values() if record['task'] == 0), 0)
     check('automated stop opens no GUI confirmation', not any(p['overlay_open'] for p in d.ask('panes', 'list')))
+    surviving = {s['id'] for p in d.ask('panes', 'list') for s in p['surfaces']}
+    check('worker stop leaves both user terminals usable', {child, sibling} <= surviving and worker not in surviving)
+    check('task list drops only the exited provider', base.wait(lambda: rows() == [controller], 8))
     check('stopping worker preserves controller and ordinary workspace', active() == controller and ordinary in {p['surface'] for p in d.ask('panes', 'list')})
     d.ask('hub', 'hide')
-    check('hidden workspace is active before normal Quit', active() == ordinary)
+    check('worker stop preserves return workspace before normal Quit', active() == ordinary)
     d.ask('app', 'send-keys', window, 'D-q', 'Enter', ok=False)
     app.wait(timeout=15)
     app = launch('restored')
@@ -118,6 +176,9 @@ def exercise(root, runtime, d, panes, args, app, launch):
     check('restart preserves hub identity', restored_state['hub_id'] == state['hub_id'])
     check('restart preserves task identities', [t['id'] for t in restored_state['tasks']] == [t['id'] for t in state['tasks']])
     check('hidden view stays hidden after restart', next(w for w in workspaces() if w['active'])['category'] == 'workspace')
+    restored_split = next(w for w in workspaces() if w['name'] == 'Agent split')
+    check('renamed split stays visible after restart', restored_split['category'] == 'workspace')
+    check('both work terminals restore together', any(p['workspace'] == restored_split['index'] and len(p['surfaces']) == 2 for p in d.ask('panes', 'list')))
     d.ask('hub', 'show', 'controller')
     check('restored conversation reopens without duplicate views', sum(w['category'] == 'agent' for w in workspaces()) <= 2)
     check('restored providers are not relaunched', baseline == {p.name: json.loads(p.read_text()) for p in root.glob('launch-*.json')})

@@ -1057,11 +1057,16 @@ final class MaruMetalTerminalView: NSView, @preconcurrency NSTextInputClient {
         controller?.handleMouse(event, kind: 3, in: self)
     }
 
+    // 인증된 app.click은 특정 창의 특정 이벤트를 이미 지목했다. 앱이 비활성이면
+    // AppKit이 그 down을 창 활성화에만 써 버리므로, 전달 중인 바로 그 객체만 구별한다.
+    fileprivate weak var automationClick: NSEvent?
+
     // 창이 뒤에 있을 때의 첫 누름 — Chromium 탭 본문 위면 창을 올리면서 페이지에도 넘긴다(Chrome 처럼: 뒤 창의 링크가 한 번에 눌리고
     // 이미지가 바로 끌린다). 터미널·탭 막대 등은 macOS 기본(창만 올린다). W6d 실측(2026-10-05)에서 다른 앱 뒤의 이미지 끌기가 창
     // 올리기에 먹혔다.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         guard let event, let controller else { return false }
+        if event === automationClick { return true }
         return controller.osrAcceptsFirstMouse(event, in: self)
     }
 
@@ -8398,6 +8403,10 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
                     windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else {
                     return (0, ["reason": "pointer_event_failed"])
                 }
+                // 중첩된 물리 이벤트와 다른 창은 기존 first mouse 정책을 그대로 따른다.
+                let targetView = surface.view
+                targetView?.automationClick = event
+                defer { targetView?.automationClick = nil }
                 window.sendEvent(event)
             }
         case "app.scroll":

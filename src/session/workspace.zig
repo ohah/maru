@@ -117,6 +117,8 @@ pub const Surface = struct {
     agent_resume: ?AgentResume = null,
     /// 「작업」 목록의 표식(docs/task-list.md) — 안 본 결과·일하던 중·치움·「새 작업」으로 띄움과 제목. 표시에만 쓴다.
     task: ?@import("task_board.zig").Saved = null,
+    /// Transcript association when the enclosing tab is an ordinary workspace.
+    agent_record: ?AgentView = null,
 };
 
 /// 재개할 에이전트 대화 하나(RB2). 권한 모드·모델은 싣지 않는다 — 이어갈 때 대화 파일에서 다시 읽는다(도크 재개와
@@ -691,14 +693,16 @@ fn validateDockState(dock: dock_panel.PersistedState) !void {
         (dock.entries.len > 0 and active_entries != 1)) return error.InvalidDockState;
 }
 
+fn writeAgentView(w: *std.Io.Writer, view: AgentView) !void {
+    if (!isBootSessionId(&view.hub)) return error.BadLine;
+    try w.print(" agent-view-hub=\"{s}\" agent-view-role=\"{s}\"", .{ view.hub, @tagName(view.role) });
+}
+
 fn writeTab(w: *std.Io.Writer, tab: Tab) !void {
     try w.print("tab panes={d} active-pane={d} custom-name=\"", .{ tab.panes.len, tab.active_pane });
     try writeEscaped(w, tab.custom_name);
     try w.print("\" pinned={d} background-color={d} accent-color={d}", .{ @intFromBool(tab.pinned), tab.background_color, tab.accent_color });
-    if (tab.agent_view) |view| {
-        if (!isBootSessionId(&view.hub)) return error.BadLine;
-        try w.print(" agent-view-hub=\"{s}\" agent-view-role=\"{s}\"", .{ view.hub, @tagName(view.role) });
-    }
+    if (tab.agent_view) |view| try writeAgentView(w, view);
     // 그룹 시작 마커(docs/sidebar-groups.md §4). null이면 키 자체를 생략한다 — 빈 문자열("")은 "이름 없는 그룹
     // 시작"과 구분해야 하므로 null을 빈 값으로 인코딩하지 않고 키 부재로 표현한다. reader는 group-start 키가 없으면
     // null(그룹 아님)로 읽어 round-trip이 고정된다. group-collapsed는 그룹 시작 탭에만 의미라 함께 쓴다.
@@ -804,6 +808,7 @@ fn writeSurface(w: *std.Io.Writer, s: Surface) !void {
     try w.writeAll("\" command=\"");
     try writeEscaped(w, s.command);
     try w.writeAll("\"");
+    if (s.agent_record) |view| try writeAgentView(w, view);
     // 새 persistent identity는 host namespace와 runtime namespace를 한 필드로 묶는다. host 없는 runtime_id는 옛 파일을
     // 아직 attach하지 못한 migration 상태라 bare key를 한 번 더 보존한다. 새 live capture는 이 상태를 만들지 않는다.
     if (s.runtime_host_id.len > 0 or s.runtime_id.len > 0) {
@@ -1152,6 +1157,20 @@ fn dockEntryPart(encoded: []const u8, pos: *usize) ?[]const u8 {
     return part;
 }
 
+fn parseAgentView(a: std.mem.Allocator, f: LineFields) ParseError!?AgentView {
+    if (f.find("agent-view-hub") != null or f.find("agent-view-role") != null) {
+        if (f.count("agent-view-hub") != 1 or f.count("agent-view-role") != 1) return error.BadLine;
+        const hub = try f.getQuoted(a, "agent-view-hub", "");
+        const role_text = try f.getQuoted(a, "agent-view-role", "");
+        if (!isBootSessionId(hub)) return error.BadLine;
+        const role = std.meta.stringToEnum(@import("../agent_role.zig").Role, role_text) orelse return error.BadLine;
+        var identity: AgentView = .{ .hub = undefined, .role = role };
+        @memcpy(&identity.hub, hub);
+        return identity;
+    }
+    return null;
+}
+
 fn parseTab(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) ParseError!Tab {
     const f = try LineFields.parse(a, lines.next() orelse return error.Truncated);
     if (!std.mem.eql(u8, f.kind, "tab")) return error.BadLine;
@@ -1163,17 +1182,7 @@ fn parseTab(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) ParseE
 
     // 스칼라 속성(순서 무관·없으면 기본값 = additive 하위호환). background-color·accent-color는 나중 추가돼도
     // 옛 파일이 안 깨지고 0(없음)으로 복원된다(docs/workspace-restore.md "직렬화 진화 계획").
-    var agent_view: ?AgentView = null;
-    if (f.find("agent-view-hub") != null or f.find("agent-view-role") != null) {
-        if (f.count("agent-view-hub") != 1 or f.count("agent-view-role") != 1) return error.BadLine;
-        const hub = try f.getQuoted(a, "agent-view-hub", "");
-        const role_text = try f.getQuoted(a, "agent-view-role", "");
-        if (!isBootSessionId(hub)) return error.BadLine;
-        const role = std.meta.stringToEnum(@import("../agent_role.zig").Role, role_text) orelse return error.BadLine;
-        var identity: AgentView = .{ .hub = undefined, .role = role };
-        @memcpy(&identity.hub, hub);
-        agent_view = identity;
-    }
+    const agent_view = try parseAgentView(a, f);
     const active_pane = try f.getUint("active-pane", usize, 0);
     const custom_name = try f.getQuoted(a, "custom-name", "");
     const pinned = (try f.getUint("pinned", u8, 0)) != 0;
@@ -1513,6 +1522,7 @@ fn parseSurface(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Pa
         .runtime_state = runtime_state,
         .agent_resume = try parseAgentResume(a, f),
         .task = try parseTaskMark(a, f),
+        .agent_record = try parseAgentView(a, f),
         .cols = cols,
         .rows = rows,
     };
@@ -3823,7 +3833,10 @@ fn agentViewFixture(allocator: std.mem.Allocator) ![]u8 {
     const panes = [_]Pane{.{ .surfaces = &surfaces }};
     const tree = [_]TreeNode{.{ .leaf = 0 }};
     const tabs = [_]Tab{
-        .{ .custom_name = "User workspace", .tree = &tree, .panes = &panes },
+        .{ .custom_name = "User workspace", .tree = &tree, .panes = &.{.{ .surfaces = &.{
+            .{ .cwd = "/tmp", .command = "/bin/sh", .cols = 80, .rows = 24, .agent_record = .{ .hub = "11111111-2222-4333-8444-555555555555".*, .role = .supervisor } },
+            surfaces[0],
+        } }} },
         .{ .agent_view = .{ .hub = "11111111-2222-4333-8444-555555555555".*, .role = .controller }, .tree = &tree, .panes = &panes },
     };
     return serialize(allocator, .{ .windows = &.{.{ .active_tab = 1, .agent_return_tab = 0, .tabs = &tabs }} });
@@ -3839,6 +3852,8 @@ test "agent view workspace display membership and return workspace round trip wi
     const win = parsed.workspace.windows[0];
     try std.testing.expectEqual(@as(?usize, 0), win.agent_return_tab);
     try std.testing.expect(win.tabs[0].agent_view == null);
+    try std.testing.expectEqual(@import("../agent_role.zig").Role.supervisor, win.tabs[0].panes[0].surfaces[0].agent_record.?.role);
+    try std.testing.expect(win.tabs[0].panes[0].surfaces[1].agent_record == null);
     try std.testing.expectEqual(@import("../agent_role.zig").Role.controller, win.tabs[1].agent_view.?.role);
     const again = try serialize(a, parsed.workspace);
     defer a.free(again);
@@ -3861,6 +3876,8 @@ test "agent view workspace rejects partial duplicate malformed and agent return 
         .{ .from = "agent-view-role=\"controller\"", .to = "agent-view-role=\"executor\"" },
         .{ .from = "agent-view-role=\"controller\"", .to = "agent-view-role=\"controller\" agent-view-role=\"controller\"" },
         .{ .from = "agent-view-hub=\"11111111-2222-4333-8444-555555555555\"", .to = "agent-view-hub=\"11111111-2222-4333-8444-555555555555\" agent-view-hub=\"11111111-2222-4333-8444-555555555555\"" },
+        .{ .from = " agent-view-role=\"supervisor\"", .to = "" },
+        .{ .from = "agent-view-role=\"supervisor\"", .to = "agent-view-role=\"supervisor\" agent-view-role=\"controller\"" },
         .{ .from = "agent-return-tab=0", .to = "agent-return-tab=99" },
         .{ .from = "agent-return-tab=0", .to = "agent-return-tab=1" },
         .{ .from = "agent-return-tab=0", .to = "agent-return-tab=0 agent-return-tab=0" },

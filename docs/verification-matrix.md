@@ -6,6 +6,9 @@
 `test-agent-view-state`는 표시 metadata와 codec/OOM 경계, `test-agent-hub-native`는 표시/권한 분리와
 정확한 종료 대상을 검사한다. 실제 `test-agent-view-app.py`와 `test-automation-close-app.py`는
 작업 목록 줄로 총괄·실행 열기, 숨김/정상 Quit 복원 및 CLI/MCP 종료를 검사하며 fixture provider와 실제 모델 호출을 구별한다.
+작업 Pane이 들어간 경우에는 MCP 분할 대상과 새 터미널의 워크스페이스 번호, ⌘1~3 전환, 실행 기록,
+백그라운드 종료 후 복귀, 재시작 뒤 카드 이름 및 탭 개수를 함께 대조한다. 네이티브 검사는 입력 조합 중
+승인 거절, 백그라운드 브라우저·편집기 추가, 고정·검색, 이전 저장본에 숨은 형제 탭도 다룬다.
 
 고정 에이전트 허브는 **구현**: 모델·UI·프로토콜 24개와 native 계약 13개, CLI·MCP 및 실제
 AppKit/PTY에서 직렬 작업·취소·실패·오래된 변경 거부를 검증했다. 상단 탭의 native 창 이동

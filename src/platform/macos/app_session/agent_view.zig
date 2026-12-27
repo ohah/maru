@@ -4,7 +4,6 @@ const std = @import("std");
 const maru = @import("maru");
 const root = @import("../app_session.zig");
 const tabs = @import("tab.zig");
-const terms = @import("term.zig");
 const sidebar = @import("sidebar.zig");
 const panes = @import("pane.zig");
 const AppSession = root.AppSession;
@@ -59,8 +58,10 @@ pub fn closeHides(session: *AppSession, scope: root.CloseScope) bool {
 /// 보고 있던 탭이 `closed_index` 에서 사라진 뒤에 부른다. 이웃을 고르는 보통 규칙은 뒤쪽에 모아 둔 **숨은** 전용
 /// 화면을 집을 수 있다 — 사용자가 부르지 않은 남의 대화가 갑자기 뜬다. 일반 워크스페이스가 있으면 그리로 돌린다.
 /// 하나도 없으면 그대로 둔다(탭을 새로 만드는 것은 사람의 닫기만의 일이다 — `AppSession.executeClose`).
-pub fn settleAfterClose(session: *AppSession, closed_index: usize) void {
-    if (active(session) == null) return;
+///
+/// 닫힌 것이 전용 화면이면 이웃이 일반 워크스페이스여도 직전에 보던 것으로 돌아간다 — 전용 화면은 목록 맨 뒤라 이웃은 늘 마지막 카드다.
+pub fn settleAfterClose(session: *AppSession, closed_index: usize, was_agent: bool) void {
+    if (!was_agent and active(session) == null) return;
     const index = returnIndex(session, closed_index) orelse return;
     session.app_window.active_tab = index;
     noteSelection(session, null, session.tabs.items[index]);
@@ -120,36 +121,49 @@ pub fn cycle(session: *AppSession, backwards: bool) void {
     _ = hide(session) catch false;
 }
 
-/// The broker calls this only after associating every contained terminal with
-/// the same managed role. Classification is display metadata, never authentication.
-pub fn mark(session: *AppSession, surface: u64, identity: Identity) void {
-    const loc = terms.findTermWhere(session, surface, struct {
-        fn matches(id: u64, term: *root.Term) bool {
-            return term.surface.id == id;
-        }
-    }.matches) orelse return;
-    const tab = session.tabs.items[loc.tab_index];
-    if (tab.agent_view) |current| {
-        if (current.eql(identity) and !tab.pinned and !tab.local_pinned and tab.group_start == null and tab.top_level) return;
-    }
+/// The hub creates exactly one terminal per dedicated view. A split, an
+/// additional tab (including a background browser), or a detached user pane
+/// makes the tree a workspace. Never guess which child of a legacy mixed tree
+/// was the provider from the active selection.
+pub fn dedicatedTerminal(tab: *Tab) ?*root.Term {
+    if (tab.panes.items.len != 1 or tab.panes.items[0].terms.items.len != 1) return null;
+    const term = tab.panes.items[0].terms.items[0];
+    return if (term.kind == .terminal) term else null;
+}
+
+pub fn restore(tab: *Tab, saved: ?Identity) void {
+    const view = saved orelse return;
+    const term = dedicatedTerminal(tab) orelse return;
+    if (term.agent_record) |record| if (!record.eql(view)) return;
+    term.agent_record = view;
+    if (!tab.pinned and !tab.local_pinned and tab.group_start == null) tab.agent_view = view;
+}
+
+/// A live runtime proof can identify an older provider whose snapshot predates
+/// display labels. An explicit per-terminal label in a workspace means the user
+/// already integrated the pane. Refocusing it must not strip pins or groups.
+pub fn rebind(session: *AppSession, tab: *Tab, term: *root.Term, identity: Identity) void {
+    const integrated = tab.agent_view == null and term.agent_record != null;
+    term.agent_record = identity;
+    if (integrated or dedicatedTerminal(tab) != term or tab.pinned or tab.local_pinned or
+        tab.group_start != null or tab.custom_name != null or tabs.tabIsInGroup(session, tab)) return;
+    if (tab.agent_view) |current| if (current.eql(identity)) return;
     session.cancelPointerGesture();
     session.invalidatePositionalPendingClose();
     if (session.agent_hub_return_workspace == tab) session.agent_hub_return_workspace = null;
-    _ = session.inheritGroupMarker(loc.tab_index);
-    _ = session.reestablishTopLevelBoundaryOnMove(loc.tab_index);
-    if (tab.group_start) |name| session.allocator.free(name);
-    tab.group_start = null;
-    tab.group_collapsed = false;
-    tab.group_depth = 1;
-    tab.group_color = 0;
-    tab.pinned = false;
-    tab.local_pinned = false;
-    tab.top_level = true;
     tab.agent_view = identity;
+    tab.top_level = true;
     session.sidebar_identity_epoch +%= 1;
     sidebar.rebuildSidebar(session) catch {};
     session.workspaceChanged(.topology);
     session.metal_dirty = true;
+}
+
+/// Some append paths (editor, resume, file, adopted web view) publish through
+/// focusTerm alone, including cases where IME admission refused the focus.
+pub fn afterTermInsert(session: *AppSession) void {
+    if (active(session) != null and dedicatedTerminal(tabs.activeTab(session)) == null)
+        session.workspaceChanged(.topology);
 }
 
 /// Keep dedicated views in an internal suffix. Group ranges, workspace insertion
@@ -157,13 +171,21 @@ pub fn mark(session: *AppSession, surface: u64, identity: Identity) void {
 /// Both parallel arrays retain their order and capacity; no allocation can fail.
 pub fn enforceSuffix(session: *AppSession) bool {
     if (session.tabs.items.len == 0 or session.app_window.active_tab >= session.tabs.items.len or session.tabs.items.len != session.surface_ptrs.items.len) return false;
-    const has_agent = for (session.tabs.items) |tab| {
-        if (tab.agent_view != null) break true;
-    } else false;
-    if (!has_agent) return false;
     const selected = session.tabs.items[session.app_window.active_tab];
     var ordinary: usize = 0;
     var changed = false;
+    // Once exposed, keep the workspace even if its last user tab is closed.
+    // A provider record follows its Term and never reclassifies the whole tree.
+    for (session.tabs.items) |tab| {
+        if (tab.agent_view == null or dedicatedTerminal(tab) != null) continue;
+        if (!changed) {
+            session.cancelPointerGesture();
+            session.invalidatePositionalPendingClose();
+        }
+        tab.agent_view = null;
+        if (tab == selected) session.agent_hub_return_workspace = tab;
+        changed = true;
+    }
     for (0..session.tabs.items.len) |index| {
         if (session.tabs.items[index].agent_view != null) continue;
         if (ordinary != index) {
@@ -186,6 +208,8 @@ pub fn enforceSuffix(session: *AppSession) bool {
         break;
     };
     session.sidebar_identity_epoch +%= 1;
+    panes.recomputeActivePaneRect(session);
     sidebar.rebuildSidebar(session) catch {};
+    session.metal_dirty = true;
     return true;
 }

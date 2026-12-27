@@ -4264,7 +4264,14 @@ pub const AppSession = struct {
     }
 
     pub fn workspaceChanged(self: *AppSession, kind: maru.app.workspace_checkpoint_product.ChangeKind) void {
-        if (kind == .topology) _ = @import("app_session/agent_view.zig").enforceSuffix(self);
+        const agent_view = @import("app_session/agent_view.zig");
+        // Batch edits can publish documents in the active pane without a focus
+        // change. Keep normal per-document updates off the full workspace scan.
+        if (kind == .topology or kind == .ordering or
+            (kind == .persisted_surface and agent_view.active(self) != null))
+        {
+            _ = agent_view.enforceSuffix(self);
+        }
         if (!self.workspace_checkpoint_mutations_enabled) return;
         app_runtime.workspace_checkpoint.markChanged(kind) catch {};
     }
@@ -9974,6 +9981,15 @@ pub const AppSession = struct {
         }
     }
 
+    /// Close one exact terminal through the same indexed cascade as an agent row.
+    /// Resolving the pane afresh keeps unrelated foreground input untouched.
+    pub fn requestAutomationTerminalClose(self: *AppSession, location: TermLoc) !void {
+        const index = for (self.tabs.items[location.tab_index].panes.items, 0..) |pane, i| {
+            if (pane == location.pane) break i;
+        } else return error.TargetClosed;
+        try self.requestAutomationClose(.{ .agent_term = .{ .tab = location.tab_index, .pane = index, .term = location.term_index } });
+    }
+
     /// An authenticated automation close already expresses intent to terminate the
     /// selected terminal job. Never open a GUI confirmation that its caller cannot
     /// answer; document/browser decisions remain explicit non-success outcomes.
@@ -9981,6 +9997,14 @@ pub const AppSession = struct {
         if (self.anyOverlayOpen()) return error.OverlayBusy;
         const scope = self.resolveCloseScope(target);
         if (scope == .none) return error.TargetClosed;
+        // Narrow agent-row scopes contain exactly one terminal. Generic term and
+        // pane guards inspect the foreground selection, which may be unrelated.
+        if (target == .agent_term) {
+            const at = target.agent_term;
+            const term = self.tabs.items[at.tab].panes.items[at.pane].terms.items[at.term];
+            if (term.kind != .terminal) return error.NotTerminal;
+            if (scope == .term or scope == .pane) return self.executeClose(target);
+        }
         if (self.scopeHasUnsavedEditor(scope)) return error.UnsavedChanges;
         if (scope == .session) {
             if (self.hasProtectedFilePanelsForExit()) return error.UnsavedChanges;
@@ -10113,6 +10137,7 @@ pub const AppSession = struct {
             }
             const t = self.tabs.items[a.tab];
             term_ops.closeTermAt(self, a.tab, t.panes.items[a.pane], a.term);
+            self.workspaceChanged(.topology);
             sidebar_ops.rebuildSidebar(self) catch {};
             self.metal_dirty = true;
             return;
@@ -10710,6 +10735,7 @@ pub const AppSession = struct {
         // [3] merge는 dst가 **보던** 워크스페이스를 유지한다(L2 WindowGraph.mergeWindow — target의 active_workspace 보존).
         // adoptTab이 매 이동마다 active_tab=insert_at로 덮으므로, 병합 전 dst 활성 *Tab을 포인터로 캡처해 병합 뒤 그 탭의
         // (insert로 밀린) 새 인덱스로 복원한다. dst가 비어 있으면(비정상) 복원 대상 없음 → 마지막 adopt 활성이 남는다.
+        const keep_return = dst.agent_hub_return_workspace;
         const keep_active: ?*Tab = if (dst.app_window.active_tab < dst.tabs.items.len) dst.tabs.items[dst.app_window.active_tab] else null;
         while (src.tabs.items.len > 0) {
             const tab = tab_ops.detachTabForMove(src, 0, true, true).?; // len>0 → non-null. defer_rebuild: 사이드바는 아래 1회로([4]).
@@ -10721,6 +10747,7 @@ pub const AppSession = struct {
         if (keep_active) |ka| {
             for (dst.tabs.items, 0..) |t, i| if (t == ka) {
                 dst.app_window.active_tab = i;
+                dst.agent_hub_return_workspace = keep_return;
                 break;
             };
         }
@@ -11064,27 +11091,17 @@ pub const AppSession = struct {
     pub fn dispatchAppAction(self: *AppSession, action: config_mod.Action) void {
         if (self.devtools_window and !web_ops.allowedInDevtoolsWindow(action)) return;
         find_ops.syncDiffFind(self);
-        // User workspace commands must not add ordinary content to an internally
-        // classified agent view. Explicit automation targets retain their own routing.
-        const workspace_action = switch (action) {
-            .new_term,
-            .new_web_tab,
-            .new_editor_tab,
-            .split_horizontal,
-            .split_vertical,
-            .create_group,
-            .create_sibling_group,
-            .ungroup,
-            .rename_group,
-            .remove_from_group,
-            .promote_to_top_level,
-            .rename_workspace,
-            => true,
-            else => false,
+        const agent_view = @import("app_session/agent_view.zig");
+        if (agent_view.active(self) != null) switch (action) {
+            // Content shortcuts need a visible workspace. A rejected IME
+            // transfer must not leave new content behind the agent screen.
+            .new_term, .new_web_tab, .new_editor_tab, .split_horizontal, .split_vertical => {
+                if (!(agent_view.hide(self) catch return)) return;
+            },
+            // Never rename or regroup an unrelated, previously active card.
+            .create_group, .create_sibling_group, .ungroup, .rename_group, .remove_from_group, .promote_to_top_level, .rename_workspace => return,
+            else => {},
         };
-        if (workspace_action and @import("app_session/agent_view.zig").active(self) != null) {
-            _ = @import("app_session/agent_view.zig").hide(self) catch return;
-        }
         switch (action) {
             // 카드에서 이름을 고치거나 묶는 일은 카드가 보여야 한다.
             .rename_workspace, .rename_group, .create_group, .create_sibling_group, .ungroup, .remove_from_group, .promote_to_top_level => if (@import("app_session/task_list.zig").covers(self)) @import("app_session/task_list.zig").setMode(self, .workspaces),
@@ -97427,28 +97444,40 @@ test "agent hub native close hides while any terminal it would end is held by a 
     const workspace = session.tabs.items[0];
     const view = try dedicatedAgentTestTab(session);
     const pane = view.activePane();
-    const held = pane.activeTerm();
-    // 전용 화면에 사용자가 더한 터미널(제보된 탭의 모양): 그것만 닫으면 닫히고, 허브가 붙든 쪽은 숨기기다.
+    // 전용 화면에 사용자가 더한 터미널(제보된 탭의 모양): 그때부터 일반 워크스페이스다. 그것만 닫으면 닫힌다.
     try pane_ops.newTermInActivePane(session);
     try std.testing.expectEqual(@as(usize, 2), pane.terms.items.len);
+    try std.testing.expect(view.agent_view == null);
     pane.activeTerm().surface.core.semantic_state = .input;
     session.requestClose(.term_or_pane);
     try std.testing.expectEqual(@as(usize, 1), pane.terms.items.len);
     try std.testing.expect(session.tabs.items[session.app_window.active_tab] == view); // 남은 터미널이 있으면 그 화면에 머문다
     try pane_ops.newTermInActivePane(session);
     pane.activeTerm().surface.core.semantic_state = .input;
-    session.requestClose(.pane_or_tab); // 탭째 닫기 — 붙들린 터미널이 함께 끝나므로 숨긴다
-    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == workspace);
+    session.requestClose(.pane_or_tab); // 탭째 닫기 — 일반 워크스페이스는 숨길 수 없으니, 붙들린 실행이 조용히 끝나지 않게 묻는다
+    try std.testing.expect(session.chrome_host.confirm.open);
+    session.chrome_host.confirm.dismiss();
+    session.dispatchChromeAction(.confirm_cancel);
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == view);
     try std.testing.expectEqual(@as(usize, 2), pane.terms.items.len);
+    try std.testing.expect(session.activateSurfaceById(workspace.activePane().activeTerm().surface.id));
+
+    // 허브가 연 터미널 하나뿐인 화면은 숨긴다.
+    const alone = try dedicatedAgentTestTab(session);
+    const held = alone.activePane().activeTerm();
+    session.requestClose(.pane_or_tab);
+    try std.testing.expect(!session.anyOverlayOpen());
+    try std.testing.expect(session.tabs.items[session.app_window.active_tab] == workspace);
+    try std.testing.expectEqual(@as(usize, 3), session.tabs.items.len);
 
     // 복원 중인 허브는 어느 터미널을 붙들었는지 아직 모른다 — 끝난 것으로 확인될 때까지 숨기기만 한다.
-    try endDedicatedAgentTestRun(session, view);
-    const hub = broker.testInstance(&view.agent_view.?.hub).?;
+    try endDedicatedAgentTestRun(session, alone);
+    const hub = broker.testInstance(&alone.agent_view.?.hub).?;
     hub.recovering = true;
     try std.testing.expect(session.activateSurfaceById(held.surface.id));
     session.requestClose(.term_or_pane);
     try std.testing.expect(session.tabs.items[session.app_window.active_tab] == workspace);
-    try std.testing.expectEqual(@as(usize, 2), pane.terms.items.len);
+    try std.testing.expectEqual(@as(usize, 3), session.tabs.items.len);
     // 복원 중인 허브에 저장된 옛 번호가 우연히 같아도 **다른** 허브의 화면은 막지 않는다.
     const stranger = try broker.createHub(session);
     _ = try stranger.hub.bind(try stranger.hub.beginStart(.controller, .codex), held.surface.id);
@@ -97457,7 +97486,8 @@ test "agent hub native close hides while any terminal it would end is held by a 
     try std.testing.expect(session.activateSurfaceById(held.surface.id));
     held.surface.core.semantic_state = .input;
     session.requestClose(.term_or_pane);
-    try std.testing.expectEqual(@as(usize, 1), pane.terms.items.len);
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+    for (session.tabs.items) |tab| try std.testing.expect(tab != alone);
 }
 
 test "agent hub native closing never lands on another hidden view" {
@@ -97568,6 +97598,238 @@ test "agent hub native dedicated suffix keeps selection and parallel surface arr
     try std.testing.expect(session.tabs.items[session.app_window.active_tab] == second);
     for (session.tabs.items, session.surface_ptrs.items) |tab, surface| try std.testing.expect(tab.activePane().activeTerm().surface == surface);
     try std.testing.expect(!@import("app_session/agent_view.zig").enforceSuffix(session));
+}
+
+// A hub opens its own terminal, then a tool adds real user content to the same
+// tree. Exercise the same selectors as CLI/MCP so a redirect cannot pass.
+fn hubWorkspaceRequest(session: *AppSession, arena: std.mem.Allocator, method: []const u8, params: anytype) !std.json.Value {
+    const ops = @import("control_automation.zig");
+    const spec = maru.session.control_automation.find(method).?;
+    const result = try ops.execute(arena, &.{.{ .app_session = session, .window_id = 1, .window_kind = 0 }}, spec, try ops.json(arena, params));
+    return result.value;
+}
+
+fn expectHubWorkspace(session: *AppSession, tab: *Tab) !void {
+    const view = @import("app_session/agent_view.zig");
+    try std.testing.expect(tab.agent_view == null);
+    try std.testing.expect(tab_ops.tabMatchesSearch(session, tab, ""));
+    var found: usize = 0;
+    for (session.sidebar_rows.items) |row| {
+        if (row == .card and session.tabs.items[row.card.tab] == tab) found += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), found);
+    for (session.tabs.items, session.surface_ptrs.items, 0..) |item, surface, index| {
+        try std.testing.expect(item.activeTerm().surface == surface);
+        if (item == tab) try std.testing.expectEqual(@as(?usize, index), view.ordinaryIndex(session, index));
+    }
+    if (tab == tab_ops.activeTab(session)) try std.testing.expect(pane_ops.paneBarHeightPx(session) > 0);
+}
+
+test "agent hub native explicit split keeps both surfaces in a navigable workspace" {
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const original = tab_ops.activeTab(session);
+    const owner = try dedicatedAgentTestTab(session);
+    const provider = owner.activeTerm();
+    const other = try dedicatedAgentTestTab(session);
+    const result = try hubWorkspaceRequest(session, arena.allocator(), "pane.split", .{ .id = provider.surface.id, .direction = "vertical" });
+    try std.testing.expectEqual(@as(usize, 2), owner.panes.items.len);
+    try std.testing.expectEqual(@as(usize, 1), original.panes.items.len);
+    try std.testing.expect(owner == tab_ops.activeTab(session) and other.agent_view != null);
+    try std.testing.expectEqual(owner.activeTerm().surface.id, @import("control_automation.zig").integer(result.object.get("id").?));
+    try expectHubWorkspace(session, owner);
+    session.dispatchAppAction(.next_tab);
+    try std.testing.expect(tab_ops.activeTab(session) == original);
+    session.dispatchAppAction(.previous_tab);
+    try std.testing.expect(tab_ops.activeTab(session) == owner);
+    try session.requestAutomationClose(.pane_or_tab);
+    try std.testing.expect(owner.activeTerm() == provider and session.ownsSurface(provider.surface.id));
+    try expectHubWorkspace(session, owner);
+    const label = provider.agent_record.?;
+    @import("app_session/agent_view.zig").rebind(session, owner, provider, label);
+    try expectHubWorkspace(session, owner);
+    _ = try hubWorkspaceRequest(session, arena.allocator(), "workspace.rename", .{ .window = 1, .index = session.app_window.active_tab, .name = "Worker result" });
+    try std.testing.expect(tab_ops.tabMatchesSearch(session, owner, "result"));
+    tab_ops.togglePin(session, owner);
+    try std.testing.expect(owner.pinned and session.tabs.items[0] == owner);
+    @import("app_session/agent_view.zig").rebind(session, owner, provider, label);
+    try std.testing.expect(owner.pinned and owner.agent_view == null);
+    try expectHubWorkspace(session, owner);
+}
+
+test "agent hub native spawned terminal browser and editor keep the exact target pane visible" {
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    for ([_][]const u8{ "terminal", "browser", "editor" }) |kind| {
+        const owner = try dedicatedAgentTestTab(session);
+        const pane = owner.activePane();
+        const provider = pane.activeTerm();
+        const result = try hubWorkspaceRequest(session, arena.allocator(), "session.spawn", .{ .id = provider.surface.id, .kind = kind });
+        try std.testing.expectEqual(@as(usize, 2), pane.terms.items.len);
+        try std.testing.expect(pane.terms.items[0] == provider and pane.activeTerm() != provider);
+        try std.testing.expectEqual(pane.activeTerm().surface.id, @import("control_automation.zig").integer(result.object.get("id").?));
+        try expectHubWorkspace(session, owner);
+    }
+}
+
+test "agent hub native background browser preserves selection while exposing its owning workspace" {
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const original = tab_ops.activeTab(session);
+    const first = try dedicatedAgentTestTab(session);
+    const owner = try dedicatedAgentTestTab(session);
+    const provider = owner.activeTerm();
+    try std.testing.expect(tab_ops.switchTab(session, 0));
+    const web = try web_ops.openAgentTab(session, provider.surface.id, null);
+    try std.testing.expect(tab_ops.activeTab(session) == original and owner.activeTerm() == provider);
+    try std.testing.expect(owner.activePane().terms.items[1].surface.id == web);
+    try expectHubWorkspace(session, owner);
+    try std.testing.expect(session.tabs.items[2] == first and first.agent_view != null);
+}
+
+test "agent hub native background editor publication exposes the owner without changing the selected term" {
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const owner = try dedicatedAgentTestTab(session);
+    const provider = owner.activeTerm();
+    const pane = owner.activePane();
+    // Project-wide replacements append prepared documents without calling focusTerm.
+    try pane.terms.ensureUnusedCapacity(a, 1);
+    pane.terms.appendAssumeCapacity(try editor_ops.createRestoredUntitledTerm(session, 1));
+    session.workspaceChanged(.persisted_surface);
+    try std.testing.expect(owner.activeTerm() == provider and tab_ops.activeTab(session) == owner);
+    try expectHubWorkspace(session, owner);
+}
+
+test "agent hub native pane move into a provider workspace keeps the moved pane reachable" {
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const source = pane_ops.activePane(session);
+    const owner = try dedicatedAgentTestTab(session);
+    const provider = owner.activeTerm();
+    const result = try hubWorkspaceRequest(session, arena.allocator(), "pane.move", .{ .id = source.activeTerm().surface.id, .workspace = 1 });
+    try std.testing.expectEqual(@as(u64, 0), @import("control_automation.zig").integer(result.object.get("workspace").?));
+    try std.testing.expect(owner.activePane() == source and owner.panes.items[0].activeTerm() == provider);
+    try expectHubWorkspace(session, owner);
+    try std.testing.expect(session.agent_hub_return_workspace == owner);
+}
+
+test "agent hub native background launch retains marked input and closing last visible card skips agents" {
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    const first = tab_ops.activeTab(session);
+    const second = try tab_ops.newTab(session);
+    const surface = second.activeTerm().surface;
+    input_ops.imeMarked(session, "preedit");
+    try std.testing.expect(surface.preedit.active());
+    const before = session.total_terminal_input_bytes;
+    const worker = try tab_ops.createAgentTab(session, .{ .command = "/bin/sh" }, .{ .cols = 80, .rows = 24 }, session.new_tab_config.queue_capacity, "Worker", "sh", .{ .hub = "11111111-2222-4333-8444-555555555555".*, .role = .supervisor });
+    try std.testing.expect(tab_ops.activeTab(session) == second and surface.preedit.active());
+    try std.testing.expectEqual(before, session.total_terminal_input_bytes);
+    try std.testing.expect(session.tryCommitComposition());
+    tab_ops.closeTab(session, 1);
+    try std.testing.expect(tab_ops.activeTab(session) == first and worker.agent_view != null);
+    try std.testing.expect(session.activateSurfaceById(worker.activeTerm().surface.id));
+    session.dispatchAppAction(.rename_workspace);
+    session.dispatchAppAction(.create_group);
+    try std.testing.expect(session.rename == null and first.group_start == null and tab_ops.activeTab(session) == worker);
+    session.dispatchAppAction(.split_horizontal);
+    try std.testing.expect(first.panes.items.len == 2 and tab_ops.activeTab(session) == first);
+    try std.testing.expect(worker.panes.items.len == 1 and worker.agent_view != null);
+}
+
+test "agent hub native background close preserves composition and return workspace for multiple views" {
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const first = tab_ops.activeTab(session);
+    const second = try tab_ops.newTab(session);
+    const sibling = second.activeTerm();
+    try pane_ops.newTermInActivePane(session);
+    const extra = second.activeTerm().surface.id;
+    try std.testing.expect(session.activateSurfaceById(sibling.surface.id));
+    try std.testing.expect(tab_ops.switchTab(session, 0));
+    const conversation = try dedicatedAgentTestTab(session);
+    const surface = conversation.activeTerm().surface;
+    input_ops.imeMarked(session, "한");
+    const before = session.total_terminal_input_bytes;
+    _ = try hubWorkspaceRequest(session, arena.allocator(), "session.close", .{ .id = extra });
+    try std.testing.expect(!session.ownsSurface(extra) and second.activeTerm() == sibling);
+    try std.testing.expect(tab_ops.activeTab(session) == conversation and surface.preedit.active());
+    try std.testing.expectEqual(before, session.total_terminal_input_bytes);
+    try std.testing.expect(session.agent_hub_return_workspace == first);
+    try std.testing.expect(session.tryCommitComposition());
+    tab_ops.closeTab(session, session.app_window.active_tab);
+    try std.testing.expect(tab_ops.activeTab(session) == first);
+}
+
+test "agent hub native rejected composition leaves explicit split and spawn unpublished" {
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const owner = try dedicatedAgentTestTab(session);
+    const id = owner.activeTerm().surface.id;
+    session.ime_active = true;
+    defer session.ime_active = false;
+    session.dispatchAppAction(.split_vertical);
+    try std.testing.expect(tab_ops.activeTab(session) == owner and session.tabs.items[0].panes.items.len == 1);
+    try std.testing.expectError(error.FocusRejected, hubWorkspaceRequest(session, arena.allocator(), "pane.split", .{ .id = id, .direction = "vertical" }));
+    try std.testing.expectError(error.FocusRejected, hubWorkspaceRequest(session, arena.allocator(), "session.spawn", .{ .id = id, .kind = "terminal" }));
+    try std.testing.expect(owner.agent_view != null and owner.panes.items.len == 1 and owner.activePane().terms.items.len == 1);
+}
+
+test "agent hub native mixed restore keeps the record on the provider and never hides legacy siblings" {
+    const a = std.testing.allocator;
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    var arena = std.heap.ArenaAllocator.init(a);
+    defer arena.deinit();
+    const owner = try dedicatedAgentTestTab(session);
+    const label = owner.agent_view.?;
+    try pane_ops.newTermInActivePane(session);
+    const saved = try tab_ops.captureWorkspaceTab(session, arena.allocator(), owner);
+    try std.testing.expect(saved.agent_view == null);
+    try std.testing.expect(saved.panes[0].surfaces[0].agent_record.?.eql(label));
+    try std.testing.expect(saved.panes[0].surfaces[1].agent_record == null);
+    const wire = try maru.session.workspace.serialize(a, .{ .windows = &.{.{ .tabs = &.{saved} }} });
+    defer a.free(wire);
+    var parsed = try maru.session.workspace.parse(a, wire);
+    defer parsed.deinit();
+    try session.applyWorkspaceWindow(parsed.workspace.windows[0]);
+    const restored = tab_ops.activeTab(session);
+    try expectHubWorkspace(session, restored);
+    const terms = restored.activePane().terms.items;
+    try std.testing.expect(terms[0].agent_record.?.eql(label) and terms[1].agent_record == null);
+    try std.testing.expect(terms[0].agent_hub_role == null);
+    // Old snapshots had only a whole-tab label, even for a mixed tree.
+    terms[0].agent_record = null;
+    @import("app_session/agent_view.zig").restore(restored, label);
+    try std.testing.expect(restored.agent_view == null and terms[0].agent_record == null and terms[1].agent_record == null);
 }
 
 test "agent hub native display labels never mint a role or termination target" {

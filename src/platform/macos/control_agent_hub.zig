@@ -235,34 +235,22 @@ pub const Instance = struct {
                 self.dirty();
                 continue;
             }
-            const old = slot.binding orelse {
-                // Completed transcripts remain ordinary restored terminal sessions;
-                // locating one restores Open, but does not mint a live role binding.
-                const saved_transcript = self.runtimes[index];
-                if (saved_transcript.present) for (root.liveWindows()) |window| {
-                    for (window.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
-                        const actual = runtimeFor(window, term);
-                        if (actual.present and std.mem.eql(u8, &actual.host, &saved_transcript.host) and std.mem.eql(u8, &actual.id, &saved_transcript.id)) {
-                            self.last_surfaces[index] = term.surface.id;
-                            term.agent_hub_role = role;
-                        }
-                    };
-                };
-                continue;
-            };
-            if (self.actor(old.surface)) |entry| if (entry.incarnation == old.incarnation and entry.role == role) continue;
+            if (slot.binding) |old| {
+                if (self.actor(old.surface)) |entry| if (entry.incarnation == old.incarnation and entry.role == role) continue;
+            }
             const saved = self.runtimes[index];
-            var found: ?*root.Term = null;
-            if (saved.present) for (root.liveWindows()) |window| {
-                for (window.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
-                    const actual = runtimeFor(window, term);
-                    if (actual.present and std.mem.eql(u8, &actual.host, &saved.host) and std.mem.eql(u8, &actual.id, &saved.id)) {
-                        if (found != null) return error.AmbiguousRuntime;
-                        found = term;
-                    }
-                };
-            };
-            if (found) |term| {
+            // Finish looking for duplicate runtime identities before rebind can
+            // move a legacy dedicated tab to the end of the workspace list.
+            const found = try restoredTerminal(saved);
+            if (found) |match| {
+                self.last_surfaces[index] = match.term.surface.id;
+                match.term.agent_hub_role = role;
+                @import("app_session/agent_view.zig").rebind(match.window, match.tab, match.term, .{ .hub = self.id, .role = role });
+            }
+            // A completed transcript supports Open but has no live binding.
+            const old = slot.binding orelse continue;
+            if (found) |match| {
+                const term = match.term;
                 const rebound: model.Binding = .{ .surface = term.surface.id, .incarnation = old.incarnation };
                 for (self.hub.tasks.items) |*task| {
                     if (task.origin.eql(old)) task.origin = rebound;
@@ -271,9 +259,7 @@ pub const Instance = struct {
                     };
                 }
                 slot.binding = rebound;
-                term.agent_hub_role = role;
                 self.managed.appendAssumeCapacity(.{ .surface = rebound.surface, .incarnation = rebound.incarnation, .role = role });
-                self.last_surfaces[index] = rebound.surface;
                 if (role == .supervisor) if (self.hub.activeAt(index - 1)) |id| {
                     self.setLease(index - 1, .{ .task = id, .agent = rebound });
                 };
@@ -293,34 +279,7 @@ pub const Instance = struct {
             self.recovering = false;
             self.dirty();
         }
-        self.markDedicatedViews();
         try self.checkpoint();
-    }
-    fn markDedicatedViews(self: *Instance) void {
-        for (self.last_surfaces, 0..) |maybe_surface, index| {
-            const id = maybe_surface orelse continue;
-            const window = windowForSurface(id) orelse continue;
-            const location = term_ops.findTermWhere(window, id, matches) orelse continue;
-            const role: model.Role = if (index == 0) .controller else .supervisor;
-            const tab = window.tabs.items[location.tab_index];
-            // Never hide an ordinary workspace that also contains user terminals.
-            const homogeneous = outer: for (tab.panes.items) |pane| {
-                for (pane.terms.items) |term| {
-                    if (term.agent_hub_role != role) break :outer false;
-                    const actual = runtimeFor(window, term);
-                    var owned = false;
-                    if (self.actor(term.surface.id)) |entry| owned = entry.role == role;
-                    if (!owned and actual.present) for (self.runtimes) |saved| {
-                        if (saved.present and std.mem.eql(u8, &saved.host, &actual.host) and std.mem.eql(u8, &saved.id, &actual.id)) {
-                            owned = true;
-                            break;
-                        }
-                    };
-                    if (!owned) break :outer false;
-                }
-            } else true;
-            if (homogeneous) @import("app_session/agent_view.zig").mark(window, id, .{ .hub = self.id, .role = role });
-        }
     }
 
     pub fn version(self: *Instance) u64 {
@@ -368,8 +327,9 @@ pub const Instance = struct {
         if (self.surface(role)) |id| return id;
         const owner = self.owner orelse return null;
         var result: ?u64 = null;
-        for (owner.tabs.items) |tab| if (tab.agent_view) |view| {
-            if (view.role == role and std.mem.eql(u8, &view.hub, &self.id)) result = tab.activePane().activeTerm().surface.id;
+        for (owner.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
+            const view = term.agent_record orelse continue;
+            if (view.role == role and std.mem.eql(u8, &view.hub, &self.id)) result = term.surface.id;
         };
         return result;
     }
@@ -712,7 +672,6 @@ pub const Instance = struct {
         try env.append(temp, try std.fmt.allocPrint(temp, "MARU_HUB_TASK={d}", .{task orelse 0}));
         try env.append(temp, try std.fmt.allocPrint(temp, "MARU_HUB_INCARNATION={d}", .{ticket.incarnation}));
         req.env_overrides = env.items;
-        const previous_surface: ?u64 = if (session.tabs.items.len > 0) @import("app_session/pane.zig").activePane(session).activeTerm().surface.id else null;
         const tab = try tab_ops.createAgentTab(session, req, size, cfg.queue_capacity, maru.i18n.t(if (ticket.role == .controller) .hub_controller else .hub_supervisor), launch.argv[0], .{ .hub = self.id, .role = ticket.role });
         const id = tab.activePane().activeTerm().surface.id;
         tab.activePane().activeTerm().agent_hub_role = ticket.role;
@@ -722,10 +681,6 @@ pub const Instance = struct {
         self.managed.appendAssumeCapacity(.{ .surface = id, .role = ticket.role, .incarnation = ticket.incarnation });
         self.last_surfaces[slot_index] = id;
         self.runtimes[slot_index] = runtimeFor(session, tab.activePane().activeTerm());
-        // A queued worker must not steal focus from the user's current editor or terminal.
-        if (task != null and previous_surface != null) {
-            _ = session.activateSurfaceById(previous_surface.?);
-        }
         return bound;
     }
 
@@ -834,7 +789,8 @@ pub const Instance = struct {
             if (entry.role != role or entry.incarnation != bound.incarnation) continue;
             if (windowForSurface(bound.surface)) |window| {
                 if (window.anyOverlayOpen()) return error.OverlayBusy;
-                if (!window.tryCommitComposition()) return error.FocusRejected;
+                if (@import("app_session/pane.zig").activePane(window).activeTerm().surface.id == bound.surface and
+                    !window.tryCommitComposition()) return error.FocusRejected;
             }
             bindings[count] = bound;
             count += 1;
@@ -852,17 +808,7 @@ pub const Instance = struct {
         for (bindings[0..count]) |bound| {
             const window = windowForSurface(bound.surface) orelse continue;
             const location = term_ops.findTermWhere(window, bound.surface, matches) orelse continue;
-            var pane_index: usize = 0;
-            for (window.tabs.items[location.tab_index].panes.items, 0..) |pane, index| if (pane == location.pane) {
-                pane_index = index;
-                break;
-            };
-            const previous = @import("app_session/pane.zig").activePane(window).activeTerm().surface.id;
-            if (!window.activateSurfaceById(bound.surface)) return error.FocusRejected;
-            defer if (!window.ended_seen and previous != bound.surface) {
-                _ = window.activateSurfaceById(previous);
-            };
-            try window.requestAutomationClose(.{ .agent_term = .{ .tab = location.tab_index, .pane = pane_index, .term = location.term_index } });
+            try window.requestAutomationTerminalClose(location);
         }
     }
 
@@ -939,7 +885,6 @@ pub const Instance = struct {
     }
 
     pub fn focus(self: *Instance, role: model.Role) bool {
-        self.markDedicatedViews();
         const id = self.displaySurface(role) orelse return false;
         const session = windowForSurface(id) orelse return false;
         return session.activateSurfaceById(id);
@@ -1445,6 +1390,9 @@ pub fn selectHub(session: *AppSession, id: []const u8) !void {
             if (!try @import("app_session/agent_view.zig").hide(session)) return error.FocusRejected;
         }
     }
+    // Showing a terminal in the same hub must keep the currently open record
+    // list, task detail and scroll position. Only switching hubs invalidates them.
+    if (find(session) == chosen) return;
     for (instances.items) |instance| if (instance.owner == session) {
         instance.selected = instance == chosen;
     };
@@ -1607,6 +1555,22 @@ pub fn execute(arena: std.mem.Allocator, refs: []const ops.Ref, source: u64, req
 
 pub fn selectModel(session: *AppSession, role: model.Role, value: []const u8) !void {
     try (try ensure(session)).selectModel(session, role, value);
+}
+
+const RestoredTerminal = struct { window: *AppSession, tab: *root.Tab, term: *root.Term };
+
+fn restoredTerminal(saved: persistence.Runtime) !?RestoredTerminal {
+    if (!saved.present) return null;
+    var found: ?RestoredTerminal = null;
+    for (root.liveWindows()) |window| {
+        for (window.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
+            const actual = runtimeFor(window, term);
+            if (!actual.present or !std.mem.eql(u8, &actual.host, &saved.host) or !std.mem.eql(u8, &actual.id, &saved.id)) continue;
+            if (found != null) return error.AmbiguousRuntime;
+            found = .{ .term = term, .window = window, .tab = tab };
+        };
+    }
+    return found;
 }
 
 fn runtimeFor(session: *AppSession, term: *root.Term) persistence.Runtime {

@@ -28,9 +28,14 @@ test "P4 C3b topology selection naming SCM mutation은 app-global owner 하나�
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, app_session, "self.workspaceChanged(.runtime_binding)"));
     try std.testing.expect(std.mem.indexOf(u8, app_session, "if (!self.workspace_checkpoint_mutations_enabled) return;") != null);
     try std.testing.expectEqual(@as(usize, 14), std.mem.count(u8, tab, "self.workspaceChanged("));
-    // 공유 편집기 분할도 셸 분할과 같은 topology checkpoint를 요청한다.
-    // +1: 칸 하나짜리 워크스페이스를 합치면 그 워크스페이스가 사라진다 — switchTab 에는 같은 탭이라 여기서 직접 알린다(2026-12-27).
-    try std.testing.expectEqual(@as(usize, 7), std.mem.count(u8, pane, "self.workspaceChanged("));
+    // 공유 편집기와 셸 분할, Pane 병합과 분리는 각각 topology checkpoint를 요청한다. 병합은 칸이 하나뿐이던
+    // 워크스페이스가 사라지는 경우까지 한 번만 부른다(2026-12-27 크래시 수정과 합쳤다).
+    try std.testing.expectEqual(@as(usize, 8), std.mem.count(u8, pane, "self.workspaceChanged("));
+    for ([_][]const u8{ "pub fn splitSharedEditorPane(", "pub fn splitActivePane(", "pub fn mergePaneIntoWorkspace(", "pub fn promotePaneFrom(" }) |name| {
+        const start = std.mem.indexOf(u8, pane, name) orelse return error.MissingPaneMutation;
+        const end = std.mem.indexOf(u8, pane[start..], "\n}") orelse return error.MissingFunctionEnd;
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, pane[start..][0..end], "self.workspaceChanged(.topology)"));
+    }
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, term, "self.workspaceChanged(.selection)"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, settings, "self.workspaceChanged(.naming)"));
     try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, scm, "self.workspaceChanged(.scm_base)"));

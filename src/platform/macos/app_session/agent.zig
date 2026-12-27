@@ -400,13 +400,13 @@ pub fn closeAgentRow(self: *AppSession, tab_index: usize, pane_index: usize, ter
 /// 인덱스는 클릭 시점에 **재조회**해 유효하지 않으면(사이 tick에 닫힘·종료) 무동작한다(stale deref 금지).
 pub fn focusAgentRow(self: *AppSession, tab_index: usize, pane_index: usize, term_index: usize) void {
     if (tab_index >= self.tabs.items.len) return;
-    _ = tab_ops.switchTab(self, tab_index); // 1) 다른 카드였으면 그 워크스페이스로
     const tab = self.tabs.items[tab_index];
     if (pane_index >= tab.panes.items.len) return;
     const pane = tab.panes.items[pane_index];
-    _ = pane_ops.focusPaneByPtr(self, pane); // 2) 그 Pane으로(같은 pane이면 무동작)
     if (term_index >= pane.terms.items.len) return;
-    self.focusTerm(term_index); // 3) 그 Pane 안 그 Term 탭으로 — 가려진 탭이 실제로 앞으로 나온다
+    if (!tab_ops.switchTab(self, tab_index)) return;
+    if (!pane_ops.focusPaneByPtr(self, pane)) return;
+    self.focusTerm(term_index);
     self.metal_dirty = true;
 }
 

@@ -302,20 +302,27 @@ pub fn setSidebarWidthPx(self: *AppSession, x_px: f64) void {
 /// 검색 숨김, 터미널이 그 자리까지 확장)이고 폭(pt)은 sidebar_width_pt에 보존돼 펼치면 복원된다. 폭이 모든 탭 term을
 /// 바꾸므로 setSidebarWidthPx와 같은 재배치(전 탭 resize + 활성 rect + 사이드바 재빌드)를 한다.
 pub fn toggleSidebarCollapsed(self: *AppSession) void {
-    if (self.chrome_minimal) return; // quick terminal minimal은 항상 사이드바 없음
-    if (self.sidebar_search_active and !@import("sidebar_ime.zig").commitAll(self)) return;
+    if (!setCollapsed(self, !self.sidebar_collapsed)) return;
+    for (self.tabs.items) |tab| pane_ops.resizeTabPanes(self, tab);
+    pane_ops.recomputeActivePaneRect(self);
+    rebuildSidebar(self) catch {};
+    self.metal_dirty = true;
+}
+
+/// 접힘 상태와 거기서 나오는 폭 · 띠 높이만 바꾼다. 터미널을 다시 맞추고 그리는 것은 부른 쪽의 일이다. 바꾸지 못했으면 false.
+pub fn setCollapsed(self: *AppSession, collapsed: bool) bool {
+    if (self.chrome_minimal) return false; // quick terminal minimal은 항상 사이드바 없음
+    if (self.sidebar_search_active and !@import("sidebar_ime.zig").commitAll(self)) return false;
     // 접으면 검색 입력칸이 사라지니 검색을 비활성화한다(안 그러면 inputFocus가 .sidebar_search로 남아 키가 보이지
     // 않는 검색에 갇히고 매 blink마다 재투영). 검색어는 보존(blur 규율) — 호출 경로(◧ 클릭/향후 키바인딩)와 무관하게
     // 토글 자체가 책임진다. 아래 rebuildSidebar가 필터 일시정지를 반영한다.
     @import("sidebar_ime.zig").setActive(self, false);
     self.hovered_collapsed_toggle = false; // 토글 전후로 stale 호버 배경이 남지 않게(다음 hoverCursor가 다시 판정)
-    self.sidebar_collapsed = !self.sidebar_collapsed;
+    self.hovered_header_region = null;
+    self.sidebar_collapsed = collapsed;
     self.sidebar_width_px = if (self.sidebar_collapsed) 0 else layout_math.ptToPx(self.sidebar_width_pt, self.scale_milli);
     self.titlebar_strip_px = self.computeTitlebarStripPx(); // 접힘=신호등 높이, 펼침=한 줄 — termRect/grid 전에 갱신
-    for (self.tabs.items) |tab| pane_ops.resizeTabPanes(self, tab);
-    pane_ops.recomputeActivePaneRect(self);
-    rebuildSidebar(self) catch {};
-    self.metal_dirty = true;
+    return true;
 }
 
 /// SG4 — 사이드바 카드 드래그로 그룹에 넣기/빼기(docs/plans/sidebar-groups.md §9, docs/sidebar-groups.md §10). 드롭 타겟 표시 row(raw_row)와

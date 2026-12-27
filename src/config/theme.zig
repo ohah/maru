@@ -1124,6 +1124,8 @@ pub const SidebarConfig = struct {
     notion: bool = false,
     /// Jira 는 회사마다 주소가 달라 그것을 적는 것이 켜는 것이다(`이름.atlassian.net`). 그 모양이 아니면 아이콘을 세우지 않는다. loader `sidebar.jira`.
     jira: []const u8 = "",
+    /// 서비스 화면을 보는 동안 사이드바를 접는다. 워크스페이스로 돌아오면 다시 편다. loader `sidebar.fold-for-services`.
+    fold_for_services: bool = true,
 
     pub const schema = .{ // 키: sidebar.view / sidebar.show-branch / sidebar.show-folder / sidebar.width
         .view = Meta{ .doc = .cfg_sidebar_view, .widget = .dropdown, .section = .sidebar },
@@ -1133,6 +1135,7 @@ pub const SidebarConfig = struct {
         .slack = Meta{ .doc = .cfg_sidebar_slack, .widget = .toggle, .section = .sidebar },
         .notion = Meta{ .doc = .cfg_sidebar_notion, .widget = .toggle, .section = .sidebar },
         .jira = Meta{ .doc = .cfg_sidebar_jira, .section = .sidebar },
+        .fold_for_services = Meta{ .doc = .cfg_sidebar_fold_for_services, .widget = .toggle, .section = .sidebar },
         // 필드명은 width_pt지만 키는 `sidebar.width`(key_seg). u32라 range 메타 필수(파서 검증 + GUI number 위젯 공유).
         .width_pt = Meta{ .key_seg = "width", .doc = .cfg_sidebar_width_pt, .range = .{ 120, 480 }, .widget = .number, .section = .sidebar },
     };

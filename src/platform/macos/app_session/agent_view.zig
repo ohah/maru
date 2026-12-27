@@ -71,6 +71,7 @@ pub fn settleAfterClose(session: *AppSession, closed_index: usize, was_apart: bo
     const index = returnIndex(session, closed_index) orelse return;
     session.app_window.active_tab = index;
     noteSelection(session, null, session.tabs.items[index]);
+    _ = @import("service_view.zig").settle(session);
     // 전용 화면을 보는 동안 창 크기가 바뀌었을 수 있다(resize 는 보이는 탭만 맞춘다 — `switchTab` 과 같은 보정).
     panes.resizeTabPanes(session, session.tabs.items[index]);
 }

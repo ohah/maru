@@ -526,6 +526,7 @@ pub fn switchTab(self: *AppSession, index: usize) bool {
     // 전환한 탭을 현재 창 grid로 맞춘다. resize()는 활성 탭만 만지고 last_resize_size는 세션-전역이라, 다른
     // 탭이 활성인 동안 창이 리사이즈됐거나 복원으로 저장 grid로 spawn된 탭은 전환 시점까지 stale grid다 —
     // 여기서 lazy 보정한다(복원·일반 둘 다). best-effort: 죽은 PTY 등은 무시(resizeTabPanes 계약).
+    _ = @import("service_view.zig").settle(self); // 크기를 맞추기 전에 — 사이드바의 폭이 바뀔 수 있다
     pane_ops.resizeTabPanes(self, activeTab(self));
     self.metal_dirty = true;
     pane_ops.recomputeActivePaneRect(self); // 새 탭의 활성 panel rect로 좌표 origin 갱신

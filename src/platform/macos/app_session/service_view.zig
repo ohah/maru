@@ -89,6 +89,24 @@ fn shown(self: *const AppSession) ?*Tab {
     return if (tab.service != null) tab else null;
 }
 
+/// 서비스 화면에 들어서면 사이드바를 접고, 나오면 다시 편다(`sidebar.fold-for-services`). 보이는 탭이 바뀐 뒤 그 탭의 크기를 맞추기 전에 부른다. 폭이 바뀌었으면 참.
+///
+/// 가려진 터미널은 건드리지 않는다 — 접힌 폭으로 맞췄다가 되돌리면 뒤에서 도는 프로그램이 누를 때마다 두 번 다시 그린다. 보통 탭은 보일 때 제 크기를
+/// 맞추고(`switchTab`), 그 전에 사이드바가 돌아온다. 이미 접혀 있던 사이드바와 보는 동안 사람이 편 사이드바는 그대로 둔다.
+pub fn settle(self: *AppSession) bool {
+    const inside = shown(self) != null;
+    const entered = inside and !self.service_shown;
+    self.service_shown = inside;
+    const wanted = self.loaded_config.config.sidebar.fold_for_services;
+    if (entered) {
+        self.service_folded = wanted and !self.sidebar_collapsed and sidebar_ops.setCollapsed(self, true);
+        return self.service_folded;
+    }
+    if (!self.service_folded or (inside and wanted)) return false;
+    self.service_folded = false;
+    return self.sidebar_collapsed and sidebar_ops.setCollapsed(self, false);
+}
+
 /// 아이콘을 눌렀다 — 그 화면으로 간다(없으면 만든다). 이미 보고 있으면 보던 워크스페이스로 돌아가되, 그사이 에이전트가 읽은 자리가 있으면 먼저 그리로 간다.
 pub fn press(self: *AppSession, service: Service) void {
     if (self.tabsBlocked() or !enabled(self, service)) return;
@@ -166,6 +184,13 @@ pub fn tick(self: *AppSession, now_ms: i64) void {
         self.workspaceChanged(.topology); // 설정에서 아이콘을 껐다
         break;
     };
+    // 누르지 않고 들고 난 경우(복원 · 새 워크스페이스 · 설정에서 끔)를 여기서 맞춘다.
+    if (settle(self)) {
+        pane_ops.resizeTabPanes(self, tab_ops.activeTab(self));
+        pane_ops.recomputeActivePaneRect(self);
+        sidebar_ops.rebuildSidebar(self) catch {};
+        self.metal_dirty = true;
+    }
     if (shown(self)) |tab| follow(self, tab, now_ms);
     const look = appearance(self);
     if (look != self.service_icons_drawn) {

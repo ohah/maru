@@ -6483,6 +6483,9 @@ pub const AppSession = struct {
     hovered_header_region: ?chrome.components.sidebar.HeaderRegion = null,
     /// 마지막으로 그린 서비스 아이콘의 모습(켜짐 · 점) — 달라지면 다시 그린다(`service_view.tick`).
     service_icons_drawn: u8 = 0,
+    /// 서비스 화면을 보고 있었는가, 그래서 사이드바를 접었는가(`service_view.settle`).
+    service_shown: bool = false,
+    service_folded: bool = false,
     /// 도크 접기/펴기 토글(우상단) 호버 — 호버 시에만 하이라이트 배경(평소 투명, 왼쪽 헤더 아이콘 동형). 도크 크롬은 매 프레임 재빌드라 재렌더만 필요.
     dock_toggle_hovered: bool = false,
     // 접힘 펼치기 토글(◧, 신호등 옆) 호버 여부. 접힘 시엔 사이드바 폭 0이라 hovered_header_region 경로(inSidebar)가
@@ -98299,6 +98302,82 @@ test "service view: 아이콘이 그 화면을 열고 다시 누르면 보던 �
     try std.testing.expectEqual(third, tab_ops.activeTab(session));
     try std.testing.expectEqual(@as(usize, 2), third.activePane().terms.items.len);
     try std.testing.expectEqual(@as(usize, 1), slack.activePane().terms.items.len);
+}
+
+test "service view: 서비스 화면을 보는 동안 사이드바를 접고 나오면 편다 — 뒤에 있는 터미널의 크기는 건드리지 않는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const Fx = ServiceViewFixture;
+    _ = try Fx.init(session);
+    try std.testing.expect((maru.config.theme.SidebarConfig{}).fold_for_services); // 기본값
+    const first = tab_ops.activeTab(session);
+    const second = try tab_ops.newTab(session);
+    const wide = session.sidebar_width_px;
+    const grid = second.activeTerm().surface.core.size;
+    const Seen = struct {
+        fn sizes(tabs: []const *Tab, want: @TypeOf(grid)) !void {
+            for (tabs) |tab| try std.testing.expectEqual(want, tab.activeTerm().surface.core.size);
+        }
+    };
+    try std.testing.expect(wide > 0);
+    try Seen.sizes(&.{ first, second }, grid);
+
+    // 들어가면 접히고 화면이 왼쪽 끝까지 온다. 서비스 사이를 오가도 그대로다.
+    try Fx.click(session, .slack);
+    try std.testing.expect(session.sidebar_collapsed and session.sidebar_width_px == 0);
+    try std.testing.expect(session.active_pane_rect.x < wide);
+    try std.testing.expect(session.hovered_header_region == null);
+    try Seen.sizes(&.{ first, second }, grid);
+    try Fx.click(session, .jira);
+    try std.testing.expect(session.sidebar_collapsed);
+    // 돌아오면 보던 폭으로 편다 — 아이콘으로든, 다른 워크스페이스를 바로 고르든, 그 화면을 닫든.
+    try Fx.click(session, .jira);
+    try std.testing.expect(!session.sidebar_collapsed and session.sidebar_width_px == wide);
+    try std.testing.expectEqual(second, tab_ops.activeTab(session));
+    try Seen.sizes(&.{ first, second }, grid);
+    try Fx.click(session, .slack);
+    try std.testing.expect(tab_ops.switchTab(session, std.mem.indexOfScalar(*Tab, session.tabs.items, first).?));
+    try std.testing.expect(!session.sidebar_collapsed and session.sidebar_width_px == wide);
+    try Seen.sizes(&.{ first, second }, grid);
+    try Fx.click(session, .jira);
+    tab_ops.closeTab(session, session.app_window.active_tab);
+    try std.testing.expect(!session.sidebar_collapsed and session.sidebar_width_px == wide);
+    try Seen.sizes(&.{ first, second }, grid);
+    // 누르지 않고 나온 때(새 워크스페이스)는 창 tick 이 편다. 새 터미널도 제 폭을 얻는다.
+    try Fx.click(session, .slack);
+    const third = try tab_ops.newTab(session);
+    Fx.later(session, 0);
+    try std.testing.expect(!session.sidebar_collapsed and session.sidebar_width_px == wide);
+    try Seen.sizes(&.{ first, second, third }, grid);
+
+    // 보는 동안 사람이 편 사이드바는 접지 않고, 나올 때도 그대로다.
+    try Fx.click(session, .slack);
+    sidebar_ops.toggleSidebarCollapsed(session);
+    Fx.later(session, 0);
+    try std.testing.expect(!session.sidebar_collapsed);
+    try Fx.click(session, .slack);
+    try std.testing.expect(!session.sidebar_collapsed);
+    // 사람이 미리 접어 둔 사이드바는 나와도 펴지 않는다.
+    sidebar_ops.toggleSidebarCollapsed(session);
+    try Fx.click(session, .slack);
+    try Fx.click(session, .slack);
+    try std.testing.expect(session.sidebar_collapsed);
+    sidebar_ops.toggleSidebarCollapsed(session);
+
+    // 설정에서 끄면 보던 화면에서 바로 펴지고, 다음부터 접지 않는다.
+    try Fx.click(session, .slack);
+    try std.testing.expect(session.sidebar_collapsed);
+    session.loaded_config.config.sidebar.fold_for_services = false;
+    Fx.later(session, 0);
+    try std.testing.expect(!session.sidebar_collapsed and session.sidebar_width_px == wide);
+    try Fx.click(session, .slack);
+    try Fx.click(session, .slack);
+    try std.testing.expect(tab_ops.activeTab(session).service != null and !session.sidebar_collapsed);
+    try Seen.sizes(&.{ first, second, third }, grid);
 }
 
 test "service view: 켠 아이콘만 서고, 폭이 모자라면 뒤에서부터 빠지며, 접은 사이드바에서도 눌린다" {

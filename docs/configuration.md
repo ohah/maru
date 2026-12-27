@@ -300,6 +300,7 @@ file-panel.show-explorer-on-open = false
 | `sidebar.slack` | `true`\|`false` | `false` | 사이드바 위 아이콘 줄에 Slack 아이콘을 둔다. 누르면 Slack 만의 브라우저 화면으로 가고 다시 누르면 돌아온다. 워크스페이스 목록에는 나오지 않는다([서비스 화면](service-views.md)) |
 | `sidebar.notion` | `true`\|`false` | `false` | 위와 같고 Notion 이다 |
 | `sidebar.jira` | `이름.atlassian.net` | (빈 값) | 위와 같고 Jira 다. 회사 주소를 적는 것이 켜는 것이다. 그 모양이 아니면 아이콘이 서지 않는다 |
+| `sidebar.fold-for-services` | `true`\|`false` | `true` | 위 세 화면을 보는 동안 사이드바를 접는다. 워크스페이스로 돌아오면 다시 편다. 이미 접어 둔 사이드바는 그대로 둔다([서비스 화면](service-views.md)) |
 | `sidebar.width` | 정수(120~480) | `180` | 세로 사이드바 폭(논리 pt, DPI 스케일). 사이드바 우측 경계를 드래그하면 이 키에 양방향 반영(드래그 종료 시 앱→config 파일 atomic write, 주석 보존). 범위 밖/비정수는 무시(기본 유지). 런타임은 헤더 아이콘(신호등·⚙·켠 [서비스 아이콘](service-views.md) 등)이 겹치지 않게 폰트 크기에 비례한 **동적 하한**으로 다시 끌어올릴 수 있어, 작은 값을 저장해도 실제 폭은 그 하한 이상이 된다 |
 | `term` | 문자열 | `xterm-maru` | 셸에 줄 `$TERM`(컴파일 실패 시 `xterm-256color` 폴백). 아래 참조 |
 | `term-program` | 문자열 | `maru` | 셸에 줄 `$TERM_PROGRAM`. **기본은 자기 이름**이다. 여러 TUI 가 기능을 이 값의 **화이트리스트**로 켜는데(OSC 8 하이퍼링크·데스크톱 알림) `maru` 는 그 명단에 없어 조용히 꺼진다. **바꾸면 위장이고 대가가 있다** — 아래 참조. 빈 값은 `maru` 로 떨어진다 |

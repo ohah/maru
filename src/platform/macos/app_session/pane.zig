@@ -1747,7 +1747,7 @@ pub fn mergePaneIntoWorkspace(self: *AppSession, pane: *Pane, target_index: usiz
         _ = self.surface_ptrs.orderedRemove(src_index);
         self.app_window.tabs = self.surface_ptrs.items;
         // **보던 탭이 방금 사라졌다 — 번호를 곧바로 옮긴다**(closeTab 과 같은 규율). 그대로 두면 그 탭이 맨 뒤였을 때 번호가 목록 밖을 가리키고,
-        // 아래에서 활성 탭을 읽는 첫 코드가 이미 푼 탭을 읽는다(사용자 크래시 2026-12-27: 총괄에서 카드를 누르면 switchTab 의 조합 확정이 읽었다).
+        // 아래에서 활성 탭을 읽는 첫 코드가 이미 푼 탭을 읽는다(사용자 크래시 2026-12-27: 그때는 총괄에서 카드를 누르면 이 길이었고, switchTab 의 조합 확정이 읽었다).
         self.app_window.active_tab = if (target_index > src_index) target_index - 1 else target_index;
         if (self.agent_hub_return_workspace == src_tab) self.agent_hub_return_workspace = null; // 아래에서 푼다
     } else {

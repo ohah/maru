@@ -62244,11 +62244,30 @@ test "agent hub native lead conversation: 총괄을 보면 프로젝트 화면�
     try std.testing.expectEqual(whole.w, session.termRect().w);
     try At.press(session, .overview);
     try Look.again(&stage);
-    // 카드를 누르면 총괄 옆에 그 작업이 열리고 입력은 그 작업으로 간다. 총괄이 왼쪽이고, 카드 대신 이름 줄만 총괄의 칸에 선다.
+    // 카드를 누르면 그 작업의 워크스페이스로 간다. 총괄은 제 탭에 그대로 있고, 작업은 화면을 다 쓴다.
     const tabs = session.tabs.items.len;
     const title = try stage.arena.allocator().dupe(u8, @import("app_session/task_list.zig").titleFor(session, stage.task.surface.id).?);
+    const lead_tab = tab_ops.activeTab(session);
     try At.press(session, .{ .open = stage.task.surface.id });
     try Look.again(&stage);
+    try std.testing.expect(pane_ops.activePane(session).activeTerm() == stage.task and tab_ops.activeTab(session).panes.items.len == 1);
+    try std.testing.expect(session.tabs.items.len == tabs and std.mem.indexOfScalar(*Tab, session.tabs.items, lead_tab) != null and lead_tab.activeTerm() == stage.chief);
+    try std.testing.expectEqual(whole.w, pane_ops.activeLeafRect(session).?.w);
+    // 사용자가 총괄의 칸을 작업의 워크스페이스로 옮겨 나란히 둘 수도 있다. 그때는 카드 대신 이름 줄만 총괄의 칸에 선다.
+    const Side = struct {
+        fn by(s: *LeadStage) !void {
+            try std.testing.expect(s.session.activateSurfaceById(s.chief.surface.id));
+            const found = @import("app_session/task_list.zig").findTerm(s.session, s.task.surface.id).?;
+            pane_ops.mergePaneIntoWorkspace(s.session, project_view_ops.leadPane(s.session).?, found.tab);
+            const tree = &tab_ops.activeTab(s.session).tree;
+            std.mem.swap(PaneTree.Node, &tree.split.a, &tree.split.b); // 총괄을 왼쪽에
+            pane_ops.resizeTabPanes(s.session, tab_ops.activeTab(s.session));
+            try std.testing.expect(s.session.activateSurfaceById(s.task.surface.id));
+            pane_ops.recomputeActivePaneRect(s.session);
+            try Look.again(s);
+        }
+    };
+    try Side.by(&stage);
     try std.testing.expect(pane_ops.activePane(session).activeTerm() == stage.task and project_view_ops.besideTask(session) and session.tabs.items.len == tabs - 1);
     const mine = project_view_ops.leadPane(session).?;
     const right = pane_ops.activeLeafRect(session).?;
@@ -62262,22 +62281,15 @@ test "agent hub native lead conversation: 총괄을 보면 프로젝트 화면�
     try Look.again(&stage);
     try std.testing.expect(pane_ops.activePane(session).activeTerm() == stage.watched and session.tabs.items.len == tabs and project_view_ops.leadPane(session) == null);
     // 나란히 볼 때 「한눈에 보기」를 누르면 카드들로 돌아간다.
-    try std.testing.expect(session.activateSurfaceById(stage.chief.surface.id));
-    try Look.again(&stage);
-    try At.press(session, .{ .open = stage.task.surface.id });
-    try Look.again(&stage);
+    try Side.by(&stage);
     try At.press(session, .lead);
     try Look.again(&stage);
     try std.testing.expect(pane_ops.activePane(session).activeTerm() == stage.chief and !project_view_ops.besideTask(session) and project_view_ops.panelWidth(session) > 0);
-    // 좁은 창에서는 그 작업으로 가기만 한다.
-    _ = try session.resize(900, 900, 1000);
-    project_view_ops.openBeside(session, stage.task.surface.id);
-    try std.testing.expect(pane_ops.activePane(session).activeTerm() == stage.task and !project_view_ops.besideTask(session));
 }
 
-test "agent hub native lead conversation: 맨 뒤 탭의 총괄에서 작업을 옆에 열어도 사라진 탭을 읽지 않는다" {
-    // 증명하는 것(사용자 크래시 2026-12-27, 세 번): 총괄의 탭이 맨 뒤이고 Chromium 엔진이 켜져 있을 때 카드를 누르면 앱이 죽었다. 총괄의 칸이 작업의
-    // 탭으로 옮겨 가며 제 탭은 사라지는데, 보던 탭의 번호가 그 자리에 남아 목록 밖을 가리켰다. 엔진이 켜져 있어야 그 번호로 활성 칸을 읽는다.
+test "agent hub native lead conversation: 맨 뒤 탭의 총괄을 작업의 워크스페이스로 옮겨도 사라진 탭을 읽지 않는다" {
+    // 증명하는 것(사용자 크래시 2026-12-27, 세 번): 총괄의 탭이 맨 뒤이고 Chromium 엔진이 켜져 있을 때 그 칸을 작업의 탭으로 옮기면(그때는 카드를
+    // 누르면 그랬다) 앱이 죽었다. 제 탭은 사라지는데 보던 탭의 번호가 그 자리에 남아 목록 밖을 가리켰다. 엔진이 켜져 있어야 그 번호로 활성 칸을 읽는다.
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;
     const engine = web_osr.setDecidedForTest(true);
@@ -62294,9 +62306,9 @@ test "agent hub native lead conversation: 맨 뒤 탭의 총괄에서 작업을 
         const home = session.tabs.items[at[0]];
         const target = session.tabs.items[at[1]];
         try std.testing.expect(tab_ops.switchTab(session, at[0]) and session.agent_hub_return_workspace == home);
-        project_view_ops.openBeside(session, task.surface.id);
+        pane_ops.mergePaneIntoWorkspace(session, project_view_ops.leadPane(session).?, at[1]);
         try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
-        try std.testing.expect(tab_ops.activeTab(session) == target and pane_ops.activePane(session).activeTerm() == task);
+        try std.testing.expect(tab_ops.activeTab(session) == target and pane_ops.activePane(session).activeTerm() == lead and target.panes.items[0].activeTerm() == task);
         try std.testing.expect(project_view_ops.besideTask(session) and project_view_ops.chief(session).? == lead);
         try std.testing.expect(session.agent_hub_return_workspace == target); // 풀린 탭을 돌아갈 곳으로 들고 있지 않는다
         for (session.tabs.items, session.surface_ptrs.items) |tab, surface| try std.testing.expect(tab.activeTerm().surface == surface);

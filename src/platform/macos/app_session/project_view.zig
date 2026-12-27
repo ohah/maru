@@ -87,37 +87,6 @@ fn areaOf(self: *const AppSession) Rect {
     return .{ .x = whole.x, .y = whole.y, .w = 0, .h = 0 };
 }
 
-/// 그 작업을 총괄 옆에 연다 — 대화를 보면서 그 작업에 바로 답한다. 총괄의 칸이 그 작업의 탭 왼쪽으로 옮겨 가므로 입력기 · 마우스 · 승인 창이 모두 보통 터미널 그대로다.
-/// 창이 좁거나 다른 창의 작업이면 그 작업으로 가기만 한다.
-pub fn openBeside(self: *AppSession, key: u64) void {
-    const pane = leadPane(self) orelse {
-        _ = task_list.openTask(self, key);
-        return;
-    };
-    const found = task_list.findTerm(self, key);
-    if (found == null or besideTask(self) or self.anyOverlayOpen() or dock_ops.dockGeometry(self).terminal.w < points(self, least_talk) * 2) {
-        _ = task_list.openTask(self, key);
-        return;
-    }
-    const target = self.tabs.items[found.?.tab];
-    const beside = found.?.term;
-    pane_ops.mergePaneIntoWorkspace(self, pane, found.?.tab);
-    // 붙이기는 오른쪽에 붙인다 — 대화가 늘 왼쪽이게 바꾼다.
-    if (splitHolding(&target.tree, pane)) |split| if (split.b == .leaf and split.b.leaf == pane) std.mem.swap(root.PaneTree.Node, &split.a, &split.b);
-    _ = task_list.openTask(self, beside.surface.id);
-    pane_ops.resizeTabPanes(self, target);
-    pane_ops.recomputeActivePaneRect(self);
-    self.metal_dirty = true;
-}
-fn splitHolding(node: *root.PaneTree.Node, pane: *const root.Pane) ?*root.PaneTree.Split {
-    if (node.* != .split) return null;
-    const split = node.split;
-    for ([_]*root.PaneTree.Node{ &split.a, &split.b }) |child| {
-        if (child.* == .leaf and child.leaf == pane) return split;
-        if (splitHolding(child, pane)) |inner| return inner;
-    }
-    return null;
-}
 /// 나란히 서 있던 총괄을 제 탭으로 돌려보낸다. `activate` 면 그 탭을 본다.
 pub fn goHome(self: *AppSession, activate: bool) void {
     for (self.tabs.items, 0..) |tab, i| if (tab.panes.items.len > 1) if (leadIn(tab)) |pane| {
@@ -189,10 +158,8 @@ pub fn hover(self: *AppSession, x: f64, y: f64) ?bool {
 }
 pub fn pointer(self: *AppSession, kind: i32, button: i32, x: f64, y: f64) bool {
     if (self.anyOverlayOpen() or !owns(self, x, y)) return false;
-    if (kind == 1 and button == 0) if (hitAt(self, x, y)) |h| switch (h.intent) {
-        .open => |key| openBeside(self, key),
-        else => task_list.run(self, h.intent),
-    };
+    // 카드도 왼쪽 목록과 똑같이 그 작업의 워크스페이스로 간다 — 총괄은 제 탭에 그대로 있다(사용자 결정 2026-12-27).
+    if (kind == 1 and button == 0) if (hitAt(self, x, y)) |h| task_list.run(self, h.intent);
     return true;
 }
 pub fn scroll(self: *AppSession, lines: i32, x: f64, y: f64) bool {

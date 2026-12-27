@@ -315,6 +315,8 @@ pub fn Model(comptime Rt: type) type {
         pub const Tab = struct {
             /// Dedicated agent display; excluded from ordinary workspace navigation.
             agent_view: ?workspace.AgentView = null,
+            /// Slack·Notion·Jira 화면(docs/service-views.md) — 워크스페이스 목록에 서지 않고 사이드바 위 아이콘으로만 연다.
+            service: ?@import("service_view.zig").View = null,
             panes: std.ArrayList(*Pane) = .empty,
             active_pane: usize = 0,
             /// SplitTree 루트(split 모델). 단일 leaf면 panel 1개 = 풀 탭. split이 leaf를 split 노드로 바꾼다.
@@ -369,6 +371,11 @@ pub fn Model(comptime Rt: type) type {
             /// 든다. workspace.v1 영속(top-level, 기본 false=키 생략 → 전 탭 false면 7 파생 경계 리셋/break가 no-op = byte-identical).
             /// destroyTab 무관(스칼라). SR1은 저장+파생 토대만 — 배선(createGroup write·드래그 전이·normalize 재작성)은 SR2~5.
             top_level: bool = false,
+
+            /// 워크스페이스 목록에 서지 않는 화면인가 — 에이전트 전용 화면과 서비스 화면. 배열의 맨 뒤에 모여 있다(`agent_view.enforceSuffix`).
+            pub fn apart(self: *const Tab) bool {
+                return self.agent_view != null or self.service != null;
+            }
 
             /// 포커스된 panel. pane 내부(Term/surface) 접근에 쓴다. 탭은 항상 panel ≥1.
             pub fn activePane(self: *Tab) *Pane {

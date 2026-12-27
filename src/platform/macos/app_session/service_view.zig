@@ -1,0 +1,335 @@
+//! 서비스 화면 — Slack · Notion · Jira 를 사이드바 위 아이콘으로 여는 전용 브라우저 화면. 계약: docs/service-views.md.
+//!
+//! 워크스페이스 목록과 작업 목록에는 서지 않는다(사용자 결정 2026-12-28). 에이전트 전용 화면과 같은 자리(탭 배열의 맨 뒤)에 살고, 돌아갈
+//! 워크스페이스도 같은 규칙으로 고른다(`agent_view.zig`). 무엇을 읽었고 어디로 갈지는 L2 `session/service_view.zig` 가 정한다.
+
+const std = @import("std");
+const maru = @import("maru");
+const root = @import("../app_session.zig");
+const agent_view = @import("agent_view.zig");
+const header = @import("inspector_sidebar_header.zig");
+const layout_math = root.layout_math;
+const pane_ops = @import("pane.zig");
+const sidebar_ops = @import("sidebar.zig");
+const tab_ops = @import("tab.zig");
+const term_ops = @import("term.zig");
+const web_ops = @import("web.zig");
+const web_osr = @import("../web_osr.zig");
+const AppSession = root.AppSession;
+const Pane = root.Pane;
+const Tab = root.Tab;
+const Term = root.Term;
+const view_rules = maru.session.service_view;
+const Place = view_rules.Place;
+const Service = view_rules.Service;
+const Region = maru.chrome.components.sidebar.HeaderRegion;
+
+/// 에이전트가 읽었고 아직 보이지 않은 자리. 앱에 서비스마다 하나다 — 여럿이 읽으면 마지막 것만 남고, 그 화면을 먼저 보이는 창이 가져간다.
+var inbox: std.EnumArray(Service, ?Place) = .initFill(null);
+
+/// 헤더 아이콘 사이의 칸 수(종 · ◧ · ⚙ · + 와 같은 리듬).
+const icon_pitch: u32 = 3;
+
+fn jiraSetting(self: *const AppSession) []const u8 {
+    return self.loaded_config.config.sidebar.jira;
+}
+
+/// 그 아이콘을 켰는가.
+pub fn enabled(self: *const AppSession, service: Service) bool {
+    const sidebar = &self.loaded_config.config.sidebar;
+    return switch (service) {
+        .slack => sidebar.slack,
+        .notion => sidebar.notion,
+        .jira => view_rules.jiraSite(sidebar.jira) != null,
+    };
+}
+
+/// 이 탭이 서비스 화면으로 남는가. 아이콘을 껐거나, 터미널·편집기가 섞였거나, 같은 화면이 이 창에 또 있으면(창을 합쳤다) 닿을 길이 없어지므로 보통
+/// 워크스페이스로 목록에 나온다(`agent_view.enforceSuffix` 가 옮긴다).
+pub fn stays(self: *const AppSession, tab: *Tab) bool {
+    const view = tab.service orelse return false;
+    if (!enabled(self, view.service)) return false;
+    if (find(self, view.service) != tab) return false;
+    for (tab.panes.items) |pane| for (pane.terms.items) |term| if (!web_ops.isBrowserTerm(term)) return false;
+    return true;
+}
+
+/// 이 워크스페이스를 닫으면 서비스 화면만 남는가(하나뿐이어도 참이다). 그것은 목록에 서지 않아 사람에게는 빈 창이다 — 창을 닫는다.
+pub fn lastWorkspace(self: *const AppSession, index: usize) bool {
+    for (self.tabs.items, 0..) |tab, at| if (at != index and tab.service == null) return false;
+    return true;
+}
+
+/// 워크스페이스가 하나도 없는가(서비스 화면만 남았다).
+pub fn empty(self: *const AppSession) bool {
+    return lastWorkspace(self, self.tabs.items.len);
+}
+
+/// 두 창을 합치기 전에, 받는 창에 이미 있는 서비스 화면을 닫는다 — 둘이면 하나는 목록에 나온다. 그 화면에서 연 다른 탭이 있으면 닫지 않는다.
+pub fn dropDuplicates(src: *AppSession, dst: *const AppSession) void {
+    var at = src.tabs.items.len;
+    while (at > 0) {
+        at -= 1;
+        const tab = src.tabs.items[at];
+        const view = tab.service orelse continue;
+        if (find(dst, view.service) == null or lastWorkspace(src, at)) continue;
+        if (tab.panes.items.len == 1 and tab.panes.items[0].terms.items.len == 1) tab_ops.closeTab(src, at);
+    }
+}
+
+fn find(self: *const AppSession, service: Service) ?*Tab {
+    for (self.tabs.items) |tab| if (tab.service) |view| if (view.service == service) return tab;
+    return null;
+}
+
+/// 지금 보이는 서비스 화면.
+fn shown(self: *const AppSession) ?*Tab {
+    if (self.app_window.active_tab >= self.tabs.items.len) return null;
+    const tab = self.tabs.items[self.app_window.active_tab];
+    return if (tab.service != null) tab else null;
+}
+
+/// 아이콘을 눌렀다 — 그 화면으로 간다(없으면 만든다). 이미 보고 있으면 보던 워크스페이스로 돌아가되, 그사이 에이전트가 읽은 자리가 있으면 먼저 그리로 간다.
+pub fn press(self: *AppSession, service: Service) void {
+    if (self.tabsBlocked() or !enabled(self, service)) return;
+    const waiting = inbox.get(service) != null;
+    if (shown(self)) |tab| if (tab.service.?.service == service) {
+        // 이미 가려던 중이면(로그인을 기다린다) 두 번째 누름은 돌아가는 것이다 — 아니면 로그인 화면에서 나갈 수 없다.
+        if (!waiting or tab.service.?.entering) _ = agent_view.hide(self) catch false else enter(self, tab);
+        return;
+    };
+    const tab = find(self, service) orelse (create(self, service) catch return) orelse return;
+    const index = std.mem.indexOfScalar(*Tab, self.tabs.items, tab) orelse return;
+    if (!tab_ops.switchTab(self, index)) return;
+    if (inbox.get(service) != null) enter(self, tab);
+}
+
+fn enter(self: *AppSession, tab: *Tab) void {
+    tab.service.?.entering = true;
+    // 링크로 연 다른 탭을 보고 있었으면 그 서비스의 탭을 앞에 놓는다.
+    const page = mainPage(self, tab);
+    _ = pane_ops.focusPaneByPtr(self, page.pane);
+    term_ops.focusTerm(self, page.index);
+}
+
+fn create(self: *AppSession, service: Service) !?*Tab {
+    var buf: [view_rules.max_url]u8 = undefined;
+    var view: view_rules.View = .{ .service = service, .entering = true };
+    // 기다리는 자리의 주소를 벌써 알면 거기서 시작한다 — 첫 화면을 불러왔다가 다시 옮기지 않는다.
+    const url = view.step(inbox.getPtr(service), "", jiraSetting(self), @intCast(root.monotonicMs()), false, &buf) orelse
+        view_rules.home(service, jiraSetting(self), &buf) orelse return null;
+    return try tab_ops.createServiceTab(self, view, url);
+}
+
+/// 그 화면에서 서비스가 떠 있는 탭. 링크를 누르면 옆에 다른 탭이 생기므로 주소로 고르고, 없으면(로그인 화면) 첫 탭이다.
+fn mainPage(self: *AppSession, tab: *Tab) struct { pane: *Pane, index: usize } {
+    for (tab.panes.items) |pane| for (pane.terms.items, 0..) |term, index| {
+        if (view_rules.owns(tab.service.?.service, addressOf(self, term), jiraSetting(self))) return .{ .pane = pane, .index = index };
+    };
+    return .{ .pane = tab.panes.items[0], .index = 0 };
+}
+
+/// 지금 주소. 아직 불러오지 않은 탭(되살린 탭·막 연 탭)은 갈 주소다.
+fn addressOf(self: *AppSession, term: *Term) []const u8 {
+    if (web_ops.webNavState(self, term.surfaceId())) |nav| if (nav.url.len != 0) return nav.url;
+    return term.pending_url orelse "";
+}
+
+/// 훅 이벤트 하나를 본다 — 에이전트가 읽은 자리를 적어 두기만 한다. 화면을 열거나 옮기는 것은 사람의 누름과 창 tick 이다.
+pub fn note(self: *AppSession, slot: *const maru.session.session_model.HookSlot, ev: maru.session.agent_hook_event.Event) void {
+    // 따라잡는 기록은 지난 일이다 — 앱을 켤 때마다 어제 읽은 자리에 점이 켜지면 안 된다.
+    if (slot.backlog_catchup or ev.kind != .pre_tool_use) return;
+    if (!self.loaded_config.config.agent.follow_services or !web_osr.enabled()) return;
+    const place = Place.of(.{
+        .tool = ev.tool_name,
+        .channel = ev.tool_channel,
+        .message_ts = ev.tool_message_ts,
+        .page = ev.tool_page,
+        .issue = ev.tool_issue,
+        .site = ev.tool_site,
+        .command = ev.tool_command,
+    }, jiraSetting(self)) orelse return;
+    if (!enabled(self, place.service)) return;
+    // 이미 그 자리가 떠 있다(긴 글을 나눠 읽는다) — 새로 볼 것이 없다.
+    if (find(self, place.service)) |tab| {
+        const page = mainPage(self, tab);
+        if (tab.service.?.at(&place, addressOf(self, page.pane.terms.items[page.index]))) return inbox.set(place.service, null);
+    }
+    inbox.set(place.service, place);
+}
+
+/// 창 tick — **보이는** 서비스 화면을 에이전트가 읽은 자리로 옮긴다. 가려진 화면은 사람이 열 때 간다: 보는 사람이 없는데 옮기면 Slack 은 그 채널을
+/// 읽은 것으로 친다.
+pub fn tick(self: *AppSession, now_ms: i64) void {
+    if (!self.loaded_config.config.agent.follow_services) inbox = .initFill(null);
+    for (self.tabs.items) |tab| if (tab.service != null and !stays(self, tab)) {
+        self.workspaceChanged(.topology); // 설정에서 아이콘을 껐다
+        break;
+    };
+    if (shown(self)) |tab| follow(self, tab, now_ms);
+    const look = appearance(self);
+    if (look != self.service_icons_drawn) {
+        self.service_icons_drawn = look;
+        sidebar_ops.rebuildSidebar(self) catch {};
+        self.metal_dirty = true;
+    }
+}
+
+fn follow(self: *AppSession, tab: *Tab, now_ms: i64) void {
+    if (!web_osr.enabled()) return;
+    const page = mainPage(self, tab);
+    const term = page.pane.terms.items[page.index];
+    // 되살린 탭은 처음 보일 때 불러오기 시작한다. 그 전에 옮기면 옛 주소가 뒤따라 덮는다.
+    if (page.pane.activeTerm() != term or term.pending_url != null) return;
+    const view = &tab.service.?;
+    const sid = term.surfaceId();
+    var buf: [view_rules.max_url]u8 = undefined;
+    const url = view.step(inbox.getPtr(view.service), addressOf(self, term), jiraSetting(self), now_ms, self.osr_key_target == sid, &buf) orelse return;
+    web_osr.navigate(self.allocator, sid, url);
+}
+
+/// 아이콘의 모습(켜짐 · 점) — 바뀐 때만 다시 그린다.
+fn appearance(self: *const AppSession) u8 {
+    var out: u8 = 0;
+    for (Service.all) |service| out = out << 2 | @as(u8, @intFromBool(enabled(self, service))) << 1 | @intFromBool(lit(self, service));
+    return out;
+}
+
+/// 점 — 에이전트가 읽은 자리가 있고 아직 보지 않았다.
+fn lit(self: *const AppSession, service: Service) bool {
+    return enabled(self, service) and inbox.get(service) != null;
+}
+
+// ── 헤더의 아이콘 ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+pub fn regionOf(service: Service) Region {
+    return switch (service) {
+        .slack => .slack,
+        .notion => .notion,
+        .jira => .jira,
+    };
+}
+
+pub fn serviceOf(region: Region) ?Service {
+    return switch (region) {
+        .slack => .slack,
+        .notion => .notion,
+        .jira => .jira,
+        else => null,
+    };
+}
+
+/// 켠 아이콘들이 헤더에서 차지하는 칸 수. 사이드바의 최소 폭이 그만큼 는다(`sidebarMinPt`) — 켰는데 안 보이는 아이콘을 만들지 않는다.
+pub fn roomCols(self: *const AppSession) u32 {
+    var cols: u32 = 0;
+    for (Service.all) |service| if (enabled(self, service)) {
+        cols += if (cols == 0) icon_pitch + 1 else icon_pitch; // 첫 칸 하나는 신호등과의 사이
+    };
+    return cols;
+}
+
+/// 아이콘 글리프의 열(없으면 null) — 그리기와 눌림 판정이 함께 쓴다. 펼친 사이드바는 종 왼쪽, 접으면 ◧ 오른쪽이다. 그래도 폭이 모자라면(글자가 아주
+/// 커서 사이드바의 최대 폭으로도 안 된다) 뒤의 서비스부터 빠진다 — 신호등을 덮지 않는다.
+pub fn iconCol(self: *const AppSession, service: Service) ?u16 {
+    if (self.cell_width_px == 0 or !enabled(self, service)) return null;
+    var total: u32 = 0;
+    var before: u32 = 0;
+    for (Service.all) |one| {
+        if (one == service) before = total;
+        if (enabled(self, one)) total += 1;
+    }
+    if (self.sidebar_collapsed) return self.collapsedToggleCol() + @as(u16, @intCast(icon_pitch * (before + 1)));
+    const cw = self.cell_width_px;
+    const cols = self.sidebar_width_px / cw;
+    if (cols < maru.cell_text.sidebar_header_min_cols) return null;
+    const last: u32 = maru.cell_text.sidebarBellCol(@intCast(@min(cols, std.math.maxInt(u16)))) -| 2;
+    const clearance = layout_math.ptToPx(root.traffic_light_clearance_pt, self.scale_milli);
+    const first = std.math.divCeil(u32, clearance + sidebar_ops.headerIconHoverPlateWidthPx(cw) / 2 -| cw / 2, cw) catch return null; // 판의 왼쪽 끝이 신호등 밖
+    if (last < first) return null;
+    const room = @min(total, (last - first) / icon_pitch + 1);
+    return if (before < room) @intCast(last - icon_pitch * (room - 1 - before)) else null;
+}
+
+/// 헤더의 글자 셀에 아이콘을 더한다. 마지막 아이콘의 열을 돌려준다(하나도 없으면 null).
+pub fn appendIcons(self: *const AppSession, cells: *std.ArrayList(maru.renderer.DrawCell), color: maru.terminal.Color) !?u16 {
+    var last: ?u16 = null;
+    for (Service.all) |service| {
+        const col = iconCol(self, service) orelse continue;
+        const icon: maru.icons.Icon = switch (service) {
+            .slack => .service_slack,
+            .notion => .service_notion,
+            .jira => .service_jira,
+        };
+        try cells.append(self.allocator, .{ .row = 0, .col = col, .codepoint = maru.icons.codepoint(icon), .style = .{ .foreground = color } });
+        last = col;
+    }
+    return last;
+}
+
+/// 접힌 띠에서 그 점 아래의 아이콘.
+pub fn collapsedRegionAt(self: *const AppSession, x_px: f64, y_px: f64) ?Region {
+    if (!self.sidebar_collapsed) return null;
+    for (Service.all) |service| {
+        const rect = header.collapsed(self, regionOf(service)) orelse continue;
+        const x: f64 = @floatFromInt(rect.x);
+        if (x_px >= x and x_px < x + @as(f64, @floatFromInt(rect.w)) and y_px >= 0 and y_px < @as(f64, @floatFromInt(rect.h))) return regionOf(service);
+    }
+    return null;
+}
+
+/// 아이콘의 판. 접힌 띠의 눌림 자리는 띠 전체 높이지만 판은 펼쳤을 때와 같은 높이로 그린다.
+pub fn plateOf(self: *const AppSession, service: Service) ?sidebar_ops.HeaderPlateRect {
+    if (!self.sidebar_collapsed) return sidebar_ops.headerIconHoverPlateRect(self, regionOf(service));
+    const rect = header.collapsed(self, regionOf(service)) orelse return null;
+    const vertical = sidebar_ops.headerIconHoverPlateVertical(self);
+    return .{ .x = @floatFromInt(rect.x), .y = vertical.y, .w = @floatFromInt(rect.w), .h = vertical.h };
+}
+
+/// 아이콘 뒤의 판(보고 있는 화면 · 접힌 띠의 hover)과 점. 펼친 헤더의 hover 판은 다른 아이콘과 함께 `rebuildSidebar` 가 그린다.
+pub fn appendQuads(self: *AppSession) void {
+    const on = if (shown(self)) |tab| tab.service.?.service else null;
+    for (Service.all) |service| {
+        const plate = plateOf(self, service) orelse continue;
+        const hovered = self.sidebar_collapsed and self.hovered_header_region == regionOf(service);
+        if (on == service or hovered) {
+            const radius = @min(plate.w, plate.h) * 0.28;
+            quad(self, plate.x, plate.y, plate.w, plate.h, radius, root.packRgbAlpha(self.appearance.theme.sidebar_foreground, if (hovered) 0x40 else 0x2C));
+        }
+        if (!lit(self, service)) continue;
+        const ink: f32 = @floatFromInt(maru.chrome.ui.icon.cellRasterIconInkPx(self.cell_width_px, self.cell_height_px));
+        const size = @max(4.0, ink * 0.36);
+        // 그림의 오른쪽 위 모서리. 판 밖으로 나가지 않는다.
+        const x = @min(plate.x + plate.w / 2.0 + ink * 0.5, plate.x + plate.w - size / 2.0);
+        const y = @max(plate.y + plate.h / 2.0 - ink * 0.5, plate.y + size / 2.0);
+        quad(self, x - size / 2.0, y - size / 2.0, size, size, size / 2.0, root.packOpaqueRgb(self.buildChromeTokens().palette.get(.accent_bar)));
+    }
+}
+
+/// layer 0 — 사이드바가 소유하고(`rebuildSidebar` 가 비우고 다시 채운다) 헤더 글리프 위에 그려진다.
+fn quad(self: *AppSession, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) void {
+    self.gpu_quads.append(self.allocator, .{
+        .x = x,
+        .y = y,
+        .w = w,
+        .h = h,
+        .corner_radii = .{ radius, radius, radius, radius },
+        .border_widths = .{ 0, 0, 0, 0 },
+        .fill_color0 = color,
+        .fill_color1 = color,
+        .border_color = 0,
+        .gradient_kind = 0,
+        .layer = 0,
+    }) catch {};
+}
+
+/// 시험 전용: 앞 시험이 남긴 것을 잊는다.
+pub fn testForget() void {
+    if (!@import("builtin").is_test) @compileError("test only");
+    inbox = .initFill(null);
+}
+
+/// 시험 전용: 기다리는 자리.
+pub fn testWaiting(service: Service) ?Place {
+    if (!@import("builtin").is_test) @compileError("test only");
+    return inbox.get(service);
+}

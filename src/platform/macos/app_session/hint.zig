@@ -8,6 +8,7 @@ const app_session_mod = @import("../app_session.zig");
 const command_catalog = @import("../command_catalog.zig");
 const dock_ops = @import("dock.zig");
 const file_panel_ops = @import("file_panel.zig");
+const services = @import("service_view.zig");
 const task_list = @import("task_list.zig");
 
 const AppSession = app_session_mod.AppSession;
@@ -45,6 +46,12 @@ pub fn at(self: *const AppSession) ?Hint {
             .toggle_sidebar => .{ .key = .hint_sidebar, .rect = band },
             .view_options => .{ .key = .hint_view_options, .rect = band },
             .new_workspace => .{ .key = .hint_new_workspace, .action = .new_tab, .rect = band },
+            // 고유 명사라 번역하지 않는다.
+            .slack, .notion, .jira => {
+                const service = services.serviceOf(region).?;
+                const plate = services.plateOf(self, service) orelse return null;
+                return .{ .title = service.label(), .rect = .{ .x = @intFromFloat(plate.x), .y = @intFromFloat(plate.y), .w = @intFromFloat(plate.w), .h = @intFromFloat(plate.h) } };
+            },
             .search, .none => null,
         };
     }

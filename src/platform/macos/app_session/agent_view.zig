@@ -6,6 +6,7 @@ const root = @import("../app_session.zig");
 const tabs = @import("tab.zig");
 const sidebar = @import("sidebar.zig");
 const panes = @import("pane.zig");
+const service_view = @import("service_view.zig");
 const AppSession = root.AppSession;
 const Tab = root.Tab;
 const Identity = maru.session.workspace.AgentView;
@@ -15,11 +16,16 @@ pub fn active(session: *const AppSession) ?Identity {
     return session.tabs.items[session.app_window.active_tab].agent_view;
 }
 
+/// 보고 있는 것이 워크스페이스 목록에 서지 않는 화면(에이전트 전용 · 서비스)인가.
+pub fn onApart(session: *const AppSession) bool {
+    return shown(session) != null;
+}
+
 pub fn noteSelection(session: *AppSession, previous: ?*Tab, next: *Tab) void {
-    if (previous) |tab| if (tab.agent_view == null) {
+    if (previous) |tab| if (!tab.apart()) {
         session.agent_hub_return_workspace = tab;
     };
-    if (next.agent_view == null) session.agent_hub_return_workspace = next;
+    if (!next.apart()) session.agent_hub_return_workspace = next;
 }
 
 /// 전용 화면에서 돌아갈 일반 워크스페이스: 직전에 보던 것, 없으면 `near` 앞쪽에서 가장 가까운 것, 그것도 없으면 뒤쪽.
@@ -27,15 +33,15 @@ pub fn noteSelection(session: *AppSession, previous: ?*Tab, next: *Tab) void {
 fn returnIndex(session: *const AppSession, near: usize) ?usize {
     // The pointer is compared only against live tabs, never dereferenced after close.
     if (session.agent_hub_return_workspace) |previous| {
-        for (session.tabs.items, 0..) |tab, index| if (tab == previous and tab.agent_view == null) return index;
+        for (session.tabs.items, 0..) |tab, index| if (tab == previous and !tab.apart()) return index;
     }
     const split = @min(near + 1, session.tabs.items.len);
     var index = split;
     while (index > 0) {
         index -= 1;
-        if (session.tabs.items[index].agent_view == null) return index;
+        if (!session.tabs.items[index].apart()) return index;
     }
-    for (session.tabs.items[split..], split..) |tab, later| if (tab.agent_view == null) return later;
+    for (session.tabs.items[split..], split..) |tab, later| if (!tab.apart()) return later;
     return null;
 }
 
@@ -60,8 +66,8 @@ pub fn closeHides(session: *AppSession, scope: root.CloseScope) bool {
 /// 하나도 없으면 그대로 둔다(탭을 새로 만드는 것은 사람의 닫기만의 일이다 — `AppSession.executeClose`).
 ///
 /// 닫힌 것이 전용 화면이면 이웃이 일반 워크스페이스여도 직전에 보던 것으로 돌아간다 — 전용 화면은 목록 맨 뒤라 이웃은 늘 마지막 카드다.
-pub fn settleAfterClose(session: *AppSession, closed_index: usize, was_agent: bool) void {
-    if (!was_agent and active(session) == null) return;
+pub fn settleAfterClose(session: *AppSession, closed_index: usize, was_apart: bool) void {
+    if (!was_apart and !onApart(session)) return;
     const index = returnIndex(session, closed_index) orelse return;
     session.app_window.active_tab = index;
     noteSelection(session, null, session.tabs.items[index]);
@@ -69,9 +75,11 @@ pub fn settleAfterClose(session: *AppSession, closed_index: usize, was_agent: bo
     panes.resizeTabPanes(session, session.tabs.items[index]);
 }
 
-/// 사람이 탭을 닫기 직전에 보던 전용 화면. `leaveClosed` 와 짝이다 — 주소 비교에만 쓴다.
+/// 보고 있는 전용 화면(에이전트 · 서비스). 닫기 직전에 불러 `leaveClosed` 와 짝을 이룬다 — 주소 비교에만 쓴다.
 pub fn shown(session: *const AppSession) ?*const Tab {
-    return if (active(session) != null) session.tabs.items[session.app_window.active_tab] else null;
+    if (session.app_window.active_tab >= session.tabs.items.len) return null;
+    const tab = session.tabs.items[session.app_window.active_tab];
+    return if (tab.apart()) tab else null;
 }
 
 /// 사람이 전용 화면을 탭째 닫았는데 일반 워크스페이스가 하나도 없으면 숨기기처럼 새로 준비한다. 안 그러면 남은
@@ -83,7 +91,7 @@ pub fn leaveClosed(session: *AppSession, view: ?*const Tab) void {
 }
 
 pub fn hide(session: *AppSession) !bool {
-    if (active(session) == null) return false;
+    if (!onApart(session)) return false;
     if (returnIndex(session, 0)) |index| return tabs.switchTab(session, index);
     // A provider may be the last remaining surface. Prepare an ordinary workspace
     // first; a spawn failure keeps the agent visible and its process untouched.
@@ -94,7 +102,7 @@ pub fn hide(session: *AppSession) !bool {
 pub fn ordinaryIndex(session: *const AppSession, ordinal: usize) ?usize {
     var seen: usize = 0;
     for (session.tabs.items, 0..) |tab, index| {
-        if (tab.agent_view != null) continue;
+        if (tab.apart()) continue;
         if (seen == ordinal) return index;
         seen += 1;
     }
@@ -105,15 +113,15 @@ pub fn cycle(session: *AppSession, backwards: bool) void {
     const count = session.tabs.items.len;
     if (count == 0) return;
     var start = session.app_window.active_tab;
-    if (active(session) != null) if (session.agent_hub_return_workspace) |previous| {
-        for (session.tabs.items, 0..) |tab, index| if (tab == previous and tab.agent_view == null) {
+    if (onApart(session)) if (session.agent_hub_return_workspace) |previous| {
+        for (session.tabs.items, 0..) |tab, index| if (tab == previous and !tab.apart()) {
             start = index;
             break;
         };
     };
     for (1..count + 1) |offset| {
         const index = if (backwards) (start + count - offset) % count else (start + offset) % count;
-        if (session.tabs.items[index].agent_view == null) {
+        if (!session.tabs.items[index].apart()) {
             _ = tabs.switchTab(session, index);
             return;
         }
@@ -162,7 +170,8 @@ pub fn rebind(session: *AppSession, tab: *Tab, term: *root.Term, identity: Ident
 /// Some append paths (editor, resume, file, adopted web view) publish through
 /// focusTerm alone, including cases where IME admission refused the focus.
 pub fn afterTermInsert(session: *AppSession) void {
-    if (active(session) != null and dedicatedTerminal(tabs.activeTab(session)) == null)
+    const tab = tabs.activeTab(session);
+    if ((tab.agent_view != null and dedicatedTerminal(tab) == null) or (tab.service != null and !service_view.stays(session, tab)))
         session.workspaceChanged(.topology);
 }
 
@@ -177,17 +186,20 @@ pub fn enforceSuffix(session: *AppSession) bool {
     // Once exposed, keep the workspace even if its last user tab is closed.
     // A provider record follows its Term and never reclassifies the whole tree.
     for (session.tabs.items) |tab| {
-        if (tab.agent_view == null or dedicatedTerminal(tab) != null) continue;
+        const agent_leaves = tab.agent_view != null and dedicatedTerminal(tab) == null;
+        const service_leaves = tab.service != null and !service_view.stays(session, tab);
+        if (!agent_leaves and !service_leaves) continue;
         if (!changed) {
             session.cancelPointerGesture();
             session.invalidatePositionalPendingClose();
         }
-        tab.agent_view = null;
-        if (tab == selected) session.agent_hub_return_workspace = tab;
+        if (agent_leaves) tab.agent_view = null;
+        if (service_leaves) tab.service = null;
+        if (tab == selected and !tab.apart()) session.agent_hub_return_workspace = tab;
         changed = true;
     }
     for (0..session.tabs.items.len) |index| {
-        if (session.tabs.items[index].agent_view != null) continue;
+        if (session.tabs.items[index].apart()) continue;
         if (ordinary != index) {
             if (!changed) {
                 session.cancelPointerGesture();

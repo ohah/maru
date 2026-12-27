@@ -409,7 +409,7 @@ pub fn closeFileTermForEntry(self: *AppSession, entry: *const dock_panel.Entry) 
                 // 남는 유령이 된다(code-review max). 그래서 파괴 **전에** 종료 가능 여부를 먼저 묻고,
                 // 막히면 아무것도 안 한 채 false를 돌려준다. 자기 자신은 이미 2단계 close로 상태를
                 // 해소했으므로 게이트에서 뺀다.
-                if (pane.terms.items.len <= 1 and tab.panes.items.len <= 1 and self.tabs.items.len <= 1) {
+                if (pane.terms.items.len <= 1 and tab.panes.items.len <= 1 and @import("service_view.zig").lastWorkspace(self, tab_index)) {
                     // 이 Term이 창에 하나뿐이면 닫는 것이 곧 창을 닫는 것이다. **구조는 건드리지 않고
                     // 종료 latch만 건다** — Term을 먼저 빼면 pane이 Term 0개가 되어 모델 불변식이 깨지고,
                     // latch가 그 직후 `activeSurface()`(방금 free된 대표 surface)에 쓴다. closeTab이

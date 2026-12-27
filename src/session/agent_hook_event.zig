@@ -117,6 +117,14 @@ pub const Event = struct {
     notice_text: []const u8 = "",
     /// `tool_input.description` — 사람이 읽는 도구 설명. 진행 중 배지가 쓴다(명령 원문은 길고 민감해 쓰지 않는다).
     tool_description: []const u8 = "",
+    /// 읽은 자리를 가리키는 인자들(docs/service-views.md) — Slack `channel_id`·`message_ts`, Notion `id`, Jira `issueIdOrKey`·`cloudId`, 셸 `command`
+    /// (JSON 글자 그대로). **보관하지도 보이지도 않는다** — `service_view.Place.of` 가 번호만 골라내고 버린다. 나머지 인자는 메시지 원문일 수 있어 꺼내지 않는다.
+    tool_channel: []const u8 = "",
+    tool_message_ts: []const u8 = "",
+    tool_page: []const u8 = "",
+    tool_issue: []const u8 = "",
+    tool_site: []const u8 = "",
+    tool_command: []const u8 = "",
     /// 도구 호출 식별자. `PreToolUse` 와 `PostToolUse` 가 **같은 값**을 실어 질문과 답을 짝짓는다. claude 는
     /// `toolu_…`, codex 는 `exec-<uuid>` 모양이다.
     tool_use_id: []const u8 = "",
@@ -143,6 +151,20 @@ pub const Event = struct {
     /// codex 0.157+ 는 훅을 공유 데몬이 돌리고, 그 데몬은 먼저 뜬 pane 의 env 를 물려받아 **남의 세션 이벤트를
     /// 그 pane 파일에 적는다**. 이 pid 가 그 데몬이면 파일 이름(pane)을 믿지 않는다(`codex_daemon_attribution`).
     hook_ppid: u32 = 0,
+
+    /// 그 이름의 도구 인자가 들어갈 자리. 꺼내지 않는 인자면 null.
+    fn readArgument(self: *Event, name: []const u8) ?*[]const u8 {
+        const known = [_]struct { name: []const u8, slot: *[]const u8 }{
+            .{ .name = "channel_id", .slot = &self.tool_channel },
+            .{ .name = "message_ts", .slot = &self.tool_message_ts },
+            .{ .name = "id", .slot = &self.tool_page },
+            .{ .name = "issueIdOrKey", .slot = &self.tool_issue },
+            .{ .name = "cloudId", .slot = &self.tool_site },
+            .{ .name = "command", .slot = &self.tool_command },
+        };
+        for (known) |one| if (std.mem.eql(u8, name, one.name)) return one.slot;
+        return null;
+    }
 };
 
 /// `Notification` 이 말하는 종류(계약 §6).
@@ -384,7 +406,11 @@ pub fn parseLine(line: []const u8) ?Event {
             while (scan.nextKey()) |inner| {
                 if (std.mem.eql(u8, inner, "description")) {
                     ev.tool_description = scan.stringValue() orelse return null;
-                } else if (!scan.skipValue()) return null;
+                    continue;
+                }
+                // 글이 아니면(형이 바뀌었다) 그 인자만 비운다.
+                const slot = if (scan.peek() == '"') ev.readArgument(inner) else null;
+                if (slot) |out| out.* = scan.stringValue() orelse return null else if (!scan.skipValue()) return null;
             }
             if (scan.failed) return null;
         } else if (!scan.skipValue()) return null;
@@ -859,6 +885,27 @@ test "Stop의 재진입 가드와 background_tasks 원문을 읽는다" {
     const ev2 = parseLine(idle).?;
     try testing.expectEqualStrings("[]", ev2.background_tasks_raw);
     try testing.expect(ev2.stop_hook_active);
+}
+
+test "service view: 읽기 도구가 싣는 자리를 꺼내고, 글이 아닌 값은 그 자리만 비운다" {
+    const read = parseLine("claude\t{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__plugin_slack_slack__slack_read_thread\",\"tool_input\":{\"channel_id\":\"C052SP71M2B\",\"message_ts\":\"1797210479.141449\",\"limit\":100}}").?;
+    try testing.expectEqualStrings("C052SP71M2B", read.tool_channel);
+    try testing.expectEqualStrings("1797210479.141449", read.tool_message_ts);
+    const odd = parseLine("claude\t{\"hook_event_name\":\"PreToolUse\",\"tool_input\":{\"channel_id\":7,\"message_ts\":null,\"nested\":{\"channel_id\":\"C1\"}},\"tool_name\":\"other\",\"channel_id\":\"C2\"}").?;
+    try testing.expectEqualStrings("", odd.tool_channel);
+    try testing.expectEqualStrings("", odd.tool_message_ts);
+    try testing.expectEqualStrings("other", odd.tool_name);
+    const rest = parseLine("claude\t{\"hook_event_name\":\"PreToolUse\",\"tool_input\":{\"id\":\"p\",\"issueIdOrKey\":\"A-1\",\"cloudId\":\"s\",\"command\":\"a\\nb \\\"c\\\"\",\"description\":\"d\"},\"tool_name\":\"Bash\"}").?;
+    try testing.expectEqualStrings("p", rest.tool_page);
+    try testing.expectEqualStrings("A-1", rest.tool_issue);
+    try testing.expectEqualStrings("s", rest.tool_site);
+    try testing.expectEqualStrings("a\\nb \\\"c\\\"", rest.tool_command); // JSON 글자 그대로
+    try testing.expectEqualStrings("d", rest.tool_description);
+    try testing.expectEqualStrings("Bash", rest.tool_name);
+    // 명령이 배열로 오는 셸 도구(형이 다르다)도 줄을 버리지 않는다.
+    const list = parseLine("codex\t{\"hook_event_name\":\"PreToolUse\",\"tool_input\":{\"command\":[\"bash\",\"-lc\"]},\"tool_name\":\"shell\"}").?;
+    try testing.expectEqualStrings("", list.tool_command);
+    try testing.expectEqualStrings("shell", list.tool_name);
 }
 
 test "tool_input 안의 키만 인정한다 — 값에 든 같은 단어에 걸리지 않는다" {

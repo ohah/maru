@@ -79,7 +79,7 @@ pub fn renamingWorkspace(self: *const AppSession, tab: *Tab) bool {
 /// collapse, 단일 pane이면 탭(마지막 탭이면 세션 전체)을 닫는다. resolveCloseScope의 하위 단계(단일 출처).
 pub fn resolveWorkspaceScope(self: *AppSession) CloseScope {
     if (pane_ops.activeTabHasSplit(self)) return .pane;
-    if (self.tabs.items.len == 1) return .session;
+    if (@import("service_view.zig").lastWorkspace(self, self.app_window.active_tab)) return .session;
     return .{ .tab = self.app_window.active_tab };
 }
 
@@ -311,7 +311,7 @@ pub fn moveWorkspaceToSession(src: *AppSession, dst: *AppSession, idx: usize, ou
     if (idx >= src.tabs.items.len) return error.InvalidCoordinate;
     // 범위 게이트(code-review [1]): M3d-2a-i는 비-그룹·비-pinned 워크스페이스만. detach(비가역) **전에** 거부해 source
     // 불변(pinned/group 워크스페이스 이동은 M3d-2a-ii). 안 막으면 adoptTab의 부분 정규화가 pinned prefix·그룹 파티션을 깬다.
-    if (!isMovableWorkspace(src, idx)) return error.UnsupportedMove;
+    if (!isMovableWorkspace(src, idx) or src.tabs.items[idx].service != null) return error.UnsupportedMove;
     var hub_move = try @import("../control_agent_hub.zig").prepareMove(src, dst, src.tabs.items[idx .. idx + 1]);
     defer hub_move.deinit();
     // 창당 경로 유일성(§1)은 merge뿐 아니라 **워크스페이스 이동**에도 적용된다 — 이 워크스페이스가 든
@@ -387,7 +387,8 @@ pub fn moveWorkspaceToSession(src: *AppSession, dst: *AppSession, idx: usize, ou
         advanceSessionHostWindowGraph(src);
         advanceSessionHostWindowGraph(dst);
     }
-    const source_closed = cross_window and src.tabs.items.len == 0; // §1.6: cross-window로 src가 비었나
+    // §1.6: cross-window로 src가 비었나. 서비스 화면만 남은 것도 빈 창이다(그 화면은 deinit 이 정리한다).
+    const source_closed = cross_window and @import("service_view.zig").empty(src);
     if (source_closed) src.ended_seen = true; // 빈 source 종료 latch(직접 — activeSurface 안 만짐, 실제 close는 M3d-2b)
     return .{
         .moved_surfaces = moved,
@@ -599,7 +600,7 @@ pub fn captureWorkspaceWindow(self: *AppSession, arena: std.mem.Allocator, is_ac
     const agent_hub_id = try arena.dupe(u8, try @import("../control_agent_hub.zig").identity(self));
     const agent_hub_ids = try @import("../control_agent_hub.zig").identities(self, arena);
     const return_tab: ?usize = if (self.agent_hub_return_workspace) |previous| blk: {
-        for (self.tabs.items, 0..) |tab, index| if (tab == previous and tab.agent_view == null) break :blk index;
+        for (self.tabs.items, 0..) |tab, index| if (tab == previous and !tab.apart()) break :blk index;
         break :blk null;
     } else null;
     return .{ .agent_return_tab = return_tab, .task_folds = task_folds, .agent_hub_ids = agent_hub_ids, .editor_documents = try editors.finish(), .active_tab = self.app_window.active_tab, .active = is_active, .frame = frame, .tabs = try tabs.toOwnedSlice(arena), .dock = dock, .explorer = .{ .roots = explorer_roots }, .scm_bases = scm_bases, .boot_session = boot_session, .agent_hub_id = agent_hub_id };
@@ -842,7 +843,7 @@ pub fn applyWorkspaceWindow(self: *AppSession, win: maru.session.workspace.Windo
     self.app_window.tabs = self.surface_ptrs.items;
     self.app_window.active_tab = @min(win.active_tab, self.tabs.items.len - 1);
     self.agent_hub_return_workspace = if (win.agent_return_tab) |index|
-        if (index < self.tabs.items.len and self.tabs.items[index].agent_view == null) self.tabs.items[index] else null
+        if (index < self.tabs.items.len and !self.tabs.items[index].apart()) self.tabs.items[index] else null
     else
         null;
     // deferred restore 세션은 이 publish 지점까지 PTY/surface/frame loop가 0개였다. 저장 모델의 Term들이 모두
@@ -1014,6 +1015,7 @@ pub fn isWindowDragRegion(self: *const AppSession, x_px: f64, y_px: f64) bool {
             const rx: f64 = @floatFromInt(r.x);
             if (x_px >= rx and x_px < rx + @as(f64, @floatFromInt(r.w))) return false; // 접힘 종 클릭 영역 — 창 드래그 아님
         }
+        if (@import("service_view.zig").collapsedRegionAt(self, x_px, y_px) != null) return false; // 접힘 서비스 아이콘
         if (file_panel_ops.filePanelDockControlRect(self)) |r| {
             const rx: f64 = @floatFromInt(r.x);
             if (x_px >= rx and x_px < rx + @as(f64, @floatFromInt(r.w))) return false; // 도크 접힘 펼치기 토글(우상단) — 창 드래그 아님(안 제외하면 클릭이 performDrag로 새 토글이 안 눌린다)

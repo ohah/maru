@@ -27,7 +27,13 @@ test "P4 C3b topology selection naming SCM mutation은 app-global owner 하나�
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, app_session, "target.workspaceChanged(.runtime_binding)"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, app_session, "self.workspaceChanged(.runtime_binding)"));
     try std.testing.expect(std.mem.indexOf(u8, app_session, "if (!self.workspace_checkpoint_mutations_enabled) return;") != null);
-    try std.testing.expectEqual(@as(usize, 14), std.mem.count(u8, tab, "self.workspaceChanged("));
+    // +1: 서비스 화면을 만든다(`createServiceTab`, 2026-12-28) — 저장하지 않으면 다시 켤 때 사라진다.
+    try std.testing.expectEqual(@as(usize, 15), std.mem.count(u8, tab, "self.workspaceChanged("));
+    {
+        const start = std.mem.indexOf(u8, tab, "pub fn createServiceTab(") orelse return error.MissingTabMutation;
+        const end = std.mem.indexOf(u8, tab[start..], "\n}") orelse return error.MissingFunctionEnd;
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, tab[start..][0..end], "self.workspaceChanged(.topology)"));
+    }
     // 공유 편집기와 셸 분할, Pane 병합과 분리는 각각 topology checkpoint를 요청한다. 병합은 칸이 하나뿐이던
     // 워크스페이스가 사라지는 경우까지 한 번만 부른다(2026-12-27 크래시 수정과 합쳤다).
     try std.testing.expectEqual(@as(usize, 8), std.mem.count(u8, pane, "self.workspaceChanged("));

@@ -134,6 +134,12 @@ pub const Icon = enum(u21) {
     kind_property = 0xF003A,
     /// standard: assets/icons/kind-word.svg (0xF003B)
     kind_word = 0xF003B,
+    /// standard: assets/icons/service-slack.svg (0xF003C)
+    service_slack = 0xF003C,
+    /// standard: assets/icons/service-notion.svg (0xF003D)
+    service_notion = 0xF003D,
+    /// standard: assets/icons/service-jira.svg (0xF003E)
+    service_jira = 0xF003E,
 };
 
 /// 이 아이콘에 그 fit의 **자산이 실재하는가**. `codepointFit`은 없는 조합을 기본으로 폴백하므로,
@@ -195,6 +201,9 @@ pub fn hasFit(icon: Icon, fit: Fit) bool {
         .kind_snippet => fit == .standard,
         .kind_property => fit == .standard,
         .kind_word => fit == .standard,
+        .service_slack => fit == .standard,
+        .service_notion => fit == .standard,
+        .service_jira => fit == .standard,
     };
 }
 
@@ -276,6 +285,9 @@ pub fn utf8(icon: Icon) []const u8 {
         .kind_snippet => "\u{F0039}",
         .kind_property => "\u{F003A}",
         .kind_word => "\u{F003B}",
+        .service_slack => "\u{F003C}",
+        .service_notion => "\u{F003D}",
+        .service_jira => "\u{F003E}",
     };
 }
 
@@ -357,6 +369,9 @@ pub fn fromCodepoint(cp: u21) ?Resolved {
         0xF0039 => .{ .icon = .kind_snippet, .fit = .standard },
         0xF003A => .{ .icon = .kind_property, .fit = .standard },
         0xF003B => .{ .icon = .kind_word, .fit = .standard },
+        0xF003C => .{ .icon = .service_slack, .fit = .standard },
+        0xF003D => .{ .icon = .service_notion, .fit = .standard },
+        0xF003E => .{ .icon = .service_jira, .fit = .standard },
         else => null,
     };
 }

@@ -2862,6 +2862,7 @@ fn appendSidebarHeaderCells(
             .view_options => .{ sb_h.headerIconCol(.view_options, cols), 1 },
             .new_workspace => .{ sb_h.headerIconCol(.new_workspace, cols), 1 },
             .notifications => .{ cell_text.sidebarBellCol(cols), cell_text.sidebar_bell_cols },
+            .slack, .notion, .jira => break :hover, // macOS 만 세운다(docs/service-views.md)
             .search, .none => break :hover,
         };
         // **판 중심 = 그려지는 아이콘 중심**(`metal_frame.cellRasterIconCenterXPx` — macOS hover·렌더러와 같은 값). 예전에는

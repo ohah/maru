@@ -150,6 +150,9 @@ ICONS = [
     ("kind_snippet", FIT_STANDARD, 0xF0039, "assets/icons/kind-snippet.svg"),
     ("kind_property", FIT_STANDARD, 0xF003A, "assets/icons/kind-property.svg"),
     ("kind_word", FIT_STANDARD, 0xF003B, "assets/icons/kind-word.svg"),
+    ("service_slack", FIT_STANDARD, 0xF003C, "assets/icons/service-slack.svg"),
+    ("service_notion", FIT_STANDARD, 0xF003D, "assets/icons/service-notion.svg"),
+    ("service_jira", FIT_STANDARD, 0xF003E, "assets/icons/service-jira.svg"),
 ]
 
 
@@ -444,12 +447,12 @@ def icons_zig():
         "",
         "test \"icons: 이름·fit·codepoint·UTF-8·역참조가 서로 일치한다\" {",
         "    const std = @import(\"std\");",
-        "    inline for (@typeInfo(Icon).@\"enum\".fields) |field| {",
+        "    inline for (@import(\"type_info_fields\").enumFields(Icon)) |field| {",
         "        const icon: Icon = @enumFromInt(field.value);",
         "        try std.testing.expectEqual(@as(u21, field.value), codepoint(icon));",
         "        // fit도 **comptime 전수**한다 — 배열에 손으로 적으면 새 fit이 조용히 검증 밖에 남는다",
         "        // (적대적 검증 실측: 세 번째 fit이 미등록 cp를 가리켜도 전부 통과했다).",
-        "        inline for (@typeInfo(Fit).@\"enum\".fields) |fit_field| {",
+        "        inline for (@import(\"type_info_fields\").enumFields(Fit)) |fit_field| {",
         "            const fit: Fit = @enumFromInt(fit_field.value);",
         "            const cp = codepointFit(icon, fit);",
         "            const resolved = fromCodepoint(cp) orelse return error.TestUnexpectedResult;",
@@ -484,7 +487,7 @@ def icons_zig():
         "    // 기본이 뒤집혀 fit 없이 부르던 소비처가 조용히 다른 그림을 그린다(적대적 검증이 짚은 default flip).",
         "    // 지금은 그런 아이콘이 없다 — 새로 만들려면 의도적 결정이어야 하므로, 그때 이 단언이 깨져",
         "    // 소비처가 fit을 명시했는지 확인하게 한다.",
-        "    inline for (@typeInfo(Icon).@\"enum\".fields) |field| {",
+        "    inline for (@import(\"type_info_fields\").enumFields(Icon)) |field| {",
         "        const icon: Icon = @enumFromInt(field.value);",
         "        try std.testing.expect(hasFit(icon, .standard));",
         "    }",

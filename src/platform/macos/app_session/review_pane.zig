@@ -108,7 +108,7 @@ pub fn pump(self: *AppSession) void {
     var i = self.tabs.items.len;
     while (i > 0) {
         i -= 1;
-        if (self.tabs.items.len > 1 and i < self.tabs.items.len) closeWith(self, i, null);
+        if (i < self.tabs.items.len and !@import("service_view.zig").lastWorkspace(self, i)) closeWith(self, i, null);
     }
     pumpOffer(self);
 }

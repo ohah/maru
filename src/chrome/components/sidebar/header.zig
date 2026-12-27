@@ -3,7 +3,8 @@
 const std = @import("std");
 const tree = @import("../../ui/tree.zig");
 const layout = @import("../../ui/layout.zig");
-pub const Part = enum(u8) { search, options, new_workspace, toggle, notifications };
+pub const Part = enum(u8) { search, options, new_workspace, toggle, notifications, slack, notion, jira };
+const part_count = std.enums.values(Part).len;
 pub const root_id: u64 = 0x5348000000000000;
 pub fn partId(part: Part) u64 {
     return root_id + 1 + @backingInt(part);
@@ -11,7 +12,7 @@ pub fn partId(part: Part) u64 {
 pub const Model = struct {
     viewport: layout.UiRect = .{},
     icon_clip: layout.UiRect = .{},
-    rects: [5]?layout.UiRect = @splat(null),
+    rects: [part_count]?layout.UiRect = @splat(null),
     search_active: bool = false,
     identity: u64 = 0,
 };
@@ -36,7 +37,7 @@ fn valid(r: layout.UiRect) bool {
     return std.math.isFinite(r.x) and std.math.isFinite(r.y) and std.math.isFinite(r.width) and std.math.isFinite(r.height) and r.width >= 0 and r.height >= 0;
 }
 pub const Frame = struct {
-    entries: [6]tree.RectEntry = undefined,
+    entries: [part_count + 1]tree.RectEntry = undefined,
     len: usize = 0,
     generation: u64 = 0,
     stamp: ?u64 = null,
@@ -93,14 +94,14 @@ pub const Frame = struct {
     }
 };
 fn sample() Model {
-    return .{ .viewport = .{ .width = 200, .height = 100 }, .icon_clip = .{ .width = 200, .height = 30 }, .rects = .{ .{ .x = 0, .y = 30, .width = 200, .height = 30 }, .{ .x = 70, .y = -2, .width = 20, .height = 40 }, .{ .x = 100, .y = 0, .width = 20, .height = 30 }, .{ .x = 40, .y = 0, .width = 20, .height = 30 }, .{ .x = 10, .y = 0, .width = 20, .height = 30 } } };
+    return .{ .viewport = .{ .width = 200, .height = 100 }, .icon_clip = .{ .width = 200, .height = 30 }, .rects = .{ .{ .x = 0, .y = 30, .width = 200, .height = 30 }, .{ .x = 70, .y = -2, .width = 20, .height = 40 }, .{ .x = 100, .y = 0, .width = 20, .height = 30 }, .{ .x = 40, .y = 0, .width = 20, .height = 30 }, .{ .x = 10, .y = 0, .width = 20, .height = 30 }, .{ .x = 130, .y = 0, .width = 20, .height = 30 }, .{ .x = 155, .y = 0, .width = 20, .height = 30 }, .{ .x = 180, .y = 0, .width = 20, .height = 30 } } };
 }
 test "inspector sidebar header keeps roles clipping identity and current selection generations" {
     const inspect = @import("../../ui/inspection.zig");
     var f: Frame = .{};
     var m = sample();
     try f.publish(m);
-    try std.testing.expectEqual(@as(usize, 6), f.len);
+    try std.testing.expectEqual(part_count + 1, f.len);
     for (f.snapshot().entries[1..]) |e| {
         try std.testing.expect(e.parent_index == 0 and e.action != null);
         try std.testing.expectEqual(@as(tree.CursorHint, if (e.id == partId(.search)) .text else .press), e.cursor);
@@ -128,12 +129,12 @@ test "inspector sidebar header hides absent controls and rejects malformed geome
     try f.publish(m);
     m.rects[@backingInt(Part.options)] = null;
     try f.publish(m);
-    try std.testing.expect(f.rect(.options) == null and f.len == 5);
+    try std.testing.expect(f.rect(.options) == null and f.len == part_count);
     m.rects[0].?.width = std.math.nan(f32);
     try std.testing.expectError(error.InvalidGeometry, f.publish(m));
     try std.testing.expect(f.len == 0 and f.stamp == null);
     try f.publish(sample());
-    try std.testing.expectEqual(@as(usize, 6), f.len);
+    try std.testing.expectEqual(part_count + 1, f.len);
     m = sample();
     m.viewport.width = 0;
     try f.publish(m);

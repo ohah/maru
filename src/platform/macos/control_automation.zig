@@ -62,7 +62,7 @@ pub fn execute(a: std.mem.Allocator, refs: []const Ref, spec: *const registry.Sp
             const session = ref.app_session orelse continue;
             for (session.tabs.items, 0..) |tab, ti| {
                 if (is(method, "workspaces.list")) {
-                    try entries.append(try json(a, .{ .window = ref.window_id, .index = ti, .name = tab.custom_name, .active = session.app_window.active_tab == ti, .category = if (tab.agent_view != null) "agent" else "workspace" }));
+                    try entries.append(try json(a, .{ .window = ref.window_id, .index = ti, .name = tab.custom_name, .active = session.app_window.active_tab == ti, .category = if (tab.agent_view != null) "agent" else if (tab.service != null) "service" else "workspace" }));
                     continue;
                 }
                 for (tab.panes.items, 0..) |pane, pi| {
@@ -192,9 +192,9 @@ pub fn execute(a: std.mem.Allocator, refs: []const Ref, spec: *const registry.Sp
                 const return_to = session.agent_hub_return_workspace;
                 if (!session.activateSurfaceById(target)) return error.TargetClosed;
                 defer if (!session.ended_seen and previous != target and session.activateSurfaceById(previous)) {
-                    if (@import("app_session/agent_view.zig").active(session) != null) {
+                    if (@import("app_session/agent_view.zig").onApart(session)) {
                         session.agent_hub_return_workspace = for (session.tabs.items) |tab| {
-                            if (tab == return_to and tab.agent_view == null) break tab;
+                            if (tab == return_to and !tab.apart()) break tab;
                         } else null;
                     }
                 };

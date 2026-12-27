@@ -246,10 +246,13 @@ pub const Pane = struct {
 
 /// 한 워크스페이스(사이드바 탭) — pane split 트리 + 그 leaf들이 가리키는 pane 섹션들. active-pane = 포커스 panel.
 pub const AgentView = @import("agent_hub/presentation.zig").Identity;
+const Service = @import("service_view.zig").Service;
 
 pub const Tab = struct {
     /// Display membership only; native runtime proof still owns role authority.
     agent_view: ?AgentView = null,
+    /// Slack·Notion·Jira 화면(docs/service-views.md). 이 키를 모르는 버전은 보통 워크스페이스로 연다.
+    service: ?Service = null,
     active_pane: usize = 0,
     // 사용자 지정 이름(rename). 워크스페이스는 자동 제목 출처가 없어 custom_name 하나뿐(""=없음). 없으면 사이드바
     // 라벨은 활성 Term 라벨로 폴백한다(표시 해석은 platform이 app.label.pick으로). 예전 placeholder `title`을 대체.
@@ -602,7 +605,7 @@ fn writeWindow(w: *std.Io.Writer, win: Window) !void {
         try w.print(" agent-hub=\"{s}\"", .{win.agent_hub_id});
     }
     if (win.agent_return_tab) |index| {
-        if (index >= win.tabs.len or win.tabs[index].agent_view != null) return error.BadLine;
+        if (index >= win.tabs.len or win.tabs[index].agent_view != null or win.tabs[index].service != null) return error.BadLine;
         try w.print(" agent-return-tab={d}", .{index});
     }
     if (!validHubIds(win.agent_hub_id, win.agent_hub_ids)) return error.BadLine;
@@ -703,6 +706,7 @@ fn writeTab(w: *std.Io.Writer, tab: Tab) !void {
     try writeEscaped(w, tab.custom_name);
     try w.print("\" pinned={d} background-color={d} accent-color={d}", .{ @intFromBool(tab.pinned), tab.background_color, tab.accent_color });
     if (tab.agent_view) |view| try writeAgentView(w, view);
+    if (tab.service) |service| try w.print(" service=\"{s}\"", .{@tagName(service)});
     // 그룹 시작 마커(docs/sidebar-groups.md §4). null이면 키 자체를 생략한다 — 빈 문자열("")은 "이름 없는 그룹
     // 시작"과 구분해야 하므로 null을 빈 값으로 인코딩하지 않고 키 부재로 표현한다. reader는 group-start 키가 없으면
     // null(그룹 아님)로 읽어 round-trip이 고정된다. group-collapsed는 그룹 시작 탭에만 의미라 함께 쓴다.
@@ -974,7 +978,7 @@ fn parseWindow(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Par
     };
     if (f.count("agent-return-tab") > 1) return error.BadLine;
     const agent_return_tab: ?usize = if (f.find("agent-return-tab") != null) try f.requireUint("agent-return-tab", usize) else null;
-    if (agent_return_tab) |index| if (index >= tabs.items.len or tabs.items[index].agent_view != null) return error.BadLine;
+    if (agent_return_tab) |index| if (index >= tabs.items.len or tabs.items[index].agent_view != null or tabs.items[index].service != null) return error.BadLine;
     const agent_hub_id = try f.getQuoted(a, "agent-hub", "");
     if (f.count("agent-hub") > 1 or (agent_hub_id.len != 0 and !isBootSessionId(agent_hub_id))) return error.BadLine;
     var agent_hub_ids: std.ArrayList([]const u8) = .empty;
@@ -1183,6 +1187,8 @@ fn parseTab(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) ParseE
     // 스칼라 속성(순서 무관·없으면 기본값 = additive 하위호환). background-color·accent-color는 나중 추가돼도
     // 옛 파일이 안 깨지고 0(없음)으로 복원된다(docs/workspace-restore.md "직렬화 진화 계획").
     const agent_view = try parseAgentView(a, f);
+    // 모르는 이름(더 새 버전이 쓴 것)이면 보통 워크스페이스로 연다 — 창 전체를 버리지 않는다.
+    const service = std.meta.stringToEnum(Service, try f.getQuoted(a, "service", ""));
     const active_pane = try f.getUint("active-pane", usize, 0);
     const custom_name = try f.getQuoted(a, "custom-name", "");
     const pinned = (try f.getUint("pinned", u8, 0)) != 0;
@@ -1218,7 +1224,7 @@ fn parseTab(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) ParseE
     var panes: std.ArrayList(Pane) = .empty;
     var i: usize = 0;
     while (i < pane_count) : (i += 1) try panes.append(a, try parsePane(a, lines, limits));
-    return .{ .agent_view = agent_view, .active_pane = active_pane, .custom_name = custom_name, .pinned = pinned, .background_color = background_color, .accent_color = accent_color, .group_start = group_start, .group_collapsed = group_collapsed, .group_depth = group_depth, .group_color = group_color, .local_pinned = local_pinned, .top_level = top_level, .agents_collapsed = agents_collapsed, .tree = try tree.toOwnedSlice(a), .panes = try panes.toOwnedSlice(a) };
+    return .{ .agent_view = agent_view, .service = service, .active_pane = active_pane, .custom_name = custom_name, .pinned = pinned, .background_color = background_color, .accent_color = accent_color, .group_start = group_start, .group_collapsed = group_collapsed, .group_depth = group_depth, .group_color = group_color, .local_pinned = local_pinned, .top_level = top_level, .agents_collapsed = agents_collapsed, .tree = try tree.toOwnedSlice(a), .panes = try panes.toOwnedSlice(a) };
 }
 
 /// 한 subtree를 preorder로 읽어 out에 append(self-delimiting). split는 뒤따르는 두 subtree(a,b)를 재귀로 소비.
@@ -3863,6 +3869,39 @@ test "agent view workspace display membership and return workspace round trip wi
     var old = try parse(a, legacy);
     defer old.deinit();
     try std.testing.expect(old.workspace.windows[0].tabs[1].agent_view == null);
+}
+
+test "agent view workspace: 서비스 화면은 왕복하고, 모르는 이름은 보통 워크스페이스로 열며, 돌아갈 자리가 되지 못한다" {
+    const a = std.testing.allocator;
+    const tree = [_]TreeNode{.{ .leaf = 0 }};
+    const surfaces = [_]Surface{.{ .cwd = "/tmp", .command = "/bin/sh", .cols = 80, .rows = 24 }};
+    const tabs = [_]Tab{
+        .{ .tree = &tree, .panes = &.{.{ .surfaces = &surfaces }} },
+        .{ .service = .jira, .tree = &tree, .panes = &.{.{ .surfaces = &.{}, .browser_terms = &.{.{ .insert_after = 0, .url = "https://acme.atlassian.net/jira" }} }} },
+    };
+    const bytes = try serialize(a, .{ .windows = &.{.{ .active_tab = 1, .agent_return_tab = 0, .tabs = &tabs }} });
+    defer a.free(bytes);
+    try std.testing.expect(std.mem.startsWith(u8, bytes, "maru.workspace.v1\n")); // 머리줄은 그대로다 — 옛 버전도 연다
+    var parsed = try parse(a, bytes);
+    defer parsed.deinit();
+    try std.testing.expect(parsed.workspace.windows[0].tabs[0].service == null);
+    try std.testing.expect(parsed.workspace.windows[0].tabs[1].service.? == .jira);
+    const again = try serialize(a, parsed.workspace);
+    defer a.free(again);
+    try std.testing.expectEqualStrings(bytes, again);
+
+    const newer = try std.mem.replaceOwned(u8, a, bytes, " service=\"jira\"", " service=\"another\"");
+    defer a.free(newer);
+    var kept = try parse(a, newer);
+    defer kept.deinit();
+    try std.testing.expect(kept.workspace.windows[0].tabs.len == 2 and kept.workspace.windows[0].tabs[1].service == null);
+
+    // 돌아갈 워크스페이스가 서비스 화면이면 그 파일은 어긋났다.
+    const wrong = try std.mem.replaceOwned(u8, a, bytes, "agent-return-tab=0", "agent-return-tab=1");
+    defer a.free(wrong);
+    try std.testing.expect(!std.mem.eql(u8, bytes, wrong));
+    try std.testing.expectError(error.BadLine, parse(a, wrong));
+    try std.testing.expectError(error.BadLine, serialize(a, .{ .windows = &.{.{ .active_tab = 1, .agent_return_tab = 1, .tabs = &tabs }} }));
 }
 
 test "agent view workspace rejects partial duplicate malformed and agent return targets" {

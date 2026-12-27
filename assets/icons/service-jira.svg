@@ -1,0 +1,5 @@
+<!-- Maru 자작. Jira 화면을 여는 아이콘 — 이슈 하나를 뜻하는 마름모이고 Jira 로고가 아니다. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <rect x="3.45" y="3.45" width="9.1" height="9.1" rx="1.5" transform="rotate(45 8 8)" fill="none" stroke="black" stroke-width="1.5"/>
+  <rect x="6.3" y="6.3" width="3.4" height="3.4" rx=".6" transform="rotate(45 8 8)" fill="black"/>
+</svg>

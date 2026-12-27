@@ -37,7 +37,7 @@ workspace v1의 선택적 `agent-view-hub`/`agent-view-role`과 `agent-return-ta
 허브와 역할을 기록한다. 예전 저장본에 여러 Pane·탭과 전용 화면 표시가 함께 있으면 워크스페이스를
 보이게 복원한다. 활성 탭을 실행 주체로 추측하지 않고 재연결로 확인된 터미널만 기록에 연결한다.
 이 값만으로 agent 권한이나 종료 대상을 얻지 못한다. 권한·실행 종료는 기존 kernel/runtime proof를
-사용한다. CLI `workspaces list`는 기존 index 계약을 유지하고 `category=agent|workspace`를 추가한다.
+사용한다. CLI `workspaces list`는 기존 index 계약을 유지하고 `category=agent|service|workspace`를 추가한다(`service` 는 [서비스 화면](service-views.md)).
 
 ## 실행
 

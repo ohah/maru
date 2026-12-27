@@ -36,6 +36,7 @@ const nav_button_w = app_session_mod.nav_button_w;
 const addr_nav_url_cap = app_session_mod.addr_nav_url_cap;
 const config_mod = app_session_mod.config_mod;
 const dock_ops = @import("dock.zig");
+const service_view_ops = @import("service_view.zig");
 const web_osr = @import("../web_osr.zig");
 const layout_math = app_session_mod.layout_math;
 const nav_button_count = app_session_mod.nav_button_count;
@@ -166,7 +167,8 @@ pub fn termIsWebBrowser(term: *Term) bool {
 }
 
 pub fn sessionHasWebBrowser(self: *AppSession) bool {
-    for (self.tabs.items) |t| if (tab_ops.tabHasWebBrowser(t)) return true;
+    // 서비스 화면은 세지 않는다 — 다시 열면 그 자리라 잃을 것이 없고, 목록에 없어 왜 묻는지 알 수 없다.
+    for (self.tabs.items) |t| if (t.service == null and tab_ops.tabHasWebBrowser(t)) return true;
     return false;
 }
 
@@ -608,6 +610,7 @@ pub fn tickWebOsr(self: *AppSession) void {
         };
     }
     tickOsrDialog(self);
+    service_view_ops.tick(self, now_ms); // 에이전트가 읽은 자리로(docs/service-views.md)
     // P0-3: 사람과 복원이 세운 이동을 보낸다 — 예전에는 Swift 가 tick 뒤에 부르는 take 안에서 나갔다(WebKit 을 걷어내면 그 take 가 사라진다).
     // 맨 끝인 이유: 이 tick 에 닫힌 탭(`osrClosePageClosedTab` 등 → `dropAddrEditIfSurface`)의 대기는 이미 비워져 보내지 않는다.
     sendOsrNavigations(self);
@@ -1652,7 +1655,7 @@ pub fn osrCloseAskedTab(self: *AppSession, surface_id: u64, outcome: web_osr.Clo
                 if (tab_ops.tabDragTransaction(self, pane) != null) return web_osr.markCloseAskClosed(surface_id);
                 if (self.osr_key_target == surface_id and web_osr.composing(surface_id)) self.osr_discard_marked = true;
                 if (std.c.getenv("MARU_WEB_OSR_TEST_INPUT") != null) std.debug.print("osr-test pageclose {s}\n", .{@tagName(outcome)});
-                if (self.tabs.items.len == 1 and tab.panes.items.len == 1 and pane.terms.items.len == 1) {
+                if (service_view_ops.lastWorkspace(self, tab_index) and tab.panes.items.len == 1 and pane.terms.items.len == 1) {
                     // W9b③: 에이전트가 물은 닫기는 창·앱 닫기로 번지지 않는다(묻는 사이 창의 유일한 탭이 됐다) — 빈 탭으로 둔다.
                     if (web_osr.closeAskedByAgent(surface_id)) {
                         if (outcome == .closed and !web_osr.browserLive(surface_id)) {
@@ -2160,7 +2163,7 @@ pub fn agentCloseTab(self: *AppSession, surface_id: u64) AgentCloseStart {
     for (self.tabs.items, 0..) |tab, tab_index| for (tab.panes.items) |pane| for (pane.terms.items, 0..) |term, index| {
         if (term.surfaceId() != surface_id) continue;
         if (!isBrowserTerm(term)) return .not_browser;
-        if (self.tabs.items.len == 1 and tab.panes.items.len == 1 and pane.terms.items.len == 1) return .only_tab;
+        if (service_view_ops.lastWorkspace(self, tab_index) and tab.panes.items.len == 1 and pane.terms.items.len == 1) return .only_tab;
         if (web_osr.closeAskPhase(surface_id) == .asked) return .page_asks;
         if (web_osr.askCloseByAgent(self.allocator, surface_id, @intCast(app_session_mod.monotonicMs()))) return .asking;
         // 물을 페이지가 없어 곧 닫는다 — 물은 닫기의 끝(`osrCloseAskedTab`)과 같은 문지기(2026-11-17 A1 적대 검증 R-A1: 이제 보이지 않은 사람 탭도 이
@@ -2182,7 +2185,7 @@ pub fn agentCloseTab(self: *AppSession, surface_id: u64) AgentCloseStart {
 pub fn agentCloseTabNow(self: *AppSession, surface_id: u64) bool {
     for (self.tabs.items, 0..) |tab, tab_index| for (tab.panes.items) |pane| for (pane.terms.items, 0..) |term, index| {
         if (term.surfaceId() != surface_id) continue;
-        if (self.tabs.items.len == 1 and tab.panes.items.len == 1 and pane.terms.items.len == 1) return false;
+        if (service_view_ops.lastWorkspace(self, tab_index) and tab.panes.items.len == 1 and pane.terms.items.len == 1) return false;
         term_ops.closeTermAt(self, tab_index, pane, index);
         self.workspaceChanged(.topology);
         self.metal_dirty = true;

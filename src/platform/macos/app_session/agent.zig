@@ -2965,6 +2965,7 @@ fn applyHookEventTo(self: *AppSession, term: *Term, slot: *HookSlot, ev: maru.se
     // 카운터가 임계에 남아, 새 턴의 첫 판정에서 화면이 아직 이전 idle chrome 을 들고 있는 동안 **확인
     // 절차 없이 완료**가 된다(적대적 검증 R8 에서 재현한 그 버그다). 턴 정체가 바뀌면 새 턴이다.
     if (turn_changed) slot.turn_seq +%= 1;
+    @import("service_view.zig").note(self, slot, ev);
     if (open_now != turn_open_before or (open_now and turn_changed)) {
         slot.turn_opened_wall_ns = if (open_now and !slot.backlog_catchup)
             @intCast(std.Io.Clock.real.now(self.io).nanoseconds)

@@ -119,6 +119,11 @@ license-inventory를 함께 갱신한다. 버전·라이선스·한쪽 아키텍
 | 공통/파일 형식 | `recent.svg`, `folder-open.svg`, `file.svg`, `file-code.svg`, `document.svg`, `image.svg`, `file-config.svg`, `archive.svg`, `package.svg`, `web.svg`, `data.svg` |
 | 의미 폴더 | `folder-source.svg`, `folder-test.svg`, `folder-docs.svg`, `folder-assets.svg`, `folder-config.svg`, `folder-dependency.svg`, `folder-output.svg` |
 
+### Maru 자작 서비스 아이콘
+
+`service-slack.svg`(해시)·`service-notion.svg`(상자 속 N)·`service-jira.svg`(마름모)는 [서비스 화면](service-views.md)용으로 처음 만든 **Maru 원본 자산**이다(MIT). 세 회사의
+로고를 복사하거나 변형하지 않았다 — 상표가 있는 로고 대신 알아볼 만한 표식을 따로 그렸다.
+
 ### Maru 자작 방향키 아이콘
 
 `arrow-up.svg`·`arrow-down.svg`·`arrow-left.svg`·`arrow-right.svg` 넷은 **모바일 보조 키바**용으로

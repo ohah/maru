@@ -13,6 +13,7 @@ const remote_agent_ops = @import("app_session/remote_agent.zig");
 const status_bar_ops = @import("app_session/status_bar.zig");
 const agent_ops = @import("app_session/agent.zig");
 const notification_ops = @import("app_session/notification.zig");
+const service_view_ops = @import("app_session/service_view.zig");
 const quiet_notice_ops = @import("app_session/quiet_notice.zig");
 pub const input_ops = @import("app_session/input.zig");
 pub const web_ops = @import("app_session/web.zig");
@@ -4268,7 +4269,7 @@ pub const AppSession = struct {
         // Batch edits can publish documents in the active pane without a focus
         // change. Keep normal per-document updates off the full workspace scan.
         if (kind == .topology or kind == .ordering or
-            (kind == .persisted_surface and agent_view.active(self) != null))
+            (kind == .persisted_surface and agent_view.onApart(self)))
         {
             _ = agent_view.enforceSuffix(self);
         }
@@ -6480,6 +6481,8 @@ pub const AppSession = struct {
     // 호버 중인 헤더 아이콘 영역(◧ toggle·⚙ view_options·+ new_workspace). 마우스가 그 아이콘 위면 rebuildSidebar가
     // 아이콘 뒤에 둥근 호버 배경(웹 버튼 hover처럼)을 그린다. 검색·빈 영역·아이콘 밖이면 null. 바뀔 때만 재빌드.
     hovered_header_region: ?chrome.components.sidebar.HeaderRegion = null,
+    /// 마지막으로 그린 서비스 아이콘의 모습(켜짐 · 점) — 달라지면 다시 그린다(`service_view.tick`).
+    service_icons_drawn: u8 = 0,
     /// 도크 접기/펴기 토글(우상단) 호버 — 호버 시에만 하이라이트 배경(평소 투명, 왼쪽 헤더 아이콘 동형). 도크 크롬은 매 프레임 재빌드라 재렌더만 필요.
     dock_toggle_hovered: bool = false,
     // 접힘 펼치기 토글(◧, 신호등 옆) 호버 여부. 접힘 시엔 사이드바 폭 0이라 hovered_header_region 경로(inSidebar)가
@@ -9734,7 +9737,7 @@ pub const AppSession = struct {
             .pane_or_tab => workspace_ops.resolveWorkspaceScope(self),
             .tab_index => |idx| if (idx >= self.tabs.items.len)
                 .none
-            else if (self.tabs.items.len == 1)
+            else if (service_view_ops.lastWorkspace(self, idx))
                 .session // 마지막 탭 = 창 전체
             else
                 .{ .tab = idx },
@@ -9748,7 +9751,7 @@ pub const AppSession = struct {
                 if (a.term >= pane.terms.items.len) break :blk .none;
                 if (pane.terms.items.len > 1) break :blk .term; // 그 Term만
                 if (t.panes.items.len > 1) break :blk .pane; // pane까지
-                break :blk if (self.tabs.items.len == 1) .session else .{ .tab = a.tab };
+                break :blk if (service_view_ops.lastWorkspace(self, a.tab)) .session else .{ .tab = a.tab };
             },
             .window => .session,
         };
@@ -10686,6 +10689,7 @@ pub const AppSession = struct {
             // 자기 merge = no-op(모든 워크스페이스가 이미 dst). src는 안 닫힌다.
             return .{ .moved_surfaces = out_ids[0..0], .from_window = @intCast(@intFromPtr(src)), .to_window = @intCast(@intFromPtr(dst)), .cross_window = false, .revoke_caps = false, .source_window_closed = false };
         }
+        service_view_ops.dropDuplicates(src, dst);
         var hub_move = try @import("control_agent_hub.zig").prepareMove(src, dst, src.tabs.items);
         defer hub_move.deinit();
         // close lock/snapshot/save/unlock callback은 session pointer에 핀된다. reparent 중 이관하면 old callback이
@@ -11045,8 +11049,10 @@ pub const AppSession = struct {
 
     /// live 탭이 모두 종료됐는가(세션/창 종료 판정). 탭이 없으면 false(아직 안 만든 상태).
     pub fn allTabsTerminated(self: *AppSession) bool {
-        if (self.tabs.items.len == 0) return false;
+        // 서비스 화면(docs/service-views.md)은 세지 않는다 — 목록에 서지 않아 그것만 남은 창은 빈 창이다.
+        if (service_view_ops.empty(self)) return false;
         for (self.tabs.items) |tab| {
+            if (tab.service != null) continue;
             for (tab.panes.items) |pane| {
                 for (pane.terms.items) |term| {
                     // 4e web Term은 sentinel core라 `live_initialized=false`지만 종료된 게 아니다 — 살아 있는 web
@@ -11092,10 +11098,11 @@ pub const AppSession = struct {
         if (self.devtools_window and !web_ops.allowedInDevtoolsWindow(action)) return;
         find_ops.syncDiffFind(self);
         const agent_view = @import("app_session/agent_view.zig");
-        if (agent_view.active(self) != null) switch (action) {
+        if (agent_view.onApart(self)) switch (action) {
             // Content shortcuts need a visible workspace. A rejected IME
             // transfer must not leave new content behind the agent screen.
-            .new_term, .new_web_tab, .new_editor_tab, .split_horizontal, .split_vertical => {
+            // 서비스 화면 안의 새 웹 탭은 거기 연다(그 화면은 브라우저 탭만 든다).
+            .new_term, .new_web_tab, .new_editor_tab, .split_horizontal, .split_vertical => if (action != .new_web_tab or agent_view.active(self) != null) {
                 if (!(agent_view.hide(self) catch return)) return;
             },
             // Never rename or regroup an unrelated, previously active card.
@@ -12688,7 +12695,7 @@ pub const AppSession = struct {
             var prev_pinned: bool = false;
             for (order, 0..) |tab_idx, i| {
                 const tab = self.tabs.items[tab_idx];
-                if (tab.agent_view != null) {
+                if (tab.apart()) {
                     depth[i] = 0;
                     matches[i] = false;
                     continue;
@@ -12740,7 +12747,7 @@ pub const AppSession = struct {
         var pending_marker: ?PendingMarkerCard = null;
         for (order, 0..) |tab_idx, i| {
             const tab = self.tabs.items[tab_idx];
-            if (tab.agent_view != null) continue;
+            if (tab.apart()) continue;
             // GL §13.6.1: 보류된 마커 자기 카드가 있고 **이 위치가 그 그룹의 로컬 pin 직접 leaf 멤버가 아니면** 마커 카드를
             // 먼저 flush한다(로컬 pin run이 끝났다는 신호 — 비pin 멤버·자식 subgroup 마커·subtree 끝·핀 리전 경계 모두 해당).
             // 로컬 pin이 0개면 마커 직후 첫 위치에서 바로 flush돼 마커 카드가 여전히 헤더 직후 = **byte-identical**. flush는
@@ -15078,6 +15085,7 @@ pub const AppSession = struct {
                 }
             }
         }
+        if (kind == 1) if (service_view_ops.collapsedRegionAt(self, x_px, y_px)) |region| return service_view_ops.press(self, service_view_ops.serviceOf(region).?);
         // 접힘 상태 좌상단 펼치기 버튼(◧) 클릭 → 펼친다. 사이드바 폭 0이라 inSidebar=false(아래 분기를 안 탐)라 별도 체크.
         if (kind == 1 and self.collapsedToggleRect() != null) {
             const r = self.collapsedToggleRect().?;
@@ -15239,6 +15247,7 @@ pub const AppSession = struct {
                         self.resetCursorBlink();
                         self.metal_dirty = true;
                     },
+                    .slack, .notion, .jira => service_view_ops.press(self, service_view_ops.serviceOf(header_region).?), // 서비스 화면으로(docs/service-views.md)
                     .notifications => notification_ops.openNotificationPanel(self), // 종 클릭 → 인앱 알림 센터 패널(앵커는 단일 출처 헬퍼)
                     .none => if (sidebar_ops.sidebarSlotAt(self, y_px)) |slot| {
                         // 그룹 헤더 row: 클릭=접기 토글 / 드래그=그룹 통째 이동(SG5-1)을 threshold로 구분한다(§7·§9 SG5).
@@ -15324,7 +15333,7 @@ pub const AppSession = struct {
             var leaf_rects: std.ArrayList(PaneTree.LeafRect) = .empty;
             defer leaf_rects.deinit(self.allocator);
             // 에이전트 전용 화면의 pane·탭은 끌지 않는다 — 일반 워크스페이스에 섞이지 않게(docs/agent-control-hub.md).
-            const agent_view_shown = @import("app_session/agent_view.zig").active(self) != null;
+            const agent_view_shown = @import("app_session/agent_view.zig").onApart(self);
             if (tab_ops.activeTabLeafRects(self, self.allocator, self.termRect(), &leaf_rects)) |_| {
                 // ① 탭 바 클릭 → pane 포커스 + Term 탭 전환. 클릭이 호버된 탭의 ✕ zone이면 그 Term을 닫는다
                 //    (focusPaneByPtr+focusTerm로 그 탭을 활성으로 만든 뒤 closeActiveTermOrPane cascade). 단일 panel도
@@ -18161,6 +18170,16 @@ pub const AppSession = struct {
         // resize-edge가 x≈0을 잘못 잡을 수 있어 **먼저** 본다. 토글 위면 호버 배경을 켜고 pointingHand(클릭 가능).
         // 토글 밖이면 끄고 아래 일반 경로로 흐른다. mouse down hit-test(collapsedToggleRect)와 같은 rect로 일치.
         if (self.sidebar_collapsed) {
+            // 서비스 아이콘(◧ 오른쪽) — 떠나면 여기서 끈다(아래 두 단추는 바로 돌아간다).
+            const service_region = service_view_ops.collapsedRegionAt(self, x_px, y_px);
+            self.setHoveredHeaderRegion(service_region orelse .none);
+            if (service_region != null) {
+                self.setHoveredCollapsedToggle(false);
+                self.setHoveredSlot(null);
+                tab_ops.setHoveredTab(self, null);
+                self.clearHoverUrlAnchor();
+                return .link;
+            }
             // 접힘 알림 종(◧ 왼쪽) 호버 — 클릭 가능(알림 패널). ◧보다 먼저(별개 영역, 클릭 우선순위와 일치).
             if (notification_ops.collapsedNotificationRect(self)) |r| {
                 const rx: f64 = @floatFromInt(r.x);
@@ -22612,7 +22631,7 @@ pub const AppSession = struct {
     /// (재빌드 churn 방지 — 아이콘 경계를 넘을 때만 1회). 검색 줄은 caret만 있고 호버 배경 없음(텍스트 입력 영역).
     fn setHoveredHeaderRegion(self: *AppSession, region: chrome.components.sidebar.HeaderRegion) void {
         const next: ?chrome.components.sidebar.HeaderRegion = switch (region) {
-            .toggle_sidebar, .view_options, .new_workspace, .notifications => region,
+            .toggle_sidebar, .view_options, .new_workspace, .notifications, .slack, .notion, .jira => region,
             .search, .none => null,
         };
         if (self.hovered_header_region == next) return;
@@ -23541,7 +23560,7 @@ pub const AppSession = struct {
     /// 폭은 **hover pill 과 같다**(`sidebar_ops.headerIconHoverPlateWidthPx` ≈2.6칸 — 접힌 pill 은 이 rect 를 그대로 그린다).
     /// 예전 2칸이면 보이는 pill 양옆 0.3칸이 hover 도 클릭도 안 됐다. 왼쪽 종 rect(3칸)와는 ≈0.2칸 떨어져 안 겹친다.
     pub fn collapsedToggleRect(self: *const AppSession) ?chrome.draw.Rect {
-        return inspector_sidebar_header_ops.collapsed(self, .toggle);
+        return inspector_sidebar_header_ops.collapsed(self, .toggle_sidebar);
     }
 
     pub fn rawCollapsedToggleRect(self: *const AppSession) ?chrome.draw.Rect {
@@ -98150,4 +98169,442 @@ test "task composer: 글 칸은 누르고 끌어 고르고, 고르는 줄을 누
     try std.testing.expect(!picker.open);
     try std.testing.expectEqual(@as(usize, 1), composer.testing.launches);
     try std.testing.expectEqual(chosen, composer.testing.method.?);
+}
+
+// ── 서비스 화면(docs/service-views.md) ───────────────────────────────────────────────────────────────────────────────
+
+const ServiceViewFixture = struct {
+    const ops = service_view_ops;
+    const home = "https://app.slack.com/client";
+    const thread_tool = "mcp__plugin_slack_slack__slack_read_thread";
+    const channel_tool = "mcp__codex_apps__slack__slack_read_channel";
+    const page_id = "0123456789abcdef0123456789abcdef";
+
+    session: *AppSession,
+    claude: *Term,
+
+    fn init(session: *AppSession) !ServiceViewFixture {
+        ops.testForget();
+        _ = web_osr.setDecidedForTest(true);
+        enable(session);
+        const claude = pane_ops.activePane(session).activeTerm();
+        claude.agent_kind = .claude;
+        return .{ .session = session, .claude = claude };
+    }
+
+    fn enable(session: *AppSession) void {
+        session.loaded_config.config.sidebar.slack = true;
+        session.loaded_config.config.sidebar.notion = true;
+        session.loaded_config.config.sidebar.jira = "acme.atlassian.net";
+        settings_ops.reapplyLoadedConfig(session); // 사이드바가 켠 아이콘만큼 넓어진다
+    }
+
+    /// 훅이 적은 줄 그대로 먹인다(파서부터 배선까지).
+    fn line(self: ServiceViewFixture, text: []const u8) !void {
+        const ev = maru.session.agent_hook_event.parseLine(text) orelse return error.TestUnexpectedResult;
+        _ = agent_ops.testApplyHookEvent(self.session, self.claude, ev);
+    }
+
+    fn read(self: ServiceViewFixture, tool: []const u8, channel: []const u8, ts: []const u8) !void {
+        var buf: [512]u8 = undefined;
+        try self.line(try std.fmt.bufPrint(&buf, "claude\t{{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"{s}\",\"tool_input\":{{\"limit\":100,\"channel_id\":\"{s}\",\"message_ts\":\"{s}\"}}}}", .{ tool, channel, ts }));
+    }
+
+    /// 앞 이동의 여유가 지난 뒤의 창 tick.
+    fn later(session: *AppSession, after_ms: i64) void {
+        ops.tick(session, @as(i64, @intCast(monotonicMs())) + after_ms);
+    }
+
+    /// 그 탭의 페이지가 그 주소에 있다.
+    fn at(session: *AppSession, sid: u64, url: []const u8) !void {
+        try web_osr.testHold(std.testing.allocator, sid);
+        web_osr.testRunning(sid);
+        web_ops.setWebNavState(session, sid, false, false, url);
+        // 불러왔으니 첫 주소는 쓰였다(제품은 창 tick 의 `sendOsrNavigations` 가 비운다).
+        const term = term_ops.termBySurfaceId(session, sid) orelse return error.TestUnexpectedResult;
+        if (term.pending_url) |first| std.testing.allocator.free(first);
+        term.pending_url = null;
+    }
+
+    /// 워크스페이스 목록에 선 카드 수.
+    fn listed(session: *AppSession) usize {
+        var count: usize = 0;
+        for (session.sidebar_rows.items) |row| count += @intFromBool(row == .card);
+        return count;
+    }
+
+    fn tabOf(session: *AppSession, service: maru.session.service_view.Service) ?*Tab {
+        for (session.tabs.items) |tab| if (tab.service) |view| if (view.service == service) return tab;
+        return null;
+    }
+
+    /// 화면에 그려진 그 아이콘을 실제로 누른다.
+    fn click(session: *AppSession, service: maru.session.service_view.Service) !void {
+        const plate = ops.plateOf(session, service) orelse return error.TestUnexpectedResult;
+        const x: f64 = plate.x + plate.w / 2;
+        const y: f64 = @max(plate.y, 0) + 2;
+        session.mouse(1, x, y, 0, 0);
+        session.mouse(2, x, y, 0, 0);
+    }
+};
+
+test "service view: 아이콘이 그 화면을 열고 다시 누르면 보던 워크스페이스로 돌아온다 — 두 목록 어디에도 서지 않는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    _ = try ServiceViewFixture.init(session);
+    const first = tab_ops.activeTab(session);
+    const second = try tab_ops.newTab(session);
+    first.pinned = true; // 고정이 있으면 카드 위치 계산이 갈린다
+    try sidebar_ops.rebuildSidebar(session);
+
+    try ServiceViewFixture.click(session, .slack);
+    const slack = ServiceViewFixture.tabOf(session, .slack) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(slack, tab_ops.activeTab(session));
+    try std.testing.expectEqual(@as(usize, 3), session.tabs.items.len);
+    try std.testing.expectEqual(session.tabs.items.len, session.app_window.tabs.len);
+    try std.testing.expectEqualStrings(ServiceViewFixture.home, slack.activeTerm().pending_url.?);
+    // 워크스페이스 목록 · 검색 · 번호 이동에 없다.
+    try std.testing.expectEqual(@as(usize, 2), ServiceViewFixture.listed(session));
+    try std.testing.expect(!tab_ops.tabMatchesSearch(session, slack, ""));
+    try std.testing.expect(!tab_ops.tabMatchesSearch(session, slack, "slack"));
+    try std.testing.expectEqual(@as(?usize, null), @import("app_session/agent_view.zig").ordinaryIndex(session, 2));
+
+    // 다시 누르면 보던 곳. 화면은 남아 있고 또 만들지 않는다.
+    try ServiceViewFixture.click(session, .slack);
+    try std.testing.expectEqual(second, tab_ops.activeTab(session));
+    try ServiceViewFixture.click(session, .slack);
+    try std.testing.expectEqual(slack, tab_ops.activeTab(session));
+    try std.testing.expectEqual(@as(usize, 3), session.tabs.items.len);
+
+    // 다른 서비스로 건너갔다 돌아와도 돌아갈 곳은 워크스페이스다.
+    try ServiceViewFixture.click(session, .jira);
+    const jira = ServiceViewFixture.tabOf(session, .jira).?;
+    try std.testing.expectEqualStrings("https://acme.atlassian.net/jira", jira.activeTerm().pending_url.?);
+    try ServiceViewFixture.click(session, .jira);
+    try std.testing.expectEqual(second, tab_ops.activeTab(session));
+
+    // 새 워크스페이스는 서비스 화면 앞에 선다.
+    const third = try tab_ops.newTab(session);
+    try std.testing.expectEqual(third, session.tabs.items[2]);
+    try std.testing.expect(session.tabs.items[3].service != null and session.tabs.items[4].service != null);
+    try std.testing.expectEqual(third.activeTerm().surface, session.app_window.active().?);
+
+    // 그 화면에서 새 터미널을 열면 워크스페이스로 돌아가 거기 연다. 새 웹 탭은 그 화면에 연다.
+    try ServiceViewFixture.click(session, .slack);
+    session.dispatchAppAction(.new_term);
+    try std.testing.expectEqual(third, tab_ops.activeTab(session));
+    try std.testing.expectEqual(@as(usize, 2), third.activePane().terms.items.len);
+    try std.testing.expectEqual(@as(usize, 1), slack.activePane().terms.items.len);
+}
+
+test "service view: 켠 아이콘만 서고, 폭이 모자라면 뒤에서부터 빠지며, 접은 사이드바에서도 눌린다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const ops = ServiceViewFixture.ops;
+    ops.testForget();
+    const Service = maru.session.service_view.Service;
+    // 기본은 모두 끔이다. 회사 주소가 아니면 Jira 는 서지 않는다.
+    for (Service.all) |service| try std.testing.expect(!ops.enabled(session, service) and ops.iconCol(session, service) == null);
+    session.loaded_config.config.sidebar.jira = "acme.example.test";
+    try std.testing.expect(!ops.enabled(session, .jira));
+    // 기본 폭에서는 자리가 없다 — 켜면 사이드바의 최소 폭이 늘어 셋이 모두 선다.
+    const narrow = session.sidebar_width_pt;
+    ServiceViewFixture.enable(session);
+    try std.testing.expect(session.sidebar_width_pt > narrow);
+    for (Service.all) |service| try std.testing.expect(ops.plateOf(session, service) != null);
+    sidebar_ops.setSidebarWidthPx(session, 0); // 사람이 끝까지 좁혀도 그렇다
+    for (Service.all) |service| try std.testing.expect(ops.plateOf(session, service) != null);
+
+    session.sidebar_width_px = 40 * session.cell_width_px;
+    const bell = maru.cell_text.sidebarBellCol(40);
+    try std.testing.expectEqual(@as(?u16, bell - 8), ops.iconCol(session, .slack));
+    try std.testing.expectEqual(@as(?u16, bell - 5), ops.iconCol(session, .notion));
+    try std.testing.expectEqual(@as(?u16, bell - 2), ops.iconCol(session, .jira));
+    // 끈 것의 자리는 남지 않는다.
+    session.loaded_config.config.sidebar.notion = false;
+    try std.testing.expectEqual(@as(?u16, bell - 5), ops.iconCol(session, .slack));
+    session.loaded_config.config.sidebar.notion = true;
+
+    // 이웃 판과 겹치지 않고 신호등을 덮지 않는다. 좁히면 Jira, Notion, Slack 순으로 빠진다.
+    var seen: usize = 3;
+    var cols: u32 = 40;
+    while (cols >= maru.cell_text.sidebar_header_min_cols) : (cols -= 1) {
+        session.sidebar_width_px = cols * session.cell_width_px;
+        var count: usize = 0;
+        var right: f32 = sidebar_ops.headerIconHoverPlateRect(session, .notifications).?.x;
+        var at = Service.all.len;
+        while (at > 0) {
+            at -= 1;
+            const plate = ops.plateOf(session, Service.all[at]) orelse {
+                try std.testing.expectEqual(@as(usize, 0), count); // 뒤에서부터 빠진다
+                continue;
+            };
+            try std.testing.expect(plate.x + plate.w <= right + 0.5);
+            try std.testing.expect(plate.x >= @as(f32, @floatFromInt(layout_math.ptToPx(traffic_light_clearance_pt, session.scale_milli))));
+            right = plate.x;
+            count += 1;
+        }
+        try std.testing.expect(count <= seen);
+        seen = count;
+    }
+    try std.testing.expectEqual(@as(usize, 0), seen);
+
+    // 접으면 ◧ 오른쪽에 서고 거기서도 눌린다. 그 자리로는 창이 끌리지 않는다.
+    session.sidebar_width_px = 40 * session.cell_width_px;
+    sidebar_ops.toggleSidebarCollapsed(session);
+    try std.testing.expectEqual(@as(?u16, session.collapsedToggleCol() + 3), ops.iconCol(session, .slack));
+    const plate = ops.plateOf(session, .slack).?;
+    const toggle = session.collapsedToggleRect().?;
+    try std.testing.expect(plate.x >= @as(f32, @floatFromInt(toggle.x + @as(i32, @intCast(toggle.w)))) - 0.5);
+    try std.testing.expect(!workspace_ops.isWindowDragRegion(session, plate.x + plate.w / 2, 3));
+    try std.testing.expectEqual(CursorKind.link, session.hoverCursor(plate.x + plate.w / 2, 3, 0));
+    try std.testing.expect(session.hovered_header_region == .slack);
+    _ = session.hoverCursor(plate.x + plate.w * 8, 3, 0);
+    try std.testing.expect(session.hovered_header_region == null);
+    try ServiceViewFixture.click(session, .slack);
+    try std.testing.expect(tab_ops.activeTab(session).service != null and session.sidebar_collapsed);
+}
+
+test "service view: 읽은 자리는 점으로만 알리고, 화면은 열 때와 보이는 동안에만 옮긴다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const Fx = ServiceViewFixture;
+    const fx = try Fx.init(session);
+    const mine = tab_ops.activeTab(session);
+    const agent = &session.loaded_config.config.agent;
+
+    // 끄면 · 아이콘이 없으면 · 지난 기록이면 적지 않는다.
+    try std.testing.expect((maru.config.theme.AgentConfig{}).follow_services);
+    agent.follow_services = false;
+    try fx.read(Fx.thread_tool, "C1", "1.1");
+    try std.testing.expect(Fx.ops.testWaiting(.slack) == null);
+    agent.follow_services = true;
+    session.loaded_config.config.sidebar.slack = false;
+    try fx.read(Fx.thread_tool, "C1", "1.1");
+    try std.testing.expect(Fx.ops.testWaiting(.slack) == null);
+    session.loaded_config.config.sidebar.slack = true;
+    fx.claude.hook.backlog_catchup = true;
+    try fx.read(Fx.thread_tool, "C1", "1.1");
+    fx.claude.hook.backlog_catchup = false;
+    try std.testing.expect(Fx.ops.testWaiting(.slack) == null);
+
+    // 읽으면 점만 켠다 — 탭을 만들지도 보던 화면을 옮기지도 않는다. 창 tick 이 다시 그린다(제품의 배선).
+    web_ops.tickWebOsr(session);
+    const quiet = session.gpu_quads.items.len;
+    try fx.read(Fx.thread_tool, "C1", "1.1");
+    web_ops.tickWebOsr(session);
+    try std.testing.expectEqual(quiet + 1, session.gpu_quads.items.len);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+    try std.testing.expectEqual(mine, tab_ops.activeTab(session));
+
+    // Slack 은 제 회사 번호를 첫 화면에서 알게 되므로, 연 뒤에 옮긴다. 로그인 화면에서는 기다린다.
+    try Fx.click(session, .slack);
+    const slack = Fx.tabOf(session, .slack).?;
+    const sid = slack.activeTerm().surfaceId();
+    try std.testing.expectEqualStrings(Fx.home, slack.activeTerm().pending_url.?);
+    Fx.later(session, 5_000);
+    try std.testing.expect(web_osr.testLastUrl(sid) == null);
+    session.osr_key_target = sid; // 막 연 화면은 키를 쥔다 — 그래도 누른 사람이 원한 이동이다
+    try Fx.at(session, sid, "https://slack.com/signin");
+    Fx.later(session, 6_000);
+    try std.testing.expect(web_osr.testLastUrl(sid) == null);
+    web_ops.setWebNavState(session, sid, false, false, Fx.home ++ "/T1/C9");
+    Fx.later(session, 7_000);
+    try std.testing.expectEqualStrings(Fx.home ++ "/T1/C1/thread/C1-1.1", web_osr.testLastUrl(sid).?);
+    try std.testing.expect(Fx.ops.testWaiting(.slack) == null);
+
+    // 사람이 그 화면을 쓰는 동안은 두고 점만 켠다. 한 번 더 누르면 돌아가지 않고 그리로 간다.
+    try fx.read(Fx.channel_tool, "C3", "");
+    Fx.later(session, 20_000);
+    try std.testing.expectEqualStrings(Fx.home ++ "/T1/C1/thread/C1-1.1", web_osr.testLastUrl(sid).?);
+    try Fx.click(session, .slack);
+    try std.testing.expectEqual(slack, tab_ops.activeTab(session));
+    Fx.later(session, 20_000);
+    try std.testing.expectEqualStrings(Fx.home ++ "/T1/C3", web_osr.testLastUrl(sid).?);
+    // 그 자리를 다시 읽는 것은 새 소식이 아니다 — 다음 누름은 돌아가는 것이다.
+    web_ops.setWebNavState(session, sid, false, false, Fx.home ++ "/T1/C3");
+    try fx.read(Fx.channel_tool, "C3", "");
+    try std.testing.expect(Fx.ops.testWaiting(.slack) == null);
+    try Fx.click(session, .slack);
+    try std.testing.expectEqual(mine, tab_ops.activeTab(session));
+
+    // 가려진 화면은 옮기지 않는다. 이어 읽으면 마지막 것만 남는다. 보이는데 쓰지 않으면(다른 창에 있다) 저절로 따라간다.
+    session.osr_key_target = 0;
+    try fx.read(Fx.channel_tool, "C4", "");
+    try fx.read(Fx.channel_tool, "C5", "");
+    Fx.later(session, 40_000);
+    try std.testing.expectEqualStrings(Fx.home ++ "/T1/C3", web_osr.testLastUrl(sid).?);
+    try Fx.click(session, .slack);
+    Fx.later(session, 40_000);
+    try std.testing.expectEqualStrings(Fx.home ++ "/T1/C5", web_osr.testLastUrl(sid).?);
+    try fx.read(Fx.channel_tool, "C6", "");
+    Fx.later(session, 60_000);
+    try std.testing.expectEqualStrings(Fx.home ++ "/T1/C6", web_osr.testLastUrl(sid).?);
+
+    // 기능을 끄면 기다리던 자리도 잊는다.
+    try fx.read(Fx.channel_tool, "C7", "");
+    agent.follow_services = false;
+    Fx.later(session, 80_000);
+    try std.testing.expect(Fx.ops.testWaiting(.slack) == null);
+    try std.testing.expectEqualStrings(Fx.home ++ "/T1/C6", web_osr.testLastUrl(sid).?);
+}
+
+test "service view: ntn 과 Jira 도구가 읽은 자리는 그 주소로 바로 연다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const Fx = ServiceViewFixture;
+    const fx = try Fx.init(session);
+    try fx.line("claude\t{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ntn pages get " ++ Fx.page_id ++ "\"}}");
+    try fx.line("claude\t{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__plugin_atlassian_atlassian__getJiraIssue\",\"tool_input\":{\"cloudId\":\"acme.atlassian.net\",\"issueIdOrKey\":\"PAY-12\"}}");
+    try Fx.click(session, .notion);
+    try std.testing.expectEqualStrings("https://app.notion.com/p/" ++ Fx.page_id, Fx.tabOf(session, .notion).?.activeTerm().pending_url.?);
+    try std.testing.expect(Fx.ops.testWaiting(.notion) == null);
+    try Fx.click(session, .notion);
+    try std.testing.expect(tab_ops.activeTab(session).service == null);
+    // Slack 은 로그인해야 자리의 주소를 안다. 기다리는 동안 다시 누르면 나갈 수 있고, 그 자리는 잊지 않는다.
+    try fx.read(Fx.thread_tool, "C1", "1.1");
+    try Fx.click(session, .slack);
+    try std.testing.expect(tab_ops.activeTab(session) == Fx.tabOf(session, .slack).?);
+    try Fx.click(session, .slack);
+    try std.testing.expect(tab_ops.activeTab(session).service == null and Fx.ops.testWaiting(.slack) != null);
+    try Fx.click(session, .jira);
+    try std.testing.expectEqualStrings("https://acme.atlassian.net/browse/PAY-12", Fx.tabOf(session, .jira).?.activeTerm().pending_url.?);
+}
+
+test "service view: 앱을 다시 켜도 아이콘으로만 남고, 아이콘을 끄거나 다른 것이 섞이면 목록으로 나온다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const Fx = ServiceViewFixture;
+    var fx = try Fx.init(session);
+    try Fx.click(session, .slack);
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const window = try workspace_ops.captureWorkspaceWindow(session, arena.allocator(), true, null);
+    const wire = try maru.session.workspace.serialize(allocator, .{ .windows = &.{window} });
+    defer allocator.free(wire);
+    try std.testing.expect(std.mem.indexOf(u8, wire, " service=\"slack\"") != null);
+    var parsed = try maru.session.workspace.parse(allocator, wire);
+    defer parsed.deinit();
+    try session.applyWorkspaceWindow(parsed.workspace.windows[0]);
+    const slack = Fx.tabOf(session, .slack) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(usize, 2), session.tabs.items.len);
+    try std.testing.expectEqual(slack, session.tabs.items[1]);
+    fx.claude = session.tabs.items[0].activeTerm(); // 앞의 것은 복원이 치웠다
+    fx.claude.agent_kind = .claude;
+
+    // 되살린 탭은 제 옛 주소를 불러온 뒤에 옮긴다 — 먼저 옮기면 옛 주소가 뒤따라 덮는다.
+    const page = slack.activeTerm();
+    allocator.free(page.pending_url.?);
+    page.pending_url = try allocator.dupe(u8, Fx.home ++ "/T1/C9");
+    if (tab_ops.activeTab(session) != slack) try Fx.click(session, .slack);
+    try fx.read(Fx.channel_tool, "C2", "");
+    Fx.later(session, 5_000);
+    try std.testing.expect(Fx.ops.testWaiting(.slack) != null);
+    try Fx.at(session, page.surfaceId(), Fx.home ++ "/T1/C9");
+    Fx.later(session, 5_000);
+    try std.testing.expectEqualStrings(Fx.home ++ "/T1/C2", web_osr.testLastUrl(page.surfaceId()).?);
+
+    // 터미널이 섞이면 보통 워크스페이스다.
+    try pane_ops.newTermInActivePane(session);
+    try std.testing.expect(slack.service == null and tab_ops.activeTab(session) == slack);
+    try sidebar_ops.rebuildSidebar(session);
+    try std.testing.expectEqual(@as(usize, 2), Fx.listed(session));
+
+    // 설정에서 아이콘을 끄면 닿을 길이 없다 — 창 tick 이 목록으로 돌려보낸다.
+    try Fx.click(session, .slack);
+    const again = Fx.tabOf(session, .slack) orelse return error.TestUnexpectedResult;
+    session.loaded_config.config.sidebar.slack = false;
+    web_ops.tickWebOsr(session);
+    try std.testing.expect(again.service == null);
+}
+
+test "service view: 마지막 워크스페이스를 닫으면 창을 닫는다 — 서비스 화면만 남기지 않고, 그 화면을 닫는 것은 창을 닫지 않는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const Fx = ServiceViewFixture;
+    _ = try Fx.init(session);
+    const mine = tab_ops.activeTab(session);
+    try Fx.click(session, .slack);
+    // 그 화면의 닫기는 그 화면만 닫는다.
+    try std.testing.expect(session.resolveCloseScope(.term_or_pane) == .tab);
+    try std.testing.expect(workspace_ops.resolveWorkspaceScope(session) == .tab);
+    tab_ops.closeTab(session, 1);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+    try std.testing.expectEqual(mine, tab_ops.activeTab(session));
+    try std.testing.expect(!session.ended_seen);
+
+    try Fx.click(session, .slack);
+    try Fx.click(session, .slack);
+    try std.testing.expectEqual(mine, tab_ops.activeTab(session));
+    try std.testing.expect(session.resolveCloseScope(.term_or_pane) == .session);
+    try std.testing.expect(workspace_ops.resolveWorkspaceScope(session) == .session);
+    try std.testing.expect(!web_ops.sessionHasWebBrowser(session)); // 다시 열면 그 자리다 — 묻지 않는다
+    tab_ops.closeTab(session, 0);
+    try std.testing.expect(session.ended_seen);
+}
+
+test "service view: 셸이 끝나거나 창을 옮기고 합쳐도, 서비스 화면만 남은 창이나 목록에 나온 서비스 화면이 생기지 않는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const Fx = ServiceViewFixture;
+    const first = try w6jSession(allocator);
+    defer allocator.destroy(first);
+    const second = try w6jSession(allocator);
+    defer allocator.destroy(second);
+    const third = try w6jSession(allocator);
+    defer allocator.destroy(third);
+    defer web_osr.testForget(allocator);
+    defer first.deinit();
+    defer second.deinit();
+    defer third.deinit();
+    for ([_]*AppSession{ first, second, third }) |session| {
+        _ = try Fx.init(session);
+        try Fx.click(session, .slack);
+    }
+
+    // 마지막 셸이 끝나면 창이 끝난다 — 서비스 화면을 살아 있는 탭으로 치지 않는다.
+    try std.testing.expect(!first.allTabsTerminated());
+    first.tabs.items[0].activeTerm().rt.terminated = true;
+    try std.testing.expect(first.allTabsTerminated());
+    first.tabs.items[0].activeTerm().rt.terminated = false;
+
+    // 서비스 화면은 다른 창으로 옮기지 않는다. 마지막 워크스페이스를 옮기면 남은 창은 닫는다.
+    var ids: [64]u64 = undefined;
+    try std.testing.expectError(error.UnsupportedMove, workspace_ops.moveWorkspaceToSession(first, second, 1, &ids));
+    const moved = try workspace_ops.moveWorkspaceToSession(first, second, 0, &ids);
+    try std.testing.expect(moved.source_window_closed and first.ended_seen);
+    try std.testing.expectEqual(@as(usize, 2), Fx.listed(second));
+
+    // 두 창에 다 있으면 합친 창에는 하나다. 워크스페이스는 모두 온다.
+    try Fx.click(third, .jira);
+    _ = try AppSession.mergeSessionInto(third, second, &ids);
+    try std.testing.expect(third.ended_seen);
+    try std.testing.expectEqual(@as(usize, 3), Fx.listed(second));
+    try std.testing.expectEqual(@as(usize, 5), second.tabs.items.len);
+    try std.testing.expect(second.tabs.items[3].service != null and second.tabs.items[4].service != null);
+    try std.testing.expect(Fx.tabOf(second, .slack) != null and Fx.tabOf(second, .jira) != null);
 }

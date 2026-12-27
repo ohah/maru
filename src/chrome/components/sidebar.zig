@@ -395,7 +395,8 @@ pub fn headerSearchBandTop(header_height_px: u32, icon_band_px: u32, cell_height
 /// (닫기·최소화·확대) 영역이라 none(macOS가 클릭 소비). **검색 줄(마지막 줄)**: 전체 폭 검색 입력. 사이 빈 줄·헤더 밖·
 /// 폭/cell 0·비유한·cols<13(아이콘 4개가 안 들어감)은 none. 영역 경계는 buildSidebarHeaderFrame이 glyph를 그리는 cell
 /// row/col(floor cols)과 정확히 같게 잡는다 — 안 그리면 hit-test도 none(그려진 것=클릭되는 것 단일 출처).
-pub const HeaderRegion = enum { none, search, view_options, new_workspace, toggle_sidebar, notifications };
+/// `slack`·`notion`·`jira` 는 서비스 화면 아이콘(docs/service-views.md)이다 — 켠 것만, 자리가 있을 때만 서므로 macOS 호스트가 판으로 가리고 `headerHit` 은 내지 않는다.
+pub const HeaderRegion = enum { none, search, view_options, new_workspace, toggle_sidebar, notifications, slack, notion, jira };
 /// 헤더 glyph 4개(종·◧·⚙·+)가 들어가는 최소 열 수 — 이보다 좁으면 아이콘을 안 그리고 hit-test 도 none(그려진 것 = 클릭되는 것).
 /// 호스트가 아이콘 판(hover pill)을 그리거나 그 판으로 판정을 넓힐 때도 이 값을 쓴다.
 pub const header_icon_min_cols: u16 = 13;

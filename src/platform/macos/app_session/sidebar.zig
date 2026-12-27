@@ -30,6 +30,7 @@ const spinner_wave = app_session_mod.spinner_wave;
 const git_ops = @import("git.zig");
 const agent_ops = @import("agent.zig");
 const notification_ops = @import("notification.zig");
+const services = @import("service_view.zig");
 // 헤더 아이콘 줄의 **정의는 공유 모듈이 소유한다**(`platform/cell_text.zig`) — Windows 사이드바가
 // 같은 줄을 그린다(W8.8⒝). 여기는 `AppSession` 에서 필드를 꺼내 넘기는 껍질만 남는다.
 const cell_text = maru.cell_text;
@@ -122,7 +123,7 @@ pub fn sidebarHeaderIconRowCenterPx(self: *const AppSession) u32 {
 ///
 /// 띠는 폰트와 무관한 28pt(접힘 30pt)라 **기본 폰트에서는 띠가 높이를 정한다**(1x 28 · 2x 55, 접힘 30 · 59). 디자인 높이는
 /// 작은 폰트(1.7ch < 띠)에서, 잉크 하한은 띠보다 큰 폰트에서만 걸린다 — 세 갈래는 아래 단위 테스트가 숫자로 본다.
-fn headerIconHoverPlateVertical(self: *const AppSession) HoverPlateVertical {
+pub fn headerIconHoverPlateVertical(self: *const AppSession) HoverPlateVertical {
     return hoverPlateVerticalPx(sidebarHeaderIconRowTopPx(self), self.cell_width_px, self.cell_height_px, self.titlebar_strip_px);
 }
 
@@ -176,6 +177,7 @@ pub fn headerIconCenterXPx(self: *const AppSession, region: chrome.components.si
         .view_options => .{ sb.headerIconCol(.view_options, cols), 1 },
         .new_workspace => .{ sb.headerIconCol(.new_workspace, cols), 1 },
         .notifications => .{ cell_text.sidebarBellCol(@intCast(@min(cols, std.math.maxInt(u16)))), cell_text.sidebar_bell_cols },
+        .slack, .notion, .jira => .{ services.iconCol(self, services.serviceOf(region).?) orelse return null, 1 },
         .search, .none => return null,
     };
     // 판 중심 = 그려진 글리프 중심. 크게 구운 아이콘은 **한 칸** quad 를 키워 차지한 칸들의 가운데에 그린다 — 그 이동
@@ -220,7 +222,7 @@ pub fn headerRegionAt(self: *const AppSession, x_px: f64, y_px: f64) chrome.comp
         if (dx * dx + dy * dy < r * r and !toggleInkContains(self, x_px, y_px)) return .notifications;
     }
     if (plateContains(headerIconHoverPlateRect(self, zone), x_px, y_px)) return zone;
-    for ([_]sb.HeaderRegion{ .notifications, .toggle_sidebar, .view_options, .new_workspace }) |r| {
+    for ([_]sb.HeaderRegion{ .notifications, .toggle_sidebar, .view_options, .new_workspace, .slack, .notion, .jira }) |r| {
         if (plateContains(headerIconHoverPlateRect(self, r), x_px, y_px)) return r;
     }
     return zone;
@@ -268,12 +270,12 @@ pub fn sidebarSearchGlyphOriginY(self: *const AppSession) u32 {
 /// 겹치지 않는 하한. 아이콘은 cell 폭에 비례하므로 고정 sidebar_min_pt(120)로는 큰 폰트에서 신호등과 겹친다 — 신호등
 /// 클리어런스 + 13칸을 px로 잡아 pt 환산한 값과 sidebar_min_pt 중 큰 쪽이다. 13칸 = 알림 그룹의 좌단(펼침 헤더의 종
 /// 글리프 좌단 `cols-12`, 종 점유 `cols-12·cols-11`, 우상단 배지 `cols-10`)까지를 클리어런스 오른쪽에 둔다 — 예전 10칸은
-/// ◧(`cols-8`)까지만 잡아 종+배지가 신호등과 겹쳤다(사용자 피드백). **단 sidebar_max_pt를 넘지 않게 cap**(clamp 하한이 상한을 넘으면
+/// ◧(`cols-8`)까지만 잡아 종+배지가 신호등과 겹쳤다(사용자 피드백). 서비스 아이콘(docs/service-views.md)을 켜면 그 자리만큼 는다. **단 sidebar_max_pt를 넘지 않게 cap**(clamp 하한이 상한을 넘으면
 /// std.math.clamp가 assert로 패닉 — 거대 폰트에선 max 우선). 폭을 정하는 **모든 경로**(드래그 setSidebarWidthPx·메트릭 변경
 /// refreshCellMetrics)가 공유하는 단일 출처라 어느 경로로도 겹침이 새지 않는다.
 pub fn sidebarMinPt(self: *const AppSession) u32 {
     if (self.scale_milli == 0) return sidebar_min_pt;
-    const header_min_px = layout_math.ptToPx(traffic_light_clearance_pt, self.scale_milli) + 13 * self.cell_width_px;
+    const header_min_px = layout_math.ptToPx(traffic_light_clearance_pt, self.scale_milli) + (13 + services.roomCols(self)) * self.cell_width_px;
     return @min(@max(sidebar_min_pt, header_min_px * 1000 / self.scale_milli), sidebar_max_pt);
 }
 
@@ -1460,6 +1462,7 @@ pub fn rebuildSidebar(self: *AppSession) !void {
             .layer = 0,
         }) catch {};
     }
+    services.appendQuads(self);
 }
 
 pub fn sidebarScissorPx(
@@ -2895,7 +2898,7 @@ pub fn buildSidebarHeaderDrawList(self: *AppSession, part: HeaderPart) !?rendere
     // 아이콘 glyph col은 sidebar.headerIconCol 단일 출처(배지·hit-test와 공유 — 종은 2칸 이모지라 별도 cols-12).
     if (part == .icons) {
         // **공유 모듈이 그린다** — 종·◧·⚙·＋ 의 열과 배지 규칙은 `cell_text` 가 단일 출처로 소유한다.
-        _ = try cell_text.appendSidebarHeaderIcons(self.allocator, &cells, cols, fg, self.notification_unread);
+        if (try cell_text.appendSidebarHeaderIcons(self.allocator, &cells, cols, fg, self.notification_unread)) _ = try services.appendIcons(self, &cells, fg);
         return renderer.DrawList{
             .size = .{ .cols = cols, .rows = 1 },
             .cursor = .{ .row = 0, .col = 0 },
@@ -3030,8 +3033,9 @@ pub fn buildCollapsedToggleDrawList(self: *AppSession) !?renderer.DrawList {
     // 같은 세로 자리(`sidebarHeaderIconRowTopPx` — 셀 origin_y)에 선다.
     try appendBellAndBadge(self, &cells, bell_col, fg, false); // 접힘: 종 좌측 텍스트 배지(터미널 위라 quad 부적합)
     try cells.append(self.allocator, .{ .row = 0, .col = btn_col, .codepoint = sidebar_toggle_codepoint, .style = .{ .foreground = fg } });
+    const last_col = try services.appendIcons(self, &cells, fg) orelse btn_col;
     return renderer.DrawList{
-        .size = .{ .cols = btn_col + 2, .rows = 1 }, // ◧(가장 오른쪽, 1칸) + 여유 1칸
+        .size = .{ .cols = last_col + 2, .rows = 1 }, // 가장 오른쪽 아이콘(1칸) + 여유 1칸
         .cursor = .{ .row = 0, .col = 0 },
         .dirty = null,
         .cells = try cells.toOwnedSlice(self.allocator),

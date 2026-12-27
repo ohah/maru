@@ -470,6 +470,34 @@ fn createTabWithView(
     return tab;
 }
 
+/// 서비스 화면(docs/service-views.md)을 만든다 — 브라우저 탭 하나다. 전용 화면이라 목록의 맨 뒤에 붙고, 보던 화면은 부르는 쪽이 옮긴다.
+pub fn createServiceTab(self: *AppSession, view: maru.session.service_view.View, url: []const u8) !*Tab {
+    const term = try web_ops.createWebTerm(self, .browser);
+    errdefer term_ops.destroyTerm(self, term);
+    term.pending_url = try self.allocator.dupe(u8, url); // 이제 탭이 놓는다(`destroyTerm`·소비)
+    const pane = try self.allocator.create(Pane);
+    errdefer self.allocator.destroy(pane);
+    pane.* = .{};
+    errdefer pane.terms.deinit(self.allocator);
+    try pane.terms.append(self.allocator, term);
+    const tab = try self.allocator.create(Tab);
+    errdefer self.allocator.destroy(tab);
+    tab.* = .{ .service = view, .top_level = true };
+    errdefer tab.panes.deinit(self.allocator);
+    try tab.panes.append(self.allocator, pane);
+    tab.tree = .{ .leaf = pane };
+    try self.tabs.ensureUnusedCapacity(self.allocator, 1);
+    try self.surface_ptrs.ensureUnusedCapacity(self.allocator, 1);
+    // 이 아래는 실패하지 않는다.
+    self.tabs.appendAssumeCapacity(tab);
+    self.surface_ptrs.appendAssumeCapacity(term.surface);
+    self.app_window.tabs = self.surface_ptrs.items; // 저장 자리가 바뀌었을 수 있다
+    pane_ops.resizeTabPanes(self, tab);
+    self.metal_dirty = true;
+    self.workspaceChanged(.topology);
+    return tab;
+}
+
 /// Same terminal runtime, a separate presentation category. Creation and marking
 /// finish in one GUI transaction before a new frame can be published.
 pub fn createAgentTab(self: *AppSession, request: maru.pty.SpawnRequest, size: terminal.Size, queue_capacity: usize, title: []const u8, command: []const u8, identity: maru.session.workspace.AgentView) !*Tab {
@@ -479,7 +507,7 @@ pub fn createAgentTab(self: *AppSession, request: maru.pty.SpawnRequest, size: t
 /// A dedicated suffix is outside both the group and the new-workspace region.
 pub fn workspaceInsertionIndex(self: *const AppSession) usize {
     var end = self.tabs.items.len;
-    while (end > 0 and self.tabs.items[end - 1].agent_view != null) end -= 1;
+    while (end > 0 and self.tabs.items[end - 1].apart()) end -= 1;
     return self.firstGroupStartInRegion(countPinnedTabs(self), end) orelse end;
 }
 
@@ -592,8 +620,8 @@ pub fn closeTab(self: *AppSession, index: usize) void {
     // sidebar tab/group payload는 index/marker를 mouse-down 시점에 고정한다. source close 뒤 late drag/up이
     // 당겨진 index의 다른 workspace를 움직이지 않도록 collection mutation보다 먼저 공용 gesture를 끊는다.
     self.cancelPointerGesture();
-    if (self.tabs.items.len == 1) {
-        // 마지막 탭 = 창 닫기. 종료 latch는 latchSessionClose 단일 출처(빨간 버튼 확인 경로와 공유) — 탭은 deinit이 정리.
+    if (@import("service_view.zig").lastWorkspace(self, index)) {
+        // 마지막 탭 = 창 닫기(서비스 화면만 남는 것도 — 그것은 목록에 서지 않아 사람에게는 빈 창이다). 종료 latch는 latchSessionClose 단일 출처(빨간 버튼 확인 경로와 공유) — 탭은 deinit이 정리.
         self.latchSessionClose();
         return;
     }
@@ -617,11 +645,11 @@ pub fn closeTab(self: *AppSession, index: usize) void {
     // teardown — destroyTabStandalone가 모든 panel destroyPane(closeAndDetach → reader join → surface deinit
     // → free) + tree split 노드 해제 + panes/Tab 해제. tabs/surface_ptrs는 위에서 이미 뺐다(이 헬퍼는 컬렉션을
     // 안 건드림). applyWorkspaceWindow와 같은 teardown 단일 출처라 순서가 갈라지지 않는다.
-    const was_agent = tab.agent_view != null;
+    const was_apart = tab.apart();
     destroyTabStandalone(self, tab);
 
     self.app_window.active_tab = reselectAfterClose(index, self.app_window.active_tab, self.tabs.items.len);
-    if (closes_shown) @import("agent_view.zig").settleAfterClose(self, index, was_agent);
+    if (closes_shown) @import("agent_view.zig").settleAfterClose(self, index, was_apart);
     pane_ops.recomputeActivePaneRect(self); // 새 활성 탭의 활성 panel rect로 좌표 origin 갱신
     // 이 탭의 Pane/split 노드가 해제됐으니 stale 호버·divider 포인터를 비워야 하는데, 위 destroyTabStandalone의
     // destroyPane 루프가 invalidateForFreedPane(S1 chokepoint)으로 이미 처리했다(다음 이동이 재설정).
@@ -732,7 +760,7 @@ pub fn detachTabForMove(self: *AppSession, index: usize, defer_rebuild: bool, cl
     }
     const left_shown = index == self.app_window.active_tab;
     self.app_window.active_tab = reselectAfterClose(index, self.app_window.active_tab, self.tabs.items.len);
-    if (left_shown) @import("agent_view.zig").settleAfterClose(self, index, tab.agent_view != null);
+    if (left_shown) @import("agent_view.zig").settleAfterClose(self, index, tab.apart());
     pane_ops.recomputeActivePaneRect(self);
     self.normalizePinnedFromGroups(); // 잔존 탭 멤버 pin 재동기(closeTab tail 동형 — src 측 재정규화 §1.4)
     self.floatLocalPinsAllGroups();
@@ -782,7 +810,7 @@ pub fn adoptTab(self: *AppSession, tab: *Tab, defer_rebuild: bool) !void {
     try self.surface_ptrs.ensureUnusedCapacity(self.allocator, 1);
     // 2) infallible: createTab tail과 같은 삽입점(비고정 리전 첫 마커 앞). 병렬 배열을 같은 인덱스에 insert해 정합 유지.
     const previous = if (self.tabs.items.len != 0) activeTab(self) else null;
-    const insert_at = if (tab.agent_view != null) self.tabs.items.len else workspaceInsertionIndex(self);
+    const insert_at = if (tab.apart()) self.tabs.items.len else workspaceInsertionIndex(self);
     self.tabs.insertAssumeCapacity(insert_at, tab);
     self.surface_ptrs.insertAssumeCapacity(insert_at, tab.activeTerm().surface);
     self.app_window.tabs = self.surface_ptrs.items;
@@ -1326,7 +1354,7 @@ pub fn visibleTab(self: *const AppSession, display_slot: usize) ?usize {
 /// 탭이 검색어에 매칭하는가 — 이름(라벨)·git 브랜치·폴더(cwd) 중 하나라도 query를 포함(ASCII 대소문자 무시,
 /// 한글 등은 그대로). 빈 query는 항상 true(필터 없음). 사이드바 카드 필터·Enter 첫 매칭이 공유한다.
 pub fn tabMatchesSearch(self: *AppSession, tab: *Tab, query: []const u8) bool {
-    if (tab.agent_view != null) return false;
+    if (tab.apart()) return false;
     if (query.len == 0) return true;
     const term = tab.activePane().activeTerm();
     const name = workspaceLabel(tab);
@@ -1595,6 +1623,7 @@ pub fn captureWorkspaceTabWithEditors(self: *AppSession, arena: std.mem.Allocato
         .top_level = tab.top_level, // §2.1 재설계 서브파티션 마커(§14) — 비마커 leaf 카드에만 의미(기본 false)
         // 카드 하위 Term 목록 접힘(docs/sidebar-agent-list.md §4) — 토글 행이 생기는 카드에만 의미(기본 false).
         .agent_view = tab.agent_view,
+        .service = if (tab.service) |view| view.service else null,
         .agents_collapsed = tab.agents_collapsed,
         .tree = try tree.toOwnedSlice(arena),
         .panes = try panes.toOwnedSlice(arena),
@@ -1779,6 +1808,7 @@ pub fn buildWorkspaceTab(self: *AppSession, m: maru.session.workspace.Tab, edito
     tab.top_level = m.top_level; // §2.1 재설계 서브파티션 마커 복원(§14) — 비마커 leaf 카드의 최상위 복귀 신호(기본 false)
     // 카드 하위 Term 목록 접힘 복원(docs/sidebar-agent-list.md §4) — 토글 행이 안 생기면 값은 안 쓰인다(기본 false)
     @import("agent_view.zig").restore(tab, m.agent_view);
+    if (m.service) |service| tab.service = .{ .service = service }; // 아이콘을 껐거나 다른 것이 섞였으면 `enforceSuffix` 가 목록으로 돌려보낸다
     tab.agents_collapsed = m.agents_collapsed;
     // 워크스페이스 사용자 rename 복원 — 마지막 fallible 단계. OOM 시 위 errdefer(panes·tab·group_start)가 정리한다.
     tab.custom_name = try self.dupeCustomName(m.custom_name);

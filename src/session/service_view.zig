@@ -1,0 +1,479 @@
+//! 서비스 화면 — Slack · Notion · Jira 를 사이드바 위 아이콘으로 여는 전용 브라우저 화면(순수 판단). 무엇을 읽은 도구 호출인가, 그것이 어느
+//! 주소인가, 지금 옮겨도 되는가만 정한다. 탭을 만들고 옮기는 일은 `platform/macos/app_session/service_view.zig` 가 한다. 계약: docs/service-views.md.
+//!
+//! **훅 payload 는 신뢰하지 않는다.** 거기서 가져오는 것은 번호뿐이고, 글자 집합이 맞을 때만 쓴다. 주소의 호스트는 여기 상수이거나 사람이 설정에
+//! 적은 것이라, 무엇이 오든 그 서비스 밖으로는 가지 않는다.
+
+const std = @import("std");
+
+/// 이름은 저장 파일(workspace.v1 의 `service`)과 설정 키에 남는다 — 바꾸지 않는다. 순서는 아이콘의 왼쪽에서 오른쪽이다.
+pub const Service = enum(u8) {
+    slack,
+    notion,
+    jira,
+
+    pub const all = [_]Service{ .slack, .notion, .jira };
+
+    /// 화면에 보이는 이름(고유 명사라 번역하지 않는다).
+    pub fn label(self: Service) []const u8 {
+        return switch (self) {
+            .slack => "Slack",
+            .notion => "Notion",
+            .jira => "Jira",
+        };
+    }
+};
+
+const slack_home = "https://app.slack.com/client";
+const notion_home = "https://app.notion.com";
+const jira_suffix = ".atlassian.net";
+
+/// 앞 이동에서 이만큼 지나야 다시 옮긴다. 에이전트는 여럿을 한꺼번에 읽는데, 그때마다 옮기면 어느 것도 다 뜨지 못한다.
+pub const settle_ms: i64 = 1500;
+
+const max_id = 40;
+const max_site = 63 + jira_suffix.len;
+pub const max_url = 256;
+
+/// 도구 호출 하나에서 보는 것. 훅이 싣는 원문이라 어느 것도 그대로 쓰지 않는다.
+pub const Call = struct {
+    tool: []const u8,
+    /// Slack MCP `channel_id` · `message_ts`.
+    channel: []const u8 = "",
+    message_ts: []const u8 = "",
+    /// Notion MCP `id`(번호나 주소).
+    page: []const u8 = "",
+    /// Atlassian MCP `issueIdOrKey` · `cloudId`.
+    issue: []const u8 = "",
+    site: []const u8 = "",
+    /// 셸 도구의 명령(JSON 글자 그대로).
+    command: []const u8 = "",
+};
+
+/// 에이전트가 읽은 자리 하나 — Slack 채널이나 스레드, Notion 페이지, Jira 이슈.
+pub const Place = struct {
+    service: Service,
+    id_buf: [max_id]u8 = undefined,
+    id_len: u8 = 0,
+    /// Slack 스레드의 시각. 나머지는 비어 있다.
+    thread_buf: [max_id]u8 = undefined,
+    thread_len: u8 = 0,
+
+    /// 그 호출이 읽은 자리(아니면 null). MCP 서버 이름은 붙이는 쪽마다 다르다(`mcp__plugin_slack_slack__slack_read_thread` ·
+    /// `mcp__codex_apps__notion__fetch` · `mcp__atlassian__getJiraIssue`, 실측 2026-12-28).
+    pub fn of(call: Call, jira_site: []const u8) ?Place {
+        if (!std.mem.startsWith(u8, call.tool, "mcp__")) {
+            const page = notionInCommand(call.command) orelse return null;
+            return make(.notion, &page, "");
+        }
+        const in_thread = std.mem.endsWith(u8, call.tool, "__slack_read_thread");
+        if (in_thread or std.mem.endsWith(u8, call.tool, "__slack_read_channel")) {
+            // 사람 번호(`U…` — 도구는 DM 을 이것으로도 받는다)로는 대화의 주소를 만들 수 없다.
+            if (!isSlackId(call.channel, "CGD")) return null;
+            return make(.slack, call.channel, if (in_thread and isTimestamp(call.message_ts)) call.message_ts else "");
+        }
+        if (std.mem.endsWith(u8, call.tool, "__notion-fetch") or std.mem.endsWith(u8, call.tool, "notion__fetch")) {
+            const page = notionPage(call.page) orelse return null;
+            return make(.notion, &page, "");
+        }
+        if (std.mem.endsWith(u8, call.tool, "__getJiraIssue")) {
+            // 다른 회사의 것이면 여기 주소로 열 수 없다. 호스트가 아닌 번호(UUID)로 오면 가를 수 없어 믿는다.
+            if (std.mem.indexOfScalar(u8, call.site, '.') != null) {
+                const theirs = jiraSite(call.site) orelse return null;
+                if (!std.ascii.eqlIgnoreCase(theirs, jira_site)) return null;
+            }
+            return if (isIssueKey(call.issue)) make(.jira, call.issue, "") else null;
+        }
+        return null;
+    }
+
+    fn make(service: Service, id_text: []const u8, thread_text: []const u8) Place {
+        var out: Place = .{ .service = service };
+        @memcpy(out.id_buf[0..id_text.len], id_text);
+        out.id_len = @intCast(id_text.len);
+        @memcpy(out.thread_buf[0..thread_text.len], thread_text);
+        out.thread_len = @intCast(thread_text.len);
+        return out;
+    }
+
+    pub fn id(self: *const Place) []const u8 {
+        return self.id_buf[0..self.id_len];
+    }
+
+    pub fn thread(self: *const Place) []const u8 {
+        return self.thread_buf[0..self.thread_len];
+    }
+
+    pub fn eql(self: *const Place, other: *const Place) bool {
+        return self.service == other.service and std.mem.eql(u8, self.id(), other.id()) and std.mem.eql(u8, self.thread(), other.thread());
+    }
+
+    /// 그 자리의 주소. Slack 은 워크스페이스 번호가 훅에 없어 **지금 떠 있는 주소**에서 읽는다 — 로그인 전이면 아직 모른다(null).
+    pub fn url(self: *const Place, address: []const u8, jira_site: []const u8, buf: *[max_url]u8) ?[]const u8 {
+        return switch (self.service) {
+            .slack => {
+                const team = slackTeam(address) orelse return null;
+                if (self.thread_len == 0) return std.fmt.bufPrint(buf, slack_home ++ "/{s}/{s}", .{ team, self.id() }) catch null;
+                return std.fmt.bufPrint(buf, slack_home ++ "/{s}/{s}/thread/{s}-{s}", .{ team, self.id(), self.id(), self.thread() }) catch null;
+            },
+            .notion => std.fmt.bufPrint(buf, notion_home ++ "/p/{s}", .{self.id()}) catch null,
+            .jira => if (jiraSite(jira_site)) |site| std.fmt.bufPrint(buf, "https://{s}/browse/{s}", .{ site, self.id() }) catch null else null,
+        };
+    }
+
+    /// 주소가 이미 그 자리인가. Slack 은 스레드를 연 뒤 주소에서 그 부분을 지우므로 스레드인지는 알 수 없다(`View.at` 이 가른다).
+    fn covers(self: *const Place, address: []const u8) bool {
+        switch (self.service) {
+            .slack => return std.mem.eql(u8, slackSegment(address, 1), self.id()),
+            .notion => return if (notionPage(address)) |page| std.mem.eql(u8, &page, self.id()) else false,
+            .jira => {
+                const at = std.mem.indexOf(u8, address, "/browse/") orelse return false;
+                const rest = address[at + "/browse/".len ..];
+                return std.mem.eql(u8, rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len], self.id());
+            },
+        }
+    }
+};
+
+/// 서비스 화면 하나가 드는 것(`Tab.service`). `service` 만 저장한다.
+pub const View = struct {
+    service: Service,
+    /// 사람이 막 아이콘으로 열었다 — 그 페이지에 키가 있어도 기다리는 자리로 먼저 데려간다(그것을 보려고 눌렀다).
+    entering: bool = false,
+    shown: ?Place = null,
+    moved_ms: ?i64 = null,
+
+    /// 지금 옮길 주소(없으면 null). 다 보였으면 `pending` 을 비운다. `in_use` — 사람이 그 페이지에 키를 치고 있다: 읽던 화면도 쓰던 글도 빼앗지
+    /// 않고, 사람이 떠나면 마지막에 읽은 자리로 간다.
+    pub fn step(self: *View, pending: *?Place, address: []const u8, jira_site: []const u8, now_ms: i64, in_use: bool, buf: *[max_url]u8) ?[]const u8 {
+        const place = pending.* orelse {
+            self.entering = false;
+            return null;
+        };
+        if (self.at(&place, address)) {
+            self.arrive(pending, place);
+            return null;
+        }
+        // 로그인하는 중이면(메일에서 번호를 찾으러 창을 떠났을 수 있다) 저절로는 옮기지 않는다.
+        if (!self.entering and (in_use or !owns(self.service, address, jira_site))) return null;
+        if (self.moved_ms) |last| if (now_ms -| last < settle_ms) return null;
+        const to = place.url(address, jira_site, buf) orelse return null;
+        self.arrive(pending, place);
+        self.moved_ms = now_ms;
+        return to;
+    }
+
+    fn arrive(self: *View, pending: *?Place, place: Place) void {
+        self.shown = place;
+        self.entering = false;
+        pending.* = null;
+    }
+
+    /// 이미 그 자리인가. 에이전트는 긴 채널을 여러 번에 나눠 읽는다 — 그때마다 페이지를 다시 불러오지 않는다.
+    pub fn at(self: *const View, place: *const Place, address: []const u8) bool {
+        if (!place.covers(address)) return false;
+        if (place.service != .slack) return true;
+        if (self.shown) |*shown| return shown.eql(place);
+        return place.thread_len == 0;
+    }
+};
+
+/// 새 화면의 첫 주소. 로그인하지 않았으면 그 서비스가 로그인 화면으로 옮긴다. Jira 는 회사 주소를 알아야 한다(없으면 null).
+pub fn home(service: Service, jira_site: []const u8, buf: *[max_url]u8) ?[]const u8 {
+    return switch (service) {
+        .slack => slack_home,
+        .notion => notion_home,
+        .jira => std.fmt.bufPrint(buf, "https://{s}/jira", .{jiraSite(jira_site) orelse return null}) catch null,
+    };
+}
+
+/// 그 주소가 그 서비스의 화면인가 — 로그인 화면은 아니다(Slack 과 Jira 는 로그인을 다른 주소에서 한다).
+pub fn owns(service: Service, address: []const u8, jira_site: []const u8) bool {
+    const scheme = "https://";
+    if (!std.mem.startsWith(u8, address, scheme)) return false;
+    const rest = address[scheme.len..];
+    const host = rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len];
+    return switch (service) {
+        .slack => std.mem.eql(u8, host, "app.slack.com"),
+        .notion => isNotionHost(host) and !std.mem.startsWith(u8, rest[host.len..], "/login") and !std.mem.startsWith(u8, rest[host.len..], "/signup"),
+        .jira => if (jiraSite(jira_site)) |site| std.ascii.eqlIgnoreCase(host, site) else false,
+    };
+}
+
+/// 설정에 적은 회사 Jira(`이름.atlassian.net`). 주소째 붙여 넣은 것도 받는다. 그 모양이 아니면 null — 아이콘을 세우지 않는다.
+pub fn jiraSite(text: []const u8) ?[]const u8 {
+    const scheme = "https://";
+    var host = std.mem.trim(u8, text, " \t");
+    if (std.mem.startsWith(u8, host, scheme)) host = host[scheme.len..];
+    host = host[0 .. std.mem.indexOfAny(u8, host, "/?#") orelse host.len];
+    if (host.len > max_site or !std.mem.endsWith(u8, host, jira_suffix)) return null;
+    const name = host[0 .. host.len - jira_suffix.len];
+    if (name.len == 0) return null;
+    for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '-') return null;
+    return host;
+}
+
+/// 그 Slack 화면의 워크스페이스 번호(`https://app.slack.com/client/<여기>/…`). 그 화면이 아니면 null. 묶음 조직은 `E…` 다.
+fn slackTeam(address: []const u8) ?[]const u8 {
+    const team = slackSegment(address, 0);
+    return if (isSlackId(team, "TE")) team else null;
+}
+
+fn slackSegment(address: []const u8, index: usize) []const u8 {
+    if (!std.mem.startsWith(u8, address, slack_home ++ "/")) return "";
+    const rest = address[slack_home.len + 1 ..];
+    var it = std.mem.splitScalar(u8, rest[0 .. std.mem.indexOfAny(u8, rest, "?#") orelse rest.len], '/');
+    for (0..index) |_| _ = it.next() orelse return "";
+    return it.next() orelse "";
+}
+
+fn isSlackId(text: []const u8, first: []const u8) bool {
+    if (text.len < 2 or text.len > 24) return false;
+    if (std.mem.indexOfScalar(u8, first, text[0]) == null) return false;
+    for (text) |c| if (!std.ascii.isUpper(c) and !std.ascii.isDigit(c)) return false;
+    return true;
+}
+
+fn isTimestamp(text: []const u8) bool {
+    const dot = std.mem.indexOfScalar(u8, text, '.') orelse return false;
+    if (text.len > 24 or dot == 0 or dot + 1 == text.len) return false;
+    for (text, 0..) |c, i| if (i != dot and !std.ascii.isDigit(c)) return false;
+    return true;
+}
+
+/// `ABC-123`. 번호만 온 것(`10042`)은 주소를 만들 수 없다.
+fn isIssueKey(text: []const u8) bool {
+    if (text.len > 32) return false;
+    const dash = std.mem.indexOfScalar(u8, text, '-') orelse return false;
+    if (dash == 0 or dash + 1 == text.len or !std.ascii.isUpper(text[0])) return false;
+    for (text[0..dash]) |c| if (!std.ascii.isUpper(c) and !std.ascii.isDigit(c) and c != '_') return false;
+    for (text[dash + 1 ..]) |c| if (!std.ascii.isDigit(c)) return false;
+    return true;
+}
+
+/// 페이지 번호(16진수 32자, 소문자) — 번호 그대로(`-` 가 있어도 된다)거나 Notion 주소의 마지막 칸(`…/p/제목-<번호>`). 데이터 소스
+/// (`collection://…`)나 다른 곳의 주소면 null.
+fn notionPage(text: []const u8) ?[32]u8 {
+    const scheme = "https://";
+    const is_url = std.mem.startsWith(u8, text, scheme);
+    var tail = text;
+    if (is_url) {
+        const rest = text[scheme.len..];
+        const slash = std.mem.indexOfScalar(u8, rest, '/') orelse return null;
+        if (!isNotionHost(rest[0..slash])) return null;
+        const path = rest[slash..][0 .. std.mem.indexOfAny(u8, rest[slash..], "?#") orelse rest.len - slash];
+        tail = path[std.mem.lastIndexOfScalar(u8, path, '/').? + 1 ..];
+    }
+    var out: [32]u8 = undefined;
+    var left: usize = out.len;
+    var i = tail.len;
+    while (i > 0 and left > 0) {
+        i -= 1;
+        if (tail[i] == '-') continue;
+        if (!std.ascii.isHex(tail[i])) return null;
+        left -= 1;
+        out[left] = std.ascii.toLower(tail[i]);
+    }
+    if (left != 0) return null;
+    // 남은 앞부분은 주소의 제목뿐이고, 제목과 번호 사이에는 `-` 가 있다.
+    if (i != 0 and (!is_url or tail[i - 1] != '-')) return null;
+    return out;
+}
+
+fn isNotionHost(host: []const u8) bool {
+    for ([_][]const u8{ "app.notion.com", "www.notion.com", "www.notion.so", "notion.so" }) |known| if (std.mem.eql(u8, host, known)) return true;
+    return false;
+}
+
+/// 셸 명령에서 Notion CLI 가 연 페이지 — `ntn pages get <번호>` · `ntn pages edit <번호>` · `ntn api v1/pages/<번호>`. 여럿이면 마지막 것이다. 셸을 풀지
+/// 않는다: 변수로 넘긴 번호는 모른다. `command` 는 JSON 글자 그대로라 줄바꿈이 `\\n` 두 글자로 온다.
+fn notionInCommand(command: []const u8) ?[32]u8 {
+    var found: ?[32]u8 = null;
+    var want: enum { cli, group, verb, page, path } = .cli;
+    var it: Words = .{ .text = command };
+    while (it.next()) |word| {
+        if (word.first) want = .cli;
+        const text = word.text;
+        if (want != .cli and std.mem.startsWith(u8, text, "-")) continue;
+        switch (want) {
+            .cli => if (std.mem.eql(u8, text, "ntn") or std.mem.endsWith(u8, text, "/ntn")) {
+                want = .group;
+            },
+            .group => want = if (std.mem.eql(u8, text, "pages")) .verb else if (std.mem.eql(u8, text, "api")) .path else .cli,
+            .verb => want = if (std.mem.eql(u8, text, "get") or std.mem.eql(u8, text, "edit")) .page else .cli,
+            .page => {
+                if (notionPage(text)) |page| found = page;
+                want = .cli;
+            },
+            .path => {
+                const prefix = "v1/pages/";
+                const path = std.mem.trimStart(u8, text, "/");
+                if (std.mem.startsWith(u8, path, prefix)) {
+                    const rest = path[prefix.len..];
+                    if (notionPage(rest[0 .. std.mem.indexOfAny(u8, rest, "/?") orelse rest.len])) |page| found = page;
+                }
+                want = .cli;
+            },
+        }
+    }
+    return found;
+}
+
+/// 명령의 낱말들. `first` — 새 명령의 첫 낱말이다(`;` `|` `&` 괄호나 줄바꿈 뒤). 따옴표는 떼고, 그 안의 빈칸은 가르지 않는다고 우기지 않는다(번호와
+/// 명령 이름에는 빈칸이 없다).
+const Words = struct {
+    text: []const u8,
+    at: usize = 0,
+
+    const Word = struct { text: []const u8, first: bool };
+
+    fn next(self: *Words) ?Word {
+        var first = self.at == 0;
+        while (self.at < self.text.len) switch (gap(self.text[self.at..])) {
+            .none => break,
+            .blank => |n| self.at += n,
+            .end => |n| {
+                self.at += n;
+                first = true;
+            },
+        };
+        const start = self.at;
+        while (self.at < self.text.len and gap(self.text[self.at..]) == .none) self.at += 1;
+        return if (self.at == start) null else .{ .text = self.text[start..self.at], .first = first };
+    }
+
+    fn gap(rest: []const u8) union(enum) { none, blank: usize, end: usize } {
+        return switch (rest[0]) {
+            ' ', '\t', '\'', '"' => .{ .blank = 1 },
+            '\n', ';', '|', '&', '(', ')', '`', '<', '>' => .{ .end = 1 },
+            '\\' => if (rest.len < 2) .{ .blank = 1 } else switch (rest[1]) {
+                'n' => .{ .end = 2 },
+                't', 'r', '"' => .{ .blank = 2 },
+                else => .none,
+            },
+            else => .none,
+        };
+    }
+};
+
+const testing = std.testing;
+const thread_tool = "mcp__plugin_slack_slack__slack_read_thread";
+const page_id = "42a03641d648813c84caf4c8f3f1628f";
+const acme = "acme.atlassian.net";
+const long = "111111111111111111111111";
+
+fn expectPlace(service: Service, id: []const u8, thread: []const u8, call: Call) !void {
+    const place = Place.of(call, acme) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(service, place.service);
+    try testing.expectEqualStrings(id, place.id());
+    try testing.expectEqualStrings(thread, place.thread());
+}
+
+fn expectNothing(call: Call) !void {
+    try testing.expect(Place.of(call, acme) == null);
+}
+
+test "service view: 어느 도구가 어느 자리를 읽나 — 이름은 서버마다 달라도 끝이 같고, 모양이 어긋난 번호는 버린다" {
+    try expectPlace(.slack, "C1", "1.2", .{ .tool = thread_tool, .channel = "C1", .message_ts = "1.2" });
+    try expectPlace(.slack, "D9", "", .{ .tool = "mcp__codex_apps__slack__slack_read_channel", .channel = "D9", .message_ts = "1.2" });
+    try expectPlace(.slack, "C1", "", .{ .tool = thread_tool, .channel = "C1", .message_ts = "../x" });
+    for ([_][]const u8{ "U1", "C", "c1", "C1/../x", "", "C" ++ long }) |bad| try expectNothing(.{ .tool = thread_tool, .channel = bad });
+    try expectNothing(.{ .tool = "mcp__slack__slack_send_message", .channel = "C1" });
+    try expectNothing(.{ .tool = "slack_read_channel", .channel = "C1" });
+
+    for ([_][]const u8{ "mcp__notion__notion-fetch", "mcp__plugin_Notion_notion__notion-fetch", "mcp__codex_apps__notion__fetch" }) |tool| {
+        try expectPlace(.notion, page_id, "", .{ .tool = tool, .page = page_id });
+        try expectPlace(.notion, page_id, "", .{ .tool = tool, .page = "42A03641-d648-813c-84ca-f4c8f3f1628f" });
+        try expectPlace(.notion, page_id, "", .{ .tool = tool, .page = "https://app.notion.com/p/Add-face-" ++ page_id ++ "?pvs=4" });
+        try expectPlace(.notion, page_id, "", .{ .tool = tool, .page = "https://www.notion.so/team/" ++ page_id });
+        for ([_][]const u8{ "collection://" ++ page_id, "x" ++ page_id, page_id ++ "0", page_id[1..], "", "https://evil.test/" ++ page_id, "https://app.notion.com/p/x" ++ page_id, "https://app.notion.com" }) |bad| try expectNothing(.{ .tool = tool, .page = bad });
+    }
+    try expectNothing(.{ .tool = "mcp__web__fetch", .page = page_id });
+
+    const issue_tool = "mcp__atlassian__getJiraIssue";
+    try expectPlace(.jira, "BACK-2015", "", .{ .tool = issue_tool, .issue = "BACK-2015", .site = acme });
+    try expectPlace(.jira, "A1_B-7", "", .{ .tool = issue_tool, .issue = "A1_B-7", .site = "0b1c-uuid" });
+    try expectNothing(.{ .tool = issue_tool, .issue = "BACK-2015", .site = "other.atlassian.net" });
+    try expectNothing(.{ .tool = issue_tool, .issue = "BACK-2015", .site = "acme.test" });
+    for ([_][]const u8{ "10042", "BACK-", "-1", "back-1", "BACK-1/x", "BACK-1x", "" }) |bad| try expectNothing(.{ .tool = issue_tool, .issue = bad, .site = acme });
+}
+
+test "service view: 셸에서 ntn 이 연 페이지 — 읽거나 고친 것만이고, 검색과 다른 명령은 아니다" {
+    for ([_][]const u8{
+        "ntn pages get " ++ page_id,
+        "ntn pages get 42a03641-d648-813c-84ca-f4c8f3f1628f | head -35",
+        "cd x && NOTION_ENV=prod ~/.local/bin/ntn -v pages get --json \\\"" ++ page_id ++ "\\\"",
+        "echo hi\\nntn pages get " ++ page_id ++ "\\necho done",
+        "ntn pages get 00000000000000000000000000000000; ntn pages edit " ++ page_id ++ " < a.md",
+        "x=$(ntn api v1/pages/" ++ page_id ++ "/markdown)",
+        "ntn api /v1/pages/" ++ page_id,
+    }) |command| try expectPlace(.notion, page_id, "", .{ .tool = "Bash", .command = command });
+    for ([_][]const u8{
+        "ntn api v1/search query=x",
+        "ntn api v1/blocks/" ++ page_id ++ "/children",
+        "ntn pages get $id",
+        "ntn pages trash " ++ page_id,
+        "ntn pages; get " ++ page_id,
+        "nntn pages get " ++ page_id,
+        "cat " ++ page_id,
+        "ntn",
+        "\\",
+        "",
+    }) |command| try expectNothing(.{ .tool = "Bash", .command = command });
+    // MCP 도구가 싣는 `command` 는 셸이 아니다.
+    try expectNothing(.{ .tool = "mcp__x__run", .command = "ntn pages get " ++ page_id });
+}
+
+test "service view: 회사 Jira 주소 — 붙여 넣은 주소도 받고, 다른 호스트로는 새지 않는다" {
+    try testing.expectEqualStrings(acme, jiraSite(acme).?);
+    try testing.expectEqualStrings(acme, jiraSite(" https://acme.atlassian.net/jira/software ").?);
+    for ([_][]const u8{ "", "acme", ".atlassian.net", "acme.atlassian.net.evil.test", "evil.test/acme.atlassian.net", "a.b.atlassian.net", "u@acme.atlassian.net", "http://acme.atlassian.net", long ++ long ++ long ++ ".atlassian.net" }) |bad| try testing.expect(jiraSite(bad) == null);
+    var buf: [max_url]u8 = undefined;
+    try testing.expectEqualStrings("https://acme.atlassian.net/jira", home(.jira, acme, &buf).?);
+    try testing.expect(home(.jira, "", &buf) == null);
+}
+
+test "service view: 화면은 마지막에 읽은 자리로 한 번만 간다 — 로그인 전이거나 사람이 쓰고 있으면 기다리고, 막 연 화면은 바로 간다" {
+    var buf: [max_url]u8 = undefined;
+    var pending: ?Place = Place.of(.{ .tool = thread_tool, .channel = "C1", .message_ts = "1.2" }, acme);
+    var view: View = .{ .service = .slack, .entering = true };
+    // Slack 이 워크스페이스로 옮기기 전에는 주소를 만들 수 없다. 그동안 잊지 않는다.
+    for ([_][]const u8{ "", slack_home, "https://acme.slack.com/signin", "https://app.slack.com/client/x1/C1" }) |address| try testing.expect(view.step(&pending, address, acme, 0, true, &buf) == null);
+    try testing.expect(pending != null and view.entering);
+    try testing.expectEqualStrings(slack_home ++ "/T1/C1/thread/C1-1.2", view.step(&pending, slack_home ++ "/T1/C9", acme, 0, true, &buf).?);
+    try testing.expect(pending == null and !view.entering);
+
+    // 같은 스레드를 이어 읽는다 — Slack 은 주소에서 스레드를 지웠지만 다시 부르지 않는다. 같은 채널의 다른 스레드는 옮긴다.
+    pending = Place.of(.{ .tool = thread_tool, .channel = "C1", .message_ts = "1.2" }, acme);
+    try testing.expect(view.step(&pending, slack_home ++ "/T1/C1", acme, 9000, false, &buf) == null);
+    try testing.expect(pending == null);
+    pending = Place.of(.{ .tool = thread_tool, .channel = "C1", .message_ts = "3.4" }, acme);
+    try testing.expect(view.step(&pending, slack_home ++ "/T1/C1", acme, 9000, true, &buf) == null); // 사람이 쓰고 있다
+    try testing.expect(pending != null);
+    try testing.expectEqualStrings(slack_home ++ "/T1/C1/thread/C1-3.4", view.step(&pending, slack_home ++ "/T1/C1", acme, 9000, false, &buf).?);
+    // 몰아 읽으면 앞 이동이 뜰 틈을 준다.
+    pending = Place.of(.{ .tool = thread_tool, .channel = "C5", .message_ts = "" }, acme);
+    try testing.expect(view.step(&pending, slack_home ++ "/T1/C1", acme, 9000 + settle_ms - 1, false, &buf) == null);
+    try testing.expectEqualStrings(slack_home ++ "/T1/C5", view.step(&pending, slack_home ++ "/T1/C1", acme, 9000 + settle_ms, false, &buf).?);
+
+    // Notion 과 Jira 는 이미 그 자리면 가지 않는다.
+    var page: View = .{ .service = .notion };
+    pending = Place.of(.{ .tool = "Bash", .command = "ntn pages get " ++ page_id }, acme);
+    try testing.expect(page.step(&pending, "https://app.notion.com/p/Title-" ++ page_id, acme, 0, false, &buf) == null);
+    try testing.expect(pending == null);
+    pending = Place.of(.{ .tool = "Bash", .command = "ntn pages get " ++ page_id }, acme);
+    // 로그인하는 중에는 저절로 옮기지 않는다 — 사람이 아이콘을 누른 것이면 간다.
+    for ([_][]const u8{ "https://app.notion.com/login", "https://accounts.example.test/oauth", "" }) |address| try testing.expect(page.step(&pending, address, acme, 0, false, &buf) == null);
+    try testing.expect(pending != null);
+    page.entering = true;
+    try testing.expectEqualStrings("https://app.notion.com/p/" ++ page_id, page.step(&pending, "https://app.notion.com/login", acme, 0, true, &buf).?);
+    var issue: View = .{ .service = .jira };
+    for ([_][]const u8{ "https://acme.atlassian.net/jira", "https://acme.atlassian.net/browse/A-12" }) |address| {
+        pending = Place.of(.{ .tool = "mcp__atlassian__getJiraIssue", .issue = "A-1", .site = acme }, acme);
+        issue.moved_ms = null;
+        try testing.expectEqualStrings("https://acme.atlassian.net/browse/A-1", issue.step(&pending, address, acme, 0, false, &buf).?);
+    }
+    pending = Place.of(.{ .tool = "mcp__atlassian__getJiraIssue", .issue = "A-1", .site = acme }, acme);
+    try testing.expect(issue.step(&pending, "https://acme.atlassian.net/browse/A-1?focusedId=3", acme, 99_999, false, &buf) == null);
+    try testing.expect(pending == null);
+}

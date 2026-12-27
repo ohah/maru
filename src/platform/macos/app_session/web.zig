@@ -561,6 +561,11 @@ pub fn tickWebOsr(self: *AppSession) void {
                 if (web_osr.takeNavUpdate(sid)) |nav| setWebNavStateWithError(self, sid, nav.can_go_back, nav.can_go_forward, nav.url, nav.net_error, nav.blocked_rule);
                 if (web_osr.takeGpuNotice(sid)) self.showNoticeKey(.web_osr_gpu_unavailable);
                 if (web_osr.takePrintFailed(sid)) self.showNoticeKey(.web_osr_print_failed);
+                switch (web_osr.recoverDeadPage(self.allocator, sid, now_ms)) {
+                    .none => {},
+                    .reloaded => self.showNoticeKey(.web_osr_page_reloaded),
+                    .stopped => self.showNoticeKey(.web_osr_page_stopped),
+                }
                 // W9d③: 에이전트 규칙이 이 탭의 요청을 막는다(사용자가 몬 탭의 이동이 막혔다·규칙이 있는 탭을 처음 몰았다 — 세대마다 한 번).
                 if (web_osr.takeBlockNotice(sid)) self.showNoticeKey(.web_osr_block_notice);
                 // W9d④: 에이전트의 가짜 응답(▣)이 이 탭의 내용을 바꾼다(사용자가 몬 탭의 주 프레임 문서가 가짜였다·규칙이 있는 탭을 처음 몰았다).

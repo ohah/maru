@@ -1621,6 +1621,9 @@ const Table = struct {
     // 몰 때(가짜 문서는 주소창에 진짜 주소를 보인다).
     web_osr_mock_notice: [:0]const u8,
     web_osr_print_failed: [:0]const u8,
+    // 페이지의 프로세스가 죽었다 — 스스로 다시 불렀을 때와, 되풀이해 죽거나 살아나지 않아 멈췄을 때.
+    web_osr_page_reloaded: [:0]const u8,
+    web_osr_page_stopped: [:0]const u8,
     // W9e①: 사용자가 흉내 중인 에이전트 탭을 처음 몰 때의 알림(탭·세대마다 한 번 — 계획 §9).
     web_osr_emulation_notice: [:0]const u8,
     web_osr_conditions_released: [:0]const u8,
@@ -2855,6 +2858,8 @@ const en: Table = .{
     .web_osr_block_notice = "Agent rules (⊘) are blocking requests in this tab — manage them in Browser Grants.",
     .web_osr_mock_notice = "Agent mock responses (▣) are changing this tab — the page you see may not be real. Manage them in Browser Grants.",
     .web_osr_print_failed = "This page could not be prepared for printing.",
+    .web_osr_page_reloaded = "This page stopped working, so it was reloaded. Text you had not sent may be gone.",
+    .web_osr_page_stopped = "This page stopped working and could not be brought back. Press ⌘R to try again, or open its address again.",
     .web_osr_emulation_notice = "The agent made this tab look like another device (◫) — screen size, language, time zone or location may differ from yours. Turn it off in Browser Grants.",
     .web_osr_conditions_released = "You used this tab, so the agent's slowed CPU and network conditions on it were turned off.",
     .web_osr_gpu_unavailable = "The Chromium engine can't draw on this Mac (no GPU path). Set the browser tab engine to WebKit in Settings, then restart maru.",
@@ -4384,6 +4389,8 @@ const ko: Table = .{
     .web_osr_block_notice = "에이전트 규칙(⊘)이 이 탭의 요청을 막고 있습니다 — Browser Grants 에서 관리하세요.",
     .web_osr_mock_notice = "에이전트의 가짜 응답(▣)이 이 탭의 내용을 바꾸고 있습니다 — 보이는 페이지가 진짜가 아닐 수 있습니다. Browser Grants 에서 관리하세요.",
     .web_osr_print_failed = "이 페이지를 인쇄할 수 있게 만들지 못했습니다.",
+    .web_osr_page_reloaded = "페이지가 멈춰서 다시 불러왔습니다. 보내지 않은 글은 사라졌을 수 있습니다.",
+    .web_osr_page_stopped = "페이지가 멈췄고 되살리지 못했습니다. ⌘R 로 다시 불러오거나 주소를 다시 열어 보세요.",
     .web_osr_emulation_notice = "에이전트가 이 탭을 다른 기기처럼 보이게 했습니다(◫) — 화면 크기·언어·시간대·위치가 실제와 다를 수 있습니다. Browser Grants 에서 끕니다.",
     .web_osr_conditions_released = "이 탭을 직접 써서 에이전트가 건 느린 CPU·네트워크 조건을 껐습니다.",
     .web_osr_gpu_unavailable = "이 Mac 에서는 Chromium 엔진으로 그릴 수 없습니다(GPU 경로 없음). 설정에서 브라우저 엔진을 WebKit 으로 바꾼 뒤 maru 를 다시 시작하세요.",

@@ -139,6 +139,9 @@ const Surface = struct {
     print_failed: bool = false,
     /// 렌더러가 죽은 뒤 아직 새 이동이 없다 — 키를 넣어도 돌아오지 않는다(실측), ⌘← 는 묻지 않고 뒤로 간다.
     renderer_dead: bool = false,
+    /// 죽은 페이지를 스스로 다시 부르는 차례와 그것을 마지막으로 한 때(`recoverDeadPage`).
+    dead_page: enum { none, pending, reloading } = .none,
+    dead_reload_ms: ?i64 = null,
     /// Chromium 이 이 탭을 불러오는 중인가(`nav_state.loading` — 이동이 막 시작된 것도 참이다, W9b①b 의 wait --load).
     loading: bool = false,
     nav_dirty: bool = false,
@@ -3080,6 +3083,45 @@ pub fn takePrint(surface_id: u64, buf: []u8) ?[]const u8 {
     s.prints_len -= 1;
     std.mem.copyForwards(u32, s.prints[0..s.prints_len], s.prints[1 .. s.prints_len + 1]);
     return printPath(buf, job);
+}
+
+pub const DeadPage = enum { none, reloaded, stopped };
+
+/// 스스로 다시 부른 뒤 이 안에 또 죽으면 되풀이하지 않는다 — 열 때마다 죽는 페이지를 끝없이 부르지 않게.
+const dead_reload_gap_ms: i64 = 60_000;
+/// 다시 불렀는데 이 안에 새 이동이 시작되지 않으면 살리지 못한 것이다(폼을 보낸 결과 페이지는 Chromium 이 다시 보내기 확인을 거치며 멈춘다).
+const dead_reload_wait_ms: i64 = 5_000;
+
+/// 렌더러가 죽은 탭은 마지막 그림에 멈춘 채 누름도 키도 받지 않는다 — 사람이 보는 탭이면 한 번 스스로 다시 부른다. 숨은 탭은 보일 때 한다(아무도
+/// 보지 않는 페이지를 뒤에서 다시 돌리지 않는다). 창이 tick 마다 부르고 답을 안내로 띄운다: `reloaded` 는 새 문서가 선 뒤 한 번, `stopped` 는 되풀이해
+/// 죽거나 다시 불러도 살아나지 않은 때 한 번 — 그 뒤로는 사람이 부른다.
+pub fn recoverDeadPage(gpa: std.mem.Allocator, surface_id: u64, now_ms: i64) DeadPage {
+    const s = surfaces.getPtr(surface_id) orelse return .none;
+    switch (s.dead_page) {
+        .none => return .none,
+        .pending => {
+            if (!s.created or state != .running or s.record.hidden) return .none;
+            if (s.dead_reload_ms) |last| if (now_ms - last < dead_reload_gap_ms) {
+                s.dead_page = .none;
+                return .stopped;
+            };
+            s.dead_page = .reloading;
+            s.dead_reload_ms = now_ms;
+            send(gpa, .{ .nav_action = .{ .browser = surface_id, .action = .reload } }); // 사람이 부른 것이 아니다
+            return .none;
+        },
+        .reloading => {
+            if (s.renderer_dead and now_ms - s.dead_reload_ms.? < dead_reload_wait_ms) return .none;
+            s.dead_page = .none;
+            return if (s.renderer_dead) .stopped else .reloaded;
+        },
+    }
+}
+
+/// 새 이동이 시작됐다 — 렌더러가 다시 산다. 사람이 먼저 움직였으면 스스로 부르지 않는다.
+fn pageAlive(s: *Surface) void {
+    s.renderer_dead = false;
+    if (s.dead_page == .pending) s.dead_page = .none;
 }
 
 pub fn takePrintFailed(surface_id: u64) bool {
@@ -7590,6 +7632,7 @@ fn forgetSidecar(gpa: std.mem.Allocator) void {
     }
     for (surfaces.values()) |*s| {
         s.nav_uncommitted = false; // 그 이동은 새 sidecar 에서 다시 시작한다(그때 다시 알린다)
+        s.dead_page = .none; // 새 sidecar 가 그 주소를 다시 연다
         dropDialogs(gpa, s);
         dropPrints(s);
         dropDeferredCalls(gpa, s); // 그 렌더러의 묶음은 함께 사라졌다
@@ -7966,7 +8009,7 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
             } else if (dropPendingAdopt(gpa, id)) abandonPopup(gpa, id) else s.page_closed = true;
         } else if (!parked.contains(id)) send(gpa, .{ .destroy_browser = id }),
         .page_started => |id| if (surfaces.getPtr(id)) |s| {
-            s.renderer_dead = false;
+            pageAlive(s);
             endErrorPage(gpa, s); // 새 문서 — 오류 페이지의 실패 주소는 끝났다(판정 `af-back`)
             s.last_nav_ms = monotonicNow();
             s.url_stale = true; // 4 회차 C3: 이 문서의 주소가 오기 전까지(32 KiB 를 넘으면 오지 않는다)
@@ -8168,7 +8211,7 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
         // W9a 적대 리뷰 5 회차: 주 프레임 이동이 시작된다 — 확정·끝·불러오기 끝까지 「확정되지 않은 이동 중」.
         .main_frame_navigating => |id| if (surfaces.getPtr(id)) |s| {
             s.nav_uncommitted = true;
-            s.renderer_dead = false;
+            pageAlive(s);
         },
         // 렌더러가 죽으면 그 페이지의 툴팁도 끝났다(CEF 가 빈 글을 부르지 않을 수 있다).
         .history_key => |v| if (surfaces.getPtr(v.browser)) |s| {
@@ -8193,6 +8236,7 @@ fn apply(gpa: std.mem.Allocator, message: Message, now_ms: i64) void {
         .renderer_gone => |v| if (surfaces.getPtr(v.browser)) |s| {
             if (s.devtools_of != 0) return closeDevtools(gpa, s.devtools_of); // 죽은 화면은 닫는다 — 페이지는 그대로다(세션은 sidecar 가 뗀다)
             s.renderer_dead = true;
+            s.dead_page = .pending;
             setTooltip(gpa, s, ""); // 메뉴는 sidecar 가 닫음을 보낸다(W6c①)
             dropDatalist(gpa, s); // sidecar 도 닫기를 보내지만(W6m①) 먼저 닫는다
             // sidecar 도 그 끌기를 잊었다 — 남겨 두면 죽은 페이지의 옛 동작을 돌려주고 놓기를 받았다고 답했다(W6d① 적대 검증 1 차).
@@ -9425,6 +9469,62 @@ test "printing: finished jobs wait in order up to a cap, and every one not taken
     try std.testing.expect(print(gpa, 8));
     apply(gpa, .{ .renderer_gone = .{ .browser = 8, .reason = .crashed } }, 0);
     try std.testing.expect(!print(gpa, 8));
+}
+
+test "dead page: 보이는 탭만 한 번 스스로 다시 부르고, 되풀이해 죽거나 살아나지 않으면 멈춰 알린다" {
+    const gpa = std.testing.allocator;
+    state = .running;
+    defer testTeardown(gpa);
+    try testSurfaces(gpa, &.{7});
+    test_record_sends = true;
+    var sent: [4]Message = undefined;
+    const s = surfaces.getPtr(7).?;
+    const died: Message = .{ .renderer_gone = .{ .browser = 7, .reason = .crashed } };
+    try std.testing.expectEqual(DeadPage.none, recoverDeadPage(gpa, 7, 1_000));
+
+    // 숨은 탭은 기다렸다 보일 때 부른다 — 사람이 부른 것으로 세지 않는다.
+    s.record.hidden = true;
+    apply(gpa, died, 0);
+    try std.testing.expectEqual(DeadPage.none, recoverDeadPage(gpa, 7, 2_000));
+    try std.testing.expectEqual(@as(usize, 0), sentFrames(&sent));
+    s.record.hidden = false;
+    try std.testing.expectEqual(DeadPage.none, recoverDeadPage(gpa, 7, 3_000));
+    try std.testing.expectEqual(@as(usize, 1), sentFrames(&sent));
+    try std.testing.expect(sent[0].nav_action.action == .reload and sent[0].nav_action.browser == 7 and !sent[0].nav_action.user);
+    // 새 문서가 선 뒤 한 번 알린다.
+    try std.testing.expectEqual(DeadPage.none, recoverDeadPage(gpa, 7, 3_100));
+    apply(gpa, .{ .page_started = 7 }, 0);
+    try std.testing.expectEqual(DeadPage.reloaded, recoverDeadPage(gpa, 7, 3_200));
+    try std.testing.expectEqual(DeadPage.none, recoverDeadPage(gpa, 7, 3_300));
+
+    // 곧 또 죽으면 다시 부르지 않고 한 번 알린다.
+    outbox_pending.clearRetainingCapacity();
+    apply(gpa, died, 0);
+    try std.testing.expectEqual(DeadPage.stopped, recoverDeadPage(gpa, 7, 3_000 + dead_reload_gap_ms - 1));
+    try std.testing.expectEqual(DeadPage.none, recoverDeadPage(gpa, 7, 3_000 + dead_reload_gap_ms));
+    try std.testing.expectEqual(@as(usize, 0), sentFrames(&sent));
+
+    // 사람이 먼저 다시 불렀으면 할 일이 없다.
+    apply(gpa, died, 0);
+    apply(gpa, .{ .main_frame_navigating = 7 }, 0);
+    try std.testing.expectEqual(DeadPage.none, recoverDeadPage(gpa, 7, 200_000));
+    try std.testing.expectEqual(@as(usize, 0), sentFrames(&sent));
+
+    // 한참 뒤면 또 한 번 부른다. 불러도 새 이동이 서지 않으면 기다리다 알린다.
+    apply(gpa, died, 0);
+    try std.testing.expectEqual(DeadPage.none, recoverDeadPage(gpa, 7, 300_000));
+    try std.testing.expectEqual(@as(usize, 1), sentFrames(&sent));
+    try std.testing.expectEqual(DeadPage.none, recoverDeadPage(gpa, 7, 300_000 + dead_reload_wait_ms - 1));
+    try std.testing.expectEqual(DeadPage.stopped, recoverDeadPage(gpa, 7, 300_000 + dead_reload_wait_ms));
+    try std.testing.expectEqual(DeadPage.none, recoverDeadPage(gpa, 7, 301_000 + dead_reload_wait_ms));
+    try std.testing.expectEqual(@as(usize, 1), sentFrames(&sent));
+
+    // sidecar 가 사라졌으면 새 sidecar 가 그 주소를 연다 — 겹쳐 부르지 않는다.
+    apply(gpa, died, 0);
+    forgetSidecar(gpa);
+    outbox_pending.clearRetainingCapacity();
+    try std.testing.expectEqual(DeadPage.none, recoverDeadPage(gpa, 7, 900_000));
+    try std.testing.expectEqual(@as(usize, 0), sentFrames(&sent));
 }
 
 test "Cmd+Left/Right: the page is asked only while it can answer, and an unused key comes back once" {

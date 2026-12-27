@@ -73101,6 +73101,35 @@ fn p03TypeUrl(session: *AppSession, browser: u64, url: []const u8) void {
     for (url) |c| web_ops.addrEditAppend(session, c);
 }
 
+test "dead page: 창의 tick 이 죽은 페이지를 다시 부르고, 살아나면 알리고, 곧 또 죽으면 멈췄다고 알린다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const t = try p02Session(allocator, true);
+    defer p02Done(allocator, t.session);
+    const session = t.session;
+    var navs: [8]P03Nav = undefined;
+    web_osr.testClearSent();
+    _ = try session.tick();
+    try std.testing.expectEqual(@as(usize, 0), p03Navs(t.browser, &navs));
+
+    web_osr.testApply(allocator, .{ .renderer_gone = .{ .browser = t.browser, .reason = .crashed } });
+    _ = try session.tick();
+    _ = try session.tick();
+    try std.testing.expectEqual(@as(usize, 1), p03Navs(t.browser, &navs));
+    try std.testing.expect(navs[0].action.? == .reload and !navs[0].user);
+    try std.testing.expect(!session.chrome_host.notice.open);
+
+    web_osr.testApply(allocator, .{ .page_started = t.browser });
+    _ = try session.tick();
+    try std.testing.expect(session.chrome_host.notice.open);
+    try std.testing.expectEqualStrings(maru.i18n.t(.web_osr_page_reloaded), session.chrome_host.notice.message);
+
+    web_osr.testApply(allocator, .{ .renderer_gone = .{ .browser = t.browser, .reason = .crashed } });
+    _ = try session.tick();
+    try std.testing.expectEqualStrings(maru.i18n.t(.web_osr_page_stopped), session.chrome_host.notice.message);
+    try std.testing.expectEqual(@as(usize, 1), p03Navs(t.browser, &navs));
+}
+
 test "P0-3: Chromium 탭의 주소창 Enter·←→⟳·첫 주소는 Swift take 없이 tick 이 sidecar 로 보낸다 — 예전 drain 과 같은 차례, take 는 걷을 것이 없다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;

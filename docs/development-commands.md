@@ -2564,6 +2564,10 @@ host root의 실제 AppKit 앱과 foreground PTY에서 CLI·MCP를 실행한다.
 `tools/test-automation-close-app.py`의 같은 인자는 CLI/MCP 종료가 running-job 확인창 없이 정확한
 프로세스를 끝내고 일반 GUI 종료 확인은 유지하는지 검사한다. 두 도구 모두 fixture provider로 실제 AI와 구별한다.
 
+`tools/test-slack-ticket-app.py`의 같은 인자는 `maru slack bind`부터 티켓이 연결한 터미널에 들어가기까지를 검사한다. 봇 자리의
+요청은 모든 pane 밖에서 보내고, Claude 자리에는 앱이 설치한 훅을 돌리며 입력창을 그리는 가짜 프로세스를 둔다. 토큰 거절, 되풀이한
+버튼, 일하는 중과 쓰던 글의 대기, 대화가 바뀔 때의 취소, 다시 연결과 해제를 보고 `cases.json`에 남긴다.
+
 `tools/test-automation-close-app.py --last-app`는 같은 앱/CLI/output 인자로 유일한 Term이 자기
 종료를 요청했을 때 외부 프로세스에서 PID 소멸을 검사한다. 요청자 응답에 의존하지 않는다.
 `tools/test-agent-hub-real-ai.py --exchange --persistent --close-target`는 실제 모델의 MCP

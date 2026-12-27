@@ -62448,6 +62448,7 @@ test "Slack ticket: 연결한 Claude 가 비었을 때만 한 장씩 들어가�
 
     // 비면 한 장만 간다. 다음 장은 그 일을 마친 뒤다.
     task.task.draft = .{};
+    task.task.turn_ms -|= 60_000; // 앞 턴이 방금 넣은 글보다 먼저 시작한 것이 되게
     slack.testing.step(stage.session, task);
     try std.testing.expect(std.mem.indexOf(u8, task_chief_ops.testing.typed, "https://app.notion.com/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ") != null);
     try std.testing.expect(slack.testing.state(1) == .submitted and slack.testing.state(2) == .pending);

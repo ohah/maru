@@ -236,6 +236,8 @@ def run(args, exercise=None, driver_file=None):
     for name in ['home', 'bin', 'cache']:
         (runtime / name).mkdir(mode=0o700)
     (root / 'runtime').symlink_to(runtime, target_is_directory=True)
+    if getattr(args, 'prepare', None):
+        args.prepare(runtime)  # What a user's home already holds before the app starts.
     driver_path = root / 'driver.py'
     driver_path.write_bytes(Path(driver_file or __file__).read_bytes())
     if driver_file:

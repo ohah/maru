@@ -910,6 +910,14 @@ jobs:
               --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
               --provider "$provider" --standard-mode --output "$PWD/zig-out/agent-task-list-$provider-standard"
           done
+      - name: Slack ticket hand-over to a connected Claude terminal
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: |
+          python3 tools/test-slack-ticket-app.py \
+            --app "$PWD/zig-out/Maru.app/Contents/MacOS/maru-macos-app" \
+            --cli "$PWD/zig-out/Maru.app/Contents/MacOS/maru" \
+            --output "$PWD/zig-out/agent-hub-slack-ticket"
       - name: Upload agent hub wiring evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

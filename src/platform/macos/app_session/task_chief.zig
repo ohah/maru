@@ -417,7 +417,7 @@ fn relaunch(self: *AppSession, key: u64, provider: task_launch.Provider, id: []c
 /// 맡아 둔 것을 새 자리의 총괄이 이어받는다.
 fn inherit(old: u64, new_key: u64) void {
     if (new_key == 0) return;
-    for (deliveries.items) |*item| if (item.key == old and item.phase == .waiting) {
+    for (deliveries.items) |*item| if (item.key == old and item.entered == null) {
         item.key = new_key;
     };
     for (follow_ups.items) |*item| if (item.lead == old) {
@@ -464,10 +464,14 @@ const Delivery = struct {
     key: u64,
     text: []u8,
     from: From,
-    phase: enum { waiting, entered } = .waiting,
-    at_ms: u64 = 0,
+    /// 보냈으면 있다. 아직이면 기다리는 중이다.
+    entered: ?Entered = null,
+};
+/// 입력창에 넣고 Enter 까지 보낸 글 하나.
+pub const Entered = struct {
+    at_ms: u64,
     /// Enter 를 보낸 때(벽시계) — 그 뒤에 시작한 일이 있으면 받은 것이다.
-    sent_wall: i64 = 0,
+    wall: i64,
     retried: bool = false,
 };
 /// 창보다 오래 살고 모든 창이 함께 본다(메인 스레드에서만 만진다).
@@ -515,7 +519,7 @@ fn composing(self: *AppSession, term: *Term) bool {
 }
 
 fn waitingFor(key: u64) ?*Delivery {
-    for (deliveries.items) |*item| if (item.key == key and item.phase == .waiting) return item;
+    for (deliveries.items) |*item| if (item.key == key and item.entered == null) return item;
     return null;
 }
 
@@ -590,40 +594,42 @@ pub fn pump(self: *AppSession) void {
 
 /// 한 걸음. 끝났으면 true.
 fn step(self: *AppSession, term: *Term, item: *Delivery) bool {
+    if (item.entered) |*entered| return landed(self, term, entered);
+    // 같은 터미널에는 한 번에 하나만.
+    for (deliveries.items) |*other| if (other != item and other.key == item.key and other.entered != null) return false;
+    // AI 가 끝났으면 버린다 — 그 자리에 다시 뜬 AI 는 다른 대화다. 아직 안 뜬 새 작업은 기다린다.
+    if (holds(self, term)) |why| return why == .gone and !(term.task.launched and !term.task.ran);
+    const multiline = term_ops.bracketedPasteFor(self, item.key) orelse return true;
+    const text = pure.deliverable(self.allocator, item.text, multiline) catch return false;
+    defer self.allocator.free(text);
+    if (text.len == 0) return true;
+    item.entered = enter(self, term, text, multiline);
+    return false;
+}
+
+/// 입력창에 글을 넣고 보낸다. 넣어도 되는지는 부르는 쪽이 `holds` 로 먼저 본다. Slack 연결(`control_slack.zig`)도 이 길을 쓴다.
+pub fn enter(self: *AppSession, term: *Term, text: []const u8, multiline: bool) Entered {
+    // 글과 Enter 를 **한 번에** 보낸다. 사이를 두면 그 틈에 사용자가 친 글이 우리 글 뒤에 붙어 함께 간다(진짜 Claude 에서 겪었다,
+    // 2026-12-26). 붙여넣기의 끝은 따로 표시되므로 Enter 가 글의 줄바꿈으로 읽히지 않는다.
+    term_ops.submitPasteShaped(self, text, true, term.surface.id, multiline);
+    _ = self.enqueueInputBytes(term.surface.id, "\r", false);
+    term.task.draft = .{}; // 우리가 넣은 글이다
+    if (builtin.is_test) testing.typed = std.fmt.bufPrint(&testing.typed_buf, "{s}", .{text}) catch "";
+    if (builtin.is_test) testing.enters += 1;
+    return .{ .at_ms = root.monotonicMs(), .wall = task_list.wallMs(self) };
+}
+
+/// 보낸 글을 AI 가 받았으면 true. 받은 기색이 없으면 Enter 를 한 번 더 보내 보고, 그래도 없으면 그만 기다린다.
+pub fn landed(self: *AppSession, term: *Term, entered: *Entered) bool {
     const now = root.monotonicMs();
-    switch (item.phase) {
-        .waiting => {
-            // 같은 터미널에는 한 번에 하나만.
-            for (deliveries.items) |*other| if (other != item and other.key == item.key and other.phase != .waiting) return false;
-            // AI 가 끝났으면 버린다 — 그 자리에 다시 뜬 AI 는 다른 대화다. 아직 안 뜬 새 작업은 기다린다.
-            if (holds(self, term)) |why| return why == .gone and !(term.task.launched and !term.task.ran);
-            const multiline = term_ops.bracketedPasteFor(self, item.key) orelse return true;
-            const text = pure.deliverable(self.allocator, item.text, multiline) catch return false;
-            defer self.allocator.free(text);
-            if (text.len == 0) return true;
-            // 글과 Enter 를 **한 번에** 보낸다. 사이를 두면 그 틈에 사용자가 친 글이 우리 글 뒤에 붙어 함께 간다(진짜 Claude 에서 겪었다,
-            // 2026-12-26). 붙여넣기의 끝은 따로 표시되므로 Enter 가 글의 줄바꿈으로 읽히지 않는다.
-            term_ops.submitPasteShaped(self, text, true, item.key, multiline);
-            _ = self.enqueueInputBytes(item.key, "\r", false);
-            term.task.draft = .{}; // 우리가 넣은 글이다
-            if (builtin.is_test) testing.typed = std.fmt.bufPrint(&testing.typed_buf, "{s}", .{text}) catch "";
-            if (builtin.is_test) testing.enters += 1;
-            item.sent_wall = task_list.wallMs(self);
-            item.phase = .entered;
-            item.at_ms = now;
-            return false;
-        },
-        .entered => {
-            if (term.agent_state != .idle or term.task.turn_ms >= item.sent_wall) return true;
-            if (now -| item.at_ms < retry_ms) return false;
-            if (item.retried or !term.task.draft.empty()) return true;
-            // 긴 글을 받는 동안 Enter 를 흘리는 일이 있다. 이미 보내졌다면 빈 입력창의 Enter 라 아무 일도 없다.
-            _ = self.enqueueInputBytes(item.key, "\r", false);
-            item.retried = true;
-            item.at_ms = now;
-            return false;
-        },
-    }
+    if (term.agent_state != .idle or term.task.turn_ms >= entered.wall) return true;
+    if (now -| entered.at_ms < retry_ms) return false;
+    if (entered.retried or !term.task.draft.empty()) return true;
+    // 긴 글을 받는 동안 Enter 를 흘리는 일이 있다. 이미 보내졌다면 빈 입력창의 Enter 라 아무 일도 없다.
+    _ = self.enqueueInputBytes(term.surface.id, "\r", false);
+    entered.retried = true;
+    entered.at_ms = now;
+    return false;
 }
 
 // ── 마무리 ──

@@ -6770,6 +6770,7 @@ fn keyEventFromAbi(event: KeyEvent) !terminal.KeyEvent {
 
 /// 세션(창) collector 참조 — Swift가 창마다 채운다. app_host_abi.h `MaruControlSessionRef`와 layout 일치.
 const automation_ops = @import("control_automation.zig");
+const slack_control = @import("control_slack.zig");
 pub const ControlSessionRef = automation_ops.Ref;
 
 test "automation native empty subscriptions do not inspect server IO or allocate" {
@@ -7604,7 +7605,7 @@ fn automationError(server: *control_server_mod.ControlServer, pending: *control_
         error.NotCurrentAgent, error.OperatorRequired, error.TaskContextRequired, error.StaleLease, error.DelegationRequired, error.CancellationPending, error.ExternalCallerIsNotAPaneAgent => .unauthorized,
         error.TaskActive, error.TaskFinished, error.SupervisorBusy, error.AlreadyRunning, error.AlreadyStarting, error.QueueFull, error.HubInAnotherWindow => .resource_busy,
         error.TaskNotFound, error.InvalidText, error.RequestConflict, error.InvalidRole, error.ExternalCallerMustNameWindow => .invalid_params,
-        error.TargetClosed => .process_exited,
+        error.TargetClosed, error.SlackTargetUnavailable => .process_exited,
         error.OverlayBusy, error.InputRejected, error.ResourceBusy, error.TooManyOutputSubscribers, error.TooManyInFlight => .resource_busy,
         error.InvalidPath, error.UnknownAction, error.InvalidKey, error.NotTerminal, error.NoParentSplit, error.UnknownSetting, error.InvalidSettingValue, error.ConfigPathUnavailable => .invalid_params,
         error.UnimplementedMethod => .method_not_found,
@@ -7679,6 +7680,11 @@ fn handleAutomationRequest(server: *control_server_mod.ControlServer, refs: []co
                 } };
             } else if (std.mem.startsWith(u8, req.spec.wire, "tasks.")) blk: {
                 break :blk .{ .value = @import("app_session/task_chief.zig").execute(arena, pending.browser_pane.?, req.spec.wire, req.params) catch |err| {
+                    automationError(server, pending, req.id, err);
+                    return true;
+                } };
+            } else if (std.mem.startsWith(u8, req.spec.wire, "slack.")) blk: {
+                break :blk .{ .value = slack_control.execute(arena, refs, pending.browser_pane, req.spec, req.params) catch |err| {
                     automationError(server, pending, req.id, err);
                     return true;
                 } };
@@ -10750,6 +10756,7 @@ pub export fn maru_macos_control_server_has_pending() u32 {
     if (!control_server_active) return 0;
     if (automation_host_queue.items.len > 0) return 1;
     if (automation_capture_stream.active() or automation_output_stream.active() or automation_lifecycle_events.active()) return 1;
+    if (slack_control.hasPending()) return 1;
     if (tab_runs.items.len > 0) return 1; // W9b③: 연 탭의 첫 불러오기·물은 닫기를 매 drain 본다
     if (upload_runs.items.len > 0) return 1; // W9c③: 파일 작업을 기다리는 업로드를 매 drain 본다
     if (session_mod.web_osr.hasTraceAnswer()) return 1; // W9e②: 끝난 trace op
@@ -10770,6 +10777,7 @@ pub export fn maru_macos_control_server_drain(refs_ptr: ?[*]const ControlSession
         handleControlRequest(server, refs, pending);
         automation_lifecycle_events.pump(server, refs, true, resolveSelfOrigin, collectSessionsInto);
     }
+    slack_control.pump(refs, appHostIo());
     automation_capture_stream.pump(server, refs, resolveSelfOrigin);
     automation_output_stream.pump(server);
     automation_lifecycle_events.pump(server, refs, false, resolveSelfOrigin, collectSessionsInto);
@@ -11737,6 +11745,7 @@ pub export fn maru_macos_control_server_stop() void {
     // 서버가 시작에 실패한 실행에서도 설정은 토큰을 만들었으므로 아래 이른 반환보다 먼저 둔다.
     @import("control_external.zig").shutdown();
     if (!control_server_active) return;
+    slack_control.reset();
     automation_lifecycle_events.stop(&control_server_storage);
     automation_output_stream.stop(&control_server_storage);
     automation_capture_stream.stop(&control_server_storage);

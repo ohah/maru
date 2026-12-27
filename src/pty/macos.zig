@@ -91,7 +91,7 @@ pub fn peerProcessId(fd: c_int) ?i32 {
     return pid;
 }
 
-fn processBirth(pid: c_int) ?u64 {
+pub fn processBirth(pid: c_int) ?u64 {
     var info: RusageInfoV0 = undefined;
     if (pid <= 0 or proc_pid_rusage(pid, rusage_info_v0, &info) != 0 or
         info.proc_start_abstime == 0 or info.proc_exit_abstime != 0) return null;

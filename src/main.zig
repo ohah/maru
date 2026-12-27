@@ -338,13 +338,22 @@ fn dispatch(
         return;
     }
 
-    for ([_][]const u8{ "panes", "pane", "workspaces", "workspace", "windows", "window", "app", "settings", "events", "hub", "tasks", "agent" }) |group| {
+    for ([_][]const u8{ "panes", "pane", "workspaces", "workspace", "windows", "window", "app", "settings", "events", "hub", "tasks", "agent", "slack" }) |group| {
         if (std.mem.eql(u8, command, group)) {
             var arena = std.heap.ArenaAllocator.init(allocator);
             defer arena.deinit();
             var argv: std.ArrayList([]const u8) = .empty;
             try argv.append(arena.allocator(), group);
             while (args.next()) |arg| try argv.append(arena.allocator(), try arena.allocator().dupe(u8, arg));
+            if (comptime builtin.os.tag == .macos) {
+                if (std.mem.eql(u8, group, "slack") and argv.items.len > 1 and
+                    (std.mem.eql(u8, argv.items[1], "submit") or std.mem.eql(u8, argv.items[1], "status")))
+                {
+                    if (std.c.getenv("MARU_SLACK_PANE_TOKEN")) |token| {
+                        try argv.append(arena.allocator(), try std.fmt.allocPrint(arena.allocator(), "--token={s}", .{std.mem.span(token)}));
+                    }
+                }
+            }
             if (std.mem.eql(u8, group, "agent")) maru.cli.control_client.installAgentTransport(runNativeAgentTransport);
             try runAutomationArgs(io, allocator, arena.allocator(), argv.items, stdout, stderr);
             return;
@@ -16596,6 +16605,7 @@ fn printUsage(writer: *std.Io.Writer) !void {
         \\  maru agent-hooks record --file=<absolute .ndjson path>
         \\  maru browser <command> [options]
         \\  maru mcp
+        \\  maru slack bind|revoke|submit|status
         \\  maru sessions list [--window <id>]
         \\  maru session get <id>
         \\  maru session inspect <id> [--json] [--anonymize]

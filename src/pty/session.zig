@@ -8,6 +8,10 @@ pub fn peerProcessId(fd: i32) ?i32 {
     return if (comptime builtin.os.tag == .macos) @import("macos.zig").peerProcessId(fd) else null;
 }
 
+pub fn processBirth(pid: i32) ?u64 {
+    return if (comptime builtin.os.tag == .macos) @import("macos.zig").processBirth(pid) else null;
+}
+
 pub fn processHasEnded(pid: i32, birth: u64) bool {
     return if (comptime builtin.os.tag == .macos) @import("macos.zig").processHasEnded(pid, birth) else false;
 }

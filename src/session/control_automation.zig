@@ -39,6 +39,9 @@ const priority: Field = .{ .name = "priority", .kind = .integer, .min = -100, .m
 const text: Field = .{ .name = "text", .kind = .bytes, .required = true };
 const name: Field = .{ .name = "name", .kind = .text, .required = true, .max_bytes = 4096 };
 
+const slack_token: Field = .{ .name = "token", .kind = .text, .max_bytes = 64 };
+const slack_request: Field = .{ .name = "request_id", .kind = .text, .required = true, .max_bytes = 128 };
+
 pub const specs = [_]Spec{
     .{ .wire = "hub.show", .group = "hub", .verb = "show", .tool = "hub_show", .description = "Show a dedicated agent role view without starting or stopping a provider.", .fields = &.{ .{ .name = "role", .kind = .text, .required = true, .choices = &.{ "controller", "supervisor" } }, hub, optional_window } },
     .{ .wire = "hub.hide", .group = "hub", .verb = "hide", .tool = "hub_hide", .description = "Hide this hub's dedicated agent view and return to the previous workspace, preserving providers and tasks.", .fields = &.{ hub, optional_window } },
@@ -78,6 +81,10 @@ pub const specs = [_]Spec{
     .{ .wire = "tasks.schedule", .group = "tasks", .verb = "schedule", .tool = "tasks_schedule", .description = "Wake this conversation at set times with note. time HH:MM (24 h, this computer's clock) with days (mon,wed,fri; weekdays; default every day) or date YYYY-MM-DD for once; or every_minutes. With id, change that schedule; on=false pauses it. tasks_list shows them.", .fields = &.{ .{ .name = "id", .kind = .id }, .{ .name = "title", .kind = .text, .max_bytes = 120 }, .{ .name = "note", .kind = .bytes, .max_bytes = 4096 }, .{ .name = "time", .kind = .text, .max_bytes = 16 }, .{ .name = "days", .kind = .text, .max_bytes = 64 }, .{ .name = "date", .kind = .text, .max_bytes = 16 }, .{ .name = "every_minutes", .kind = .integer, .min = @import("task_schedule.zig").min_minutes, .max = 10080 }, .{ .name = "project", .kind = .text, .max_bytes = 256 }, .{ .name = "on", .kind = .boolean } } },
     .{ .wire = "tasks.unschedule", .group = "tasks", .verb = "unschedule", .tool = "tasks_unschedule", .description = "Remove a schedule.", .fields = &.{id} },
     .{ .wire = "tasks.project", .group = "tasks", .verb = "project", .tool = "tasks_project", .description = "Make or change a project of the user's own. New: name, goal, folders (names of folders with open tasks, or absolute paths, separated by commas). Change: project = its present name (a project's own lead may leave it out, except to rename: name alone makes a new project), then only what changes; folders is the complete new list. add_file copies a file (absolute path) into the project for all its tasks; remove_file takes its name. notifications=false mutes its tasks; archived=true puts it away and closes its lead.", .fields = &.{ .{ .name = "project", .kind = .text, .max_bytes = 256 }, .{ .name = "name", .kind = .text, .max_bytes = 256 }, .{ .name = "goal", .kind = .bytes, .max_bytes = 4096 }, .{ .name = "folders", .kind = .bytes, .max_bytes = 16384 }, .{ .name = "add_file", .kind = .text, .max_bytes = 1024 }, .{ .name = "remove_file", .kind = .text, .max_bytes = 256 }, .{ .name = "notifications", .kind = .boolean }, .{ .name = "archived", .kind = .boolean } } },
+    .{ .wire = "slack.bind", .group = "slack", .verb = "bind", .tool = "slack_bind", .description = "Bind the calling Claude pane and return a local bot credential." },
+    .{ .wire = "slack.revoke", .group = "slack", .verb = "revoke", .tool = "slack_revoke", .description = "Revoke the Slack connection of the calling pane." },
+    .{ .wire = "slack.submit", .group = "slack", .verb = "submit", .tool = "slack_submit", .description = "Queue a Notion ticket for the connected Claude pane.", .fields = &.{ slack_request, .{ .name = "url", .kind = .text, .required = true, .max_bytes = 512 }, slack_token } },
+    .{ .wire = "slack.status", .group = "slack", .verb = "status", .tool = "slack_status", .description = "Read a Slack request receipt.", .fields = &.{ slack_request, slack_token } },
     .{ .wire = "events.subscribe", .group = "events", .verb = "subscribe", .tool = "events_subscribe", .description = "Subscribe to live surface lifecycle, metadata and selection notifications; collect a bounded batch. Starts now; no replay or durable audit guarantee.", .fields = &.{ .{ .name = "duration_ms", .kind = .integer, .min = 1, .max = 30000 }, .{ .name = "max_events", .kind = .integer, .min = 1, .max = 256 } } },
     .{ .wire = "session.capture", .group = "session", .verb = "capture", .tool = "session_capture", .description = "Read a terminal screen, optionally including bounded scrollback.", .target = "id", .fields = &.{ id, .{ .name = "scrollback", .kind = .boolean }, .{ .name = "lines", .kind = .integer, .min = 1, .max = 100000 } } },
     .{ .wire = "session.readOutput", .group = "session", .verb = "read-output", .tool = "session_read_output", .description = "Read retained raw terminal bytes by offset as base64, with gap and reader epoch. Start at offset 0 without epoch; resume using the returned epoch. History is bounded to 256 KiB and resets on host exec.", .target = "id", .fields = &.{ id, .{ .name = "offset", .kind = .integer, .required = true }, .{ .name = "epoch", .kind = .text, .max_bytes = 32 }, .{ .name = "max_bytes", .kind = .integer, .min = 1, .max = 64 * 1024 } } },
@@ -158,7 +165,9 @@ pub fn prepare(arena: std.mem.Allocator, response_allocator: std.mem.Allocator, 
     if (parsed.message != .request) return .other;
     const req = parsed.message.request;
     const spec = find(req.method) orelse return .other;
-    if (verified_pane == null or verified_pane.? == 0) return .{ .response = try cp.serializeError(response_allocator, req.id, .unauthorized, "Unauthorized", null) };
+    // Only the scoped Slack receiver authenticates its own credential in the host.
+    const scoped_receiver = std.mem.eql(u8, spec.wire, "slack.submit") or std.mem.eql(u8, spec.wire, "slack.status");
+    if (!scoped_receiver and (verified_pane == null or verified_pane.? == 0)) return .{ .response = try cp.serializeError(response_allocator, req.id, .unauthorized, "Unauthorized", null) };
     const params = req.params orelse std.json.Value{ .object = .empty };
     validate(spec, params) catch return .{ .response = try cp.serializeError(response_allocator, req.id, .invalid_params, "Invalid automation arguments", null) };
     return .{ .request = .{ .id = req.id, .spec = spec, .params = params } };
@@ -317,4 +326,10 @@ test "automation authority precedes arguments and target existence, and client s
     const parsed = try cp.parseMessage(a, bad.response);
     try std.testing.expectEqual(@as(i64, -32602), parsed.message.response.err.?.code);
     try std.testing.expect((try prepare(a, a, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"unknown.future\"}", 7)) == .other);
+    // A Slack bot has no pane. Only its two token-checked calls reach the host; choosing the pane does not.
+    for ([_][]const u8{ "slack.bind", "slack.revoke", "slack.submit", "slack.status" }, [_]bool{ false, false, true, true }) |method, reaches| {
+        const line = try std.fmt.allocPrint(a, "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"{s}\",\"params\":{{{s}}}}}", .{ method, if (!reaches) "" else if (std.mem.endsWith(u8, method, "submit")) "\"request_id\":\"r\",\"url\":\"u\"" else "\"request_id\":\"r\"" });
+        for ([_]?u64{ null, 0 }) |pane| try std.testing.expectEqual(reaches, (try prepare(a, a, line, pane)) == .request);
+        try std.testing.expect((try prepare(a, a, line, 7)) == .request);
+    }
 }

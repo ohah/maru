@@ -62424,6 +62424,55 @@ test "agent hub native lead conversation: 도구는 총괄에게만 열리고, �
     try std.testing.expectError(error.AgentNotRunning, stage.call(stage.chief, "tasks.send", .{ .id = id, .text = "?" }));
 }
 
+test "Slack ticket: 연결한 Claude 가 비었을 때만 한 장씩 들어가고, 받은 기색이 없어도 다음 티켓이 막히지 않는다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const slack = @import("control_slack.zig");
+    var stage = try LeadStage.init(std.testing.allocator);
+    defer stage.deinit(std.testing.allocator);
+    const task = stage.task;
+    slack.testing.bind(task.surface.id);
+    defer slack.reset();
+    try slack.testing.submit(1);
+    try slack.testing.submit(2);
+
+    // 일하는 중, 승인 창, 사용자가 쓰던 글이 있으면 기다린다 — 그 글에 붙어 함께 가지 않게.
+    for ([_]maru.session.agent_observer.State{ .running, .blocked }) |state| {
+        stage.become(task, state);
+        slack.testing.step(stage.session, task);
+    }
+    stage.become(task, .idle);
+    _ = input_ops.sendCommittedTextTo(stage.session, task.surface.id, "쓰던");
+    slack.testing.step(stage.session, task);
+    try std.testing.expectEqual(@as(usize, 0), task_chief_ops.testing.enters);
+    try std.testing.expect(slack.testing.state(1) == .pending and slack.hasPending());
+
+    // 비면 한 장만 간다. 다음 장은 그 일을 마친 뒤다.
+    task.task.draft = .{};
+    slack.testing.step(stage.session, task);
+    try std.testing.expect(std.mem.indexOf(u8, task_chief_ops.testing.typed, "https://app.notion.com/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ") != null);
+    try std.testing.expect(slack.testing.state(1) == .submitted and slack.testing.state(2) == .pending);
+    slack.testing.step(stage.session, task);
+    stage.become(task, .running);
+    slack.testing.step(stage.session, task);
+    try std.testing.expect(task_chief_ops.testing.enters == 1 and slack.testing.state(2) == .pending);
+    stage.become(task, .idle);
+    slack.testing.step(stage.session, task);
+    try std.testing.expect(task_chief_ops.testing.enters == 2 and slack.testing.state(2) == .submitted);
+
+    // Claude 가 시작하는 것을 못 봐도 영영 기다리지 않는다.
+    try slack.testing.submit(3);
+    for (0..2) |_| {
+        slack.testing.age();
+        slack.testing.step(stage.session, task);
+    }
+    try std.testing.expect(task_chief_ops.testing.enters == 3 and slack.testing.state(3) == .submitted);
+    slack.testing.age();
+    slack.testing.step(stage.session, task);
+    slack.testing.age();
+    slack.testing.step(stage.session, task);
+    try std.testing.expect(!slack.hasPending());
+}
+
 test "agent hub native lead conversation: 되돌리기 어려운 일은 사용자가 시킨 턴에서만 하고, 지침과 기억은 다음 작업에 간다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;

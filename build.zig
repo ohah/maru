@@ -2058,6 +2058,7 @@ pub fn build(b: *std.Build) void {
     }
     const automation_native_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{
         "automation native",
+        "Slack ticket",
         "메뉴 Reload Config",
         "잠든 wait 는 drain tick",
         "전권(실제 배선 — drain)",
@@ -5296,7 +5297,7 @@ pub fn build(b: *std.Build) void {
     b.step("test-editor-open-cli", "Run one-file CLI arguments, URL encoding and allocation failure tests").dependOn(&run_editor_open_tests.step);
     const automation_control_tests = addProjectTest(b, .{ .root_module = maru_mod, .filters = &.{"automation "} });
     if (target.result.os.tag == .macos) {
-        const suite_automation_native = app_suite.add(run_automation_native, 9); // 손 단계 `test-automation-native` 의 수도 여기서 건다
+        const suite_automation_native = app_suite.add(run_automation_native, 13); // 손 단계 `test-automation-native` 의 수도 여기서 건다
         test_step.dependOn(&suite_automation_native.step);
         app_suite_judges.dependOn(&suite_automation_native.step);
     }

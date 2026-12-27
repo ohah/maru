@@ -124,6 +124,8 @@ Maru가 저장하는 것은 다시 시작하기 위한 **설명서**다.
 - **URL이 없거나 상한을 넘으면 그 브라우저는 저장하지 않는다.** 아직 아무것도 안 띄운 빈 패널은 복원할 값이 없고(빈 탭만 남아 무의미), 큰 `data:` URI는 한 줄 길이·512 필드 cap을 위협한다. 상한은 주소창 navigate가 쓰는 `addr_nav_url_cap`을 그대로 공유한다(별도 상수 금지 — 같은 값이 두 곳에 생기면 갈린다).
 - **활성 탭이 브라우저면** 추가 필드 `active-browser="<record-index>"`로 몇 번째 `browser-term`이 활성인지 적는다. 구버전은 이 필드를 무시하고 `active-term`(비-브라우저 공간·clamp된 값)을 쓰므로 포커스만 이웃으로 떨어진다.
 - **placeholder 조건**: "persisted Term 수 0"의 정의에 브라우저 record를 **포함한다**. URL 있는 브라우저만 있는 pane은 이제 복원할 것이 있으므로 셸 placeholder를 받지 않는다(URL 없는 브라우저만 있으면 종전대로 placeholder).
+- **되살리는 쪽도 같은 것을 센다**(`buildWorkspacePaneWithEditors`): 브라우저만 든 pane 은 브라우저만으로 선다. 이것을 세지 않던 동안에는 그런 pane 하나가 `EmptyPane` 을 내
+  **그 창의 워크스페이스가 하나도 돌아오지 않았다**(2026-12-28 수정). 저쪽 문서(U4d)만 든 pane 도 같았다 — 그 문서는 다음 tick 에 돌아오므로 기본 셸로 자리를 지킨다.
 
 ## 이름 없는 문서 영속 (U4c)
 

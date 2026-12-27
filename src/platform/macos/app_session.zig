@@ -59728,6 +59728,34 @@ test "captureWorkspaceTab: URL 있는 브라우저만 있는 pane은 셸 placeho
     }
 }
 
+// 브라우저만 든 pane 은 셸을 대신 싣지 않으므로(위 (b)) 되살리는 쪽도 그것만으로 pane 을 세워야 한다. 예전에는 `EmptyPane` 으로 떨어져 **그 창의
+// 워크스페이스가 하나도 돌아오지 않았다**(2026-12-28 재현).
+test "applyWorkspaceWindow: 브라우저만 든 pane · 저쪽 문서만 든 pane 이 창 전체 복원을 막지 않는다 (WP-P)" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try initSmokeSessionSized(allocator);
+    defer allocator.destroy(session);
+    defer session.deinit();
+    const wire = "maru.workspace.v1\n" ++
+        "window tabs=3 active-tab=0\n" ++
+        "tab panes=1 active-pane=0 custom-name=\"\"\ntree-node leaf pane=0\n" ++
+        "pane surfaces=0 active-term=0 custom-name=\"\" browser-term=\"0:20:https://example.com/\" browser-term=\"0:20:https://example.org/\" browser-term=\"0:20:https://example.net/\" active-browser=1\n" ++
+        "tab panes=1 active-pane=0 custom-name=\"\"\ntree-node leaf pane=0\n" ++
+        "pane surfaces=0 active-term=0 custom-name=\"\" remote-doc-term=\"0:4:host:9:/tmp/a.md\"\n" ++
+        "tab panes=1 active-pane=0 custom-name=\"\"\ntree-node leaf pane=0\n" ++
+        "pane surfaces=1 active-term=0 custom-name=\"\"\nsurface custom-name=\"\" title=\"\" cwd=\"\" command=\"\" cols=80 rows=24\n";
+    var parsed = try maru.session.workspace.parse(allocator, wire);
+    defer parsed.deinit();
+    try session.applyWorkspaceWindow(parsed.workspace.windows[0]);
+    try std.testing.expectEqual(@as(usize, 3), session.tabs.items.len);
+    const web = session.tabs.items[0].activePane();
+    try std.testing.expectEqual(@as(usize, 3), web.terms.items.len); // 안 열었던 셸이 끼지 않는다
+    for (web.terms.items) |term| try std.testing.expect(term.kind == .web);
+    try std.testing.expectEqualStrings("https://example.com/", web.terms.items[0].pending_url.?);
+    try std.testing.expectEqualStrings("https://example.org/", web.activeTerm().pending_url.?); // 보던 탭
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items[1].activePane().terms.items.len);
+}
+
 // 복원한 브라우저 탭이 다음 실행에 사라지던 결함(2026-11-17 실측): 저장이 본 주소(nav 상태)만 봐서, 엔진이 뜨기 전에 저장되거나 복원 주소가
 // 열리지 않은(접속 거부) 탭이 다음 저장에서 빠졌다. 그 탭이 보이려던 주소를 싣고(활성이면 active-browser 도), 다운로드처럼 문서 없이 끝난
 // 이동의 주소는 싣지 않는다(다음 실행마다 그 파일을 다시 받는다). 규칙 자체는 L2 `workspace.browserTermUrl` 이 시험한다 — 여기는 배선.

@@ -1872,7 +1872,8 @@ fn logUntitledNotRevived(err: anyerror, number: u32) void {
 /// 모델 Pane → 완성된 *Pane. 첫 surface로 createPane(=1 Term)하고 나머지 surface를 Term으로 추가한다.
 /// FP16 §5.0: pane은 **persisted 시퀀스**(터미널 surface + 파일 Term)를 index 순서대로 되살린다.
 /// `file-term`의 index가 그 시퀀스 안의 자리이고, 나머지 자리를 `surfaces`가 순서대로 채운다.
-/// pane은 항상 Term >= 1이어야 하므로(모델 불변식) 시퀀스가 비면 `EmptyPane`이다.
+/// pane은 항상 Term >= 1이어야 하므로(모델 불변식) 되살릴 것이 하나도 없으면 `EmptyPane`이다 — **그 창 전체의 복원이 실패한다.** 저장하는 쪽
+/// (`captureWorkspaceTabWithEditors`)이 셸을 대신 싣지 않는 조합은 여기서도 모두 되살려야 한다.
 pub fn buildWorkspacePane(self: *AppSession, m: maru.session.workspace.Pane) !*Pane {
     var editors = try editor_ops.workspace_restore.Staging.init(self, &.{});
     defer editors.deinit();
@@ -1881,7 +1882,7 @@ pub fn buildWorkspacePane(self: *AppSession, m: maru.session.workspace.Pane) !*P
 
 pub fn buildWorkspacePaneWithEditors(self: *AppSession, m: maru.session.workspace.Pane, editors: *editor_ops.workspace_restore.Staging) !*Pane {
     const total = m.surfaces.len + m.file_terms.len + m.editor_views.len;
-    if (total == 0 and m.untitled_terms.len == 0) return error.EmptyPane;
+    if (total == 0 and m.untitled_terms.len == 0 and m.browser_terms.len == 0 and m.remote_doc_terms.len == 0) return error.EmptyPane;
     const pane = try self.allocator.create(Pane);
     pane.* = .{};
     errdefer destroyPane(self, pane);
@@ -1900,9 +1901,9 @@ pub fn buildWorkspacePaneWithEditors(self: *AppSession, m: maru.session.workspac
         };
         pane.terms.appendAssumeCapacity(term);
     }
-    const seeded_untitled = total == 0;
+    const seeded_untitled = total == 0 and m.untitled_terms.len > 0;
     if (seeded_untitled) pane.terms.appendAssumeCapacity(try editor_ops.createRestoredUntitledTerm(self, m.untitled_terms[0].number));
-    pane.active_term = @min(m.active_term, pane.terms.items.len - 1);
+    pane.active_term = @min(m.active_term, pane.terms.items.len -| 1); // 브라우저만 든 pane 은 아직 비어 있다
 
     // WP-P: 브라우저 Term을 `insert_after`(앞의 persisted Term 수) 자리에 끼워 넣는다. 뒤에서부터 삽입해야
     // 앞 record의 자리 계산이 안 밀린다(같은 insert_after가 여럿이면 등장 순서를 유지한다 — 뒤 record가 더
@@ -1949,8 +1950,10 @@ pub fn buildWorkspacePaneWithEditors(self: *AppSession, m: maru.session.workspac
                 pane.active_term += 1;
             }
         }
-        pane.active_term = @min(pane.active_term, pane.terms.items.len - 1);
+        pane.active_term = @min(pane.active_term, pane.terms.items.len -| 1);
     }
+    // 아직 비었다 — 브라우저를 하나도 못 만들었거나, 다음 tick 이 되살릴 저쪽 문서뿐이다. 기본 셸로 자리를 지킨다.
+    if (pane.terms.items.len == 0) pane.terms.appendAssumeCapacity(try createTermFromSurface(self, .{ .cwd = "", .command = "", .cols = terminal.Size.default.cols, .rows = terminal.Size.default.rows }));
 
     // **U4c: 이름 없는 문서를 되살린다** — 브라우저와 같은 자리·같은 순서 규칙(뒤에서부터 끼운다).
     // 내용은 **여기서 넣지 않는다**: `finishAttach` 의 꼬리가 백업 레코드를 보고 한 편집으로 넣는다

@@ -63,8 +63,8 @@ pub const Place = struct {
     /// `mcp__codex_apps__notion__fetch` · `mcp__atlassian__getJiraIssue`, 실측 2026-12-28).
     pub fn of(call: Call, jira_site: []const u8) ?Place {
         if (!std.mem.startsWith(u8, call.tool, "mcp__")) {
-            const page = notionInCommand(call.command) orelse return null;
-            return make(.notion, &page, "");
+            if (notionInCommand(call.command)) |page| return make(.notion, &page, "");
+            return make(.jira, jiraInCommand(call.command, jira_site) orelse return null, "");
         }
         const in_thread = std.mem.endsWith(u8, call.tool, "__slack_read_thread");
         if (in_thread or std.mem.endsWith(u8, call.tool, "__slack_read_channel")) {
@@ -319,6 +319,101 @@ fn notionInCommand(command: []const u8) ?[32]u8 {
     return found;
 }
 
+/// 셸 명령에서 Jira CLI 가 읽거나 고친 이슈 — Atlassian CLI(`twg jira workitem get <번호>` · `acli jira workitem view <번호>`)와 jira-cli
+/// (`jira issue view <번호>` · `jira open <번호>`). 여럿이면 마지막 명령의 첫 이슈다. 옵션 이름으로 준 번호가 맨 번호보다 먼저다(글 속의 다른 이슈
+/// 번호를 고르지 않게).
+fn jiraInCommand(command: []const u8, jira_site: []const u8) ?[]const u8 {
+    const Seen = struct {
+        want: enum { cli, resource, verb, issue } = .cli,
+        /// `twg` 만 `-s` 로 회사를 고른다(jira-cli 의 `-s` 는 제목이다).
+        twg: bool = false,
+        elsewhere: bool = false,
+        named: bool = false,
+        issue: ?[]const u8 = null,
+
+        /// 회사를 고르는 옵션은 이슈 뒤에 올 수도 있어 명령이 끝나야 안다.
+        fn end(self: @This(), earlier: ?[]const u8) ?[]const u8 {
+            return if (self.elsewhere) earlier else self.issue orelse earlier;
+        }
+    };
+    var found: ?[]const u8 = null;
+    var seen: Seen = .{};
+    var before: []const u8 = "";
+    var it: Words = .{ .text = command };
+    while (it.next()) |word| {
+        if (word.first) {
+            found = seen.end(found);
+            seen = .{};
+            before = "";
+        }
+        var option = if (std.mem.startsWith(u8, before, "-")) before else "";
+        before = word.text;
+        var text = word.text;
+        if (std.mem.startsWith(u8, text, "-")) {
+            const eq = std.mem.indexOfScalar(u8, text, '=') orelse continue;
+            option = text[0..eq];
+            text = text[eq + 1 ..];
+        }
+        if (seen.twg and isOneOf(option, &.{ "-s", "--site" })) {
+            seen.elsewhere = !sameJiraSite(text, jira_site);
+        } else switch (seen.want) {
+            .cli => if (std.mem.eql(u8, std.fs.path.basenamePosix(text), "twg")) {
+                seen.twg = true;
+            } else if (std.mem.eql(u8, std.fs.path.basenamePosix(text), "jira")) {
+                seen.want = .resource;
+            },
+            // 옵션의 값일 수 있는 낱말(`-o json`)은 지나친다.
+            .resource => if (isOneOf(text, &.{ "workitem", "issue", "issues" })) {
+                seen.want = .verb;
+            } else if (isOneOf(text, &.{ "open", "browse", "navigate" })) {
+                seen.want = .issue;
+            } else if (option.len == 0) {
+                seen.want = .cli;
+            },
+            .verb => if (isOneOf(text, &.{ "get", "view", "show", "edit", "update", "transition", "move", "mv" })) {
+                seen.want = .issue;
+            } else if (option.len == 0) {
+                seen.want = .cli;
+            },
+            .issue => {
+                const named = isOneOf(option, &.{ "--id", "--key", "--issue-id" });
+                if (seen.issue == null or (named and !seen.named)) if (issueIn(text, jira_site)) |key| {
+                    seen.issue = key;
+                    seen.named = named;
+                };
+            },
+        }
+    }
+    return seen.end(found);
+}
+
+fn isOneOf(text: []const u8, known: []const []const u8) bool {
+    for (known) |one| if (std.mem.eql(u8, text, one)) return true;
+    return false;
+}
+
+/// 이슈 번호 — 번호 그대로거나(`A-1,A-2` 면 앞의 것) 설정에 적은 회사의 이슈 주소(`https://…/browse/A-1`).
+fn issueIn(text: []const u8, jira_site: []const u8) ?[]const u8 {
+    const scheme = "https://";
+    var tail = text;
+    if (std.mem.startsWith(u8, text, scheme)) {
+        const page = "/browse/";
+        const at = std.mem.indexOf(u8, text, page) orelse return null;
+        const site = jiraSite(jira_site) orelse return null;
+        if (!std.ascii.eqlIgnoreCase(text[scheme.len..at], site)) return null;
+        tail = text[at + page.len ..];
+    }
+    const key = tail[0 .. std.mem.indexOfAny(u8, tail, ",/?#") orelse tail.len];
+    return if (isIssueKey(key)) key else null;
+}
+
+/// `twg -s` 가 고른 회사가 설정에 적은 회사인가 — 이름만(`acme`)이거나 호스트다. 번호(UUID)로 오면 가를 수 없어 믿는다.
+fn sameJiraSite(text: []const u8, jira_site: []const u8) bool {
+    const ours = jiraSite(jira_site) orelse return false;
+    if (jiraSite(text)) |theirs| return std.ascii.eqlIgnoreCase(theirs, ours);
+    return std.ascii.eqlIgnoreCase(text, ours[0 .. ours.len - jira_suffix.len]) or std.mem.countScalar(u8, text, '-') == 4;
+}
+
 /// 명령의 낱말들. `first` — 새 명령의 첫 낱말이다(`;` `|` `&` 괄호나 줄바꿈 뒤). 따옴표는 떼고, 그 안의 빈칸은 가르지 않는다고 우기지 않는다(번호와
 /// 명령 이름에는 빈칸이 없다).
 const Words = struct {
@@ -422,6 +517,44 @@ test "service view: 셸에서 ntn 이 연 페이지 — 읽거나 고친 것만�
     }) |command| try expectNothing(.{ .tool = "Bash", .command = command });
     // MCP 도구가 싣는 `command` 는 셸이 아니다.
     try expectNothing(.{ .tool = "mcp__x__run", .command = "ntn pages get " ++ page_id });
+}
+
+test "service view: 셸에서 Jira CLI 가 연 이슈 — twg · acli · jira-cli, 다른 회사를 고른 것과 목록·검색은 아니다" {
+    for ([_][]const u8{
+        "twg jira workitem get PAY-12",
+        "twg jira workitem get PAY-12 PAY-13 -o json | jq .",
+        "twg -o json -s acme jira workitem get PAY-12",
+        "~/.local/bin/twg jira --site=acme.atlassian.net workitem get --full PAY-12",
+        "twg -s 0b1c2d3e-0000-4000-8000-000000000000 jira workitem get PAY-12",
+        "cd x && twg jira workitem get https://acme.atlassian.net/browse/PAY-12?focusedId=1",
+        "twg jira workitem update --summary \\\"PAY-9 이어서\\\" --id PAY-12 --status Done",
+        "twg jira workitem transition --id=PAY-12 --to Done",
+        "twg jira -o json workitem --timeout-ms 5000 get PAY-12",
+        "acli jira workitem view PAY-12 --json",
+        "acli jira workitem edit --key \\\"PAY-12,PAY-13\\\" --summary x",
+        "jira issue view PAY-12 --plain --comments 5",
+        "jira issue edit PAY-12 -s \\\"PAY-9 이어서\\\" --no-input",
+        "JIRA_CONFIG_FILE=a /opt/homebrew/bin/jira issue move PAY-12 \\\"In Progress\\\"",
+        "jira open PAY-12",
+        "twg jira workitem get PAY-1\\njira issue view PAY-12",
+        "twg jira workitem get PAY-12; twg jira workitem get PAY-1 -s other",
+    }) |command| try expectPlace(.jira, "PAY-12", "", .{ .tool = "Bash", .command = command });
+    for ([_][]const u8{
+        "twg -s other jira workitem get PAY-12",
+        "twg jira workitem get PAY-12 --site other.atlassian.net",
+        "twg jira workitem get https://other.atlassian.net/browse/PAY-12",
+        "twg jira workitem query --jql \\\"key = PAY-12\\\"",
+        "twg jira workitem delete PAY-12",
+        "twg confluence page get PAY-12",
+        "jira issue list -q PAY-12",
+        "jira issue view; echo PAY-12",
+        "jira issue view $KEY",
+        "jira issue view pay-12",
+        "myjira issue view PAY-12",
+        "git commit -m PAY-12",
+        "jira",
+    }) |command| try expectNothing(.{ .tool = "Bash", .command = command });
+    try expectNothing(.{ .tool = "mcp__x__run", .command = "twg jira workitem get PAY-12" });
 }
 
 test "service view: 회사 Jira 주소 — 붙여 넣은 주소도 받고, 다른 호스트로는 새지 않는다" {

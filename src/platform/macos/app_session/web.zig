@@ -537,6 +537,8 @@ pub fn tickWebOsr(self: *AppSession) void {
     // W6j: 페이지에 물은 닫기가 끝난 탭(tick 마다 하나).
     var asked_closed: u64 = 0;
     var asked_outcome: web_osr.CloseAskOutcome = .none;
+    // 제자리에서 다른 서비스로 간 서비스 화면(tick 마다 하나 — 보이는 것만이다).
+    var strayed: u64 = 0;
     const now_ms: i64 = @intCast(app_session_mod.monotonicMs());
     for (self.tabs.items) |tab| {
         for (tab.panes.items) |pane| {
@@ -558,7 +560,10 @@ pub fn tickWebOsr(self: *AppSession) void {
                     new_tab_count += 1;
                 }
                 if (web_osr.takeHistoryKey(sid)) |forward| setBrowserNavAction(self, sid, if (forward) .forward else .back);
-                if (web_osr.takeNavUpdate(sid)) |nav| setWebNavStateWithError(self, sid, nav.can_go_back, nav.can_go_forward, nav.url, nav.net_error, nav.blocked_rule);
+                if (web_osr.takeNavUpdate(sid)) |nav| {
+                    if (service_view_ops.strays(self, tab, term, nav.url)) strayed = sid;
+                    setWebNavStateWithError(self, sid, nav.can_go_back, nav.can_go_forward, nav.url, nav.net_error, nav.blocked_rule);
+                }
                 if (web_osr.takeGpuNotice(sid)) self.showNoticeKey(.web_osr_gpu_unavailable);
                 if (web_osr.takePrintFailed(sid)) self.showNoticeKey(.web_osr_print_failed);
                 switch (web_osr.recoverDeadPage(self.allocator, sid, now_ms)) {
@@ -591,6 +596,7 @@ pub fn tickWebOsr(self: *AppSession) void {
     }
     // W6e: 페이지가 연 새 탭 — tick 마다 하나(탭 목록을 도는 동안 바꾸지 않게 돈 뒤에).
     for (new_tab_openers[0..new_tab_count]) |opener| if (osrOpenNewTab(self, opener)) break;
+    if (strayed != 0) service_view_ops.sendOver(self, strayed);
     if (page_closed != 0) osrClosePageClosedTab(self, page_closed);
     if (download_blank != 0) osrCloseDownloadBlankTab(self, download_blank);
     if (asked_closed != 0) osrCloseAskedTab(self, asked_closed, asked_outcome);
@@ -1584,6 +1590,12 @@ fn osrOpenNewTab(self: *AppSession, opener: u64) bool {
                     return true;
                 }
                 const visible = tab_index == self.app_window.active_tab and pane == pane_ops.activePane(self) and pane.active_term == index;
+                // 서비스 화면에서 누른 다른 서비스의 링크는 그 서비스의 화면에서 연다(docs/service-views.md). 뒤쪽 탭으로 연 것(⌘누름 · 메뉴)은 여기 남는다.
+                if (tab.service) |view| if (visible and !request.by_agent and request.placement == .foreground and service_view_ops.openLink(self, view.service, request.url)) {
+                    if (request.adopt != 0) web_osr.abandonPopup(self.allocator, request.adopt); // 이미 도는 팝업 — 같은 페이지가 둘이 된다
+                    self.allocator.free(request.url);
+                    return true;
+                };
                 insertNewTab(self, pane, index, request, visible) catch {
                     // 붙이지 못한 팝업은 닫는다(W6f②) — Term 을 만들었다 지웠으면 `destroyTerm` 이 이미 닫았다(두 번 보내지 않게).
                     if (request.adopt != 0 and web_osr.owns(request.adopt)) web_osr.abandonPopup(self.allocator, request.adopt);
@@ -3163,7 +3175,7 @@ pub const OsrLinkRoute = enum { webkit, opened, system };
 
 /// Chromium 엔진이 지금 링크를 받을 수 있는가. 멈춘 엔진(래치 — 시작 실패·거듭 크래시·프로필 사용 중·버전 불일치)은 다시 뜨지 않으므로
 /// 링크를 그 탭에 실으면 사용자가 누른 링크를 삼킨다. WebKit 길의 「대상이 사라졌거나 load 가 거부되면 시스템」 과 같은 규칙.
-fn osrTakesLinks() bool {
+pub fn osrTakesLinks() bool {
     return web_osr.currentState() != .failed;
 }
 
@@ -3172,7 +3184,7 @@ fn osrTakesLinks() bool {
 /// 시스템으로 빠졌다. 주소창과 같은 `userNavigate`(사용자의 이동 — 다운로드 몸짓·네트워크 묶음 풀기)이고, 아직 배치 전이라 sidecar 가 그 탭을
 /// 모르면 복원·새 탭과 같은 첫 주소(`pending_url`)로 싣는다. 그 탭에 남은 복원 주소·주소창 이동 대기는 버린다 — 다음 tick 에 뒤따라 가 링크를
 /// 덮지 않게(끌어 놓기 `dropUrlAt` 과 같은 규율). 포커스는 옮기지 않는다(WebKit 길과 같다).
-fn routeLinkToOsrTab(self: *AppSession, term: *Term, url: []const u8) OsrLinkRoute {
+pub fn routeLinkToOsrTab(self: *AppSession, term: *Term, url: []const u8) OsrLinkRoute {
     if (!isOsrTerm(term)) return .webkit;
     if (!osrTakesLinks()) return .system;
     const sid = term.surfaceId();
@@ -3228,6 +3240,7 @@ pub fn openTerminalWebLink(self: *AppSession, url: []const u8) bool {
     const target = self.loaded_config.config.input.link_open_target;
     if (target == .system) return false;
     if (!file_panel_bridge.isExplicitHttpLink(url)) return false;
+    if (service_view_ops.openLink(self, null, url)) return true; // 켠 서비스의 자리면 그 화면에서(docs/service-views.md)
     // **호출 계약**: `urlAt`이 비어 있지 않은 URL을 돌려준 뒤에만 불린다(Swift handleUrlClick). 그 경로가 이미
     // surface_initialized와 활성 탭 존재를 통과했으므로 여기서 다시 방어하지 않는다(프로젝트 규칙 "헛방어 금지").
     // P0-1: 대상이 Chromium 탭이면 Swift 실행(WKWebView)을 세우지 않고 여기서 sidecar 로 보낸다 — 엔진이 WebKit 이면 아래 예전 길 그대로.

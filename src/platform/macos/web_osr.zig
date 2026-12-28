@@ -2479,6 +2479,9 @@ pub fn testForget(gpa: std.mem.Allocator) void {
     parked = .empty;
     mock_pump.deinit(gpa); // W9d④: 보낼 본문의 줄·비행
     mock_budget = .{};
+    orphan_popups.deinit(gpa); // 붙이지 않은 팝업의 줄
+    orphan_popups = .empty;
+    forgetReserved(); // 창 tick 이 맡긴 번호
     if (surfaces.count() == 0) {
         surfaces.deinit(gpa);
         surfaces = .empty;
@@ -2873,6 +2876,25 @@ pub fn noteUserNavigation(surface_id: u64) void {
     // 리뷰 2 회차). 미뤄 둔 닫기도 거둔다(3 회차).
     s.page_opened = false;
     s.download_blank = false;
+}
+
+/// 사람이 방금 이 페이지를 누르거나 키를 쳤는가 — 누른 링크의 이동이 확정될 만큼의 사이다. 그 뒤에 에이전트가 손댔으면 아니다.
+pub fn pressedLately(surface_id: u64, now_ms: i64) bool {
+    const s = surfaces.getPtr(surface_id) orelse return false;
+    return s.last_user_input_ms > s.agent_input_ms and now_ms - s.last_user_input_ms <= ws.new_tab.activation_ms;
+}
+
+test "service view: 사람이 방금 누른 페이지만 누른 것으로 친다 — 오래됐거나 그 뒤에 에이전트가 손댔으면 아니다" {
+    const gpa = std.testing.allocator;
+    defer testForget(gpa);
+    try testHold(gpa, 7);
+    defer _ = surfaces.swapRemove(7);
+    try std.testing.expect(!pressedLately(7, 10_000) and !pressedLately(8, 10_000));
+    surfaces.getPtr(7).?.last_user_input_ms = 10_000;
+    try std.testing.expect(pressedLately(7, 10_000 + ws.new_tab.activation_ms));
+    try std.testing.expect(!pressedLately(7, 10_001 + ws.new_tab.activation_ms));
+    surfaces.getPtr(7).?.agent_input_ms = 10_500;
+    try std.testing.expect(!pressedLately(7, 11_000));
 }
 
 /// 이 탭의 다운로드용 사용자 동작 시각 — 페이지 입력과 다운로드만의 것 중 나중 것, 그 뒤로 새 문서가 오지 않았을 때만.

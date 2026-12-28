@@ -132,9 +132,45 @@ pub fn press(self: *AppSession, service: Service) void {
         return;
     };
     const tab = find(self, service) orelse (create(self, service) catch return) orelse return;
-    const index = std.mem.indexOfScalar(*Tab, self.tabs.items, tab) orelse return;
-    if (!tab_ops.switchTab(self, index)) return;
+    if (!reveal(self, tab)) return;
     if (inbox.get(service) != null) enter(self, tab);
+}
+
+fn reveal(self: *AppSession, tab: *Tab) bool {
+    return tab_ops.switchTab(self, std.mem.indexOfScalar(*Tab, self.tabs.items, tab) orelse return false);
+}
+
+/// 사람이 누른 링크가 다른 서비스의 자리면 그 서비스의 화면에서 연다(없으면 만든다). 거짓이면 아무것도 하지 않았다 — 부른 쪽이 하던 대로 연다.
+/// `from` 은 링크가 있던 서비스 화면이다: 제 링크는 거기서 하던 대로 연다. 터미널과 문서의 링크는 null 이다.
+pub fn openLink(self: *AppSession, from: ?Service, url: []const u8) bool {
+    const service = view_rules.linkTo(url, jiraSetting(self)) orelse return false;
+    if (service == from or !enabled(self, service) or self.tabsBlocked()) return false;
+    if (!web_osr.enabled() or !web_ops.osrTakesLinks()) return false;
+    if (find(self, service)) |tab| {
+        if (shown(self) != tab and !reveal(self, tab)) return false;
+        // 누른 링크가 먼저다 — 에이전트가 읽은 자리로 가려던 중이었어도 점만 남긴다.
+        tab.service.?.entering = false;
+        return web_ops.routeLinkToOsrTab(self, front(self, tab), url) == .opened;
+    }
+    const tab = tab_ops.createServiceTab(self, .{ .service = service }, url) catch return false;
+    return reveal(self, tab);
+}
+
+/// 서비스 화면의 페이지가, 사람이 누른 링크를 새 탭이 아니라 **제자리에서** 열어 다른 서비스로 갔는가(Jira 본문의 Notion 링크가 그렇다, 실측
+/// 2026-12-28). 새 주소 `to` 를 적기 전에 부른다. 저절로 간 것 · 에이전트가 누른 것 · 그 화면에 연 다른 탭의 일은 아니다.
+pub fn strays(self: *AppSession, tab: *Tab, term: *Term, to: []const u8) bool {
+    const view = tab.service orelse return false;
+    if (shown(self) != tab) return false;
+    const service = view_rules.linkTo(to, jiraSetting(self)) orelse return false;
+    return service != view.service and view_rules.owns(view.service, addressOf(self, term), jiraSetting(self)) and
+        web_osr.pressedLately(term.surfaceId(), @intCast(root.monotonicMs()));
+}
+
+/// 그 페이지(`strays`)를 갈 화면에서 열고, 떠난 화면은 보던 자리로 되돌린다.
+pub fn sendOver(self: *AppSession, surface_id: u64) void {
+    const tab = shown(self) orelse return;
+    const nav = web_ops.webNavState(self, surface_id) orelse return;
+    if (openLink(self, tab.service.?.service, nav.url)) web_osr.navAction(self.allocator, surface_id, .back);
 }
 
 /// 단축키 · 메뉴 · 명령 목록에서 불렀다 — 아이콘을 누른 것과 같다. 아이콘을 켜지 않았으면 조용히 있지 않고 켜는 곳을 알린다.
@@ -154,10 +190,15 @@ pub fn actionOf(service: Service) maru.config.Action {
 
 fn enter(self: *AppSession, tab: *Tab) void {
     tab.service.?.entering = true;
-    // 링크로 연 다른 탭을 보고 있었으면 그 서비스의 탭을 앞에 놓는다.
+    _ = front(self, tab);
+}
+
+/// 보이는 서비스 화면에서 그 서비스의 탭을 앞에 놓는다 — 링크로 연 다른 탭을 보고 있었을 수 있다.
+fn front(self: *AppSession, tab: *Tab) *Term {
     const page = mainPage(self, tab);
     _ = pane_ops.focusPaneByPtr(self, page.pane);
     term_ops.focusTerm(self, page.index);
+    return page.pane.terms.items[page.index];
 }
 
 fn create(self: *AppSession, service: Service) !?*Tab {

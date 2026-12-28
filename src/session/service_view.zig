@@ -200,6 +200,18 @@ pub fn owns(service: Service, address: []const u8, jira_site: []const u8) bool {
     };
 }
 
+/// 누른 링크를 제 화면에서 열 서비스 — Notion 페이지, 회사 Jira 의 이슈와 보드, Slack 의 대화다. 같은 호스트라도 앱 연결 승인 · 첨부 파일 · Confluence
+/// 처럼 연 자리에 남아야 하거나 그 화면이 아닌 것은 null 이다.
+pub fn linkTo(url: []const u8, jira_site: []const u8) ?Service {
+    if (notionPage(url) != null and std.mem.startsWith(u8, url, "https://")) return .notion;
+    if (slackSegment(url, 0).len != 0) return .slack;
+    if (!owns(.jira, url, jira_site)) return null;
+    const rest = url["https://".len..];
+    const path = rest[std.mem.indexOfScalar(u8, rest, '/') orelse return null ..];
+    for ([_][]const u8{ "/browse/", "/jira/", "/issues/", "/projects/" }) |place| if (std.mem.startsWith(u8, path, place)) return .jira;
+    return null;
+}
+
 /// 설정에 적은 회사 Jira(`이름.atlassian.net`). 주소째 붙여 넣은 것도 받는다. 그 모양이 아니면 null — 아이콘을 세우지 않는다.
 pub fn jiraSite(text: []const u8) ?[]const u8 {
     const scheme = "https://";
@@ -564,6 +576,32 @@ test "service view: 회사 Jira 주소 — 붙여 넣은 주소도 받고, 다�
     var buf: [max_url]u8 = undefined;
     try testing.expectEqualStrings("https://acme.atlassian.net/jira", home(.jira, acme, &buf).?);
     try testing.expect(home(.jira, "", &buf) == null);
+}
+
+test "service view: 누른 링크는 페이지 · 이슈 · 대화일 때만 그 서비스의 것이다 — 같은 호스트의 다른 일은 아니다" {
+    const Case = struct { ?Service, []const u8 };
+    for ([_]Case{
+        .{ .notion, "https://app.notion.com/p/acme/Title-" ++ page_id ++ "?pvs=4#" ++ page_id },
+        .{ .notion, "https://www.notion.so/" ++ page_id ++ "?v=1" },
+        .{ null, "https://app.notion.com/install-integration?client_id=" ++ page_id },
+        .{ null, "https://www.notion.com/help" },
+        .{ null, "https://evil.test/" ++ page_id },
+        .{ null, page_id },
+        .{ .jira, "https://acme.atlassian.net/browse/PAY-12?focusedCommentId=3" },
+        .{ .jira, "https://ACME.atlassian.net/jira/software/projects/PAY/boards/1" },
+        .{ .jira, "https://acme.atlassian.net/issues/?jql=x" },
+        .{ .jira, "https://acme.atlassian.net/projects/PAY" },
+        .{ null, "https://acme.atlassian.net" },
+        .{ null, "https://acme.atlassian.net/wiki/spaces/A/pages/1" },
+        .{ null, "https://acme.atlassian.net/secure/attachment/1/a.png" },
+        .{ null, "https://other.atlassian.net/browse/PAY-12" },
+        .{ null, "http://acme.atlassian.net/browse/PAY-12" },
+        .{ .slack, slack_home ++ "/T1/C1" },
+        .{ null, slack_home },
+        .{ null, "https://acme.slack.com/archives/C1/p1" },
+        .{ null, "" },
+    }) |case| try testing.expectEqual(case[0], linkTo(case[1], acme));
+    try testing.expect(linkTo("https://acme.atlassian.net/browse/PAY-12", "") == null);
 }
 
 test "service view: 화면은 마지막에 읽은 자리로 한 번만 간다 — 로그인 전이거나 사람이 쓰고 있으면 기다리고, 막 연 화면은 바로 간다" {

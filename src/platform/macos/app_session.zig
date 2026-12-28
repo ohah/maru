@@ -98268,6 +98268,25 @@ const ServiceViewFixture = struct {
         return count;
     }
 
+    /// 사람이 그 페이지를 누른다(제품의 입력 길).
+    fn touch(sid: u64) !void {
+        web_osr.testAgeStamps(sid, 10); // 앞에서 찍은 시각과 같은 1ms 에 놓이지 않게
+        try std.testing.expect(web_osr.sendInput(std.testing.allocator, .{ .mouse = .{ .browser = sid, .kind = .down, .point = .{ .x = 1, .y = 1 }, .click_count = 1 } }));
+    }
+
+    /// 사람이 누른 링크를 페이지가 새 탭으로 연다 — 엔진이 알리고 창 tick 이 받는다.
+    fn follow(session: *AppSession, sid: u64, placement: maru.session.web_sidecar.message.NewTabPlacement, url: []const u8) !void {
+        try touch(sid);
+        web_osr.testApplyNow(std.testing.allocator, .{ .open_tab = .{ .browser = sid, .placement = placement, .url = url } });
+        web_ops.tickWebOsr(session);
+    }
+
+    fn terms(tab: *Tab) usize {
+        var count: usize = 0;
+        for (tab.panes.items) |pane| count += pane.terms.items.len;
+        return count;
+    }
+
     fn tabOf(session: *AppSession, service: maru.session.service_view.Service) ?*Tab {
         for (session.tabs.items) |tab| if (tab.service) |view| if (view.service == service) return tab;
         return null;
@@ -98704,6 +98723,219 @@ test "service view: 읽은 자리는 점으로만 알리고, 화면은 열 때�
     Fx.later(session, 80_000);
     try std.testing.expect(Fx.ops.testWaiting(.slack) == null);
     try std.testing.expectEqualStrings(Fx.home ++ "/T1/C6", web_osr.testLastUrl(sid).?);
+}
+
+test "service view: 서비스 화면에서 누른 다른 서비스의 링크는 그 서비스의 화면에서 열린다 — 나머지는 하던 대로 그 화면의 새 탭이다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const Fx = ServiceViewFixture;
+    const fx = try Fx.init(session);
+    const page = "https://app.notion.com/p/acme/Title-" ++ Fx.page_id;
+    const issue = "https://acme.atlassian.net/browse/PAY-12";
+    try Fx.click(session, .slack);
+    const slack = Fx.tabOf(session, .slack).?;
+    const sid = slack.activeTerm().surfaceId();
+    try Fx.at(session, sid, Fx.home ++ "/T1/C9");
+
+    // 아직 없는 화면은 그 주소로 만든다. Slack 에는 탭이 늘지 않는다.
+    try Fx.follow(session, sid, .foreground, page);
+    const notion = Fx.tabOf(session, .notion) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(notion, tab_ops.activeTab(session));
+    try std.testing.expectEqualStrings(page, notion.activeTerm().pending_url.?);
+    try std.testing.expectEqual(@as(usize, 1), Fx.terms(slack));
+    try std.testing.expect(session.sidebar_collapsed);
+
+    // 있는 화면은 옮긴다 — 거기서 다른 탭을 보고 있었어도 서비스의 탭이다. 에이전트가 읽은 자리가 기다려도 누른 링크가 먼저고, 점은 남는다.
+    const nid = notion.activeTerm().surfaceId();
+    try Fx.at(session, nid, page);
+    _ = try pane_ops.appendWebTermInActivePane(session, .browser);
+    try Fx.click(session, .slack);
+    try fx.line("claude\t{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ntn pages get 00000000000000000000000000000001\"}}");
+    try std.testing.expect(Fx.ops.testWaiting(.notion) != null);
+    notion.service.?.entering = true;
+    try Fx.follow(session, sid, .foreground, page ++ "?pvs=4");
+    try std.testing.expectEqual(notion, tab_ops.activeTab(session));
+    try std.testing.expectEqual(nid, notion.activeTerm().surfaceId());
+    session.osr_key_target = nid;
+    Fx.later(session, 60_000);
+    try std.testing.expectEqualStrings(page ++ "?pvs=4", web_osr.testLastUrl(nid).?);
+    try std.testing.expect(Fx.ops.testWaiting(.notion) != null);
+
+    // 엔진이 이미 띄운 팝업으로 와도 같다 — 그 팝업은 닫는다.
+    try Fx.click(session, .slack);
+    try Fx.touch(sid);
+    const popup = session.surface_ids.next();
+    web_osr.reservePopupId(allocator, popup);
+    web_osr.testApplyNow(allocator, .{ .popup_created = .{ .opener = sid, .browser = popup, .placement = .foreground, .url = issue } });
+    try std.testing.expect(web_osr.owns(popup));
+    web_ops.tickWebOsr(session);
+    const jira = Fx.tabOf(session, .jira) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(jira, tab_ops.activeTab(session));
+    try std.testing.expectEqualStrings(issue, jira.activeTerm().pending_url.?);
+    web_ops.tickWebOsr(session);
+    try std.testing.expect(!web_osr.owns(popup));
+    try std.testing.expectEqual(@as(usize, 1), Fx.terms(slack));
+
+    // 뒤쪽 탭으로 연 것(⌘누름 · 메뉴) · 다른 곳 · 제 링크 · 꺼 둔 아이콘 · 에이전트가 누른 것은 Slack 화면의 새 탭이다.
+    const Stay = struct { placement: maru.session.web_sidecar.message.NewTabPlacement = .foreground, url: []const u8, off: bool = false, agent: bool = false };
+    for ([_]Stay{
+        .{ .placement = .background, .url = page },
+        .{ .url = "https://example.test/" ++ Fx.page_id },
+        .{ .url = "https://acme.atlassian.net/wiki/spaces/A/pages/1" },
+        .{ .url = Fx.home ++ "/T1/C2" },
+        .{ .url = page, .off = true },
+        .{ .url = page, .agent = true },
+    }) |stay| {
+        if (tab_ops.activeTab(session) != slack) try Fx.click(session, .slack);
+        term_ops.focusTerm(session, 0);
+        const before = Fx.terms(slack);
+        session.loaded_config.config.sidebar.notion = !stay.off;
+        if (stay.agent) {
+            web_osr.grantNewTabCredit(allocator, sid, sid);
+            web_osr.testApplyNow(allocator, .{ .open_tab = .{ .browser = sid, .placement = stay.placement, .url = stay.url } });
+            web_ops.tickWebOsr(session);
+        } else try Fx.follow(session, sid, stay.placement, stay.url);
+        try std.testing.expectEqual(slack, tab_ops.activeTab(session));
+        try std.testing.expectEqual(before + 1, Fx.terms(slack));
+        session.loaded_config.config.sidebar.notion = true;
+    }
+
+    // 누른 뒤 그 화면을 떠났으면 보던 것을 빼앗지 않는다.
+    term_ops.focusTerm(session, 0);
+    try Fx.touch(sid);
+    web_osr.testApplyNow(allocator, .{ .open_tab = .{ .browser = sid, .placement = .foreground, .url = issue } });
+    try Fx.click(session, .slack);
+    const mine = tab_ops.activeTab(session);
+    try std.testing.expect(mine.service == null);
+    web_ops.tickWebOsr(session);
+    try std.testing.expectEqual(mine, tab_ops.activeTab(session));
+}
+
+test "service view: 링크가 제자리에서 다른 서비스로 가도 그 화면에서 열고 떠난 화면은 되돌린다 — 사람이 누른 것만이다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const Fx = ServiceViewFixture;
+    _ = try Fx.init(session);
+    const page = "https://app.notion.com/p/acme/Title-" ++ Fx.page_id;
+    const issue = "https://acme.atlassian.net/browse/PAY-12";
+    try Fx.click(session, .jira);
+    const jira = Fx.tabOf(session, .jira).?;
+    const sid = jira.activeTerm().surfaceId();
+    try Fx.at(session, sid, issue);
+    web_osr.testRecordSends(allocator, true);
+    defer web_osr.testRecordSends(allocator, false);
+    const Go = struct {
+        fn to(on: *AppSession, surface: u64, url: []const u8) void {
+            web_osr.testApplyNow(std.testing.allocator, .{ .url_changed = .{ .browser = surface, .url = url } });
+            web_ops.tickWebOsr(on);
+        }
+        fn backs(surface: u64) usize {
+            var buf: [64]maru.session.web_sidecar.message.Message = undefined;
+            var count: usize = 0;
+            for (buf[0..web_osr.testSent(&buf)]) |sent| switch (sent) {
+                .nav_action => |nav| count += @intFromBool(nav.browser == surface and nav.action == .back),
+                else => {},
+            };
+            web_osr.testClearSent();
+            return count;
+        }
+    };
+
+    // 누르지 않았는데 갔다 · 에이전트가 누른 뒤다 · 다른 곳이다 · 아이콘을 껐다 — 그대로 둔다.
+    web_osr.testAgeStamps(sid, 60_000);
+    Go.to(session, sid, page);
+    Go.to(session, sid, issue);
+    try Fx.touch(sid);
+    web_osr.noteAgentInput(sid);
+    Go.to(session, sid, page);
+    Go.to(session, sid, issue);
+    try Fx.touch(sid);
+    Go.to(session, sid, "https://example.test/");
+    Go.to(session, sid, page); // 서비스를 이미 떠난 페이지의 일이다
+    Go.to(session, sid, issue);
+    session.loaded_config.config.sidebar.notion = false;
+    Go.to(session, sid, page);
+    session.loaded_config.config.sidebar.notion = true;
+    Go.to(session, sid, issue);
+    try std.testing.expectEqual(jira, tab_ops.activeTab(session));
+    try std.testing.expect(Fx.tabOf(session, .notion) == null);
+    try std.testing.expectEqual(@as(usize, 0), Go.backs(sid));
+
+    try Fx.touch(sid);
+    Go.to(session, sid, page);
+    const notion = Fx.tabOf(session, .notion) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(notion, tab_ops.activeTab(session));
+    try std.testing.expectEqualStrings(page, notion.activeTerm().pending_url.?);
+    try std.testing.expectEqual(@as(usize, 1), Go.backs(sid));
+    // 되돌아온 것은 링크를 누른 것이 아니다. 누르고 다른 화면으로 옮겼으면 보던 것을 빼앗지 않는다.
+    Go.to(session, sid, issue);
+    try Fx.click(session, .slack);
+    const slack = tab_ops.activeTab(session);
+    Go.to(session, sid, page);
+    try std.testing.expectEqual(slack, tab_ops.activeTab(session));
+    try std.testing.expectEqual(@as(usize, 0), Go.backs(sid));
+}
+
+test "service view: 터미널과 문서의 링크도 켠 서비스의 자리면 그 화면에서 열린다 — 시스템으로 정했거나 Chromium 이 아니면 하던 대로다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const session = try w6jSession(allocator);
+    defer allocator.destroy(session);
+    defer web_osr.testForget(allocator);
+    defer session.deinit();
+    const Fx = ServiceViewFixture;
+    _ = try Fx.init(session);
+    const page = "https://www.notion.so/" ++ Fx.page_id;
+    const issue = "https://acme.atlassian.net/browse/PAY-12";
+    const config = &session.loaded_config.config;
+    var url_buf: [512]u8 = undefined;
+
+    // 하던 대로: 보이는 브라우저가 없으니 시스템이다.
+    config.input.link_open_target = .system;
+    try std.testing.expect(!web_ops.openTerminalWebLink(session, issue));
+    config.input.link_open_target = .auto;
+    _ = web_osr.setDecidedForTest(false);
+    try std.testing.expect(!web_ops.openTerminalWebLink(session, issue));
+    _ = web_osr.setDecidedForTest(true);
+    config.sidebar.jira = "";
+    try std.testing.expect(!web_ops.openTerminalWebLink(session, issue));
+    config.sidebar.jira = "acme.atlassian.net";
+    try std.testing.expect(!web_ops.openTerminalWebLink(session, "https://example.test/browse/PAY-12"));
+    web_osr.testLatch(.start_failed);
+    try std.testing.expect(!web_ops.openTerminalWebLink(session, issue)); // 멈춘 엔진에 실으면 링크를 삼킨다
+    web_osr.testLatch(null);
+    try std.testing.expectEqual(@as(usize, 1), session.tabs.items.len);
+
+    const mine = tab_ops.activeTab(session);
+    try std.testing.expect(web_ops.openTerminalWebLink(session, issue));
+    const jira = Fx.tabOf(session, .jira) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(jira, tab_ops.activeTab(session));
+    try std.testing.expectEqualStrings(issue, jira.activeTerm().pending_url.?);
+    try Fx.click(session, .jira);
+    try std.testing.expectEqual(mine, tab_ops.activeTab(session)); // 아이콘으로 보던 터미널에 돌아온다
+
+    // 문서의 링크도 같다. ⌘⇧ 와 시스템 설정은 그대로 시스템이다.
+    try file_panel_ops.queueExternalLink(session, page, true);
+    try std.testing.expectEqual(ExternalLinkActionKind.system, (session.takeExternalLinkAction(&url_buf) orelse return error.TestUnexpectedResult).kind);
+    config.file_panel.external_link_target = .system;
+    try file_panel_ops.queueExternalLink(session, page, false);
+    try std.testing.expectEqual(ExternalLinkActionKind.system, (session.takeExternalLinkAction(&url_buf) orelse return error.TestUnexpectedResult).kind);
+    config.file_panel.external_link_target = .in_app;
+    try std.testing.expect(Fx.tabOf(session, .notion) == null);
+    try file_panel_ops.queueExternalLink(session, page, false);
+    const notion = Fx.tabOf(session, .notion) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(notion, tab_ops.activeTab(session));
+    try std.testing.expectEqualStrings(page, notion.activeTerm().pending_url.?);
+    try std.testing.expect(session.takeExternalLinkAction(&url_buf) == null);
+    try std.testing.expectEqual(@as(usize, 1), Fx.terms(mine));
 }
 
 test "service view: ntn 과 Jira 도구가 읽은 자리는 그 주소로 바로 연다" {

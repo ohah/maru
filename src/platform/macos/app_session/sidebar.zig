@@ -177,7 +177,7 @@ pub fn headerIconCenterXPx(self: *const AppSession, region: chrome.components.si
         .view_options => .{ sb.headerIconCol(.view_options, cols), 1 },
         .new_workspace => .{ sb.headerIconCol(.new_workspace, cols), 1 },
         .notifications => .{ cell_text.sidebarBellCol(@intCast(@min(cols, std.math.maxInt(u16)))), cell_text.sidebar_bell_cols },
-        .slack, .notion, .jira => .{ services.iconCol(self, services.serviceOf(region).?) orelse return null, 1 },
+        .slack, .notion, .jira, .github => .{ services.iconCol(self, services.serviceOf(region).?) orelse return null, 1 },
         .search, .none => return null,
     };
     // 판 중심 = 그려진 글리프 중심. 크게 구운 아이콘은 **한 칸** quad 를 키워 차지한 칸들의 가운데에 그린다 — 그 이동
@@ -222,7 +222,7 @@ pub fn headerRegionAt(self: *const AppSession, x_px: f64, y_px: f64) chrome.comp
         if (dx * dx + dy * dy < r * r and !toggleInkContains(self, x_px, y_px)) return .notifications;
     }
     if (plateContains(headerIconHoverPlateRect(self, zone), x_px, y_px)) return zone;
-    for ([_]sb.HeaderRegion{ .notifications, .toggle_sidebar, .view_options, .new_workspace, .slack, .notion, .jira }) |r| {
+    for ([_]sb.HeaderRegion{ .notifications, .toggle_sidebar, .view_options, .new_workspace, .slack, .notion, .jira, .github }) |r| {
         if (plateContains(headerIconHoverPlateRect(self, r), x_px, y_px)) return r;
     }
     return zone;

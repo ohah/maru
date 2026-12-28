@@ -11296,6 +11296,7 @@ pub const AppSession = struct {
             .show_slack => service_view_ops.call(self, .slack),
             .show_notion => service_view_ops.call(self, .notion),
             .show_jira => service_view_ops.call(self, .jira),
+            .show_github => service_view_ops.call(self, .github),
             .toggle_devtools => _ = web_ops.osrToggleDevtools(self), // Chromium 탭의 DevTools(WebKit·터미널이면 무동작)
             .install_cli => self.installCli(), // maru CLI를 PATH에 symlink(결과 notice)
             // Find 토글(⌘F). 열려 있으면 닫고, 아니면 연다(상태머신은 FindState). **여는 UI는 하나이고, 질의가
@@ -15253,7 +15254,7 @@ pub const AppSession = struct {
                         self.resetCursorBlink();
                         self.metal_dirty = true;
                     },
-                    .slack, .notion, .jira => service_view_ops.press(self, service_view_ops.serviceOf(header_region).?), // 서비스 화면으로(docs/service-views.md)
+                    .slack, .notion, .jira, .github => service_view_ops.press(self, service_view_ops.serviceOf(header_region).?), // 서비스 화면으로(docs/service-views.md)
                     .notifications => notification_ops.openNotificationPanel(self), // 종 클릭 → 인앱 알림 센터 패널(앵커는 단일 출처 헬퍼)
                     .none => if (sidebar_ops.sidebarSlotAt(self, y_px)) |slot| {
                         // 그룹 헤더 row: 클릭=접기 토글 / 드래그=그룹 통째 이동(SG5-1)을 threshold로 구분한다(§7·§9 SG5).
@@ -22637,7 +22638,7 @@ pub const AppSession = struct {
     /// (재빌드 churn 방지 — 아이콘 경계를 넘을 때만 1회). 검색 줄은 caret만 있고 호버 배경 없음(텍스트 입력 영역).
     fn setHoveredHeaderRegion(self: *AppSession, region: chrome.components.sidebar.HeaderRegion) void {
         const next: ?chrome.components.sidebar.HeaderRegion = switch (region) {
-            .toggle_sidebar, .view_options, .new_workspace, .notifications, .slack, .notion, .jira => region,
+            .toggle_sidebar, .view_options, .new_workspace, .notifications, .slack, .notion, .jira, .github => region,
             .search, .none => null,
         };
         if (self.hovered_header_region == next) return;
@@ -98231,6 +98232,7 @@ const ServiceViewFixture = struct {
         session.loaded_config.config.sidebar.slack = true;
         session.loaded_config.config.sidebar.notion = true;
         session.loaded_config.config.sidebar.jira = "acme.atlassian.net";
+        session.loaded_config.config.sidebar.github = true;
         settings_ops.reapplyLoadedConfig(session); // 사이드바가 켠 아이콘만큼 넓어진다
     }
 
@@ -98466,6 +98468,7 @@ test "service view: 단축키는 아이콘을 누른 것과 같다 — 페이지
                 .slack => 's',
                 .notion => 'n',
                 .jira => 'j',
+                .github => 'g',
             };
             return .{ .key = .{ .char = char }, .modifiers = .{ .control = true, .command = true } };
         }
@@ -98493,7 +98496,7 @@ test "service view: 단축키는 아이콘을 누른 것과 같다 — 페이지
         try std.testing.expectEqual(config_mod.keybinding.WebKeyRoute.app_action, session.webKeyRoute(tab.activeTerm().surfaceId(), Key.of(service)));
     }
     // 보고 있는 것을 다시 부르면 돌아간다.
-    session.dispatchAppAction(Fx.ops.actionOf(.jira));
+    session.dispatchAppAction(Fx.ops.actionOf(Service.all[Service.all.len - 1]));
     try std.testing.expect(tab_ops.activeTab(session) == home and !session.sidebar_collapsed);
     try std.testing.expect(!session.chrome_host.notice.open);
 }
@@ -98512,7 +98515,7 @@ test "service view: 켠 아이콘만 서고, 폭이 모자라면 뒤에서부터
     for (Service.all) |service| try std.testing.expect(!ops.enabled(session, service) and ops.iconCol(session, service) == null);
     session.loaded_config.config.sidebar.jira = "acme.example.test";
     try std.testing.expect(!ops.enabled(session, .jira));
-    // 기본 폭에서는 자리가 없다 — 켜면 사이드바의 최소 폭이 늘어 셋이 모두 선다.
+    // 기본 폭에서는 자리가 없다 — 켜면 사이드바의 최소 폭이 늘어 넷이 모두 선다.
     const narrow = session.sidebar_width_pt;
     ServiceViewFixture.enable(session);
     try std.testing.expect(session.sidebar_width_pt > narrow);
@@ -98522,16 +98525,17 @@ test "service view: 켠 아이콘만 서고, 폭이 모자라면 뒤에서부터
 
     session.sidebar_width_px = 40 * session.cell_width_px;
     const bell = maru.cell_text.sidebarBellCol(40);
-    try std.testing.expectEqual(@as(?u16, bell - 8), ops.iconCol(session, .slack));
-    try std.testing.expectEqual(@as(?u16, bell - 5), ops.iconCol(session, .notion));
-    try std.testing.expectEqual(@as(?u16, bell - 2), ops.iconCol(session, .jira));
+    try std.testing.expectEqual(@as(?u16, bell - 11), ops.iconCol(session, .slack));
+    try std.testing.expectEqual(@as(?u16, bell - 8), ops.iconCol(session, .notion));
+    try std.testing.expectEqual(@as(?u16, bell - 5), ops.iconCol(session, .jira));
+    try std.testing.expectEqual(@as(?u16, bell - 2), ops.iconCol(session, .github));
     // 끈 것의 자리는 남지 않는다.
     session.loaded_config.config.sidebar.notion = false;
-    try std.testing.expectEqual(@as(?u16, bell - 5), ops.iconCol(session, .slack));
+    try std.testing.expectEqual(@as(?u16, bell - 8), ops.iconCol(session, .slack));
     session.loaded_config.config.sidebar.notion = true;
 
-    // 이웃 판과 겹치지 않고 신호등을 덮지 않는다. 좁히면 Jira, Notion, Slack 순으로 빠진다.
-    var seen: usize = 3;
+    // 이웃 판과 겹치지 않고 신호등을 덮지 않는다. 좁히면 뒤의 것부터 빠진다.
+    var seen: usize = Service.all.len;
     var cols: u32 = 40;
     while (cols >= maru.cell_text.sidebar_header_min_cols) : (cols -= 1) {
         session.sidebar_width_px = cols * session.cell_width_px;
@@ -98590,9 +98594,12 @@ test "service view: 로고는 제 색으로 겹쳐 그리고 톱니와 같은 �
     // 바탕이 먼저다 — 뒤집히면 Notion 은 흰 상자, Jira 는 파란 상자만 남는다.
     const notion = [_]Layer{ .{ icons.codepoint(.service_notion), 0xFFFFFF }, .{ icons.codepoint(.service_notion_ink), 0 } };
     const jira = [_]Layer{ .{ icons.codepoint(.service_jira), 0x1868DB }, .{ icons.codepoint(.service_jira_mark), 0xFFFFFF } };
+    // GitHub 는 한 가지 색이다 — 밝은 아이콘들 옆이면 흰색, 어두우면 검정이다.
+    const github = [_][1]Layer{ .{.{ icons.codepoint(.mark_github), 0xFFFFFF }}, .{.{ icons.codepoint(.mark_github), 0 }} };
     _ = try session.resize(2400, 1400, 2000);
     for ([_]f32{ 1, 21 }) |min_contrast| for ([_]bool{ false, true }) |collapsed| {
         session.appearance.theme.min_contrast = min_contrast;
+        session.appearance.theme.sidebar_foreground = if (collapsed) .{ .r = 0x20, .g = 0x20, .b = 0x20 } else .{ .r = 0xE0, .g = 0xE0, .b = 0xE0 };
         if (session.sidebar_collapsed != collapsed) sidebar_ops.toggleSidebarCollapsed(session);
         session.metal_dirty = true;
         for (0..4) |_| {
@@ -98612,6 +98619,7 @@ test "service view: 로고는 제 색으로 겹쳐 그리고 톱니와 같은 �
                 .slack => &slack,
                 .notion => &notion,
                 .jira => &jira,
+                .github => &github[@intFromBool(collapsed)],
             };
             const col = ops.iconCol(session, service) orelse return error.TestUnexpectedResult;
             var seen: usize = 0;
@@ -98736,6 +98744,7 @@ test "service view: 서비스 화면에서 누른 다른 서비스의 링크는 
     const fx = try Fx.init(session);
     const page = "https://app.notion.com/p/acme/Title-" ++ Fx.page_id;
     const issue = "https://acme.atlassian.net/browse/PAY-12";
+    const pull = "https://github.com/acme/pay/pull/12/files";
     try Fx.click(session, .slack);
     const slack = Fx.tabOf(session, .slack).?;
     const sid = slack.activeTerm().surfaceId();
@@ -98780,6 +98789,11 @@ test "service view: 서비스 화면에서 누른 다른 서비스의 링크는 
     try std.testing.expect(!web_osr.owns(popup));
     try std.testing.expectEqual(@as(usize, 1), Fx.terms(slack));
 
+    try Fx.click(session, .slack);
+    try Fx.follow(session, sid, .foreground, pull);
+    try std.testing.expectEqualStrings(pull, Fx.tabOf(session, .github).?.activeTerm().pending_url.?);
+    try std.testing.expectEqual(@as(usize, 1), Fx.terms(slack));
+
     // 뒤쪽 탭으로 연 것(⌘누름 · 메뉴) · 다른 곳 · 제 링크 · 꺼 둔 아이콘 · 에이전트가 누른 것은 Slack 화면의 새 탭이다.
     const Stay = struct { placement: maru.session.web_sidecar.message.NewTabPlacement = .foreground, url: []const u8, off: bool = false, agent: bool = false };
     for ([_]Stay{
@@ -98787,6 +98801,7 @@ test "service view: 서비스 화면에서 누른 다른 서비스의 링크는 
         .{ .url = "https://example.test/" ++ Fx.page_id },
         .{ .url = "https://acme.atlassian.net/wiki/spaces/A/pages/1" },
         .{ .url = Fx.home ++ "/T1/C2" },
+        .{ .url = "https://github.com/login/oauth/authorize?client_id=1" },
         .{ .url = page, .off = true },
         .{ .url = page, .agent = true },
     }) |stay| {
@@ -98938,7 +98953,7 @@ test "service view: 터미널과 문서의 링크도 켠 서비스의 자리면 
     try std.testing.expectEqual(@as(usize, 1), Fx.terms(mine));
 }
 
-test "service view: ntn 과 Jira 도구가 읽은 자리는 그 주소로 바로 연다" {
+test "service view: ntn · Jira · GitHub 도구가 읽은 자리는 그 주소로 바로 연다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const session = try w6jSession(allocator);
@@ -98962,6 +98977,16 @@ test "service view: ntn 과 Jira 도구가 읽은 자리는 그 주소로 바로
     try std.testing.expect(tab_ops.activeTab(session).service == null and Fx.ops.testWaiting(.slack) != null);
     try Fx.click(session, .jira);
     try std.testing.expectEqualStrings("https://acme.atlassian.net/browse/PAY-12", Fx.tabOf(session, .jira).?.activeTerm().pending_url.?);
+    // GitHub 는 셸의 `gh` 와 MCP 둘 다다. MCP 의 번호는 숫자로 온다.
+    try fx.line("claude\t{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr view 12 --json state --jq '.a | .b' -R acme/pay\"}}");
+    try Fx.click(session, .github);
+    const github = Fx.tabOf(session, .github).?.activeTerm();
+    try std.testing.expectEqualStrings("https://github.com/acme/pay/pull/12", github.pending_url.?);
+    try Fx.at(session, github.surfaceId(), "https://github.com/acme/pay/pull/12");
+    try fx.line("claude\t{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__github__issue_read\",\"tool_input\":{\"owner\":\"acme\",\"repo\":\"pay\",\"issue_number\":7}}");
+    try Fx.click(session, .github);
+    Fx.later(session, 20_000);
+    try std.testing.expectEqualStrings("https://github.com/acme/pay/issues/7", web_osr.testLastUrl(github.surfaceId()).?);
 }
 
 test "service view: 앱을 다시 켜도 아이콘으로만 남고, 아이콘을 끄거나 다른 것이 섞이면 목록으로 나온다" {

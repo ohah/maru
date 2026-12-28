@@ -200,10 +200,11 @@ pub const entries = [_]Entry{
     .{ .action = .next_waiting_task, .key = "next_waiting_task", .title = "Next Task Waiting for You", .search_ko = "다음 답할 작업" },
     .{ .action = .toggle_task_list, .key = "toggle_task_list", .title = "Toggle Task List", .search_ko = "작업 목록 워크스페이스 전환" },
     .{ .action = .show_task_changes, .key = "show_task_changes", .title = "Show Task Changes", .search_ko = "작업 변경 보기 합치기" },
-    // 서비스 화면(docs/service-views.md) — ⌃⌘S · ⌃⌘N · ⌃⌘J.
+    // 서비스 화면(docs/service-views.md) — ⌃⌘S · ⌃⌘N · ⌃⌘J · ⌃⌘G.
     .{ .action = .show_slack, .key = "show_slack", .title = "Show Slack", .search_ko = "슬랙 화면" },
     .{ .action = .show_notion, .key = "show_notion", .title = "Show Notion", .search_ko = "노션 화면" },
     .{ .action = .show_jira, .key = "show_jira", .title = "Show Jira", .search_ko = "지라 화면" },
+    .{ .action = .show_github, .key = "show_github", .title = "Show GitHub", .search_ko = "깃허브 화면" },
 };
 
 /// 전역(OS) 단축키 카탈로그 한 항목(정적). in-app `Entry`와 평행하되 action이 GlobalAction이다. action_key는

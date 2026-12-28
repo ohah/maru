@@ -1,4 +1,4 @@
-//! 서비스 화면 — Slack · Notion · Jira 를 사이드바 위 아이콘으로 여는 전용 브라우저 화면. 계약: docs/service-views.md.
+//! 서비스 화면 — Slack · Notion · Jira · GitHub 를 사이드바 위 아이콘으로 여는 전용 브라우저 화면. 계약: docs/service-views.md.
 //!
 //! 워크스페이스 목록과 작업 목록에는 서지 않는다(사용자 결정 2026-12-28). 에이전트 전용 화면과 같은 자리(탭 배열의 맨 뒤)에 살고, 돌아갈
 //! 워크스페이스도 같은 규칙으로 고른다(`agent_view.zig`). 무엇을 읽었고 어디로 갈지는 L2 `session/service_view.zig` 가 정한다.
@@ -41,6 +41,7 @@ pub fn enabled(self: *const AppSession, service: Service) bool {
         .slack => sidebar.slack,
         .notion => sidebar.notion,
         .jira => view_rules.jiraSite(sidebar.jira) != null,
+        .github => sidebar.github,
     };
 }
 
@@ -185,6 +186,7 @@ pub fn actionOf(service: Service) maru.config.Action {
         .slack => .show_slack,
         .notion => .show_notion,
         .jira => .show_jira,
+        .github => .show_github,
     };
 }
 
@@ -236,6 +238,10 @@ pub fn note(self: *AppSession, slot: *const maru.session.session_model.HookSlot,
         .page = ev.tool_page,
         .issue = ev.tool_issue,
         .site = ev.tool_site,
+        .owner = ev.tool_owner,
+        .repo = ev.tool_repo,
+        .pull = ev.tool_pull,
+        .issue_number = ev.tool_issue_number,
         .command = ev.tool_command,
     }, jiraSetting(self)) orelse return;
     if (!enabled(self, place.service)) return;
@@ -298,6 +304,7 @@ pub fn regionOf(service: Service) Region {
         .slack => .slack,
         .notion => .notion,
         .jira => .jira,
+        .github => .github,
     };
 }
 
@@ -306,6 +313,7 @@ pub fn serviceOf(region: Region) ?Service {
         .slack => .slack,
         .notion => .notion,
         .jira => .jira,
+        .github => .github,
         else => null,
     };
 }
@@ -344,7 +352,7 @@ pub fn iconCol(self: *const AppSession, service: Service) ?u16 {
 /// 로고의 한 겹. 등록 아이콘은 한 가지 색으로만 칠해지므로, 여러 색인 로고는 색마다 나눈 그림을 같은 칸에 아래부터 겹친다.
 const Layer = struct { icon: maru.icons.Icon, color: maru.color.Rgb };
 
-fn logo(service: Service) []const Layer {
+fn logo(self: *const AppSession, service: Service) []const Layer {
     return switch (service) {
         .slack => &.{
             .{ .icon = .service_slack_blue, .color = .{ .r = 0x36, .g = 0xC5, .b = 0xF0 } },
@@ -360,6 +368,11 @@ fn logo(service: Service) []const Layer {
             .{ .icon = .service_jira, .color = .{ .r = 0x18, .g = 0x68, .b = 0xDB } },
             .{ .icon = .service_jira_mark, .color = .{ .r = 0xFF, .g = 0xFF, .b = 0xFF } },
         },
+        // GitHub 의 마크는 검정이나 흰색 하나로 쓴다 — 옆의 종과 ◧ 가 밝으면 흰색이다.
+        .github => if (maru.color.relativeLuminance(self.appearance.theme.sidebar_foreground) > 0.18)
+            &.{.{ .icon = .mark_github, .color = .{ .r = 0xFF, .g = 0xFF, .b = 0xFF } }}
+        else
+            &.{.{ .icon = .mark_github, .color = .{ .r = 0, .g = 0, .b = 0 } }},
     };
 }
 
@@ -368,7 +381,7 @@ pub fn appendIcons(self: *const AppSession, cells: *std.ArrayList(maru.renderer.
     var last: ?u16 = null;
     for (Service.all) |service| {
         const col = iconCol(self, service) orelse continue;
-        for (logo(service)) |layer| {
+        for (logo(self, service)) |layer| {
             try cells.append(self.allocator, .{ .row = 0, .col = col, .codepoint = maru.icons.codepoint(layer.icon), .style = .{ .foreground = .{ .rgb = layer.color } } });
         }
         last = col;

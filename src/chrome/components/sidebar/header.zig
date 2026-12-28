@@ -3,7 +3,7 @@
 const std = @import("std");
 const tree = @import("../../ui/tree.zig");
 const layout = @import("../../ui/layout.zig");
-pub const Part = enum(u8) { search, options, new_workspace, toggle, notifications, slack, notion, jira };
+pub const Part = enum(u8) { search, options, new_workspace, toggle, notifications, slack, notion, jira, github };
 const part_count = std.enums.values(Part).len;
 pub const root_id: u64 = 0x5348000000000000;
 pub fn partId(part: Part) u64 {
@@ -94,7 +94,7 @@ pub const Frame = struct {
     }
 };
 fn sample() Model {
-    return .{ .viewport = .{ .width = 200, .height = 100 }, .icon_clip = .{ .width = 200, .height = 30 }, .rects = .{ .{ .x = 0, .y = 30, .width = 200, .height = 30 }, .{ .x = 70, .y = -2, .width = 20, .height = 40 }, .{ .x = 100, .y = 0, .width = 20, .height = 30 }, .{ .x = 40, .y = 0, .width = 20, .height = 30 }, .{ .x = 10, .y = 0, .width = 20, .height = 30 }, .{ .x = 130, .y = 0, .width = 20, .height = 30 }, .{ .x = 155, .y = 0, .width = 20, .height = 30 }, .{ .x = 180, .y = 0, .width = 20, .height = 30 } } };
+    return .{ .viewport = .{ .width = 200, .height = 100 }, .icon_clip = .{ .width = 200, .height = 30 }, .rects = .{ .{ .x = 0, .y = 30, .width = 200, .height = 30 }, .{ .x = 70, .y = -2, .width = 20, .height = 40 }, .{ .x = 100, .y = 0, .width = 20, .height = 30 }, .{ .x = 40, .y = 0, .width = 20, .height = 30 }, .{ .x = 10, .y = 0, .width = 20, .height = 30 }, .{ .x = 130, .y = 0, .width = 20, .height = 30 }, .{ .x = 155, .y = 0, .width = 20, .height = 30 }, .{ .x = 180, .y = 0, .width = 20, .height = 30 }, .{ .x = 0, .y = 0, .width = 8, .height = 30 } } };
 }
 test "inspector sidebar header keeps roles clipping identity and current selection generations" {
     const inspect = @import("../../ui/inspection.zig");

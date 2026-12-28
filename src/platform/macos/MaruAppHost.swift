@@ -14158,7 +14158,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         let view = NSMenu()
         view.addItem(catalogMenuItem("toggle_task_list", catalog)) // 작업 ↔ 워크스페이스(⌘⇧L)
         view.addItem(catalogMenuItem("next_waiting_task", catalog)) // 나를 기다리는 다음 작업(⌘⇧U)
-        for key in ["show_slack", "show_notion", "show_jira"] { view.addItem(catalogMenuItem(key, catalog)) } // 서비스 화면(⌃⌘S · ⌃⌘N · ⌃⌘J)
+        for key in ["show_slack", "show_notion", "show_jira", "show_github"] { view.addItem(catalogMenuItem(key, catalog)) } // 서비스 화면(⌃⌘S · ⌃⌘N · ⌃⌘J · ⌃⌘G)
         view.addItem(catalogMenuItem("split_horizontal", catalog))
         view.addItem(catalogMenuItem("split_vertical", catalog))
         view.addItem(.separator())

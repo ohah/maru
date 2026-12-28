@@ -1722,8 +1722,8 @@ pub fn build(b: *std.Build) void {
     });
     const agent_hub_tests = addProjectTest(b, .{ .root_module = agent_hub_module, .filters = &.{ "agent hub", "task list UI", "task board", "task merge", "task chief", "task schedule", "task project", "agent usage", "agent draft", "project overview", "service view" } });
     const run_agent_hub_tests = b.addRunArtifact(agent_hub_tests);
-    run_agent_hub_tests.addArg("--maru-expect-tests=76");
-    run_agent_hub_tests.addArg("--maru-expect-passed=76");
+    run_agent_hub_tests.addArg("--maru-expect-tests=78");
+    run_agent_hub_tests.addArg("--maru-expect-passed=78");
     b.step("test-agent-hub", "Verify agent roles, task fencing, provider argv and published UI geometry").dependOn(&run_agent_hub_tests.step);
     const agent_view_state_tests = addProjectTest(b, .{ .root_module = maru_mod, .filters = &.{ ".test.agent view workspace", ".test.agent hub agent view presentation", ".test.task board: 작업 표식" } });
     const run_agent_view_state_tests = b.addRunArtifact(agent_view_state_tests);

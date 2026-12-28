@@ -7,7 +7,7 @@ const notification = @import("notification.zig");
 const services = @import("service_view.zig");
 const c = maru.chrome.components.sidebar.header;
 const Region = maru.chrome.components.sidebar.HeaderRegion;
-const service_regions = [_]Region{ .slack, .notion, .jira };
+const service_regions = [_]Region{ .slack, .notion, .jira, .github };
 const AppSession = root.AppSession;
 fn ui(r: maru.chrome.draw.Rect) maru.chrome.ui.layout.UiRect {
     return .{ .x = @floatFromInt(r.x), .y = @floatFromInt(r.y), .width = @floatFromInt(r.w), .height = @floatFromInt(r.h) };
@@ -22,6 +22,7 @@ fn part(region: Region) ?c.Part {
         .slack => .slack,
         .notion => .notion,
         .jira => .jira,
+        .github => .github,
         .none => null,
     };
 }
@@ -77,7 +78,7 @@ fn rawCollapsed(self: *const AppSession, region: Region) ?maru.chrome.draw.Rect 
     return switch (region) {
         .toggle_sidebar => self.rawCollapsedToggleRect(),
         .notifications => notification.rawCollapsedNotificationRect(self),
-        .slack, .notion, .jira => self.collapsedIconRect(services.iconCol(self, services.serviceOf(region).?) orelse return null, sidebar.headerIconHoverPlateWidthPx(self.cell_width_px)),
+        .slack, .notion, .jira, .github => self.collapsedIconRect(services.iconCol(self, services.serviceOf(region).?) orelse return null, sidebar.headerIconHoverPlateWidthPx(self.cell_width_px)),
         .none, .search, .view_options, .new_workspace => null,
     };
 }

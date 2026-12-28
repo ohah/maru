@@ -978,7 +978,7 @@ pub const AgentConfig = struct {
     /// 없는 Claude 는 처음에 책임을 묻는 창에서 Enter 를 누르면 꺼진다. loader `agent.task-claude-dangerous-mode` · `agent.task-codex-dangerous-mode`.
     task_claude_dangerous_mode: bool = false,
     task_codex_dangerous_mode: bool = false,
-    /// 에이전트가 읽은 Slack·Notion·Jira 자리를 그 서비스 화면이 이어 보인다(docs/service-views.md). 아이콘(`sidebar.slack` 등)을 켠 서비스만이고, 옮기는 것은
+    /// 에이전트가 읽은 Slack·Notion·Jira·GitHub 자리를 그 서비스 화면이 이어 보인다(docs/service-views.md). 아이콘(`sidebar.slack` 등)을 켠 서비스만이고, 옮기는 것은
     /// 그 화면이 보일 때뿐이다. loader `agent.follow-services`.
     follow_services: bool = true,
 
@@ -1119,9 +1119,10 @@ pub const SidebarConfig = struct {
     /// 닫는다 — 폴링 500ms × 연속 3회라 약 1.5초 늦되 배지가 거짓말하지는 않는다.
     agent_hooks: bool = true,
     /// 사이드바 위 아이콘 줄에 그 서비스의 화면을 여는 아이콘을 둔다(docs/service-views.md). 기본은 끔이다 — 쓰지 않는 서비스의 아이콘은 짐이다.
-    /// loader `sidebar.slack` · `sidebar.notion`.
+    /// loader `sidebar.slack` · `sidebar.notion` · `sidebar.github`.
     slack: bool = false,
     notion: bool = false,
+    github: bool = false,
     /// Jira 는 회사마다 주소가 달라 그것을 적는 것이 켜는 것이다(`이름.atlassian.net`). 그 모양이 아니면 아이콘을 세우지 않는다. loader `sidebar.jira`.
     jira: []const u8 = "",
     /// 서비스 화면을 보는 동안 사이드바를 접는다. 워크스페이스로 돌아오면 다시 편다. loader `sidebar.fold-for-services`.
@@ -1135,6 +1136,7 @@ pub const SidebarConfig = struct {
         .slack = Meta{ .doc = .cfg_sidebar_slack, .widget = .toggle, .section = .sidebar },
         .notion = Meta{ .doc = .cfg_sidebar_notion, .widget = .toggle, .section = .sidebar },
         .jira = Meta{ .doc = .cfg_sidebar_jira, .section = .sidebar },
+        .github = Meta{ .doc = .cfg_sidebar_github, .widget = .toggle, .section = .sidebar },
         .fold_for_services = Meta{ .doc = .cfg_sidebar_fold_for_services, .widget = .toggle, .section = .sidebar },
         // 필드명은 width_pt지만 키는 `sidebar.width`(key_seg). u32라 range 메타 필수(파서 검증 + GUI number 위젯 공유).
         .width_pt = Meta{ .key_seg = "width", .doc = .cfg_sidebar_width_pt, .range = .{ 120, 480 }, .widget = .number, .section = .sidebar },

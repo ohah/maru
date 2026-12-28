@@ -1302,7 +1302,7 @@ pub fn isSidebarHeaderIcon(cp: u21) bool {
         .gear, .plus, .bell, .sidebar_collapse => true,
         // 서비스 로고의 겹들(docs/service-views.md — macOS 만 낸다).
         .service_slack_blue, .service_slack_green, .service_slack_yellow, .service_slack_red => true,
-        .service_notion, .service_notion_ink, .service_jira, .service_jira_mark => true,
+        .service_notion, .service_notion_ink, .service_jira, .service_jira_mark, .mark_github => true,
         else => false,
     };
 }
@@ -1311,6 +1311,7 @@ test "헤더에서 키우는 아이콘은 그 넷과 서비스 로고뿐이다" 
     try std.testing.expect(isSidebarHeaderIcon(icons.codepoint(.service_slack_red)));
     try std.testing.expect(isSidebarHeaderIcon(icons.codepoint(.service_notion_ink)));
     try std.testing.expect(isSidebarHeaderIcon(icons.codepoint(.service_jira_mark)));
+    try std.testing.expect(isSidebarHeaderIcon(icons.codepoint(.mark_github)));
     try std.testing.expect(isSidebarHeaderIcon(icons.codepoint(.gear)));
     try std.testing.expect(isSidebarHeaderIcon(icons.codepoint(.plus)));
     try std.testing.expect(isSidebarHeaderIcon(icons.codepoint(.bell)));

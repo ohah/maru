@@ -931,7 +931,7 @@ matcher의 정규식과 일반 함수 도구의 Pre/Post 훅은 [공식 Hooks �
 Codex 의 진행 중 라벨은 `description` 이 없으므로 **도구 이름**까지만 쓴다(명령 원문은 길고 민감하다).
 
 MCP 도구(`mcp__…`)의 `tool_input` 은 두 provider 모두 **그 도구의 인자 그대로**다(실측 2026-12-27). maru 는 거기서 읽은 자리를
-가리키는 인자(`channel_id`·`message_ts`·`id`·`issueIdOrKey`·`cloudId`)만 꺼내고, 셸의 `command` 는 `ntn` 이 읽은 페이지 번호를 찾는 데만 훑고 버린다
+가리키는 인자(`channel_id`·`message_ts`·`id`·`issueIdOrKey`·`cloudId`·`owner`·`repo`·`pullNumber`·`issue_number`)만 꺼내고, 셸의 `command` 는 `ntn`·Jira CLI·`gh` 가 읽은 번호를 찾는 데만 훑고 버린다
 ([서비스 화면](service-views.md)).
 
 **세트는 한 번에 확정한다.** Codex는 `~/.codex/config.toml`의

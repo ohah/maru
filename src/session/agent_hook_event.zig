@@ -117,13 +117,18 @@ pub const Event = struct {
     notice_text: []const u8 = "",
     /// `tool_input.description` — 사람이 읽는 도구 설명. 진행 중 배지가 쓴다(명령 원문은 길고 민감해 쓰지 않는다).
     tool_description: []const u8 = "",
-    /// 읽은 자리를 가리키는 인자들(docs/service-views.md) — Slack `channel_id`·`message_ts`, Notion `id`, Jira `issueIdOrKey`·`cloudId`, 셸 `command`
+    /// 읽은 자리를 가리키는 인자들(docs/service-views.md) — Slack `channel_id`·`message_ts`, Notion `id`, Jira `issueIdOrKey`·`cloudId`, GitHub
+    /// `owner`·`repo`·`pullNumber`·`issue_number`(번호는 숫자로 온다), 셸 `command`
     /// (JSON 글자 그대로). **보관하지도 보이지도 않는다** — `service_view.Place.of` 가 번호만 골라내고 버린다. 나머지 인자는 메시지 원문일 수 있어 꺼내지 않는다.
     tool_channel: []const u8 = "",
     tool_message_ts: []const u8 = "",
     tool_page: []const u8 = "",
     tool_issue: []const u8 = "",
     tool_site: []const u8 = "",
+    tool_owner: []const u8 = "",
+    tool_repo: []const u8 = "",
+    tool_pull: []const u8 = "",
+    tool_issue_number: []const u8 = "",
     tool_command: []const u8 = "",
     /// 도구 호출 식별자. `PreToolUse` 와 `PostToolUse` 가 **같은 값**을 실어 질문과 답을 짝짓는다. claude 는
     /// `toolu_…`, codex 는 `exec-<uuid>` 모양이다.
@@ -160,10 +165,18 @@ pub const Event = struct {
             .{ .name = "id", .slot = &self.tool_page },
             .{ .name = "issueIdOrKey", .slot = &self.tool_issue },
             .{ .name = "cloudId", .slot = &self.tool_site },
+            .{ .name = "owner", .slot = &self.tool_owner },
+            .{ .name = "repo", .slot = &self.tool_repo },
             .{ .name = "command", .slot = &self.tool_command },
         };
         for (known) |one| if (std.mem.eql(u8, name, one.name)) return one.slot;
         return null;
+    }
+
+    /// 숫자로 오는 인자(GitHub MCP — 공식 문서의 `number`)가 들어갈 자리.
+    fn numberArgument(self: *Event, name: []const u8) ?*[]const u8 {
+        if (std.mem.eql(u8, name, "pullNumber")) return &self.tool_pull;
+        return if (std.mem.eql(u8, name, "issue_number")) &self.tool_issue_number else null;
     }
 };
 
@@ -409,8 +422,17 @@ pub fn parseLine(line: []const u8) ?Event {
                     continue;
                 }
                 // 글이 아니면(형이 바뀌었다) 그 인자만 비운다.
-                const slot = if (scan.peek() == '"') ev.readArgument(inner) else null;
-                if (slot) |out| out.* = scan.stringValue() orelse return null else if (!scan.skipValue()) return null;
+                const first = scan.peek() orelse return null;
+                const slot = if (first == '"') ev.readArgument(inner) else null;
+                if (slot) |out| {
+                    out.* = scan.stringValue() orelse return null;
+                    continue;
+                }
+                const start = scan.i;
+                if (!scan.skipValue()) return null;
+                if (std.ascii.isDigit(first)) if (ev.numberArgument(inner)) |out| {
+                    out.* = std.mem.trimEnd(u8, scan.src[start..scan.i], " \t");
+                };
             }
             if (scan.failed) return null;
         } else if (!scan.skipValue()) return null;
@@ -902,6 +924,11 @@ test "service view: 읽기 도구가 싣는 자리를 꺼내고, 글이 아닌 �
     try testing.expectEqualStrings("a\\nb \\\"c\\\"", rest.tool_command); // JSON 글자 그대로
     try testing.expectEqualStrings("d", rest.tool_description);
     try testing.expectEqualStrings("Bash", rest.tool_name);
+    const pull = parseLine("claude\t{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"mcp__github__pull_request_read\",\"tool_input\":{\"method\":\"get\",\"owner\":\"acme\",\"repo\":\"pay\",\"pullNumber\":12 ,\"issue_number\":7}}").?;
+    try testing.expectEqualStrings("acme", pull.tool_owner);
+    try testing.expectEqualStrings("pay", pull.tool_repo);
+    try testing.expectEqualStrings("12", pull.tool_pull);
+    try testing.expectEqualStrings("7", pull.tool_issue_number);
     // 명령이 배열로 오는 셸 도구(형이 다르다)도 줄을 버리지 않는다.
     const list = parseLine("codex\t{\"hook_event_name\":\"PreToolUse\",\"tool_input\":{\"command\":[\"bash\",\"-lc\"]},\"tool_name\":\"shell\"}").?;
     try testing.expectEqualStrings("", list.tool_command);

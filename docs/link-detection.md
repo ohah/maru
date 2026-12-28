@@ -243,7 +243,7 @@ build test`·`/repo/src for details` 넷 다 경로만 잡는다.
 | `in-app` | 그 패널에서 연다(재사용) | **새 browser 탭을 열어** 그곳에 띄운다 |
 | `system` | 시스템 기본 브라우저 | 시스템 기본 브라우저(이전 동작) |
 
-- **켠 서비스의 자리면 그 화면이 먼저다**(사용자 결정 2026-12-28). 사이드바에 아이콘을 켠 Slack · Notion · Jira 의 페이지 · 이슈 · 대화를 가리키는 링크는
+- **켠 서비스의 자리면 그 화면이 먼저다**(사용자 결정 2026-12-28). 사이드바에 아이콘을 켠 Slack · Notion · Jira · GitHub 의 페이지 · 이슈 · 대화 · PR 을 가리키는 링크는
   보이는 패널이 있든 없든 [서비스 화면](service-views.md#링크)에서 연다. `system` 이면 가지 않는다. 문서 안의 링크도 같은 규칙이다(`service_view.openLink`).
 - **대상은 http(s) 리터럴만**이다. 파일 경로(`kind=file_path`) 중 지원 형식은 file Term으로 열리고 탐색기 자동 표시는
   `file-panel.show-explorer-on-open`이 정한다. 지원하지 않는 파일 형식과 `mailto:`·`ssh://` 같은 비-HTTP 스킴은 이 설정과

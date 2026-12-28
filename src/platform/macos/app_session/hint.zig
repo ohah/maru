@@ -47,7 +47,7 @@ pub fn at(self: *const AppSession) ?Hint {
             .view_options => .{ .key = .hint_view_options, .rect = band },
             .new_workspace => .{ .key = .hint_new_workspace, .action = .new_tab, .rect = band },
             // 고유 명사라 번역하지 않는다.
-            .slack, .notion, .jira => {
+            .slack, .notion, .jira, .github => {
                 const service = services.serviceOf(region).?;
                 const plate = services.plateOf(self, service) orelse return null;
                 return .{ .title = service.label(), .action = services.actionOf(service), .rect = .{ .x = @intFromFloat(plate.x), .y = @intFromFloat(plate.y), .w = @intFromFloat(plate.w), .h = @intFromFloat(plate.h) } };

@@ -161,10 +161,11 @@ pub const Action = union(enum) {
     toggle_task_list,
     // 지금 보고 있는 작업이 갈라진 뒤 바꾼 것을 소스 컨트롤 도크로 본다. 기본 키는 없다(팔레트). docs/task-list.md 「결과와 합치기」.
     show_task_changes,
-    // 사이드바 위 아이콘과 같은 일 — 그 서비스 화면으로 가고, 보고 있으면 워크스페이스로 돌아간다(⌃⌘S · ⌃⌘N · ⌃⌘J). docs/service-views.md.
+    // 사이드바 위 아이콘과 같은 일 — 그 서비스 화면으로 가고, 보고 있으면 워크스페이스로 돌아간다(⌃⌘S · ⌃⌘N · ⌃⌘J · ⌃⌘G). docs/service-views.md.
     show_slack,
     show_notion,
     show_jira,
+    show_github,
     // 스크롤백 Find(⌘F)를 토글한다. 앱 UI 상태(chrome find 컴포넌트)라 dispatchAppAction이 열고/닫는다.
     // 모달이 열린 동안 키는 검색 입력으로 라우팅된다(handleKeyEvent). **카탈로그에 넣어 커맨드 팝업에 노출한다**
     // (선택 시 acceptPalette가 팝업을 닫고 Find를 연다) — 자기 토글이라 재귀인 toggle_command_palette와 달리 Find는
@@ -397,6 +398,7 @@ pub fn parseAction(value: []const u8) ?Action {
     if (std.mem.eql(u8, value, "show_slack")) return .show_slack;
     if (std.mem.eql(u8, value, "show_notion")) return .show_notion;
     if (std.mem.eql(u8, value, "show_jira")) return .show_jira;
+    if (std.mem.eql(u8, value, "show_github")) return .show_github;
     if (std.mem.eql(u8, value, "install_cli")) return .install_cli;
     if (std.mem.eql(u8, value, "toggle_find")) return .toggle_find;
     if (std.mem.eql(u8, value, "toggle_find_replace")) return .toggle_find_replace;

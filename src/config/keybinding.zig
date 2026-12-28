@@ -462,6 +462,7 @@ pub const default_app_bindings = [_]AppBinding{
     .{ .chord = .{ .modifiers = .{ .control = true, .command = true }, .key = .{ .char = 'S' } }, .action = .show_slack },
     .{ .chord = .{ .modifiers = .{ .control = true, .command = true }, .key = .{ .char = 'N' } }, .action = .show_notion },
     .{ .chord = .{ .modifiers = .{ .control = true, .command = true }, .key = .{ .char = 'J' } }, .action = .show_jira },
+    .{ .chord = .{ .modifiers = .{ .control = true, .command = true }, .key = .{ .char = 'G' } }, .action = .show_github },
     // Cmd+F: 스크롤백 Find 토글(macOS 보편 Find 단축키 — Terminal.app/iTerm2/브라우저 관례). 'f'→'F' fold,
     // 모디파이어 정확 비교(셸 Ctrl+F[커서 전진]와 안 겹친다). Find 열림 동안엔 handleKeyEvent가 키를 검색 입력으로
     // 가로채 이 경로 안 탄다(Enter=다음 매치, Shift+Enter=이전, Esc=닫기).

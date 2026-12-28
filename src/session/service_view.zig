@@ -1,4 +1,4 @@
-//! 서비스 화면 — Slack · Notion · Jira 를 사이드바 위 아이콘으로 여는 전용 브라우저 화면(순수 판단). 무엇을 읽은 도구 호출인가, 그것이 어느
+//! 서비스 화면 — Slack · Notion · Jira · GitHub 를 사이드바 위 아이콘으로 여는 전용 브라우저 화면(순수 판단). 무엇을 읽은 도구 호출인가, 그것이 어느
 //! 주소인가, 지금 옮겨도 되는가만 정한다. 탭을 만들고 옮기는 일은 `platform/macos/app_session/service_view.zig` 가 한다. 계약: docs/service-views.md.
 //!
 //! **훅 payload 는 신뢰하지 않는다.** 거기서 가져오는 것은 번호뿐이고, 글자 집합이 맞을 때만 쓴다. 주소의 호스트는 여기 상수이거나 사람이 설정에
@@ -11,8 +11,9 @@ pub const Service = enum(u8) {
     slack,
     notion,
     jira,
+    github,
 
-    pub const all = [_]Service{ .slack, .notion, .jira };
+    pub const all = [_]Service{ .slack, .notion, .jira, .github };
 
     /// 화면에 보이는 이름(고유 명사라 번역하지 않는다).
     pub fn label(self: Service) []const u8 {
@@ -20,6 +21,7 @@ pub const Service = enum(u8) {
             .slack => "Slack",
             .notion => "Notion",
             .jira => "Jira",
+            .github => "GitHub",
         };
     }
 };
@@ -27,11 +29,14 @@ pub const Service = enum(u8) {
 const slack_home = "https://app.slack.com/client";
 const notion_home = "https://app.notion.com";
 const jira_suffix = ".atlassian.net";
+const github_home = "https://github.com";
 
 /// 앞 이동에서 이만큼 지나야 다시 옮긴다. 에이전트는 여럿을 한꺼번에 읽는데, 그때마다 옮기면 어느 것도 다 뜨지 못한다.
 pub const settle_ms: i64 = 1500;
 
-const max_id = 40;
+/// 가장 긴 것은 GitHub 의 `소유자/저장소/actions/runs/번호` 다(소유자 39자 · 저장소 100자).
+const max_id = 176;
+const max_thread = 40;
 const max_site = 63 + jira_suffix.len;
 pub const max_url = 256;
 
@@ -46,17 +51,22 @@ pub const Call = struct {
     /// Atlassian MCP `issueIdOrKey` · `cloudId`.
     issue: []const u8 = "",
     site: []const u8 = "",
+    /// GitHub MCP `owner` · `repo` · `pullNumber` · `issue_number`.
+    owner: []const u8 = "",
+    repo: []const u8 = "",
+    pull: []const u8 = "",
+    issue_number: []const u8 = "",
     /// 셸 도구의 명령(JSON 글자 그대로).
     command: []const u8 = "",
 };
 
-/// 에이전트가 읽은 자리 하나 — Slack 채널이나 스레드, Notion 페이지, Jira 이슈.
+/// 에이전트가 읽은 자리 하나 — Slack 채널이나 스레드, Notion 페이지, Jira 이슈, GitHub 의 PR · 이슈 · 실행 기록.
 pub const Place = struct {
     service: Service,
     id_buf: [max_id]u8 = undefined,
     id_len: u8 = 0,
     /// Slack 스레드의 시각. 나머지는 비어 있다.
-    thread_buf: [max_id]u8 = undefined,
+    thread_buf: [max_thread]u8 = undefined,
     thread_len: u8 = 0,
 
     /// 그 호출이 읽은 자리(아니면 null). MCP 서버 이름은 붙이는 쪽마다 다르다(`mcp__plugin_slack_slack__slack_read_thread` ·
@@ -64,7 +74,8 @@ pub const Place = struct {
     pub fn of(call: Call, jira_site: []const u8) ?Place {
         if (!std.mem.startsWith(u8, call.tool, "mcp__")) {
             if (notionInCommand(call.command)) |page| return make(.notion, &page, "");
-            return make(.jira, jiraInCommand(call.command, jira_site) orelse return null, "");
+            if (jiraInCommand(call.command, jira_site)) |issue| return make(.jira, issue, "");
+            return (githubInCommand(call.command) orelse return null).place();
         }
         const in_thread = std.mem.endsWith(u8, call.tool, "__slack_read_thread");
         if (in_thread or std.mem.endsWith(u8, call.tool, "__slack_read_channel")) {
@@ -83,6 +94,11 @@ pub const Place = struct {
                 if (!std.ascii.eqlIgnoreCase(theirs, jira_site)) return null;
             }
             return if (isIssueKey(call.issue)) make(.jira, call.issue, "") else null;
+        }
+        if (std.ascii.findIgnoreCase(call.tool, "github") != null) {
+            const pull = call.pull.len != 0;
+            const page: GithubPage = .{ .owner = call.owner, .repo = call.repo, .kind = if (pull) .pull else .issues, .number = if (pull) call.pull else call.issue_number };
+            return if (page.valid()) page.place() else null;
         }
         return null;
     }
@@ -118,6 +134,7 @@ pub const Place = struct {
             },
             .notion => std.fmt.bufPrint(buf, notion_home ++ "/p/{s}", .{self.id()}) catch null,
             .jira => if (jiraSite(jira_site)) |site| std.fmt.bufPrint(buf, "https://{s}/browse/{s}", .{ site, self.id() }) catch null else null,
+            .github => std.fmt.bufPrint(buf, github_home ++ "/{s}", .{self.id()}) catch null,
         };
     }
 
@@ -130,6 +147,10 @@ pub const Place = struct {
                 const at = std.mem.indexOf(u8, address, "/browse/") orelse return false;
                 const rest = address[at + "/browse/".len ..];
                 return std.mem.eql(u8, rest[0 .. std.mem.indexOfAny(u8, rest, "/?#") orelse rest.len], self.id());
+            },
+            .github => {
+                const ours = GithubPage.in(self.id()) orelse return false;
+                return ours.eql(GithubPage.at(address) orelse return false);
             },
         }
     }
@@ -184,6 +205,7 @@ pub fn home(service: Service, jira_site: []const u8, buf: *[max_url]u8) ?[]const
         .slack => slack_home,
         .notion => notion_home,
         .jira => std.fmt.bufPrint(buf, "https://{s}/jira", .{jiraSite(jira_site) orelse return null}) catch null,
+        .github => github_home,
     };
 }
 
@@ -197,14 +219,16 @@ pub fn owns(service: Service, address: []const u8, jira_site: []const u8) bool {
         .slack => std.mem.eql(u8, host, "app.slack.com"),
         .notion => isNotionHost(host) and !std.mem.startsWith(u8, rest[host.len..], "/login") and !std.mem.startsWith(u8, rest[host.len..], "/signup"),
         .jira => if (jiraSite(jira_site)) |site| std.ascii.eqlIgnoreCase(host, site) else false,
+        .github => std.mem.eql(u8, host, "github.com") and !githubSignsIn(rest[host.len..]),
     };
 }
 
-/// 누른 링크를 제 화면에서 열 서비스 — Notion 페이지, 회사 Jira 의 이슈와 보드, Slack 의 대화다. 같은 호스트라도 앱 연결 승인 · 첨부 파일 · Confluence
+/// 누른 링크를 제 화면에서 열 서비스 — Notion 페이지, 회사 Jira 의 이슈와 보드, Slack 의 대화, GitHub 의 저장소와 그 안의 화면이다. 같은 호스트라도 앱 연결 승인 · 첨부 파일 · Confluence
 /// 처럼 연 자리에 남아야 하거나 그 화면이 아닌 것은 null 이다.
 pub fn linkTo(url: []const u8, jira_site: []const u8) ?Service {
     if (notionPage(url) != null and std.mem.startsWith(u8, url, "https://")) return .notion;
     if (slackSegment(url, 0).len != 0) return .slack;
+    if (githubLink(url)) return .github;
     if (!owns(.jira, url, jira_site)) return null;
     const rest = url["https://".len..];
     const path = rest[std.mem.indexOfScalar(u8, rest, '/') orelse return null ..];
@@ -399,6 +423,176 @@ fn jiraInCommand(command: []const u8, jira_site: []const u8) ?[]const u8 {
     return seen.end(found);
 }
 
+/// GitHub 의 PR · 이슈 · 실행 기록 하나.
+const GithubPage = struct {
+    owner: []const u8,
+    repo: []const u8,
+    /// 이름은 주소에 쓰는 그대로다.
+    kind: Kind,
+    number: []const u8,
+
+    const Kind = enum { pull, issues, @"actions/runs" };
+
+    fn valid(self: GithubPage) bool {
+        if (self.owner.len == 0 or self.owner.len > 39 or self.repo.len == 0 or self.repo.len > 100) return false;
+        for (self.owner) |c| if (!std.ascii.isAlphanumeric(c) and c != '-') return false;
+        for (self.repo) |c| if (!std.ascii.isAlphanumeric(c) and std.mem.indexOfScalar(u8, "-_.", c) == null) return false;
+        if (std.mem.eql(u8, self.repo, ".") or std.mem.eql(u8, self.repo, "..")) return false;
+        return isNumber(self.number);
+    }
+
+    fn place(self: GithubPage) ?Place {
+        var buf: [max_id]u8 = undefined;
+        return Place.make(.github, std.fmt.bufPrint(&buf, "{s}/{s}/{s}/{s}", .{ self.owner, self.repo, @tagName(self.kind), self.number }) catch return null, "");
+    }
+
+    /// `소유자/저장소/pull/12` 로 시작하는 글(뒤에 `/files` 가 있어도 그 PR 이다).
+    fn in(path: []const u8) ?GithubPage {
+        var it = std.mem.splitScalar(u8, path, '/');
+        const owner = it.next() orelse return null;
+        const repo = it.next() orelse return null;
+        const rest = it.rest();
+        for (std.enums.values(Kind)) |kind| {
+            const name = @tagName(kind);
+            if (!std.mem.startsWith(u8, rest, name) or rest.len == name.len or rest[name.len] != '/') continue;
+            const number = rest[name.len + 1 ..];
+            const page: GithubPage = .{ .owner = owner, .repo = repo, .kind = kind, .number = number[0 .. std.mem.indexOfScalar(u8, number, '/') orelse number.len] };
+            return if (page.valid()) page else null;
+        }
+        return null;
+    }
+
+    fn at(url: []const u8) ?GithubPage {
+        return in(githubPath(url) orelse return null);
+    }
+
+    /// PR 과 이슈는 번호를 함께 쓴다 — PR 을 이슈 주소로 부르면 GitHub 이 PR 로 옮긴다. 이름의 대소문자는 가르지 않는다.
+    fn eql(self: GithubPage, other: GithubPage) bool {
+        return std.ascii.eqlIgnoreCase(self.owner, other.owner) and std.ascii.eqlIgnoreCase(self.repo, other.repo) and
+            std.mem.eql(u8, self.number, other.number) and (self.kind == .@"actions/runs") == (other.kind == .@"actions/runs");
+    }
+};
+
+/// `https://github.com/<여기>`(물음표 앞까지). 다른 호스트면 null.
+fn githubPath(url: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, url, github_home ++ "/")) return null;
+    const rest = url[github_home.len + 1 ..];
+    return rest[0 .. std.mem.indexOfAny(u8, rest, "?#") orelse rest.len];
+}
+
+/// 로그인하거나 앱 연결을 승인하는 자리 — 그 창에서 끝나야 한다. `path` 는 `/` 로 시작한다.
+fn githubSignsIn(path: []const u8) bool {
+    if (path.len == 0) return false;
+    const first = path[1 .. std.mem.indexOfAnyPos(u8, path, 1, "/?#") orelse path.len];
+    return isOneOf(first, &.{ "login", "logout", "signup", "join", "session", "sessions", "settings", "apps", "marketplace" });
+}
+
+/// 저장소(`소유자/저장소`)이거나 그 안의 화면이다. 내려받는 주소(`releases/download` · `archive` · `raw`)는 화면이 아니다.
+fn githubLink(url: []const u8) bool {
+    const path = githubPath(url) orelse return false;
+    if (githubSignsIn(url[github_home.len..])) return false;
+    var it = std.mem.splitScalar(u8, path, '/');
+    const page: GithubPage = .{ .owner = it.next() orelse return false, .repo = it.next() orelse return false, .kind = .pull, .number = "1" };
+    if (!page.valid()) return false;
+    const inner = it.next() orelse return true;
+    if (std.mem.eql(u8, inner, "releases")) return !std.mem.eql(u8, it.next() orelse "", "download");
+    return isOneOf(inner, &.{ "", "pull", "pulls", "issues", "discussions", "actions", "commit", "commits", "compare", "tree", "blob", "branches", "tags", "wiki", "projects" });
+}
+
+fn isNumber(text: []const u8) bool {
+    if (text.len == 0 or text.len > 20) return false;
+    for (text) |c| if (!std.ascii.isDigit(c)) return false;
+    return true;
+}
+
+/// 셸 명령에서 GitHub CLI 가 읽거나 고친 자리 — `gh pr view 12 -R 소유자/저장소` · `gh issue … <주소>` · `gh run view <번호> -R …` ·
+/// `gh api repos/소유자/저장소/pulls/12`. 여럿이면 마지막 것이다. 저장소를 적지 않은 번호는 어느 저장소인지 몰라 지나친다.
+fn githubInCommand(command: []const u8) ?GithubPage {
+    const Seen = struct {
+        want: enum { cli, group, verb, page, path, done } = .cli,
+        kind: GithubPage.Kind = .pull,
+        number: []const u8 = "",
+        repo: []const u8 = "",
+        whole: ?GithubPage = null,
+
+        /// 저장소는 번호 뒤에 올 수도 있어 명령이 끝나야 안다.
+        fn end(self: @This(), earlier: ?GithubPage) ?GithubPage {
+            if (self.whole) |page| return page;
+            const name = githubPath(self.repo) orelse self.repo;
+            const slash = std.mem.indexOfScalar(u8, name, '/') orelse return earlier;
+            const page: GithubPage = .{ .owner = name[0..slash], .repo = name[slash + 1 ..], .kind = self.kind, .number = self.number };
+            return if (page.valid()) page else earlier;
+        }
+    };
+    var found: ?GithubPage = null;
+    var seen: Seen = .{};
+    var before: []const u8 = "";
+    var it: Words = .{ .text = command, .quotes = true };
+    while (it.next()) |word| {
+        if (word.first) {
+            found = seen.end(found);
+            seen = .{};
+            before = "";
+        }
+        var option = before;
+        before = "";
+        var text = word.text;
+        if (std.mem.startsWith(u8, text, "-")) {
+            const eq = std.mem.indexOfScalar(u8, text, '=') orelse {
+                // 값을 받지 않는 옵션이면 다음 낱말은 제 자리의 것이다.
+                if (!isOneOf(text, &.{ "--web", "--comments", "--patch", "--name-only", "--watch", "--required", "--log", "--log-failed", "--failed", "--verbose", "--exit-status", "--squash", "--merge", "--rebase", "--delete-branch", "--admin", "--auto", "--paginate", "--slurp", "--include", "--silent" })) before = text;
+                continue;
+            };
+            option = text[0..eq];
+            text = text[eq + 1 ..];
+            if (text.len == 0) { // `--repo="…"` — 값은 따옴표 안이라 다음 낱말로 온다
+                before = option;
+                continue;
+            }
+        }
+        if (seen.want != .cli and isOneOf(option, &.{ "-R", "--repo" })) {
+            seen.repo = text;
+        } else if (option.len == 0) switch (seen.want) {
+            .cli => if (std.mem.eql(u8, std.fs.path.basenamePosix(text), "gh")) {
+                seen.want = .group;
+            },
+            .group => {
+                seen.want = .verb;
+                if (std.mem.eql(u8, text, "pr")) seen.kind = .pull else if (std.mem.eql(u8, text, "issue")) seen.kind = .issues else if (std.mem.eql(u8, text, "run")) seen.kind = .@"actions/runs" else seen.want = if (std.mem.eql(u8, text, "api")) .path else .done;
+            },
+            .verb => seen.want = .page,
+            .page => if (it.at == command.len or command[it.at] != '>') { // `2>/dev/null` 의 2 는 번호가 아니다
+                seen.want = .done;
+                if (isNumber(text)) seen.number = text else seen.whole = GithubPage.at(text);
+            },
+            .path => {
+                seen.want = .done;
+                seen.whole = githubApi(text);
+            },
+            .done => {},
+        };
+    }
+    return seen.end(found);
+}
+
+/// `gh api` 의 길 — `repos/소유자/저장소/pulls/12/files` 는 그 PR 이다.
+fn githubApi(text: []const u8) ?GithubPage {
+    const prefix = "repos/";
+    const path = std.mem.trimStart(u8, text, "/");
+    if (!std.mem.startsWith(u8, path, prefix)) return null;
+    var it = std.mem.splitScalar(u8, path[prefix.len .. std.mem.indexOfScalar(u8, path, '?') orelse path.len], '/');
+    var page: GithubPage = .{ .owner = it.next() orelse return null, .repo = it.next() orelse return null, .kind = .pull, .number = "" };
+    const group = it.next() orelse return null;
+    if (std.mem.eql(u8, group, "issues")) {
+        page.kind = .issues;
+    } else if (std.mem.eql(u8, group, "actions")) {
+        if (!std.mem.eql(u8, it.next() orelse "", "runs")) return null;
+        page.kind = .@"actions/runs";
+    } else if (!std.mem.eql(u8, group, "pulls")) return null;
+    page.number = it.next() orelse return null;
+    return if (page.valid()) page else null;
+}
+
 fn isOneOf(text: []const u8, known: []const []const u8) bool {
     for (known) |one| if (std.mem.eql(u8, text, one)) return true;
     return false;
@@ -427,9 +621,11 @@ fn sameJiraSite(text: []const u8, jira_site: []const u8) bool {
 }
 
 /// 명령의 낱말들. `first` — 새 명령의 첫 낱말이다(`;` `|` `&` 괄호나 줄바꿈 뒤). 따옴표는 떼고, 그 안의 빈칸은 가르지 않는다고 우기지 않는다(번호와
-/// 명령 이름에는 빈칸이 없다).
+/// 명령 이름에는 빈칸이 없다). `quotes` 면 묶은 것을 한 낱말로 센다: `gh` 는 `--jq '.a | .b'` 뒤에 저장소를 적는 일이 잦다. 짝이 맞지 않는 `'`(글 속의
+/// 아포스트로피)가 뒤의 명령을 삼키지 않게 한 줄 안에서만 묶고, `"$(명령)"` 은 풀어서 센다.
 const Words = struct {
     text: []const u8,
+    quotes: bool = false,
     at: usize = 0,
 
     const Word = struct { text: []const u8, first: bool };
@@ -438,7 +634,10 @@ const Words = struct {
         var first = self.at == 0;
         while (self.at < self.text.len) switch (gap(self.text[self.at..])) {
             .none => break,
-            .blank => |n| self.at += n,
+            .blank => |n| {
+                if (self.quotes) if (self.quoted()) |text| return .{ .text = text, .first = first };
+                self.at += n;
+            },
             .end => |n| {
                 self.at += n;
                 first = true;
@@ -447,6 +646,27 @@ const Words = struct {
         const start = self.at;
         while (self.at < self.text.len and gap(self.text[self.at..]) == .none) self.at += 1;
         return if (self.at == start) null else .{ .text = self.text[start..self.at], .first = first };
+    }
+
+    /// 여기서 여는 따옴표로 묶은 글(지나간다). 묶은 것이 아니면 null.
+    fn quoted(self: *Words) ?[]const u8 {
+        const rest = self.text[self.at..];
+        const mark = for ([_][]const u8{ "'", "\\\"" }) |mark| {
+            if (std.mem.startsWith(u8, rest, mark)) break mark;
+        } else return null;
+        const inner = rest[mark.len..];
+        var len: usize = 0;
+        while (len < inner.len and !std.mem.startsWith(u8, inner[len..], mark)) {
+            const slash = inner[len] == '\\' and len + 1 < inner.len;
+            if (slash and inner[len + 1] == 'n' and mark.len == 1) return null; // 진짜 줄바꿈이다 — 셸의 `\n` 은 여기서 `\\n` 으로 온다
+            if (slash and inner[len + 1] == '\\' and mark.len == 2) len += 2; // 셸이 풀어 쓰는 `\"` 는 닫는 것이 아니다
+            len += if (len < inner.len and inner[len] == '\\') 2 else 1;
+        }
+        if (len >= inner.len) return null;
+        const text = inner[0..len];
+        if (std.mem.indexOf(u8, text, "$(") != null) return null;
+        self.at += 2 * mark.len + len;
+        return text;
     }
 
     fn gap(rest: []const u8) union(enum) { none, blank: usize, end: usize } {
@@ -569,6 +789,76 @@ test "service view: 셸에서 Jira CLI 가 연 이슈 — twg · acli · jira-cl
     try expectNothing(.{ .tool = "mcp__x__run", .command = "twg jira workitem get PAY-12" });
 }
 
+test "service view: 셸에서 GitHub CLI 가 연 PR · 이슈 · 실행 기록 — 저장소를 모르는 번호와 목록 · 만들기는 아니다" {
+    const pull = "acme/pay.app/pull/12";
+    const run_page = "acme/pay.app/actions/runs/31";
+    for ([_]struct { []const u8, []const u8 }{
+        .{ pull, "gh pr view 12 -R acme/pay.app" },
+        .{ pull, "cd /w && GH_TOKEN=$(gh auth token) gh pr checks 12 --repo=acme/pay.app | head -3" },
+        .{ pull, "gh pr view 12 --json state,title --jq '.state | length' -R acme/pay.app" },
+        .{ pull, "gh pr view 12 --jq \\\".a | .b\\\" --repo=\\\"acme/pay.app\\\"" },
+        .{ pull, "gh pr merge --squash -R acme/pay.app 12 --delete-branch" },
+        .{ pull, "gh pr comment --body \\\"fix 3 of 4\\\" 12 -R acme/pay.app" },
+        .{ pull, "gh pr checks 9 -R a/b | tr '\\\\n' ' '; echo; gh pr view 12 -R acme/pay.app --jq '.a'" },
+        .{ pull, "gh pr comment --body \\\"a \\\\\\\" 3\\\" 12 -R acme/pay.app" },
+        .{ pull, "gh pr diff https://github.com/acme/pay.app/pull/12/files?w=1" },
+        .{ pull, "gh -R acme/pay.app pr view 12 2>/dev/null" },
+        .{ pull, "echo don't\\ngh pr view 12 -R acme/pay.app\\necho '1'" },
+        .{ pull, "x=\\\"$(gh pr view 12 -R acme/pay.app)\\\"" },
+        .{ pull, "gh pr view 9 -R acme/pay.app; gh pr view 12 -R acme/pay.app; gh pr list -R acme/pay.app" },
+        .{ pull, "gh pr view 12 -R acme/pay.app && gh pr view 13" },
+        .{ pull, "gh api -X PATCH /repos/acme/pay.app/pulls/12/files?per_page=9" },
+        .{ "acme/pay.app/issues/7", "/opt/homebrew/bin/gh issue view 7 -R acme/pay.app --comments" },
+        .{ "acme/pay.app/issues/7", "gh api --paginate repos/acme/pay.app/issues/7/comments" },
+        .{ run_page, "gh run view --log-failed 31 -R acme/pay.app" },
+        .{ run_page, "gh api repos/acme/pay.app/actions/runs/31/jobs" },
+    }) |case| try expectPlace(.github, case[0], "", .{ .tool = "Bash", .command = case[1] });
+    for ([_][]const u8{
+        "gh pr view 12",
+        "gh pr view -R acme/pay.app",
+        "gh pr view -R acme/pay.app 2>/dev/null",
+        "gh pr view fix-12 -R acme/pay.app",
+        "gh pr list --limit 30 -R acme/pay.app",
+        "gh pr create --title 12 -R acme/pay.app",
+        "gh run view --job 31 -R acme/pay.app",
+        "gh pr view 12 && grep -R acme/pay.app .",
+        "gh pr view 12 -R ghe.test/acme/pay.app",
+        "gh pr view 12 -R ../pay.app",
+        "gh pr view 12 -R acme/..",
+        "gh release view 12 -R acme/pay.app",
+        "gh api repos/acme/pay.app/pulls/comments/12",
+        "gh api repos/acme/pay.app/actions/jobs/12",
+        "gh api repos/acme/pay.app/milestones/12",
+        "gh api graphql -f q='repos/acme/pay.app/pulls/12'",
+        "gh pr view https://evil.test/acme/pay.app/pull/12",
+        "echo pr view 12 -R acme/pay.app",
+    }) |command| try expectNothing(.{ .tool = "Bash", .command = command });
+    // 가장 긴 이름도 담는다.
+    const longest = long ++ "111111111111111/" ++ long ++ long ++ long ++ long ++ "1111";
+    try expectPlace(.github, longest ++ "/actions/runs/11111111111111111111", "", .{ .tool = "Bash", .command = "gh run view 11111111111111111111 -R " ++ longest });
+    try expectNothing(.{ .tool = "Bash", .command = "gh run view 1 -R 1" ++ longest });
+}
+
+test "service view: GitHub MCP 가 읽은 자리와, 이미 그 자리인지 — PR 과 이슈는 번호를 함께 쓴다" {
+    const tool = "mcp__plugin_github_github__pull_request_read";
+    try expectPlace(.github, "acme/pay/pull/12", "", .{ .tool = tool, .owner = "acme", .repo = "pay", .pull = "12" });
+    try expectPlace(.github, "acme/pay/issues/7", "", .{ .tool = "mcp__claude_ai_GitHub__issue_read", .owner = "acme", .repo = "pay", .issue_number = "7" });
+    try expectNothing(.{ .tool = tool, .owner = "acme", .repo = "pay" });
+    try expectNothing(.{ .tool = tool, .owner = "../x", .repo = "pay", .pull = "12" });
+    try expectNothing(.{ .tool = tool, .owner = "acme", .repo = "pay", .pull = "1.5" });
+    try expectNothing(.{ .tool = "mcp__gitlab__read", .owner = "acme", .repo = "pay", .pull = "12" });
+
+    var buf: [max_url]u8 = undefined;
+    const issue = Place.of(.{ .tool = "Bash", .command = "gh issue view 12 -R acme/pay" }, acme).?;
+    try testing.expectEqualStrings("https://github.com/acme/pay/issues/12", issue.url("", acme, &buf).?);
+    for ([_][]const u8{ "https://github.com/acme/pay/pull/12", "https://github.com/Acme/pay/issues/12#c", "https://github.com/acme/pay/pull/12/files?w=1" }) |address| try testing.expect(issue.covers(address));
+    for ([_][]const u8{ "https://github.com/acme/pay/pull/123", "https://github.com/acme/pay2/pull/12", "https://github.com/acme/pay/actions/runs/12", "https://github.com/acme/pay", "https://evil.test/acme/pay/pull/12" }) |address| try testing.expect(!issue.covers(address));
+    try testing.expectEqualStrings("https://github.com", home(.github, "", &buf).?);
+    // 로그인하는 동안에는 저절로 옮기지 않는다.
+    try testing.expect(owns(.github, "https://github.com", "") and owns(.github, "https://github.com/loginov/x", ""));
+    for ([_][]const u8{ "https://github.com/login?return_to=x", "https://github.com/sessions/two-factor/app", "https://gist.github.com/a/1", "http://github.com/a/b" }) |address| try testing.expect(!owns(.github, address, ""));
+}
+
 test "service view: 회사 Jira 주소 — 붙여 넣은 주소도 받고, 다른 호스트로는 새지 않는다" {
     try testing.expectEqualStrings(acme, jiraSite(acme).?);
     try testing.expectEqualStrings(acme, jiraSite(" https://acme.atlassian.net/jira/software ").?);
@@ -596,6 +886,20 @@ test "service view: 누른 링크는 페이지 · 이슈 · 대화일 때만 그
         .{ null, "https://acme.atlassian.net/secure/attachment/1/a.png" },
         .{ null, "https://other.atlassian.net/browse/PAY-12" },
         .{ null, "http://acme.atlassian.net/browse/PAY-12" },
+        .{ .github, "https://github.com/acme/pay.app" },
+        .{ .github, "https://github.com/appsmith/pay/" },
+        .{ .github, "https://github.com/acme/pay/pull/12/files#r1" },
+        .{ .github, "https://github.com/acme/pay/actions/runs/3?pr=1" },
+        .{ .github, "https://github.com/acme/pay/blob/main/a/b.zig#L3" },
+        .{ .github, "https://github.com/acme/pay/releases/tag/v1" },
+        .{ null, "https://github.com/acme/pay/releases/download/v1/a.dmg" },
+        .{ null, "https://github.com/acme/pay/archive/main.zip" },
+        .{ null, "https://github.com/acme" },
+        .{ null, "https://github.com/login/device" },
+        .{ null, "https://github.com/settings/tokens" },
+        .{ null, "https://github.com/apps/claude" },
+        .{ null, "https://github.com/apps/claude/installations/new" },
+        .{ null, "https://gist.github.com/acme/pay" },
         .{ .slack, slack_home ++ "/T1/C1" },
         .{ null, slack_home },
         .{ null, "https://acme.slack.com/archives/C1/p1" },

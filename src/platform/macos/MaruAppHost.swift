@@ -9375,7 +9375,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
               let dst = surfaceForWindow(view.window), let right = dst.appSession,
               maru_macos_app_session_drag_tab_id(left) == source.movingTab else { return false }
         let p = backingPx(view.convert(sender.draggingLocation, from: nil), in: view)
-        guard maru_macos_app_session_tab_accepts(right, p.x, p.y) != 0 else { return false }
+        guard maru_macos_app_session_tab_accepts(left, right, p.x, p.y) != 0 else { return false }
         if !commit { return true }
         var result = MaruAppHostMoveResult()
         guard maru_macos_app_session_drop_tab(left, right, source.movingTab, p.x, p.y, &result) == 0 else { return false }
@@ -10046,14 +10046,16 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
 
     // 격리 앱에서만 호출한다. 실제 탭을 눌러 분리하고 AppKit 목적지에 다시 놓는다.
     // OS 포인터와 일반 붙여넣기판은 움직이지 않고 끌기 정보만 대신 만든다.
-    private func testTabTransfer() {
-        func press(_ owner: TerminalSurface) -> UInt64? {
+    private func testTabTransfer(workspace: Bool) {
+        func press(_ owner: TerminalSurface, sidebar: Bool = false) -> UInt64? {
             var probe = MaruAppHostDividerSmokeProbe()
             guard let session = owner.appSession, let view = owner.view, let window = owner.window,
                   maru_macos_app_session_divider_smoke_probe(session, &probe) == Self.statusOK,
                   probe.tab_bar_present != 0 else { return nil }
             let scale = archiveSmokeRenderScale(window)
-            let local = NSPoint(x: CGFloat(probe.tab_first_x_px) / scale, y: view.bounds.height - CGFloat(probe.tab_bar_y_px) / scale)
+            // 격리 앱의 기본 글꼴과 한 장짜리 사이드바에서 첫 카드의 제목 줄을 누른다.
+            let local = sidebar ? NSPoint(x: 80, y: view.bounds.height - 138)
+                                : NSPoint(x: CGFloat(probe.tab_first_x_px) / scale, y: view.bounds.height - CGFloat(probe.tab_bar_y_px) / scale)
             guard let down = NSEvent.mouseEvent(with: .leftMouseDown, location: view.convert(local, to: nil), modifierFlags: [],
                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                 context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return nil }
@@ -10065,7 +10067,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
               let session = original.appSession, let id = press(original) else { return Self.testReport("transfer no-source") }
         detachTab(id, from: original, at: NSPoint(x: window.frame.midX, y: window.frame.midY))
         guard let detached = windows.last, detached !== original, let source = detached.view,
-              press(detached) == id else { return Self.testReport("transfer no-detach") }
+              press(detached, sidebar: workspace) == id else { return Self.testReport("transfer no-detach") }
         source.movingTab = id
         let pb = NSPasteboard.withUniqueName()
         defer { pb.releaseGlobally() }
@@ -10081,6 +10083,10 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
         let dropped = originalView.draggingUpdated(info) == .move && originalView.prepareForDragOperation(info) && originalView.performDragOperation(info)
         originalView.draggingEnded(info)
         _ = maru_macos_app_session_divider_smoke_probe(session, &probe)
+        if workspace {
+            Self.testReport("workspace dropped=\(dropped) windows=\(windows.count)")
+            return
+        }
         Self.testReport("transfer dropped=\(dropped) same=\(probe.tab_model_first_id == id) windows=\(windows.count) tabs=\(probe.tab_count)")
     }
 
@@ -10110,8 +10116,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
                 return ((fx * view.bounds.width + dx) * scale, (fy * view.bounds.height + dy) * scale)
             }
             switch line[0] {
-            case "tab-transfer":
-                if ProcessInfo.processInfo.environment["MARU_AGENT_HUB_APP_TEST"] == "1" { testTabTransfer() }
+            case "tab-transfer", "workspace-transfer":
+                if ProcessInfo.processInfo.environment["MARU_AGENT_HUB_APP_TEST"] == "1" { testTabTransfer(workspace: line[0] == "workspace-transfer") }
             case "inspect-main-capture" where line.count >= 2:
                 if let renderer = metalRenderer { _ = maru_metal_renderer_request_test_capture(renderer, line[1]); metalNeedsRedraw = true; drawMetalFrame() }
             case "inspect-drag" where line.count >= 3:

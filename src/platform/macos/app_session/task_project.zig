@@ -30,6 +30,18 @@ pub fn byName(self: *AppSession, name: []const u8) ?*const pure.Entry {
 pub fn forFolder(self: *AppSession, base: []const u8, remote: bool) ?*const pure.Entry {
     return pure.of(items(self), base, remote);
 }
+pub fn remoteFolder(a: std.mem.Allocator, dest: []const u8, cwd: []const u8) ![]const u8 {
+    if (dest.len == 0) return std.fmt.allocPrint(a, "ssh:{s}", .{std.fs.path.basename(cwd)});
+    return std.fmt.allocPrint(a, "ssh:{x:0>16}:{s}", .{ std.hash.Wyhash.hash(1, dest), cwd });
+}
+pub fn forRemote(self: *AppSession, dest: []const u8, cwd: []const u8) ?*const pure.Entry {
+    var buf: [std.fs.max_path_bytes + 32]u8 = undefined;
+    const folder = std.fmt.bufPrint(&buf, "ssh:{x:0>16}:{s}", .{ std.hash.Wyhash.hash(1, dest), cwd }) catch return null;
+    for (items(self)) |*e| if (!e.archived) {
+        for (e.folders) |stored| if (std.mem.eql(u8, folder, stored)) return e;
+    };
+    return forFolder(self, cwd, true);
+}
 pub fn muted(self: *AppSession, term: *root.Term) bool {
     const id = if (term.task.chief) term.task.bundle else if (self.task_list.projects.getPtr(term.surface.id)) |known| known.bundle else 0;
     return if (get(self, id)) |e| e.muted else false;
@@ -202,7 +214,7 @@ pub fn removeFile(self: *AppSession, a: std.mem.Allocator, id: u32, name: []cons
     self.metal_dirty = true;
 }
 
-/// 지금 작업이 선 폴더들(만든 프로젝트에 든 것도) — 넣고 뺄 것을 고르는 목록이 쓴다. 이 컴퓨터의 것은 경로, SSH 의 것은 `ssh:<이름>`.
+/// 지금 작업이 선 폴더들(만든 프로젝트에 든 것도) — 넣고 뺄 것을 고르는 목록이 쓴다. 이 컴퓨터의 것은 경로, SSH 의 것은 `ssh:<접속 지문>:<절대 경로>`다.
 pub fn openFolders(a: std.mem.Allocator) ![]const []const u8 {
     var out: std.ArrayList([]const u8) = .empty;
     next: for (try task_chief.members(null, a)) |member| {
@@ -216,7 +228,7 @@ pub fn folderOfTerm(a: std.mem.Allocator, member: task_chief.Found) !?[]const u8
     var buf: [std.fs.max_path_bytes]u8 = undefined;
     if (task_chief.localFolder(member.owner, member.term, &buf)) |folder| return try a.dupe(u8, folder);
     const cwd = @import("git.zig").termCwdForDisplay(member.owner, member.term, &buf) orelse return null;
-    return try std.fmt.allocPrint(a, "{s}{s}", .{ pure.remote_prefix, std.fs.path.basename(cwd) });
+    return try remoteFolder(a, @import("git.zig").termRemoteDest(member.term), cwd);
 }
 
 /// 총괄의 도구(`tasks.project`) — 이름이 없으면 새로 만들고, 있으면 적은 것만 고친다. 고친 프로젝트의 번호를 돌려준다.
@@ -260,9 +272,16 @@ fn findFolder(self: *AppSession, a: std.mem.Allocator, word: []const u8) !?[]con
         if (task_launch.kindOf(self, word) != .directory) return null;
         return task_list.mainRepo(self, word, try a.create([std.fs.max_path_bytes]u8)) orelse word;
     }
-    for (try openFolders(a)) |one| if (std.mem.eql(u8, pure.folderName(one), word)) return one;
-    for (items(self)) |*e| for (e.folders) |one| if (std.mem.eql(u8, pure.folderName(one), word)) return one;
-    return null;
+    var match: ?[]const u8 = null;
+    for (try openFolders(a)) |one| try matchFolder(&match, one, word);
+    for (items(self)) |*e| for (e.folders) |one| try matchFolder(&match, one, word);
+    return match;
+}
+
+fn matchFolder(match: *?[]const u8, one: []const u8, word: []const u8) !void {
+    if (!std.mem.eql(u8, pure.folderName(one), word) and !std.mem.eql(u8, one, word)) return;
+    if (match.*) |prev| if (!std.mem.eql(u8, prev, one)) return error.SayWhichFolderOfTheProject;
+    match.* = one;
 }
 
 pub fn clearForTest() void {

@@ -8,7 +8,7 @@ pub const Entry = struct {
     id: u32,
     name: []const u8,
     goal: []const u8 = "",
-    /// 이 컴퓨터의 폴더는 절대 경로(저장소면 주 저장소), SSH 로 여는 것은 `ssh:<폴더 이름>` 이다.
+    /// 이 컴퓨터의 폴더는 절대 경로(저장소면 주 저장소), SSH 는 `ssh:<접속 지문>:<절대 경로>`다. 이전의 `ssh:<폴더 이름>`도 읽는다.
     folders: []const []const u8 = &.{},
     muted: bool = false,
     archived: bool = false,
@@ -18,7 +18,7 @@ pub const max_entries = 64;
 pub const max_name_bytes = 60;
 pub const max_goal_bytes = 4000;
 
-/// 그 폴더가 이 프로젝트의 것인가. `remote` 면 어느 컴퓨터인지 몰라 폴더 이름으로 본다.
+/// 그 폴더가 이 프로젝트의 것인가. `remote` 면 이전 형식만 폴더 이름으로 찾는다. 새 형식은 접속을 아는 호출자가 먼저 판정한다.
 pub fn holds(e: *const Entry, base: []const u8, remote: bool) bool {
     for (e.folders) |folder| {
         if (remote != std.mem.startsWith(u8, folder, remote_prefix)) continue;

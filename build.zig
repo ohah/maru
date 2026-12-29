@@ -1722,8 +1722,8 @@ pub fn build(b: *std.Build) void {
     });
     const agent_hub_tests = addProjectTest(b, .{ .root_module = agent_hub_module, .filters = &.{ "agent hub", "task list UI", "task board", "task merge", "task chief", "task schedule", "task project", "agent usage", "agent draft", "project overview", "service view" } });
     const run_agent_hub_tests = b.addRunArtifact(agent_hub_tests);
-    run_agent_hub_tests.addArg("--maru-expect-tests=78");
-    run_agent_hub_tests.addArg("--maru-expect-passed=78");
+    run_agent_hub_tests.addArg("--maru-expect-tests=79");
+    run_agent_hub_tests.addArg("--maru-expect-passed=79");
     b.step("test-agent-hub", "Verify agent roles, task fencing, provider argv and published UI geometry").dependOn(&run_agent_hub_tests.step);
     const agent_view_state_tests = addProjectTest(b, .{ .root_module = maru_mod, .filters = &.{ ".test.agent view workspace", ".test.agent hub agent view presentation", ".test.task board: 작업 표식", ".test.RB2-1 surface", ".test.RB2-2 깨진 agent-resume" } });
     const run_agent_view_state_tests = b.addRunArtifact(agent_view_state_tests);
@@ -2023,8 +2023,8 @@ pub fn build(b: *std.Build) void {
     macos_app_host_abi_tests.root_module.addIncludePath(b.path("src/platform/macos"));
     const agent_hub_native_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{ "agent hub native", "task composer:", "task launch:", "task merge:", "RB2-8 재부팅 부활 요청:", "LW1 마지막 창 정책:", "SG4/SG5-1:", "그룹핀 리뷰 #1:", "service view:", "dead page:", "applyWorkspaceWindow: 브라우저만 든 pane" } });
     const run_agent_hub_native_tests = b.addRunArtifact(agent_hub_native_tests);
-    run_agent_hub_native_tests.addArg("--maru-expect-tests=108");
-    run_agent_hub_native_tests.addArg("--maru-expect-passed=108");
+    run_agent_hub_native_tests.addArg("--maru-expect-tests=116");
+    run_agent_hub_native_tests.addArg("--maru-expect-passed=116");
     run_agent_hub_native_tests.setCwd(b.path("."));
     b.step("test-agent-hub-native", "Verify native agent delegation and task fencing without launching user providers").dependOn(&run_agent_hub_native_tests.step);
     const hub_viewport_tests = addProjectTest(b, .{ .root_module = macos_app_host_abi_tests.root_module, .filters = &.{ ".test.SB1", "agent hub native terminal viewport" } });

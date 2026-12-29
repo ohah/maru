@@ -5,6 +5,7 @@ const maru = @import("maru");
 const root = @import("../app_session.zig");
 const tabs = @import("tab.zig");
 const panes = @import("pane.zig");
+const files = @import("file_panel.zig");
 const workspaces = @import("workspace.zig");
 const Session = root.AppSession;
 const Tree = root.PaneTree;
@@ -19,14 +20,23 @@ fn ordinary(s: *Session) bool {
     if (s.chrome_minimal or !s.surface_initialized or s.tabs.items.len == 0 or s.anyModalOverlayOpen()) return false;
     return !tabs.activeTab(s).apart() and !s.devtools_window;
 }
+// 사이드바는 이동을 확정할 때까지 원래 순서다. 활성 탭 대신 실제로 잡은 카드의 번호를 쓴다.
+pub fn workspaceIndex(s: *Session) ?usize {
+    if (!ordinary(s) or !s.pointerGestureIs(.sidebar_tab)) return null;
+    const i = s.pointer_gesture_owner.sidebar_tab.index;
+    if (!workspaces.isMovableWorkspace(s, i) or s.tabs.items[i].apart()) return null;
+    return i;
+}
 pub fn dragging(s: *Session) u64 {
+    if (workspaceIndex(s)) |i| return s.tabs.items[i].activeTerm().surface.id;
     if (!ordinary(s) or !s.pointerGestureIs(.terminal_tab) or tabs.tabDragSetChanged(s)) return 0;
     const drag = s.pointer_gesture_owner.terminal_tab;
     if (drag.pane != panes.activePane(s) or drag.index >= drag.pane.terms.items.len or drag.index >= s.tab_drag_start.items.len) return 0;
     const term = drag.pane.terms.items[drag.index];
     if (s.tab_drag_start.items[drag.index] != @intFromPtr(term)) return 0;
-    // 공유 편집 문서와 파일 패널에는 창마다 별도 소유자가 있다.
-    if ((term.kind != .terminal and term.kind != .web) or term.file_entry != null or term.rt.ended_placeholder) return 0;
+    if (term.rt.ended_placeholder or term.rt.editor_search_report != null) return 0;
+    // 저장 충돌 비교는 원본 문서에 종속된다.
+    if (term.file_entry) |entry| if (entry.kind == .diff) return 0;
     if (drag.pane.terms.items.len == 1 and tabs.activeTab(s).panes.items.len == 1 and !workspaces.isMovableWorkspace(s, s.app_window.active_tab)) return 0;
     return term.surface.id;
 }
@@ -49,7 +59,8 @@ fn target(s: *Session, x: f64, y: f64) !Target {
     }
     return error.InvalidCoordinate;
 }
-pub fn accepts(dst: *Session, x: f64, y: f64) bool {
+pub fn accepts(src: *Session, dst: *Session, x: f64, y: f64) bool {
+    if (workspaceIndex(src) != null) return src != dst and (ordinary(dst) or (!dst.surface_initialized and dst.tabs.items.len == 0 and !dst.chrome_minimal));
     _ = target(dst, x, y) catch return false;
     return true;
 }
@@ -66,11 +77,28 @@ fn refresh(s: *Session) void {
 }
 
 pub fn move(src: *Session, dst: *Session, id: u64, x: f64, y: f64, ids: *[1]u64) !maru.session.MoveOutcome {
-    if (src == dst or id == 0 or dragging(src) != id) return error.UnsupportedMove;
+    if (src == dst or id == 0 or !src.pointerGestureIs(.terminal_tab) or dragging(src) != id) return error.UnsupportedMove;
     const into = try target(dst, x, y);
     const drag = src.pointer_gesture_owner.terminal_tab;
     const from = drag.pane;
     const term = from.terms.items[drag.index];
+    // 공유 문서의 일부만 다른 창으로 보내면 편집과 백업의 소유자가 두 곳이 된다.
+    if (term.kind == .editor) {
+        if (term.rt.editor_document_lease) |lease| if (lease.owner.viewCount(lease) != 1) {
+            src.showNoticeKey(.ws_move_shared_editor);
+            return error.UnsupportedMove;
+        };
+    }
+    if (term.file_entry) |entry| {
+        if (files.fileEntryForPath(dst, entry.path) != null) {
+            src.showNoticeKey(.ws_move_target_has_file);
+            return error.UnsupportedMove;
+        }
+        if (files.fileEntryCount(dst) >= root.dock_panel.max_entries) {
+            src.showNoticeKey(.ws_move_target_tabs_full);
+            return error.UnsupportedMove;
+        }
+    }
     const origin = tabs.activeTab(src);
     const a = dst.allocator;
 
@@ -119,6 +147,9 @@ pub fn move(src: *Session, dst: *Session, id: u64, x: f64, y: f64, ids: *[1]u64)
     errdefer right.rollback();
     var paste = try Session.preparePendingPasteTransfer(src, dst, &moved, left.target_id, left.preedit_len);
     defer paste.deinit();
+
+    // 탐색기와 파일 감시를 준비하는 마지막 할당까지 성공해야 원본에서 뺀다.
+    if (term.file_entry != null) try files.adoptMovedFileTermsIntoExplorer(dst, shell, src);
 
     // 이 아래로는 실패할 수 없다. 양쪽 한글 조합과 밀린 입력은 원래의 터미널로 간다.
     left.commit(false);

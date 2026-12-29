@@ -61,6 +61,7 @@ pub fn insert(self: *app.AppSession, bytes: []const u8, replacement: ?model.Rang
     defer self.allocator.free(clean);
     // 걸러져 빈 글이 됐을 때 고른 글을 지우는 일이 되면 안 된다.
     if (clean.len == 0 and (bytes.len != 0 or replacement == null)) return true;
+    if (!s.model.in_key) composer.remember(self);
     if (s.model.insert(self.allocator, &self.chrome_host.task_composer.field, clean, replacement)) {
         if (self.ime_active) s.applied = true;
         composer.textChanged(self);
@@ -88,6 +89,7 @@ pub fn begin(self: *app.AppSession) void {
     s.owner = generation(self);
     if (s.owner == null) return;
     s.lifecycle = self.chrome_host.task_composer.ime_generation;
+    composer.remember(self);
     s.before_row = self.chrome_host.task_composer.first_row;
     s.model.begin(self.allocator, &self.chrome_host.task_composer.field);
 }
@@ -121,6 +123,7 @@ pub fn end(self: *app.AppSession, event: ?maru.terminal.KeyEvent) bool {
         picker.first_row = s.before_row;
         self.metal_dirty = true;
     } else if (s.applied or consumed and self.ime_did_delete) composer.textChanged(self);
+    if (!rejected) composer.remember(self);
     // 글자를 확정시킨 화살표는 이어서 그 동작도 한다. Enter 는 확정만 한다 — 시작은 한 번 더 눌러야 한다.
     if (had_commit) if (event) |e| if (app.AppSession.shouldReplayAfterCommit(e, false)) {
         _ = self.handleKeyEvent(e) catch {};

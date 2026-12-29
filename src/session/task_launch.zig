@@ -292,7 +292,7 @@ pub fn promptArg(a: std.mem.Allocator, raw: []const u8) !?[]const u8 {
 }
 
 /// OSC 7 이 나르는 모양. 호스트를 비우면 이 기계다(core 의 `hostIsLocal`).
-fn folderUrl(a: std.mem.Allocator, folder: []const u8) ![]const u8 {
+pub fn folderUrl(a: std.mem.Allocator, folder: []const u8) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(a);
     try out.appendSlice(a, "file://");

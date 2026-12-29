@@ -2182,8 +2182,8 @@ const tab_transfer = @import("app_session/tab_transfer.zig");
 pub export fn maru_macos_app_session_drag_tab_id(session: ?*AppSession) u64 {
     return tab_transfer.dragging(session orelse return 0);
 }
-pub export fn maru_macos_app_session_tab_accepts(dst: ?*AppSession, x: f64, y: f64) u32 {
-    return @intFromBool(tab_transfer.accepts(dst orelse return 0, x, y));
+pub export fn maru_macos_app_session_tab_accepts(src: ?*AppSession, dst: ?*AppSession, x: f64, y: f64) u32 {
+    return @intFromBool(tab_transfer.accepts(src orelse return 0, dst orelse return 0, x, y));
 }
 /// 같은 창으로 돌아오면 기존 드롭 경로를 쓴다. 목적지 없음은 Esc나 거부된 드롭이다.
 pub export fn maru_macos_app_session_drop_tab(src: ?*AppSession, dst: ?*AppSession, id: u64, x: f64, y: f64, out: ?*MoveResult) c_int {
@@ -2192,6 +2192,14 @@ pub export fn maru_macos_app_session_drop_tab(src: ?*AppSession, dst: ?*AppSessi
     if (id == 0 or tab_transfer.dragging(s) != id) return moveResultError(o);
     defer s.cancelPointerGesture();
     const d = dst orelse return moveResultError(o);
+    if (tab_transfer.workspaceIndex(s)) |index| {
+        if (!tab_transfer.accepts(s, d, x, y)) return moveResultError(o);
+        // 고스트와 정렬 프리뷰가 남으면 두 창 중 한쪽의 행 순서가 낡는다.
+        s.cancelPointerGesture();
+        const status = maru_macos_app_session_move_workspace_to(s, d, index, o);
+        if (status == 0 and !d.surface_initialized) @import("app_session/term.zig").finishInitialSurface(d);
+        return status;
+    }
     if (s == d) {
         @import("app_session/tab.zig").dropTabAt(s, x, y);
         o.* = .{ .status = 0, .source_window_closed = 0, .moved_count = 1 };

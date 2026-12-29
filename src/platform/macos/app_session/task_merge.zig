@@ -847,11 +847,10 @@ fn messageKey(verdict: pure.Verdict) i18n.Key {
 /// 정리하라는 말을 그 AI 에게 보낸다. 입력을 기다릴 때만 — 승인 창이 떠 있으면 글자가 그 답이 된다. 한 줄이라 여러 번 나뉘어 들어가지 않는다.
 fn sendTidy(self: *AppSession, term: *Term, base: []const u8) void {
     const key = term.surface.id;
-    if (term.agent_kind == .none or term.agent_state != .idle) return self.showNoticeKey(.task_merge_still_working);
+    if (task_chief.holds(self, term) != null) return self.showNoticeKey(.task_merge_still_working);
     if (!task_list.openTask(self, key)) return;
     var buf: [2048]u8 = undefined;
-    term_ops.submitPaste(self, i18n.format(&buf, i18n.t(.task_merge_tidy_prompt), &.{.{ .s = base }}), true, key);
-    _ = self.enqueueInputBytes(key, "\r", false);
+    task_chief.tidy(self, term, i18n.format(&buf, i18n.t(.task_merge_tidy_prompt), &.{.{ .s = base }})) catch self.showNoticeKey(.task_merge_still_working);
 }
 
 // ── 실행 ──

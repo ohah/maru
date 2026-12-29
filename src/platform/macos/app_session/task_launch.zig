@@ -20,6 +20,7 @@ const task_merge = @import("task_merge.zig");
 const task_setup = @import("task_setup.zig");
 const term_ops = @import("term.zig");
 const pure = maru.session.task_launch;
+const remote = @import("task_remote.zig");
 const setup_rules = maru.session.task_setup;
 const AppSession = root.AppSession;
 const Term = root.Term;
@@ -38,6 +39,7 @@ pub const Request = struct {
     place: Place,
     /// 이 프로젝트 폴더에서(주 저장소 루트이거나, 저장소가 아니면 그 폴더). null 이면 지금 보고 있는 터미널의 자리다.
     at: ?[]const u8 = null,
+    ssh: ?remote.Target = null,
     /// 작업의 이름. 비면 할 일 글에서 짓는다.
     title: []const u8 = "",
     /// 이 작업만의 모델과 effort. 비면 설정(`agent.task-*`), 그것도 비면 평소대로다.
@@ -60,6 +62,22 @@ pub fn project(self: *AppSession, buf: []u8) ?Project {
     return .{ .path = path, .name = if (base.len == 0) path else base, .is_repo = repo != null };
 }
 
+/// 작성창의 표시와 실제 실행이 똑같은 원격 대상 판정을 쓴다. 원격이라는 사실을
+/// 안 뒤 연결이나 폴더를 확인할 수 없을 때는 로컬 작업으로 바꾸지 않는다.
+pub fn currentRemote(self: *AppSession, a: std.mem.Allocator) !?remote.Target {
+    if (self.tabs.items.len == 0) return null;
+    const term = term_ops.cwdSourceTerm(self) orelse return null;
+    term_ops.refreshTermObservation(self, term, false, false);
+    if (root.termCwdIsRemote(term)) return try remote.resolve(a, .{ .owner = self, .term = term });
+    if (term.task.chief) {
+        if (@import("project_view.zig").filterOf(self)) |filter| {
+            const name = try task_chief.nameOf(filter, a) orelse return error.NoSuchProject;
+            return remote.named(a, name);
+        }
+    }
+    return null;
+}
+
 /// 새 워크스페이스에 AI 를 띄운다. 느린 일(git worktree add)은 그 터미널 안에서 돈다 — 화면을 멈추지 않는다.
 pub fn start(self: *AppSession, request: Request) !void {
     _ = try begin(self, request);
@@ -73,6 +91,8 @@ pub fn begin(self: *AppSession, request: Request) !u64 {
     const a = arena.allocator();
     const config = &self.loaded_config.config;
 
+    const ssh = if (request.at == null and request.ssh == null) try currentRemote(self, a) else request.ssh;
+    if (ssh != null and request.place != .here) return error.RemoteWorktreeUnavailable;
     const name = if (request.title.len > 0) request.title else request.prompt;
     var place_buf: PathBuf = undefined;
     var launch: pure.Launch = .{
@@ -83,7 +103,7 @@ pub fn begin(self: *AppSession, request: Request) !u64 {
         .failed_text = maru.i18n.t(.task_folder_add_failed),
     };
     switch (request.place) {
-        .here => launch.folder = request.at orelse activeCwd(self, &place_buf) orelse return error.NoFolder,
+        .here => launch.folder = if (ssh) |target| target.cwd else request.at orelse activeCwd(self, &place_buf) orelse return error.NoFolder,
         .worktree => {
             const repo = if (request.at) |at| at: {
                 break :at mainRepo(self, at, &place_buf) orelse return error.NotRepository;
@@ -100,13 +120,17 @@ pub fn begin(self: *AppSession, request: Request) !u64 {
     }
     // 이 프로젝트에 정해 둔 지침과 기억. 못 읽으면 없이 띄운다.
     var root_buf: PathBuf = undefined;
-    const base = if (launch.repo.len > 0) launch.repo else mainRepo(self, launch.folder, &root_buf) orelse launch.folder;
-    launch.extra = maru.session.task_chief.taskOptions(a, request.provider, task_chief.notes(self, a, base), .{
+    const context = if (ssh) |target| blk: {
+        var data = task_chief.notesAt(self, a, try remote.dir(self, a, target.dest, target.cwd));
+        if (@import("task_project.zig").forRemote(self, target.dest, target.cwd)) |e| data.about = try maru.session.task_project.about(a, e, "", &.{}, false);
+        break :blk data;
+    } else task_chief.notes(self, a, if (launch.repo.len > 0) launch.repo else mainRepo(self, launch.folder, &root_buf) orelse launch.folder);
+    launch.extra = try maru.session.task_chief.taskOptions(a, request.provider, context, .{
         .model = if (request.pick.model.len > 0) request.pick.model else if (request.provider == .codex) config.agent.task_codex_model else config.agent.task_claude_model,
         .effort = if (request.pick.effort.len > 0) request.pick.effort else config.agent.task_effort,
         .unattended = task_chief.unattended(self, request.provider),
-    }) catch &.{};
-    return open(self, a, launch, .{ .prompt = name, .cwd = if (request.place == .worktree) launch.repo else launch.folder, .reserve = request.place == .worktree });
+    });
+    return open(self, a, launch, .{ .ssh = ssh, .prompt = name, .cwd = if (request.place == .worktree) launch.repo else launch.folder, .reserve = request.place == .worktree });
 }
 
 /// 남은 작업 폴더에서 새 터미널을 열어 하던 대화를 잇는다.
@@ -135,6 +159,7 @@ pub fn openChief(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, b
 }
 
 const Opening = struct {
+    ssh: ?remote.Target = null,
     /// 이름을 지을 글. 할 일 글이거나, 따로 준 이름이거나, 이어 여는 폴더의 이름이다.
     prompt: []const u8,
     cwd: []const u8,
@@ -148,7 +173,7 @@ const Opening = struct {
 
 fn open(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, how: Opening) !u64 {
     const config = &self.loaded_config.config;
-    var plan = try maru.agent_shell.Plan.init(a, .{ .shell = launch.shell, .argv = try pure.argv(a, launch) });
+    var plan = try maru.agent_shell.Plan.init(a, .{ .shell = launch.shell, .argv = if (how.ssh) |target| try remote.argv(a, target, launch) else try pure.argv(a, launch) });
     defer plan.deinit();
 
     // 예약은 터미널이 생긴 뒤에 적는다(번호가 그 터미널의 것이다) — 실패할 수 있는 일은 그 앞에서 끝낸다.
@@ -164,7 +189,7 @@ fn open(self: *AppSession, a: std.mem.Allocator, launch: pure.Launch, how: Openi
     req.command = launch.shell;
     req.args = plan.args;
     req.login = true;
-    req.cwd = how.cwd;
+    if (how.ssh == null) req.cwd = how.cwd;
     req.env_overrides = try std.mem.concat(a, []const u8, &.{ req.env_overrides, plan.env });
     const tab = try tab_ops.createTab(self, req, size, cfg.queue_capacity, launch.provider.label(), @tagName(launch.provider));
     const mark = &tab.activePane().activeTerm().task;

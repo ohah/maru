@@ -14,6 +14,7 @@ const git_ops = @import("git.zig");
 const pane_ops = @import("pane.zig");
 const project_view = @import("project_view.zig");
 const task_launch = @import("task_launch.zig");
+const remote_task = @import("task_remote.zig");
 const task_list = @import("task_list.zig");
 const task_merge = @import("task_merge.zig");
 const task_project = @import("task_project.zig");
@@ -206,6 +207,15 @@ pub const testing = if (builtin.is_test) struct {
     pub var typed_buf: [2048]u8 = undefined;
     pub var typed: []const u8 = "";
     pub var enters: usize = 0;
+    // 시험에서는 실제 키 사이의 대기 시간만 건너뛴다.
+    pub var pressed: []const u8 = "";
+    pub var press_buf: [1024]u8 = undefined;
+    pub fn advance(self: *AppSession) []const u8 {
+        pressed = "";
+        for (pickings.items) |*p| p.next_ms = 0;
+        pump(self);
+        return pressed;
+    }
 } else struct {};
 
 /// `talk` 은 하던 대화를 잇는 인자(명령 이름은 빼고).
@@ -301,6 +311,7 @@ fn noteDir(self: *AppSession, a: std.mem.Allocator, folder: []const u8) ![]const
 pub fn noteDirFor(self: *AppSession, a: std.mem.Allocator, project: []const u8) ![]const u8 {
     if (task_project.byName(self, project)) |e| return task_project.dir(self, a, e.id);
     var buf: PathBuf = undefined;
+    if (try remote_task.named(a, project)) |target| return remote_task.dir(self, a, target.dest, target.cwd);
     return noteDir(self, a, try folderOf(project, a, &buf));
 }
 fn noteFile(a: std.mem.Allocator, dir: []const u8, note: Note) ![]const u8 {
@@ -324,7 +335,8 @@ pub fn notesAt(self: *AppSession, a: std.mem.Allocator, dir: []const u8) pure.No
 }
 fn readNote(self: *AppSession, a: std.mem.Allocator, dir: []const u8, note: Note) []const u8 {
     const path = noteFile(a, dir, note) catch return "";
-    if (task_launch.kindOf(self, path) != .file) return "";
+    const stat = std.Io.Dir.cwd().statFile(self.io, path, .{ .follow_symlinks = false }) catch return "";
+    if (stat.kind != .file) return "";
     const text = task_launch.readFile(self, a, path, pure.max_notes_bytes) orelse return "";
     return if (std.mem.indexOfScalar(u8, text, 0) == null and std.unicode.utf8ValidateSlice(text)) text else "";
 }
@@ -437,6 +449,9 @@ fn inherit(old: u64, new_key: u64) void {
 /// 사용자의 글자가 그 터미널로 갔다(글자 확정·붙여넣기·컨트롤 플레인의 입력).
 pub fn noteTyped(self: *AppSession, key: u64, bytes: []const u8) void {
     const found = task_list.findTerm(self, key) orelse return;
+    for (pickings.items) |*item| {
+        if (item.key == key) item.cancelled = true;
+    }
     if (found.term.agent_kind != .none) found.term.task.draft.typed(bytes);
 }
 
@@ -461,7 +476,11 @@ pub fn noteKey(self: *AppSession, key: u64, event: maru.terminal.KeyEvent) void 
 // ── 배달 ──
 
 const From = enum { chief, app, user };
+// 후속 지시를 두 파일 사이에서 옮길 때 쓴다. 출발지 파일을 지우기 전에
+// 앱이 멈춰도 목적지에 같은 번호의 지시가 있으면 다시 만들지 않는다.
+const Handoff = struct { origin: u64, number: u64 };
 const Delivery = struct {
+    handoff: ?Handoff = null,
     key: u64,
     text: []u8,
     from: From,
@@ -505,7 +524,7 @@ fn boxOpen(self: *AppSession, term: *Term) bool {
     var arena = std.heap.ArenaAllocator.init(self.allocator);
     defer arena.deinit();
     const capture = self.backendFor(term).captureText(term.rt.handle, arena.allocator(), .{ .max_rows = 200, .max_bytes = 64 * 1024 }) catch return false;
-    return pure.inputBoxOpen(capture.text);
+    return if (term.agent_kind == .codex) pure.codexReady(capture.text) else pure.inputBoxOpen(capture.text);
 }
 
 /// 한글 조합 중인 글자는 아직 터미널로 가지 않았다.
@@ -520,18 +539,47 @@ fn waitingFor(key: u64) ?*Delivery {
     return null;
 }
 
+// 새 지시가 들어오는 순간에 저장한다. 신원이 없는 터미널은 다른 대화에 복원할 수 없다.
+fn persist(key: u64) !void {
+    const f = windowOf(key) orelse return;
+    if (f.term.rt.restore_orders) return;
+    const talk = agent_ops.resumableAgentOf(f.owner, f.term) orelse {
+        if (f.term.rt.orders_on_disk) return error.CannotSaveOrder;
+        return;
+    };
+    _ = try saveOrders(f.owner, f.term, talk);
+}
+
+pub fn tidy(self: *AppSession, term: *Term, text: []const u8) !void {
+    if (holds(self, term) != null or crowded(.{ .owner = self, .term = term })) return error.InputRejected;
+    try queue(term.surface.id, text, .user);
+}
+
 fn queue(key: u64, text: []const u8, from: From) !void {
+    return enqueue(key, text, from, null);
+}
+
+fn enqueue(key: u64, text: []const u8, from: From, handoff: ?Handoff) !void {
+    if (text.len > max_waiting_bytes) return error.MessageTooLong;
     if (windowOf(key)) |f| f.owner.workspaceChanged(.agent_session);
-    if (waitingFor(key)) |item| if (item.from == from) {
-        if (item.text.len + text.len > max_waiting_bytes) return error.MessageTooLong;
+    if (waitingFor(key)) |item| if (item.from == from and handoff == null and item.handoff == null) {
+        if (item.text.len + 1 + text.len > max_waiting_bytes) return error.MessageTooLong;
         const joined = try std.mem.concat(gpa, u8, &.{ item.text, "\n", text });
-        gpa.free(item.text);
+        const old = item.text;
         item.text = joined;
+        persist(key) catch |err| {
+            item.text = old;
+            gpa.free(joined);
+            return err;
+        };
+        gpa.free(old);
         return;
     };
     const owned = try gpa.dupe(u8, text);
     errdefer gpa.free(owned);
-    try deliveries.append(gpa, .{ .key = key, .text = owned, .from = from });
+    try deliveries.append(gpa, .{ .key = key, .text = owned, .from = from, .handoff = handoff });
+    errdefer _ = deliveries.pop();
+    try persist(key);
 }
 
 /// 고르는 창에 답하는 중인 것. 키 하나마다 화면을 다시 읽어 맞춘다.
@@ -540,6 +588,14 @@ const Picking = struct {
     want: [10]bool,
     /// 답하던 물음의 지문 — 화면이 다음 물음으로 넘어갔으면 거기서 그친다.
     page: u64,
+    options: u64,
+    manual: bool = false,
+    opened: bool = false,
+    selected: bool = false,
+    typed: bool = false,
+    answer: [512]u8 = undefined,
+    len: usize = 0,
+    cancelled: bool = false,
     next_ms: u64 = 0,
     until_ms: u64,
 };
@@ -548,21 +604,64 @@ const picking_ms = 6000;
 /// 키 하나를 누르고 화면이 따라오기를 기다리는 시간.
 const press_ms = 200;
 
+fn pressKey(self: *AppSession, key: u64, bytes: []const u8) bool {
+    if (!self.enqueueInputBytes(key, bytes, false)) return false;
+    if (builtin.is_test) testing.pressed = std.fmt.bufPrint(&testing.press_buf, "{s}", .{bytes}) catch "";
+    return true;
+}
+
 /// 다 했거나 그만두면 true. 총괄은 다음 `tasks_list` 에서 어디까지 됐는지 본다.
 fn pick(self: *AppSession, term: *Term, item: *Picking) bool {
     const now = root.monotonicMs();
-    if (now >= item.until_ms) return true;
+    if (item.cancelled or now >= item.until_ms or composing(self, term) or !term.task.draft.empty() or crowded(.{ .owner = self, .term = term })) return true;
     if (now < item.next_ms) return false;
     var arena = std.heap.ArenaAllocator.init(self.allocator);
     defer arena.deinit();
     const shown = (choiceFor(.{ .owner = self, .term = term }, arena.allocator()) catch return true) orelse return true;
     if (std.hash.Wyhash.hash(0, shown.question) != item.page) return true;
+    if (shown.mode != .claude) {
+        // 한 키마다 같은 물음과 선택 상태를 확인한다. 사용자가 손대거나 화면이 바뀌면 중단한다.
+        item.next_ms = now + press_ms;
+        if (shown.mode == .preview) {
+            if (!item.opened) {
+                if (!pressKey(self, item.key, "\x1b[1;2D")) return true;
+                item.opened = true;
+            }
+            return false;
+        }
+        if (optionHash(shown, item.typed) != item.options) return true;
+        for (shown.options) |opt| if (item.want[opt.number]) {
+            if (!opt.selected) {
+                if (!item.selected) {
+                    if (!pressKey(self, item.key, &.{'0' + opt.number})) return true;
+                    item.selected = true;
+                }
+                return false;
+            }
+            if (item.manual) return true; // 직접 입력을 선택한 사용자가 이어서 쓴다.
+            if (item.len > 0) {
+                const answer = item.answer[0..item.len];
+                if (!item.typed) {
+                    if (shown.other() != opt.number) return true;
+                    const encoded = maru.terminal.encodePasteWith(true, arena.allocator(), answer) catch return true;
+                    if (!pressKey(self, item.key, encoded)) return true;
+                    item.typed = true;
+                    return false;
+                }
+                if (!std.mem.eql(u8, opt.label, answer)) return false;
+            }
+            _ = pressKey(self, item.key, "\r");
+            return true;
+        };
+        return true;
+    }
+    if (item.opened or item.len > 0 or optionHash(shown, false) != item.options) return true;
     const pressed = pure.press(shown, &item.want);
     const keys: []const u8, const last: bool = switch (pressed) {
         .digit => .{ @as(*const [1]u8, &pressed.digit), !shown.many() },
         .next => .{ if (term.rt.observation.app_cursor_keys) "\x1bOC" else "\x1b[C", true },
     };
-    _ = self.enqueueInputBytes(item.key, keys, false);
+    _ = pressKey(self, item.key, keys);
     item.next_ms = now + press_ms;
     return last;
 }
@@ -574,7 +673,8 @@ pub fn pump(self: *AppSession) void {
         if (term.rt.restore_orders and term.agent_kind != .none) restoreOrders(self, term) catch {
             term.rt.restore_orders = false;
         };
-        if (term.rt.project_changed) refreshProject(self, term) catch {};
+        if (root.monotonicMs() >= term.rt.notes_check_ms) watchNotes(self, term);
+        if (term.rt.project_changed and !term.rt.notes_dirty) refreshProject(self, term) catch {};
     };
     var p: usize = 0;
     while (p < pickings.items.len) {
@@ -587,8 +687,10 @@ pub fn pump(self: *AppSession) void {
         const item = &deliveries.items[i];
         const done = if (task_list.findTerm(self, item.key)) |found| step(self, found.term, item) else windowOf(item.key) == null;
         if (done) {
+            const key = item.key;
             gpa.free(item.text);
             _ = deliveries.orderedRemove(i);
+            persist(key) catch {};
         } else i += 1;
     }
     pumpWraps(self);
@@ -602,10 +704,17 @@ fn step(self: *AppSession, term: *Term, item: *Delivery) bool {
     const now = root.monotonicMs();
     switch (item.phase) {
         .waiting => {
+            if (item.handoff) |h| {
+                // 다른 창이 아직 출발지 파일을 읽지 못했거나 삭제를 재시도하고 있다.
+                if (peerKey(h.origin, false)) |source| if (windowOf(source)) |f| {
+                    if (f.term.rt.restore_orders) return false;
+                    if (followUpOf(source)) |i| if (follow_ups.items[i].number == h.number) return false;
+                };
+            }
             // 같은 터미널에는 한 번에 하나만.
             for (deliveries.items) |*other| if (other != item and other.key == item.key and other.phase != .waiting) return false;
             // AI 가 끝났으면 버린다 — 그 자리에 다시 뜬 AI 는 다른 대화다. 아직 안 뜬 새 작업은 기다린다.
-            if (term.rt.restore_orders) return false;
+            if (term.rt.restore_orders or crowded(.{ .owner = self, .term = term })) return false;
             if (holds(self, term)) |why| return why == .gone and !(term.task.launched and !term.task.ran);
             const multiline = term_ops.bracketedPasteFor(self, item.key) orelse return true;
             const text = pure.deliverable(self.allocator, item.text, multiline) catch return false;
@@ -613,10 +722,21 @@ fn step(self: *AppSession, term: *Term, item: *Delivery) bool {
             if (text.len == 0) return true;
             // 글과 Enter 를 **한 번에** 보낸다. 사이를 두면 그 틈에 사용자가 친 글이 우리 글 뒤에 붙어 함께 간다(진짜 Claude 에서 겪었다,
             // 2026-12-26). 붙여넣기의 끝은 따로 표시되므로 Enter 가 글의 줄바꿈으로 읽히지 않는다.
-            if (!retire(self, term)) return false;
-            term_ops.submitPasteShaped(self, text, true, item.key, multiline);
-            _ = self.enqueueInputBytes(item.key, "\r", false);
-            term.task.draft = .{}; // 우리가 넣은 글이다
+            const encoded = maru.terminal.encodePasteWith(multiline, self.allocator, text) catch return false;
+            defer self.allocator.free(encoded);
+            const packet = std.mem.concat(self.allocator, u8, &.{ encoded, "\r" }) catch return false;
+            defer self.allocator.free(packet);
+            // 대기 중인 다른 지시는 그대로 남긴다. 전송 중인 한 건은 복구 시 자동 재전송하지 않는다.
+            item.phase = .entered;
+            persist(item.key) catch {
+                item.phase = .waiting;
+                return false;
+            };
+            if (!self.enqueueInputBytes(item.key, packet, false)) {
+                item.phase = .waiting;
+                persist(item.key) catch {};
+                return false;
+            }
             if (builtin.is_test) testing.typed = std.fmt.bufPrint(&testing.typed_buf, "{s}", .{text}) catch "";
             if (builtin.is_test) testing.enters += 1;
             item.sent_wall = task_list.wallMs(self);
@@ -627,7 +747,7 @@ fn step(self: *AppSession, term: *Term, item: *Delivery) bool {
         .entered => {
             if (term.agent_state != .idle or term.task.turn_ms >= item.sent_wall) return true;
             if (now -| item.at_ms < retry_ms) return false;
-            if (item.retried or !term.task.draft.empty()) return true;
+            if (item.retried or holds(self, term) != null or crowded(.{ .owner = self, .term = term })) return true;
             // 긴 글을 받는 동안 Enter 를 흘리는 일이 있다. 이미 보내졌다면 빈 입력창의 Enter 라 아무 일도 없다.
             _ = self.enqueueInputBytes(item.key, "\r", false);
             item.retried = true;
@@ -660,10 +780,19 @@ fn pumpWraps(self: *AppSession) void {
             return; // 목록이 바뀌었다 — 나머지는 다음에
         }
         if (term.task.wrap == .none or term.task.wrap_busy or !finished(self, term)) continue;
-        if (!retire(self, term)) continue;
+        term.task.wrap_busy = true;
+        persist(term.surface.id) catch {
+            term.task.wrap_busy = false;
+            continue;
+        };
         task_merge.order(self, term.surface.id, if (term.task.wrap == .merge) .merge else .pull_request, term.task.wrap_close) catch |err| switch (err) {
-            error.AnotherTaskIsBeingMerged => return,
+            error.AnotherTaskIsBeingMerged => {
+                term.task.wrap_busy = false;
+                persist(term.surface.id) catch {};
+                return;
+            },
             else => {
+                term.task.wrap_busy = false;
                 report(self, term.surface.id, i18n.t(.chief_finish_failed));
                 continue;
             },
@@ -744,13 +873,17 @@ pub fn mergeLater(term: *Term) void {
     const on = term.task.wrap == .merge;
     if (on and term.task.wrap_busy) return;
     if (windowOf(term.surface.id)) |f| {
-        if (!retire(f.owner, term)) return;
+        if (term.rt.restore_orders) return;
         f.owner.workspaceChanged(.agent_session);
     }
+    const before = term.task;
     term.task.wrap = if (on) .none else .merge;
     term.task.wrap_close = false;
     term.task.wrap_busy = false;
     term.task.wrap_lead = 0;
+    persist(term.surface.id) catch {
+        term.task = before;
+    };
 }
 
 /// 작업의 터미널을 닫는다. 폴더와 브랜치의 정리는 사용자가 닫을 때와 같은 길이다(`task_launch.noteClose` — 잃을 것이 있으면 남는다).
@@ -765,6 +898,7 @@ pub fn close(self: *AppSession, key: u64) !void {
 // 것은 화면과 알림이 말하고, 총괄은 사용자가 「끝나면 …」 이라고 부탁한 일의 차례에만 깬다.
 
 const FollowUp = struct {
+    number: u64,
     key: u64,
     lead: u64,
     /// 0 이면 총괄을 깨워 `text` 를 돌려주고, 아니면 앱이 그 터미널의 AI 에게 `text` 를 바로 전한다.
@@ -778,18 +912,23 @@ fn followUpOf(key: u64) ?usize {
     return null;
 }
 fn setFollowUp(key: u64, lead: u64, send_to: u64, text: []const u8) !void {
-    if (windowOf(key)) |f| {
-        if (!retire(f.owner, f.term)) return error.CannotSaveOrder;
-        f.owner.workspaceChanged(.agent_session);
-    }
-    if (followUpOf(key)) |i| gpa.free(follow_ups.orderedRemove(i).text);
-    if (text.len == 0) return;
-    // 상대 창이 먼저 저장되어도 연결 번호가 들어 있도록 지금 발급한다.
+    if (windowOf(key)) |f| f.owner.workspaceChanged(.agent_session);
     _ = peerLink(lead);
     _ = peerLink(send_to);
     const owned = try gpa.dupe(u8, text);
     errdefer gpa.free(owned);
-    try follow_ups.append(gpa, .{ .key = key, .lead = lead, .send_to = send_to, .text = owned });
+    try follow_ups.ensureUnusedCapacity(gpa, 1);
+    const old = if (followUpOf(key)) |i| follow_ups.orderedRemove(i) else null;
+    var number: u64 = 0;
+    if (windowOf(key)) |f| f.owner.io.random(std.mem.asBytes(&number));
+    if (text.len > 0) follow_ups.appendAssumeCapacity(.{ .number = number, .key = key, .lead = lead, .send_to = send_to, .text = owned });
+    persist(key) catch |err| {
+        if (text.len > 0) _ = follow_ups.pop();
+        if (old) |item| follow_ups.appendAssumeCapacity(item);
+        return err;
+    };
+    if (old) |item| gpa.free(item.text);
+    if (text.len == 0) gpa.free(owned);
 }
 fn pumpFollowUps(self: *AppSession) void {
     var i: usize = 0;
@@ -798,16 +937,30 @@ fn pumpFollowUps(self: *AppSession) void {
         const done = done: {
             if (windowOf(item.key) == null or (item.send_to == 0 and windowOf(item.lead) == null)) break :done true;
             const found = task_list.findTerm(self, item.key) orelse break :done false; // 다른 창이 본다
+            const target = if (item.send_to == 0) item.lead else item.send_to;
+            if (windowOf(target)) |f| if (f.term.rt.restore_orders) break :done false;
+            for (deliveries.items) |d| if (d.key == target) {
+                if (d.handoff) |h| if (h.origin == found.term.rt.task_link and h.number == item.number) break :done true;
+            };
             // 합치기까지 맡겼으면 그 결과가 먼저다.
             if (found.term.task.wrap != .none or !finished(self, found.term)) break :done false;
-            if (!retire(self, found.term)) break :done false;
-            wake(self, found.term, item) catch {};
+            // 목적지에서 맡아 둔 뒤에만 출발지의 부탁을 거둔다.
+            wake(self, found.term, item) catch break :done false;
             break :done true;
         };
-        if (done) gpa.free(follow_ups.orderedRemove(i).text) else i += 1;
+        if (done) {
+            _ = follow_ups.orderedRemove(i);
+            persist(item.key) catch {
+                follow_ups.insertAssumeCapacity(i, item);
+                i += 1;
+                continue;
+            };
+            gpa.free(item.text);
+        } else i += 1;
     }
 }
 fn wake(self: *AppSession, term: *Term, item: FollowUp) !void {
+    const h = Handoff{ .origin = linkOf(self, term), .number = item.number };
     var arena = std.heap.ArenaAllocator.init(self.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -821,11 +974,11 @@ fn wake(self: *AppSession, term: *Term, item: FollowUp) !void {
         // 앞 작업의 답은 앱이 끼워 넣는다 — 총괄이 읽고 옮겨 적으면 그만큼 더 쓴다. 다른 AI 의 글이라 따옴표에 넣는다.
         const quoted = try std.fmt.allocPrint(a, "\"{s}\"", .{try pure.quote(a, answer, 6000)});
         const said = try std.mem.replaceOwned(u8, a, item.text, "{answer}", quoted);
-        return queue(item.send_to, try std.mem.concat(a, u8, &.{ i18n.t(.chief_tag), said }), .chief);
+        return enqueue(item.send_to, try std.mem.concat(a, u8, &.{ i18n.t(.chief_tag), said }), .chief, h);
     }
     const reply = try pure.quote(a, answer, 500);
     const line = i18n.format(try a.alloc(u8, 2048), i18n.t(if (reply.len > 0) .chief_follow_stopped else .chief_follow_quiet), &.{ .{ .s = title }, .{ .d = @intCast(item.key) }, .{ .s = reply } });
-    try queue(item.lead, try std.fmt.allocPrint(a, "{s}{s}\n- {s}\n- {s}: {s}", .{ pure.follow_tag, i18n.t(.chief_follow), line, i18n.t(.chief_follow_note), item.text }), .app);
+    try enqueue(item.lead, try std.fmt.allocPrint(a, "{s}{s}\n- {s}\n- {s}: {s}", .{ pure.follow_tag, i18n.t(.chief_follow), line, i18n.t(.chief_follow_note), item.text }), .app, h);
 }
 
 // ── 총괄의 도구 ──
@@ -861,13 +1014,19 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
         if (std.mem.eql(u8, method, "tasks.new")) {
             // 폴더가 여럿인 프로젝트면 어느 것인지 대야 한다 — 엉뚱한 저장소를 고치지 않게.
             if (task_project.byName(caller.owner, project)) |e| if (e.folders.len > 1) return error.SayWhichFolderOfTheProject;
+            if (try remote_task.named(a, project)) |target| {
+                if (mine) |e| if (!std.mem.eql(u8, e.name, project)) return error.FolderIsNotInYourProject;
+                try asked(caller, .start);
+                return new(a, caller, project, target.cwd, params.object, target);
+            }
             var folder_buf: PathBuf = undefined;
             const folder = try folderOf(project, a, &folder_buf);
             if (mine) |e| if (!maru.session.task_project.holds(e, folder, false)) return error.FolderIsNotInYourProject;
             try asked(caller, .start);
             const group = if (task_project.forFolder(caller.owner, folder, false)) |e| e.name else std.fs.path.basename(folder);
-            return new(a, caller, try a.dupe(u8, group), folder, params.object);
+            return new(a, caller, if ((try members(project, a)).len > 0) project else try a.dupe(u8, group), folder, params.object, null);
         }
+        if (mine) |e| if (!std.mem.eql(u8, e.name, project)) return error.FolderIsNotInYourProject;
         const dir = try noteDirFor(caller.owner, a, project);
         if (!notes_read) {
             try asked(caller, .command);
@@ -956,7 +1115,7 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
             want[n] = true;
         }
         if (picked.len == 0 or (picked.len > 1 and !shown.many())) return error.PickExactlyOne;
-        try startPicking(key, want, shown);
+        try startPicking(key, want, shown, if (p.get("text")) |v| v.string else "", false);
         return json(a, .{ .id = key, .status = "picking", .question = shown.question, .next = "call tasks_list in a moment: there may be another question or a page that submits the answers" });
     }
     if (std.mem.eql(u8, method, "tasks.finish")) {
@@ -965,13 +1124,17 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
         const ready = finished(target.owner, term);
         const later = if (p.get("when")) |v| std.mem.eql(u8, v.string, "when_done") else false;
         if (!ready and !later) return error.TaskIsStillWorking;
-        if (!retire(target.owner, term)) return error.CannotSaveOrder;
+        const before = term.task;
         target.owner.workspaceChanged(.agent_session);
         term.task.wrap = if (std.mem.eql(u8, p.get("how").?.string, "merge")) .merge else .pull_request;
         term.task.wrap_close = flag(p, "close", false);
         term.task.wrap_busy = false;
         term.task.wrap_lead = source;
         _ = peerLink(source);
+        persist(key) catch |err| {
+            term.task = before;
+            return err;
+        };
         return json(a, .{ .id = key, .status = if (ready) "started" else "waiting_for_the_task_to_stop" });
     }
     if (std.mem.eql(u8, method, "tasks.close")) {
@@ -1022,8 +1185,12 @@ fn sendTo(target: Found, said: []const u8, a: std.mem.Allocator) !Sent {
 
 /// 하던 일을 멈추게 한다(Esc). 맡아 둔 마무리도 거둔다 — 멈춘 것을 다 한 것으로 보고 합치지 않게.
 pub fn stop(self: *AppSession, term: *Term) bool {
-    if (!retire(self, term)) return false;
+    const old = term.task.wrap;
     term.task.wrap = .none;
+    persist(term.surface.id) catch {
+        term.task.wrap = old;
+        return false;
+    };
     return self.enqueueInputBytes(term.surface.id, "\x1b", false);
 }
 
@@ -1059,10 +1226,15 @@ pub fn folderOf(project: []const u8, a: std.mem.Allocator, buf: *PathBuf) ![]con
     }
     if (newest) |found| if (localFolder(found.owner, found.term, buf)) |folder| return folder;
     const made = maru.session.task_project;
+    var match: ?[]const u8 = null;
     for (task_project.items(session)) |*e| for (e.folders) |folder| {
+        if (!std.fs.path.isAbsolute(folder)) continue;
         if (!std.mem.eql(u8, e.name, project) and !std.mem.eql(u8, made.folderName(folder), project)) continue;
-        if (task_launch.kindOf(session, folder) == .directory) return keep(buf, folder);
+        if (task_launch.kindOf(session, folder) != .directory) continue;
+        if (match) |prev| if (!std.mem.eql(u8, prev, folder)) return error.SayWhichFolderOfTheProject;
+        match = folder;
     };
+    if (match) |folder| return keep(buf, folder);
     return if (all.len > 0) error.ProjectIsOnAnotherComputer else error.NoSuchProject;
 }
 fn keep(buf: *PathBuf, path: []const u8) []const u8 {
@@ -1124,7 +1296,7 @@ fn entries(a: std.mem.Allocator, all: []const Found, project: []const u8) ![]con
 }
 
 /// 새 작업을 띄운다. 사용자가 보던 화면은 그대로 둔다.
-fn new(a: std.mem.Allocator, caller: Found, project: []const u8, folder: []const u8, p: std.json.ObjectMap) !std.json.Value {
+fn new(a: std.mem.Allocator, caller: Found, project: []const u8, folder: []const u8, p: std.json.ObjectMap, ssh: ?remote_task.Target) !std.json.Value {
     const self = caller.owner;
     const said = std.mem.trim(u8, p.get("prompt").?.string, " \t\r\n");
     const title = try pure.quote(a, p.get("title").?.string, board.max_title_bytes);
@@ -1132,7 +1304,7 @@ fn new(a: std.mem.Allocator, caller: Found, project: []const u8, folder: []const
     var busy: usize = 0;
     for (try members(project, a)) |member| busy += @intFromBool(member.term.agent_state == .running or (member.term.task.launched and !member.term.task.ran));
     if (busy >= pure.max_running) return error.TooManyTasksRunning;
-    const own = if (p.get("place")) |v| std.mem.eql(u8, v.string, "own_folder") else task_list.mainRepo(self, folder, try a.create(PathBuf)) != null;
+    const own = if (p.get("place")) |v| std.mem.eql(u8, v.string, "own_folder") else ssh == null and task_list.mainRepo(self, folder, try a.create(PathBuf)) != null;
     const viewed = if (self.tabs.items.len > 0) pane_ops.activePane(self).activeTerm().surface.id else null;
     const key = try task_launch.begin(self, .{
         .prompt = try std.mem.concat(a, u8, &.{ i18n.t(.chief_tag), said }),
@@ -1140,6 +1312,7 @@ fn new(a: std.mem.Allocator, caller: Found, project: []const u8, folder: []const
         .provider = if (p.get("agent")) |v| std.meta.stringToEnum(task_launch.Provider, v.string).? else try commonProvider(project, a),
         .place = if (own) .worktree else .here,
         .at = folder,
+        .ssh = ssh,
         .pick = .{ .model = if (p.get("model")) |v| v.string else "", .effort = if (p.get("effort")) |v| v.string else "" },
     });
     if (viewed) |surface| _ = self.activateSurfaceById(surface);
@@ -1151,9 +1324,17 @@ pub fn choiceFor(member: Found, a: std.mem.Allocator) !?pure.Choice {
     const term = member.term;
     if (term.agent_kind == .none or term.agent_state == .idle) return null;
     const tool = agent_ops.primaryHookSlot(member.owner, term).tool.text();
-    if (!std.mem.eql(u8, tool, "AskUserQuestion") and !std.mem.eql(u8, tool, "request_user_input")) return null;
+    const codex = term.agent_kind == .codex;
+    // Codex 0.180 의 request_user_input_async 는 큐에 등록한 즉시 반환해
+    // 활성 도구 이름이 비기도 한다. 이때는 현재 질문 전용 화면이 증거다.
+    if (codex) {
+        if (tool.len > 0 and !std.mem.eql(u8, tool, "request_user_input") and !std.mem.eql(u8, tool, "request_user_input_async")) return null;
+        if (term.agent_state != .blocked and term.agent_state != .running) return null;
+    } else if (!std.mem.eql(u8, tool, "AskUserQuestion")) return null;
     const capture = try member.owner.backendFor(term).captureText(term.rt.handle, a, .{ .max_rows = 200, .max_bytes = 64 * 1024 });
-    return pure.choiceOn(a, capture.text);
+    const shown = try pure.choiceOn(a, capture.text) orelse return null;
+    if ((shown.mode != .claude) != codex) return null;
+    return shown;
 }
 /// 프로젝트 화면의 단추 — 사용자가 직접 고른다.
 pub fn pickOne(self: *AppSession, key: u64, number: u8) void {
@@ -1164,11 +1345,27 @@ pub fn pickOne(self: *AppSession, key: u64, number: u8) void {
     if (number == 0 or number > shown.options.len or shown.many()) return;
     var want: [10]bool = @splat(false);
     want[number] = true;
-    startPicking(key, want, shown) catch {};
+    const manual = shown.other() == number;
+    if (manual and !task_list.openTask(self, key)) return;
+    startPicking(key, want, shown, "", manual) catch {};
 }
-fn startPicking(key: u64, want: [10]bool, shown: pure.Choice) !void {
+fn optionHash(shown: pure.Choice, typed: bool) u64 {
+    var hash = std.hash.Wyhash.init(0);
+    for (shown.options) |opt| {
+        hash.update(&.{opt.number});
+        if ((typed and opt.number == shown.options.len) or opt.number == shown.other()) continue;
+        hash.update(opt.label);
+    }
+    return hash.final();
+}
+fn startPicking(key: u64, want: [10]bool, shown: pure.Choice, answer: []const u8, manual: bool) !void {
     for (pickings.items) |item| if (item.key == key) return error.StillPicking;
-    try pickings.append(gpa, .{ .key = key, .want = want, .page = std.hash.Wyhash.hash(0, shown.question), .until_ms = root.monotonicMs() + picking_ms });
+    const other = if (shown.other()) |n| want[n] else false;
+    if (other != (answer.len != 0 or manual) or answer.len > 512 or std.mem.trim(u8, answer, " ").len != answer.len) return error.InvalidAnswer;
+    for (answer) |c| if (c < 32 or c == 127) return error.InvalidAnswer;
+    var item = Picking{ .key = key, .want = want, .manual = manual, .page = std.hash.Wyhash.hash(0, shown.question), .options = optionHash(shown, false), .until_ms = root.monotonicMs() + picking_ms, .len = answer.len };
+    @memcpy(item.answer[0..answer.len], answer);
+    try pickings.append(gpa, item);
 }
 /// 물음과 고를 것을 한 줄로.
 fn choiceLine(a: std.mem.Allocator, choice: pure.Choice) ![]const u8 {
@@ -1257,14 +1454,14 @@ pub fn clearForTest() void {
 }
 
 // ── 앱을 껐다 켜도 이어지는 부탁 ──
-// 본문은 워크스페이스의 여러 백업에 복제하지 않는다. 사용 직전에 원본을 지우므로
-// 옛 체크포인트를 다시 열어도 이미 전달한 말이나 시작한 합치기가 두 번 실행되지 않는다.
+// 본문은 비공개 단일 파일에 둔다. 대기와 전송 중을 구분해 강제 종료 후에도 다른 부탁을 잃지 않는다.
 const Resume = maru.session.workspace.AgentResume;
-const Letter = struct { text: []const u8, from: From };
+const Letter = struct { text: []const u8, from: From, handoff: ?Handoff = null };
 const Orders = struct {
     talk: Resume,
     letters: []const Letter,
-    after: ?struct { lead: u64, to: u64, text: []const u8 } = null,
+    sending: ?Letter = null,
+    after: ?struct { lead: u64, to: u64, text: []const u8, number: u64 = 0 } = null,
     finish: ?struct { lead: u64, how: board.Wrap, close: bool } = null,
     refresh: bool = false,
 };
@@ -1317,7 +1514,7 @@ pub fn saveOrders(self: *AppSession, term: *Term, active_talk: ?Resume) !u64 {
     if (term.rt.restore_orders) return term.rt.task_link;
     const talk = active_talk orelse return term.rt.task_link;
     if (term.task.chief) rememberRole(self, term, talk);
-    if (term.rt.task_link == 0 and waitingFor(term.surface.id) == null and followUpOf(term.surface.id) == null and term.task.wrap == .none and !term.rt.project_changed) return 0;
+    // 첫 부탁을 받기 전의 체크포인트에도 연결 번호가 있어야 다음 저장 전의 종료를 견딘다.
     const link = linkOf(self, term);
     const key = term.surface.id;
     var arena = std.heap.ArenaAllocator.init(self.allocator);
@@ -1325,19 +1522,22 @@ pub fn saveOrders(self: *AppSession, term: *Term, active_talk: ?Resume) !u64 {
     const a = arena.allocator();
     var letters: std.ArrayList(Letter) = .empty;
     for (deliveries.items) |d| if (d.key == key and d.phase == .waiting)
-        try letters.append(a, .{ .text = d.text, .from = d.from });
+        try letters.append(a, .{ .text = d.text, .from = d.from, .handoff = d.handoff });
     var saved = Orders{ .talk = talk, .letters = letters.items, .refresh = term.rt.project_changed };
+    for (deliveries.items) |d| {
+        if (d.key == key and d.phase == .entered) saved.sending = .{ .text = d.text, .from = d.from };
+    }
     if (followUpOf(key)) |i| {
         const f = follow_ups.items[i];
         if (peerLink(f.lead)) |lead| if (peerLink(f.send_to)) |to| {
-            saved.after = .{ .lead = lead, .to = to, .text = f.text };
+            saved.after = .{ .lead = lead, .to = to, .text = f.text, .number = f.number };
         };
     }
     const t = &term.task;
     if (!t.wrap_busy and (t.wrap == .merge or t.wrap == .pull_request)) {
         if (peerLink(t.wrap_lead)) |lead| saved.finish = .{ .lead = lead, .how = t.wrap, .close = t.wrap_close };
     }
-    if (letters.items.len == 0 and saved.after == null and saved.finish == null and !saved.refresh) {
+    if (letters.items.len == 0 and saved.sending == null and saved.after == null and saved.finish == null and !saved.refresh) {
         if (!retire(self, term)) return error.CannotSaveOrder;
         return link;
     }
@@ -1358,6 +1558,7 @@ fn writePrivate(self: *AppSession, path: []const u8, text: []const u8) !void {
     var writer = af.file.writer(self.io, &bytes);
     try writer.interface.writeAll(text);
     try writer.interface.flush();
+    try af.file.sync(self.io);
     try af.replace(self.io);
 }
 pub fn restoreOrders(self: *AppSession, term: *Term) !void {
@@ -1384,12 +1585,19 @@ pub fn restoreOrders(self: *AppSession, term: *Term) !void {
         _ = retire(self, term);
         return;
     }
+    // PTY 와 디스크는 하나의 트랜잭션이 아니다. 수신 여부가 모호한 한 건은
+    // 사용자가 확인할 수 있게 별도로 남긴다. 자동 재전송은 같은 명령을 두 번 실행할 수 있다.
+    if (saved.sending) |uncertain| {
+        const recovery = try std.fmt.allocPrint(a, "{s}.{x}.unsure", .{ try ordersPath(self, &path, term.rt.task_link), std.hash.Wyhash.hash(0, uncertain.text) });
+        try writePrivate(self, recovery, uncertain.text);
+        report(self, key, i18n.t(.chief_not_sent));
+    }
     if (saved.after) |f| {
         if (peerKey(f.lead, true)) |lead| if (peerKey(f.to, false)) |to| {
             if (lead != 0 and followUpOf(key) == null) {
                 const copy = try gpa.dupe(u8, f.text);
                 errdefer gpa.free(copy);
-                try follow_ups.append(gpa, .{ .key = key, .lead = lead, .send_to = to, .text = copy });
+                try follow_ups.append(gpa, .{ .number = f.number, .key = key, .lead = lead, .send_to = to, .text = copy });
             }
         };
     }
@@ -1403,7 +1611,17 @@ pub fn restoreOrders(self: *AppSession, term: *Term) !void {
         }
     }
     if (saved.refresh) term.rt.project_changed = true;
-    for (saved.letters) |letter| try queue(key, letter.text, letter.from);
+    // 새 지시보다 먼저 복원하고 원래의 묶음·순서를 보존한다. 도중에
+    // 메모리가 모자라도 일부만 복원한 큐로 원본을 덮어쓰지 않는다.
+    const pending = try a.alloc(Delivery, saved.letters.len);
+    var filled: usize = 0;
+    errdefer for (pending[0..filled]) |item| gpa.free(item.text);
+    for (saved.letters, pending) |letter, *item| {
+        if (letter.text.len > max_waiting_bytes) return error.MessageTooLong;
+        item.* = .{ .key = key, .text = try gpa.dupe(u8, letter.text), .from = letter.from, .handoff = letter.handoff };
+        filled += 1;
+    }
+    try deliveries.insertSlice(gpa, 0, pending);
 }
 
 // 수정한 순간에는 대상만 표시한다. 승인·입력이 끝나면 현재 소속을 다시 확인해
@@ -1423,6 +1641,8 @@ pub fn projectChanged(id: u32, old_folders: []const []const u8) void {
                 } else continue;
             }
         }
+        term.rt.notes_stamp = null;
+        term.rt.notes_dirty = false;
         term.rt.project_changed = true;
         window.workspaceChanged(.agent_session);
     };
@@ -1430,6 +1650,49 @@ pub fn projectChanged(id: u32, old_folders: []const []const u8) void {
 fn receivesUpdates(term: *Term) bool {
     return (term.task.chief or term.task.launched) and term.agent_kind != .none and !root.termCwdIsRemote(term);
 }
+// 에디터의 저장은 임시 파일을 바꿔 끼우기도 한다. 디렉터리 대신 두 경로의 현재 파일을 확인한다.
+// 파일 내용은 바뀐 뒤에만 읽고, 연속 저장은 한 번 더 안정된 뒤 묶어서 보낸다.
+fn watchNotes(self: *AppSession, term: *Term) void {
+    term.rt.notes_check_ms = root.monotonicMs() + 1000;
+    if (!receivesUpdates(term) or (term.task.chief and term.task.bundle == 0)) {
+        term.rt.notes_stamp = null;
+        term.rt.notes_dirty = false;
+        return;
+    }
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var buf: PathBuf = undefined;
+    const dir = if (term.task.chief)
+        task_project.dir(self, a, term.task.bundle) catch return
+    else
+        noteDir(self, a, localFolder(self, term, &buf) orelse return) catch return;
+    var stamp = std.hash.Wyhash.init(0);
+    stamp.update(dir);
+    for ([_]Note{ .instructions, .memory }) |note| {
+        const path = noteFile(a, dir, note) catch return;
+        const stat = std.Io.Dir.cwd().statFile(self.io, path, .{ .follow_symlinks = false }) catch |err| {
+            if (err != error.FileNotFound) return;
+            stamp.update("absent");
+            continue;
+        };
+        stamp.update(std.mem.asBytes(&stat.inode));
+        stamp.update(std.mem.asBytes(&stat.size));
+        stamp.update(std.mem.asBytes(&stat.mtime.nanoseconds));
+    }
+    const next = stamp.final();
+    if (term.rt.notes_stamp) |old| {
+        if (next != old) {
+            term.rt.notes_dirty = true;
+        } else if (term.rt.notes_dirty) {
+            term.rt.notes_dirty = false;
+            term.rt.project_changed = true;
+            self.workspaceChanged(.agent_session);
+        }
+    }
+    term.rt.notes_stamp = next;
+}
+
 pub fn noteSaved(path: []const u8) void {
     const name = std.fs.path.basename(path);
     if (!std.mem.eql(u8, name, Note.instructions.file()) and !std.mem.eql(u8, name, Note.memory.file())) return;
@@ -1445,6 +1708,9 @@ pub fn noteSaved(path: []const u8) void {
         else
             noteDir(window, a, localFolder(window, term, &buf) orelse continue) catch continue;
         if (!std.mem.eql(u8, own, dir)) continue;
+        term.rt.notes_dirty = false;
+        term.rt.notes_stamp = null;
+        watchNotes(window, term);
         term.rt.project_changed = true;
         window.workspaceChanged(.agent_session);
     };
@@ -1464,8 +1730,9 @@ fn refreshProject(self: *AppSession, term: *Term) !void {
         break :blk data;
     } else notes(self, a, localFolder(self, term, &buf) orelse return);
     const text = try std.mem.concat(a, u8, &.{ pure.app_tag, "Project context changed. Replace previous project details with the following snapshot. Omitted fields have been cleared. No action or tools requested.\n", try pure.notesText(a, context) });
-    try queue(term.surface.id, text, .app);
     term.rt.project_changed = false;
+    errdefer term.rt.project_changed = true;
+    try queue(term.surface.id, text, .app);
 }
 
 /// 예전 대화의 cwd와 제목은 임의의 값이다. 앱이 직접 총괄로 띄운 기록이 있는

@@ -103,8 +103,10 @@ semantic·inlay·symbols·fold·highlight의 auxiliary/primary 종료, 재시작
 
 `zig build macos-app-build`로 앱을 빌드한 뒤 아래 명령을 각각 실행한다. 출력 경로는 매번 새 디렉터리로 정한다.
 
-- `python3 tools/test-tab-transfer-app.py --output /tmp/maru-tab-run`은 격리한 앱의 탭을 새 창으로 분리하고 원래 창으로 되돌린다. 실제 AppKit 창과 PTY를 쓰고 드래그 정보는 시험에서 만든다.
+- `python3 tools/test-tab-transfer-app.py --output /tmp/maru-tab-run`은 격리한 앱에서 탭을 새 창으로 분리하고, 탭과 사이드바의 워크스페이스를 각각 원래 창에 놓는다. 실제 AppKit 창과 PTY를 쓰고 드래그 정보는 시험에서 만든다.
 - `zig build macos-tab-drag-smoke`는 창 안의 재정렬과 취소를 확인한다.
+- SSH 작업은 `MARU_TEST_SSH_TASK_FIXTURE="$tmp/args.json" zig build test-agent-hub-native`로 일회용 시험 인자를 만든 뒤
+  `python3 tools/ssh/task_e2e.py "$tmp/args.json"`로 확인한다. `tmp`는 방금 만든 개인 임시 디렉터리를 쓴다. 실제 SSH 서버와 모의 CLI를 쓴다.
 - `python3 tools/test-task-chief-live.py --lead codex --worker claude --output /tmp/maru-lead-run`은 **실제 계정과 모델 사용량**을 쓰는 선택 시험이다.
   각 역할에 `claude` 또는 `codex`를 지정한다. 격리한 앱에서 총괄을 열고 비대화형 CLI로 프로젝트 생성, 예약 등록·조회·취소, 작업 실행과 목표 전달을 확인한다.
   결과 로그에 대화와 로컬 경로가 있으므로 공개하지 않는다. 대화형 CLI의 승인 화면이나 키 입력은 이 시험이 확인하지 않는다.

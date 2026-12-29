@@ -1517,6 +1517,7 @@ pub fn captureWorkspaceTabWithEditors(self: *AppSession, arena: std.mem.Allocato
             };
             try surfaces.append(arena, .{
                 .task_link = link,
+                .task_review = try @import("review_pane.zig").capture(self, arena, tab, term),
                 .task_ended = if (term.task.chief and term.agent_kind == .none and term.rt.ended_talk_len > 0) .{
                     .provider = term.rt.ended_talk_provider.?,
                     .session_id = try arena.dupe(u8, term.rt.ended_talk_buf[0..term.rt.ended_talk_len]),

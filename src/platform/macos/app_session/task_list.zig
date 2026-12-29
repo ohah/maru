@@ -84,6 +84,7 @@ const ProjectName = struct {
     /// 사용자가 만든 프로젝트의 번호.
     bundle: u32 = 0,
     cwd_hash: u64,
+    root_hash: u64 = 0,
     buf: [64]u8 = undefined,
     len: u8 = 0,
     pub fn text(self: *const ProjectName) []const u8 {
@@ -697,11 +698,21 @@ pub fn isTask(term: *const Term) bool {
 fn gather(self: *AppSession, a: std.mem.Allocator) !Gathered {
     const query = if (self.sidebar_search_active) std.mem.trim(u8, self.sidebar_search_input.query.items, " ") else "";
     var lists: Lists = .{};
+    // 창을 그릴 때마다 작업 쌍마다 백엔드를 조회하지 않는다. 이번 목록에 쓰일 이름을 한 번씩 읽는다.
+    for (root.liveWindows()) |window| for (window.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
+        if (!isTask(term) or term.task.chief) continue;
+        const name = try rawProject(window, term) orelse continue;
+        const slot = try lists.names.getOrPut(a, try a.dupe(u8, name.text()));
+        if (!slot.found_existing) slot.value_ptr.* = name.root_hash else if (slot.value_ptr.* != name.root_hash) {
+            slot.value_ptr.* = null;
+        }
+    };
     try gatherWindow(self, a, query, &lists);
     for (root.liveWindows()) |window| if (window != self and joins(window)) try gatherWindow(window, a, query, &lists);
     return .{ .items = lists.items.items, .terms = lists.terms.items, .owners = lists.owners.items };
 }
 const Lists = struct {
+    names: std.StringHashMapUnmanaged(?u64) = .empty,
     items: std.ArrayList(board.Item) = .empty,
     terms: std.ArrayList(*Term) = .empty,
     owners: std.ArrayList(*AppSession) = .empty,
@@ -715,7 +726,10 @@ fn gatherWindow(self: *AppSession, a: std.mem.Allocator, query: []const u8, out:
         // 실행에 준 지시는 우리가 지어낸 긴 글이라 제목이 되지 않는다 — 시킨 일의 이름을 그대로 둔다. 총괄이 옮긴 말도 제목이 아니다.
         if (role == null and !maru.session.task_chief.isRelayed(slot.transcript.prompt())) term.task.notePrompt(slot.transcript.prompt());
         if (watching(self, term)) term.task.unread = false;
-        const project = try projectName(self, term, a);
+        const project = if (term.task.chief) "" else if (self.task_list.projects.get(term.surface.id)) |known|
+            try displayName(self, a, known, if (out.names.get(known.text())) |hash| hash == null else false)
+        else
+            try projectName(self, term, a);
         if (query.len > 0 and std.ascii.findIgnoreCase(titleOf(self, tab, term), query) == null and std.ascii.findIgnoreCase(project, query) == null) continue;
         try out.items.append(a, .{
             .key = term.surface.id,
@@ -733,13 +747,31 @@ fn gatherWindow(self: *AppSession, a: std.mem.Allocator, query: []const u8, out:
 
 /// 묶음 이름: git 저장소의 이름(작업 폴더·연결된 worktree 는 **주 저장소** 이름), 아니면 폴더 이름.
 pub fn projectName(self: *AppSession, term: *Term, a: std.mem.Allocator) ![]const u8 {
+    const known = try rawProject(self, term) orelse return i18n.t(.task_list_elsewhere);
+    if (known.bundle != 0) return a.dupe(u8, known.text());
+    // 같은 이름이 실제로 겹칠 때에만 경로 식별자를 붙인다. 현재 작업을 보므로 닫힌 탭의 캐시는 영향을 주지 않는다.
+    var collision = task_project.byName(self, known.text()) != null;
+    if (!collision) outer: for (root.liveWindows()) |window| for (window.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |other| {
+        if (other == term or other.task.chief or !isTask(other)) continue;
+        const peer = try rawProject(window, other) orelse continue;
+        if (peer.root_hash != known.root_hash and std.mem.eql(u8, peer.text(), known.text())) {
+            collision = true;
+            break :outer;
+        }
+    };
+    return displayName(self, a, known, collision);
+}
+
+fn displayName(self: *AppSession, a: std.mem.Allocator, known: ProjectName, collision: bool) ![]const u8 {
+    if (known.bundle == 0 and (collision or task_project.byName(self, known.text()) != null)) return std.fmt.allocPrint(a, "{s} · {x:0>16}", .{ known.text()[0..board.clampLen(known.text(), 38)], known.root_hash });
+    return a.dupe(u8, known.text());
+}
+
+// 값으로 돌려준다. 다른 창의 캐시를 채우는 동안 해시 맵이 커질 수 있다.
+fn rawProject(self: *AppSession, term: *Term) !?ProjectName {
     var cwd_buf: [std.fs.max_path_bytes]u8 = undefined;
-    // 막 뜬 터미널은 폴더를 아직 모른다. 띄운 폴더(`noteSpawn`)나 마지막으로 안 것을 쓴다 — 안 그러면 「그 밖」에 섰다가
-    // 잠시 뒤 제 묶음으로 옮겨 가, 누르려던 줄이 도망간다.
-    const cwd = git_ops.termCwdForDisplay(self, term, &cwd_buf) orelse
-        return if (self.task_list.projects.getPtr(term.surface.id)) |known| a.dupe(u8, known.text()) else i18n.t(.task_list_elsewhere);
-    try rememberProject(self, term, cwd, root.termCwdIsRemote(term));
-    return a.dupe(u8, self.task_list.projects.getPtr(term.surface.id).?.text());
+    if (git_ops.termCwdForDisplay(self, term, &cwd_buf)) |cwd| try rememberProject(self, term, cwd, root.termCwdIsRemote(term));
+    return self.task_list.projects.get(term.surface.id);
 }
 
 /// 새 터미널을 띄운 폴더로 묶음 이름을 미리 정한다.
@@ -749,12 +781,13 @@ pub fn noteSpawn(self: *AppSession, term: *Term, cwd: ?[]const u8) void {
 
 /// 그 터미널이 든, 사용자가 만든 프로젝트의 번호(없으면 0).
 pub fn bundleOf(self: *AppSession, term: *Term, a: std.mem.Allocator) !u32 {
-    _ = try projectName(self, term, a);
-    return if (self.task_list.projects.getPtr(term.surface.id)) |known| known.bundle else 0;
+    _ = a;
+    return if (try rawProject(self, term)) |known| known.bundle else 0;
 }
 
 fn rememberProject(self: *AppSession, term: *Term, cwd: []const u8, remote: bool) !void {
-    const hash = std.hash.Wyhash.hash(0, cwd);
+    const seed = if (remote) std.hash.Wyhash.hash(1, git_ops.termRemoteDest(term)) else 0;
+    const hash = std.hash.Wyhash.hash(seed, cwd);
     if (self.task_list.projects.count() > 512) self.task_list.projects.clearRetainingCapacity(); // 닫힌 터미널의 자취
     const entry = try self.task_list.projects.getOrPut(self.allocator, term.surface.id);
     if (!entry.found_existing or entry.value_ptr.cwd_hash != hash) {
@@ -762,7 +795,8 @@ fn rememberProject(self: *AppSession, term: *Term, cwd: []const u8, remote: bool
         var root_buf: [std.fs.max_path_bytes]u8 = undefined;
         const base = if (remote) cwd else mainRepo(self, cwd, &root_buf) orelse cwd;
         // 사용자가 만든 프로젝트에 든 폴더면 그 이름으로 묶인다.
-        const made = task_project.forFolder(self, base, remote);
+        entry.value_ptr.root_hash = std.hash.Wyhash.hash(seed, base);
+        const made = if (remote) task_project.forRemote(self, git_ops.termRemoteDest(term), base) else task_project.forFolder(self, base, false);
         if (made) |e| entry.value_ptr.bundle = e.id;
         const name = std.fs.path.basename(base);
         const shown = if (made) |e| e.name else if (name.len > 0) name else base;

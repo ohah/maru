@@ -299,6 +299,7 @@ pub fn createRestoredTerm(self: *AppSession, sm: maru.session.workspace.Surface)
     if (!term.rt.ended_placeholder) {
         agent_ops.rememberSavedResume(term, sm.agent_resume);
         term.rt.task_link = sm.task_link;
+        if (sm.task_review.len > 0 and sm.task_review.len <= 8192) term.rt.pending_review = self.allocator.dupe(u8, sm.task_review) catch "";
         term.rt.restore_orders = sm.task_link != 0 and sm.agent_resume != null;
         // 호스트가 없던 칸은 재접속 없이 새 셸만 뜬다. 그 셸에서 나중에 띄운 AI에
         // 전 대화의 부탁이 가지 않게 하고, 총괄은 사용자가 직접 누르면 이을 수 있게 둔다.

@@ -118,6 +118,7 @@ pub const Surface = struct {
     /// 끝난 총괄은 사용자가 누를 때만 잇는다. 실행 중인 대화의 자동 부활과 구분한다.
     task_ended: ?AgentResume = null,
     task_link: u64 = 0,
+    task_review: []const u8 = "",
     /// 「작업」 목록의 표식(docs/task-list.md) — 안 본 결과·일하던 중·치움·「새 작업」으로 띄움과 제목. 표시에만 쓴다.
     task: ?@import("task_board.zig").Saved = null,
     /// Transcript association when the enclosing tab is an ordinary workspace.
@@ -853,6 +854,11 @@ fn writeSurface(w: *std.Io.Writer, s: Surface) !void {
         try writeEscaped(w, ar.session_id);
         try w.writeByte('"');
     };
+    if (s.task_review.len > 0 and s.task_review.len <= 8192) {
+        try w.writeAll(" task-review=\"");
+        try writeEscaped(w, s.task_review);
+        try w.writeByte('"');
+    }
     if (s.task_link != 0) try w.print(" task-link={d}", .{s.task_link});
     if (s.task) |mark| {
         var flags: @import("task_board.zig").Saved.Flags = undefined;
@@ -1537,6 +1543,7 @@ fn parseSurface(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Pa
         .runtime_state = runtime_state,
         .agent_resume = try parseAgentResume(a, f, "agent-resume"),
         .task_ended = try parseAgentResume(a, f, "task-ended"),
+        .task_review = if (f.count("task-review") == 1) try f.getQuoted(a, "task-review", "") else "",
         .task_link = if (f.count("task-link") == 1) f.getUint("task-link", u64, 0) catch 0 else 0,
         .task = try parseTaskMark(a, f),
         .agent_record = try parseAgentView(a, f),
@@ -3555,7 +3562,7 @@ test "RB2-1 surface 줄의 agent-resume: 형식이 맞으면 provider·id 를 �
         // 인자 파서가 플래그로 읽는 모양·빈 값 — 쓰지 않는다.
         .{ .cwd = "/repo", .command = "/bin/zsh", .cols = 80, .rows = 24, .agent_resume = .{ .provider = .claude, .session_id = "-x" } },
         .{ .cwd = "/repo", .command = "/bin/zsh", .cols = 80, .rows = 24, .agent_resume = .{ .provider = .claude, .session_id = "" } },
-        .{ .cwd = "/repo", .command = "/bin/zsh", .cols = 80, .rows = 24, .task_link = 42, .task_ended = .{ .provider = .codex, .session_id = "old" } },
+        .{ .cwd = "/repo", .command = "/bin/zsh", .cols = 80, .rows = 24, .task_link = 42, .task_review = "{\"rel\":\"notes.txt\"}", .task_ended = .{ .provider = .codex, .session_id = "old" } },
     };
     const panes = [_]Pane{.{ .surfaces = &surfaces }};
     const tree = [_]TreeNode{.{ .leaf = 0 }};
@@ -3575,6 +3582,7 @@ test "RB2-1 surface 줄의 agent-resume: 형식이 맞으면 provider·id 를 �
     try std.testing.expectEqualStrings("rollout.name_2", got[1].agent_resume.?.session_id);
     for (got[2..]) |s| try std.testing.expect(s.agent_resume == null);
     try std.testing.expectEqual(42, got[4].task_link);
+    try std.testing.expectEqualStrings("{\"rel\":\"notes.txt\"}", got[4].task_review);
     try std.testing.expectEqualStrings("old", got[4].task_ended.?.session_id);
 }
 

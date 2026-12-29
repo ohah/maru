@@ -880,7 +880,7 @@ typedef struct MaruAppHostMoveResult {
 } MaruAppHostMoveResult;
 /* 탭을 창 사이로 옮길 때 AppKit은 좌표만 넘긴다. 0은 외부로 옮길 탭이 없다는 뜻. */
 uint64_t maru_macos_app_session_drag_tab_id(MaruAppHostSession *session);
-uint32_t maru_macos_app_session_tab_accepts(MaruAppHostSession *dst, double x, double y);
+uint32_t maru_macos_app_session_tab_accepts(MaruAppHostSession *src, MaruAppHostSession *dst, double x, double y);
 int32_t maru_macos_app_session_drop_tab(MaruAppHostSession *src, MaruAppHostSession *dst,
     uint64_t id, double x, double y, MaruAppHostMoveResult *out);
 /* M3d-2a-i cross-window workspace 이동(docs/window-surface-mobility.md §8A.8) — src 세션의 src_index 워크스페이스를

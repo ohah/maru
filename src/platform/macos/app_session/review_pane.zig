@@ -103,6 +103,60 @@ pub fn closeWith(self: *AppSession, tab_index: usize, closing: ?*const Term) voi
     drop(self, tab_index);
 }
 
+// 비교 화면은 임시 편집기다. 파일 내용과 diff 표면을 직렬화하지 않고,
+// 작업 터미널과 같은 worktree 에 속한 비교의 기준점과 파일 이름만 저장한다.
+const Saved = struct {
+    repo: []const u8,
+    rel: []const u8,
+    orig: []const u8,
+    oid: []const u8,
+
+    fn valid(v: Saved) bool {
+        if (!std.fs.path.isAbsolute(v.repo) or !maru.session.repo_path.isSafeRelative(v.rel)) return false;
+        if (v.orig.len > 0 and !maru.session.repo_path.isSafeRelative(v.orig)) return false;
+        if (v.oid.len != 40 and v.oid.len != 64) return false;
+        for (v.oid) |c| if (!std.ascii.isHex(c)) return false;
+        return true;
+    }
+};
+
+pub fn capture(self: *AppSession, a: std.mem.Allocator, tab: *Tab, term: *Term) ![]const u8 {
+    if (term.rt.pending_review.len > 0) return a.dupe(u8, term.rt.pending_review);
+    if (!task_merge.hasAgent(term) or app_session_mod.termCwdIsRemote(term)) return "";
+    const entry = (peekIn(tab) orelse return "").file_entry.?;
+    if (entry.diff_base != .task or entry.diff_remote_dest.len != 0) return "";
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const repo = @import("task_launch.zig").taskFolder(self, term, &buf) orelse return "";
+    if (!std.mem.eql(u8, repo, entry.diff_repo)) return "";
+    const v = Saved{ .repo = repo, .rel = entry.diff_rel_path, .orig = entry.diff_orig_rel_path, .oid = entry.diff_commit_oid };
+    if (!v.valid()) return "";
+    return std.json.Stringify.valueAlloc(a, v, .{});
+}
+
+/// 가려진 워크스페이스를 억지로 활성화하지 않는다. 사용자가 그 탭으로 돌아왔을 때 한 번만 읽는다.
+pub fn restore(self: *AppSession) void {
+    if (!self.surface_initialized or self.tabs.items.len == 0 or self.tabsBlocked()) return;
+    const tab = tab_ops.activeTab(self);
+    const term = tab.activeTerm();
+    if (term.rt.pending_review.len == 0 or !task_merge.hasAgent(term) or app_session_mod.termCwdIsRemote(term)) return;
+    if (app_session_mod.monotonicMs() < term.rt.review_check_ms) return;
+    term.rt.review_check_ms = app_session_mod.monotonicMs() + 1000;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    const repo = @import("task_launch.zig").taskFolder(self, term, &buf) orelse return;
+    const text = term.rt.pending_review;
+    term.rt.pending_review = "";
+    defer self.allocator.free(text);
+    if (peekIn(tab) != null) return;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const v = std.json.parseFromSliceLeaky(Saved, a, text, .{}) catch return;
+    if (!v.valid() or !std.mem.eql(u8, v.repo, repo)) return;
+    const abs = std.fmt.allocPrint(a, "{s}/{s}", .{ repo, v.rel }) catch return;
+    if (git_ops.diffTermForCommit(self, abs, .task, v.oid) != null) return;
+    git_ops.openRevDiffTerm(self, .task, repo, abs, v.rel, if (v.orig.len > 0) v.orig else null, v.oid);
+}
+
 /// tick 이 부른다. 셸이 스스로 끝나면(`exit`) 닫기를 거치지 않아 비교만 남는다 — 그것도 거둔다. 마지막 탭이면 두는 까닭은 창이 함께 닫혀서다.
 pub fn pump(self: *AppSession) void {
     var i = self.tabs.items.len;
@@ -110,6 +164,7 @@ pub fn pump(self: *AppSession) void {
         i -= 1;
         if (i < self.tabs.items.len and !@import("service_view.zig").lastWorkspace(self, i)) closeWith(self, i, null);
     }
+    restore(self);
     pumpOffer(self);
 }
 

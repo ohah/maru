@@ -2590,10 +2590,15 @@ const TermRuntime = struct {
     ended_talk_len: u8 = 0,
     /// Surface 번호는 앱을 다시 켜면 달라진다. 창을 옮겨도 유지되는 임의의 번호로 부탁을 잇는다.
     task_link: u64 = 0,
+    pending_review: []const u8 = "",
+    review_check_ms: u64 = 0,
     registered_lead: u64 = 0,
     restore_orders: bool = false,
     orders_on_disk: bool = false,
     project_changed: bool = false,
+    notes_check_ms: u64 = 0,
+    notes_stamp: ?u64 = null,
+    notes_dirty: bool = false,
     /// **커널 cwd 폴백 캐시(Term별)** — OSC 7이 빈 Term의 cwd를 `proc_pidinfo`로 물어본 결과
     /// (docs/editor-surface-dock.md §3.5). `proc_pidinfo`는 syscall이라 매 프레임 부를 수 없어 저주기로만
     /// 갱신하고 그 사이에는 이 값을 그대로 쓴다. 경로 길이는 `PATH_MAX`로 정해져 있으므로 인라인 배열이다 —
@@ -62207,6 +62212,178 @@ const LeadStage = struct {
     }
 };
 
+test "agent hub native lead conversation: Codex readiness, question, custom reply and interrupted selection" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    const t = stage.task;
+    const s = stage.session;
+    const id = t.surface.id;
+    const advance = task_chief_ops.testing.advance;
+    fakeAgent(t, .codex, .idle, "", "");
+    t.task.worked = false;
+    t.task.stop_ms = 0;
+    const clear = "\x1b[2J\x1b[H";
+    try t.surface.core.write(clear ++ "› 1. Trust this folder\r\n");
+    try std.testing.expect(task_chief_ops.holds(s, t) == .starting);
+    try t.surface.core.write(clear ++ "› Ask Codex to do anything\r\n GPT-6\r\n ← for agents · ? for shortcuts");
+    try std.testing.expect(task_chief_ops.holds(s, t) == null);
+    s.loaded_config.config.sidebar.agent_hooks = true;
+    t.agent_hook_log_present = true;
+    _ = agent_ops.testApplyHookEvent(s, t, maru.session.agent_hook_event.parseLine("codex\t{\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"request_user_input\",\"tool_use_id\":\"product-question\"}").?);
+    t.agent_state = .blocked;
+    t.hook.tool.clear(); // 실제 비동기 질문은 도구가 반환한 뒤 화면에서 기다린다.
+    try t.surface.core.write(clear ++ "Allow command?\r\n› 1. Yes\r\n  2. No\r\nPress enter to confirm or esc to cancel");
+    try std.testing.expectError(error.TaskShowsNoQuestion, stage.call(stage.chief, "tasks.answer", .{ .id = id, .options = [_]u32{1} }));
+    try t.surface.core.write(clear ++ "? Which test color?\r\n\r\n  • Red\r\n  • Green\r\n◦ Working (3s • esc to interrupt)\r\n• Queued follow-up inputs\r\n  ? 1 question\r\n    ⇧← to answer\r\n› Ask Codex to do anything\r\n  ← for agents · ? for shortcuts    Plan mode");
+    const params = .{ .id = id, .options = [_]u32{3}, .text = "MARU_BLUE" };
+    try std.testing.expectError(error.InvalidAnswer, stage.call(stage.chief, "tasks.answer", .{ .id = id, .options = [_]u32{3}, .text = "a\rb" }));
+    _ = try stage.call(stage.chief, "tasks.answer", params);
+    try std.testing.expectEqualStrings("\x1b[1;2D", advance(s));
+    const menu = clear ++ "Which test color?\r\n";
+    const footer = "\r\n  enter submit   ⌃] skip   ⇧→ main prompt";
+    try t.surface.core.write(menu ++ "  › 1. Red\r\n    2. Green\r\n    3. Other" ++ footer);
+    try std.testing.expectEqualStrings("3", advance(s));
+    const selected = menu ++ "    1. Red\r\n    2. Green\r\n  › 3. ";
+    try t.surface.core.write(selected ++ "Other" ++ footer);
+    try std.testing.expectEqualStrings("\x1b[200~MARU_BLUE\x1b[201~", advance(s));
+    try std.testing.expectEqualStrings("", advance(s));
+    try t.surface.core.write(selected ++ "MARU_BLUE" ++ footer);
+    try std.testing.expectEqualStrings("\r", advance(s));
+    try std.testing.expectEqualStrings("", advance(s));
+    try t.surface.core.write(selected ++ "Other" ++ footer);
+    _ = try stage.call(stage.chief, "tasks.answer", params);
+    task_chief_ops.noteTyped(s, id, "직접");
+    try std.testing.expectEqualStrings("", advance(s));
+}
+
+test "agent hub native lead conversation: a crash after sending preserves other orders without replaying the uncertain delivery" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    const s = stage.session;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (s.config_path_buffer) |old| a.free(old);
+    s.config_path_buffer = try std.fmt.allocPrint(a, "{s}/config", .{buf[0..try tmp.dir.realPath(std.testing.io, &buf)]});
+    const t = stage.task;
+    const id = t.surface.id;
+    const chief = task_chief_ops;
+    stage.become(t, .running);
+    const talk = maru.session.workspace.AgentResume{ .provider = .claude, .session_id = "worker-id" };
+    agent_ops.rememberSavedResume(t, talk);
+    _ = try chief.saveOrders(s, t, talk);
+    _ = try stage.call(stage.chief, "tasks.send", .{ .id = id, .text = "first" });
+    // 다음 체크포인트 전의 강제 종료를 메모리 큐만 버려서 재현한다.
+    chief.clearForTest();
+    try chief.restoreOrders(s, t);
+    try std.testing.expect(std.mem.endsWith(u8, chief.pendingFor(id).?, "first"));
+    stage.become(t, .idle);
+    t.task.draft.typed("draft");
+    try std.testing.expectError(error.InputRejected, chief.tidy(s, t, "tidy"));
+    t.task.draft = .{};
+    try chief.tidy(s, t, "second");
+    chief.pump(s);
+    try std.testing.expectEqual(1, chief.testing.enters);
+    chief.clearForTest();
+    try chief.restoreOrders(s, t);
+    try std.testing.expectEqualStrings("second", chief.pendingFor(id).?);
+    chief.pump(s);
+    try std.testing.expectEqualStrings("second", chief.testing.typed);
+    try std.testing.expectEqual(2, chief.testing.enters);
+}
+
+test "agent hub native lead conversation: restoring both sides of an interrupted follow-up delivers once" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    const s = stage.session;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (s.config_path_buffer) |old| a.free(old);
+    s.config_path_buffer = try std.fmt.allocPrint(a, "{s}/config", .{buf[0..try tmp.dir.realPath(std.testing.io, &buf)]});
+    const source = stage.task;
+    const target = stage.watched;
+    const chief = task_chief_ops;
+    agent_ops.rememberSavedResume(source, .{ .provider = .claude, .session_id = "one" });
+    agent_ops.rememberSavedResume(target, .{ .provider = .claude, .session_id = "two" });
+    stage.become(source, .idle);
+    stage.become(target, .idle);
+    _ = try stage.call(stage.chief, "tasks.followUp", .{ .id = source.surface.id, .send_to = target.surface.id, .text = "handoff" });
+    // 두 파일 쓰기 사이에 중단된 상태로 되돌린다.
+    const path = try std.fmt.allocPrint(stage.arena.allocator(), "task-orders/{x}.json", .{source.rt.task_link});
+    var data: [4096]u8 = undefined;
+    const original = try tmp.dir.readFile(std.testing.io, path, &data);
+    chief.pump(s);
+    try std.testing.expect(chief.pendingFor(target.surface.id) != null);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = path, .data = original });
+    chief.clearForTest();
+    try chief.restoreOrders(s, target);
+    try chief.restoreOrders(s, source);
+    chief.pump(s);
+    chief.pump(s);
+    try std.testing.expectEqual(1, chief.testing.enters);
+    stage.become(target, .running);
+    chief.pump(s);
+    stage.become(target, .idle);
+    chief.pump(s);
+    try std.testing.expectEqual(1, chief.testing.enters);
+    try std.testing.expect(chief.pendingFor(target.surface.id) == null);
+}
+
+test "agent hub native lead conversation: equal folder names get independent routing and note storage" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    const list = @import("app_session/task_list.zig");
+    const arena = stage.arena.allocator();
+    try stage.task.surface.core.write("\x1b]7;file://localhost/tmp/one/sample\x07");
+    try stage.watched.surface.core.write("\x1b]7;file://localhost/tmp/two/sample\x07");
+    const one = try list.projectName(stage.session, stage.task, arena);
+    const two = try list.projectName(stage.session, stage.watched, arena);
+    try std.testing.expect(!std.mem.eql(u8, one, two));
+    try std.testing.expectEqual(1, (try task_chief_ops.members(one, arena)).len);
+    try std.testing.expect(!std.mem.eql(u8, try task_chief_ops.noteDirFor(stage.session, arena, one), try task_chief_ops.noteDirFor(stage.session, arena, two)));
+}
+
+test "agent hub native lead conversation: external note replacement coalesces while the task is busy" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    const s = stage.session;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (s.config_path_buffer) |old| a.free(old);
+    s.config_path_buffer = try std.fmt.allocPrint(a, "{s}/config", .{buf[0..try tmp.dir.realPath(std.testing.io, &buf)]});
+    const t = stage.task;
+    t.task.launched = true;
+    stage.become(t, .running);
+    const folder = task_chief_ops.localFolder(s, t, &buf).?;
+    const path = try task_chief_ops.notePath(s, stage.arena.allocator(), folder, .instructions);
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(s.io, std.fs.path.dirname(path).?);
+    task_chief_ops.pump(s);
+    for ([_][]const u8{ "old", "last update" }) |bytes| {
+        try cwd.writeFile(s.io, .{ .sub_path = path, .data = bytes });
+        t.rt.notes_check_ms = 0;
+        task_chief_ops.pump(s);
+    }
+    t.rt.notes_check_ms = 0;
+    task_chief_ops.pump(s);
+    try std.testing.expect(t.rt.project_changed and task_chief_ops.pendingFor(t.surface.id) == null);
+    stage.become(t, .idle);
+    task_chief_ops.pump(s);
+    try std.testing.expect(std.mem.indexOf(u8, task_chief_ops.testing.typed, "last update") != null);
+}
+
 test "agent hub native lead conversation: 대화 신원을 확인하고 기다리던 말과 후속 지시만 한 번 복원한다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;
@@ -77921,6 +78098,43 @@ fn addMoveTestWorkspace(session: *AppSession, title: []const u8) !void {
         title,
         "sh",
     );
+}
+
+test "agent hub native tab transfer: move document and file panel, then the workspace, preserving identities" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const transfer = @import("app_session/tab_transfer.zig");
+    const a = std.testing.allocator;
+    const src = try initSmokeSessionSized(a);
+    defer a.destroy(src);
+    defer src.deinit();
+    const dst = try initSmokeSessionSized(a);
+    defer a.destroy(dst);
+    defer dst.deinit();
+    try addMoveTestWorkspace(dst, "documents");
+    const bar = (pane_ops.paneBarForLeaf(dst, pane_ops.activePane(dst)) orelse return error.NoTabBar).tabs;
+    var ids: [8]u64 = undefined;
+    for ([_]dock_panel.EntryKind{ .markdown, .text }, [_][]const u8{ "/tmp/maru-drag-doc.md", "/tmp/maru-drag-src.zig" }) |kind, path| {
+        const opened = try pane_ops.openFileTermInActivePane(src, path, kind);
+        const p = pane_ops.activePane(src);
+        const id = opened.term.surface.id;
+        src.beginPointerGesture(.{ .terminal_tab = .{ .pane = p, .index = p.active_term } });
+        try std.testing.expect(tab_ops.beginTabDragOrder(src, p, p.active_term));
+        try std.testing.expectEqual(id, transfer.dragging(src));
+        _ = try transfer.move(src, dst, id, @floatFromInt(bar.x + 2), @floatFromInt(bar.y + 2), ids[0..1]);
+        try std.testing.expect(pane_ops.activePane(dst).activeTerm() == opened.term);
+        try std.testing.expect(file_panel_ops.fileEntryForPath(dst, path) == opened.term.file_entry);
+        try std.testing.expect(file_panel_ops.fileEntryForPath(src, path) == null);
+    }
+    const ws = tab_ops.activeTab(dst);
+    const index = dst.app_window.active_tab;
+    dst.beginPointerGesture(.{ .sidebar_tab = .{ .index = index } });
+    try std.testing.expectEqual(ws.activeTerm().surface.id, transfer.dragging(dst));
+    try std.testing.expect(transfer.accepts(dst, src, 0, 0) and !transfer.accepts(dst, dst, 0, 0));
+    const i = transfer.workspaceIndex(dst).?;
+    dst.cancelPointerGesture();
+    const outcome = try dst.moveWorkspaceToSession(src, i, &ids);
+    try std.testing.expectEqual(3, outcome.moved_surfaces.len);
+    try std.testing.expect(tab_ops.activeTab(src) == ws);
 }
 
 test "agent hub native 탭 이동: 밖에 놓으면 셸을 더 띄우지 않고 창을 만들고, 탭 막대와 분할도 PTY를 보존한다" {
@@ -97298,6 +97512,9 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
     session.window_focused = true;
     try std.testing.expect(task_list.watching(session, term));
     const saved = try tab_ops.captureWorkspaceTab(session, arena.allocator(), tab);
+    const review_text = saved.panes[0].surfaces[0].task_review;
+    try std.testing.expect(std.mem.indexOf(u8, review_text, "a.txt") != null);
+    try std.testing.expect(std.mem.indexOf(u8, review_text, shown.diff_commit_oid) != null);
     try std.testing.expectEqual([3]usize{ 1, 1, 0 }, [3]usize{ saved.panes.len, saved.tree.len, saved.active_pane });
     pane_ops.focusPane(session, 1 - tab.active_pane);
     try taskLaunchTickUntil(session, session, Dock.compared);
@@ -97353,6 +97570,16 @@ test "task merge: 멈춘 작업의 결과를 보이고, 변경을 열고, 커밋
         try std.testing.expect(session.activateSurfaceById(key));
     }
     scm_dock_ops.applyScmDockIntent(session, .toggle_task_group); // 접는다
+    // 복원할 때에도 실제 git 비교가 만들어지는지 확인한다.
+    const old_view = for (tab.panes.items) |p| {
+        if (p.activeTerm().file_entry == shown) break p;
+    } else return error.MissingReview;
+    term_ops.closeTermAt(session, session.app_window.active_tab, old_view, old_view.active_term);
+    try std.testing.expect(Dock.beside(session) == null);
+    term.rt.pending_review = try a.dupe(u8, review_text);
+    @import("app_session/review_pane.zig").restore(session);
+    try taskLaunchTickUntil(session, session, Dock.compared);
+    try std.testing.expectEqualStrings("one\n2\nthree\n", Dock.beside(session).?.diff_modified);
     try std.testing.expectEqual(@as(usize, 1), task_merge_ops.dockItems(session, arena.allocator()).len);
 
     const Main = struct {
@@ -98131,6 +98358,32 @@ test "task composer: 열면 방법 줄이 나오고 새 폴더 줄은 git 저장
     try std.testing.expectEqualStrings(maru.i18n.t(.task_new_here_hint), content.choices[2].help);
     try std.testing.expectEqualStrings("shop", content.project);
     try std.testing.expectEqualStrings(maru.i18n.t(.task_new_chief), content.choices[4].title);
+}
+
+test "task composer: undo and redo keep the caret and invalidate old redo after a paste" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const composer = @import("app_session/task_composer.zig");
+    const session = try initSmokeSessionSized(a);
+    defer a.destroy(session);
+    defer session.deinit();
+    composer.open(session);
+    const field = &session.chrome_host.task_composer.field;
+    composer.paste(session, "ab", false);
+    try taskComposerPress(session, .arrow_left);
+    composer.paste(session, "한글", false);
+    const undo = terminal.KeyEvent{ .key = .{ .char = 'z' }, .modifiers = .{ .command = true } };
+    var redo = undo;
+    redo.modifiers.shift = true;
+    try std.testing.expect(composer.key(session, undo));
+    try std.testing.expectEqualStrings("ab", field.text.items);
+    try std.testing.expectEqual(1, field.caret);
+    try std.testing.expect(composer.key(session, redo));
+    try std.testing.expectEqualStrings("a한글b", field.text.items);
+    _ = composer.key(session, undo);
+    composer.paste(session, "X", false);
+    _ = composer.key(session, redo);
+    try std.testing.expectEqualStrings("aXb", field.text.items);
 }
 
 test "task composer: 글을 쳐도 고른 줄이 그대로이고 한글 조합·붙여넣기가 커서 자리에 여러 줄로 들어간다" {

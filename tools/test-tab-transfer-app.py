@@ -29,6 +29,13 @@ def exercise(root, runtime, driver, panes, args, app, launch):
     assert 'transfer dropped=true same=true windows=1 tabs=2' in text, text
     # 관찰자는 옮긴 PTY의 자식이다. 같은 PID로 다시 응답하고 그 창의 두 표면이 유지되어야 한다.
     assert tab_ids() == before
+    # 같은 두 PTY 중 하나를 다시 떼고, 이번에는 사이드바 카드로 옮긴다.
+    (root / 'workspace').touch()
+    base.wait(lambda: 'workspace ' in report.read_text() or report.read_text().count('transfer ') > 1)
+    text = report.read_text()
+    assert 'workspace dropped=true windows=1' in text, text
+    assert len(driver.ask('workspaces', 'list')) == 2
+    assert sorted(tab_ids()) == sorted(before)
     print(text, flush=True)
 
 
@@ -47,7 +54,7 @@ else:
     out = Path(args.output).resolve()
     with tempfile.TemporaryDirectory(prefix='maru-tab-') as tmp:
         commands = Path(tmp) / 'input'
-        commands.write_text(f'waitfile {out}/go\nsleep 250\ntab-transfer\n')
+        commands.write_text(f'waitfile {out}/go\nsleep 250\ntab-transfer\nwaitfile {out}/workspace\nsleep 250\nworkspace-transfer\n')
         os.environ.update(MARU_WEB_OSR_TEST_INPUT=str(commands), MARU_AGENT_HUB_APP_TEST='1',
                           MARU_WEB_OSR_TEST_REPORT=str(out / 'report.txt'))
         base.run(args, exercise=exercise, driver_file=__file__)

@@ -50,12 +50,71 @@ const Name = struct {
     }
 };
 
+// 조합 중인 자모는 기록하지 않는다. 확정된 글과 선택의 양 끝만 창마다 보관한다.
+const Field = chrome.components.text_field.TextField;
+const History = struct {
+    const Snapshot = struct {
+        text: []u8,
+        caret: usize,
+        selection: ?Field.Selection,
+    };
+    const allocator = std.heap.smp_allocator;
+    states: std.ArrayList(Snapshot) = .empty,
+    index: usize = 0,
+
+    fn clear(h: *History) void {
+        while (h.states.pop()) |old| allocator.free(old.text);
+        h.states.clearAndFree(allocator);
+        h.index = 0;
+    }
+    fn remember(h: *History, field: *const Field) void {
+        if (field.preedit.items.len != 0) return;
+        const text = field.text.items;
+        if (text.len > 65536) return h.clear();
+        if (h.states.items.len > 0) {
+            const current = &h.states.items[h.index];
+            if (std.mem.eql(u8, current.text, text)) {
+                current.caret = field.caret;
+                current.selection = field.selection;
+                return;
+            }
+        }
+        while (h.states.items.len > h.index + 1) allocator.free(h.states.pop().?.text);
+        if (h.states.items.len == 33) allocator.free(h.states.orderedRemove(0).text);
+        h.states.ensureUnusedCapacity(allocator, 1) catch return h.clear();
+        h.states.appendAssumeCapacity(.{ .text = allocator.dupe(u8, text) catch return h.clear(), .caret = field.caret, .selection = field.selection });
+        h.index = h.states.items.len - 1;
+    }
+    fn travel(h: *History, self: *AppSession, redo: bool) void {
+        if (!ime.commitAll(self)) return;
+        const field = &self.chrome_host.task_composer.field;
+        h.remember(field);
+        if (if (redo) h.index + 1 >= h.states.items.len else h.index == 0) return;
+        const dest = if (redo) h.index + 1 else h.index - 1;
+        const state = h.states.items[dest];
+        field.text.ensureTotalCapacity(self.allocator, state.text.len) catch return;
+        field.setText(self.allocator, state.text) catch return;
+        field.caret = state.caret;
+        field.selection = state.selection;
+        h.index = dest;
+        textChanged(self);
+    }
+};
+
+pub fn remember(self: *AppSession) void {
+    self.task_composer_state.history.remember(&self.chrome_host.task_composer.field);
+}
+
 pub const State = struct {
+    history: History = .{},
     /// 연 순간에 정한 줄 — 떠 있는 동안 뒤 터미널의 폴더가 바뀌어도 줄이 밑에서 움직이지 않는다.
     methods: [@max(std.enums.values(Method).len, max_rows)]Method = undefined,
     count: usize = 0,
     project: Name = .{},
     folder: Name = .{},
+    // 작성 중 연결이 끊기거나 다른 경로로 바뀌었으면 원래 글을 다른 작업에 보내지 않는다.
+    ssh_identity: ?u64 = null,
+    unresolved: bool = false,
     /// 마지막으로 실행한 줄 — 다음에 열 때 먼저 골라 둔다(이 창이 사는 동안만).
     last: ?Method = null,
     /// 프로젝트를 만드는 중이다. null 이면 새 작업이다.
@@ -75,6 +134,7 @@ pub const State = struct {
     const max_rows = 9;
 
     pub fn deinit(self: *State) void {
+        self.history.clear();
         if (self.making) |*making| making.arena.deinit();
         self.making = null;
     }
@@ -160,6 +220,7 @@ fn showProject(self: *AppSession, id: u32) !void {
     state.making = .{ .arena = arena, .id = id, .rows = rows.items, .stash = stash };
     state.count = rows.items.len;
     @memset(state.methods[0..state.count], .make);
+    remember(self);
     picker.show();
     picker.selected = 0;
     moved(self);
@@ -175,8 +236,22 @@ pub fn open(self: *AppSession) void {
     // 총괄을 보고 있으면 거기서 보던 프로젝트(없으면 최근에 쓰던 것)에서 띄운다 — 총괄의 폴더 이름을 「지금 폴더」라고 보이지 않게.
     const lead = self.tabs.items.len > 0 and @import("pane.zig").activePane(self).activeTerm().task.chief;
     const cwd = if (lead) task_chief.recentFolder(self, &cwd_buf) else @import("git.zig").activeTerminalCwd(self, &cwd_buf);
-    state.fill(task_launch.project(self, &project_buf), cwd orelse "");
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    state.unresolved = false;
+    state.ssh_identity = null;
+    const remote = task_launch.currentRemote(self, a) catch blk: {
+        state.unresolved = true;
+        break :blk null;
+    };
+    if (remote) |target| {
+        state.fill(null, target.cwd);
+        state.ssh_identity = @import("task_remote.zig").identity(target.dest, target.cwd);
+        state.folder.set(std.fmt.allocPrint(a, "{s} · {s}", .{ target.dest, std.fs.path.basename(target.cwd) }) catch target.dest);
+    } else state.fill(if (state.unresolved) null else task_launch.project(self, &project_buf), cwd orelse "");
 
+    remember(self);
     picker.show(); // 보내지 못한 글(다른 알림이 창을 닫았거나 시작에 실패했을 때)은 그대로 있다 — 할 일은 다시 치기 아깝다
     picker.field.clearSelection();
     if (state.last) |last| picker.selected = state.rowOf(last) orelse 0;
@@ -224,6 +299,7 @@ fn moved(self: *AppSession) void {
 
 /// 글이 바뀐 뒤(입력기도 부른다).
 pub fn textChanged(self: *AppSession) void {
+    if (!self.task_composer_ime.model.in_key) remember(self);
     self.chrome_host.task_composer.focus = .text;
     self.task_composer_state.complaint = null;
     self.chrome_host.task_composer.cursor = .{};
@@ -240,6 +316,7 @@ pub fn key(self: *AppSession, event: maru.terminal.KeyEvent) bool {
         if (event.key == .escape) closed(self); // 그릴 자리가 없는 창도 닫을 수는 있어야 한다
         return true;
     };
+    remember(self);
     var k = @import("input.zig").chromeInputFromKeyEvent(event).key;
     switch (event.key) {
         .delete => {
@@ -258,6 +335,10 @@ pub fn key(self: *AppSession, event: maru.terminal.KeyEvent) bool {
         },
         else => {},
     }
+    if (k.key == .char and k.mods.command and !k.mods.control and !k.mods.option and (k.codepoint == 'z' or k.codepoint == 'Z')) {
+        self.task_composer_state.history.travel(self, k.mods.shift);
+        return true;
+    }
     switch (view.handle(self.allocator, picker, k, now)) {
         .ignored => shortcut(self, k),
         .handled => self.metal_dirty = true,
@@ -269,7 +350,10 @@ pub fn key(self: *AppSession, event: maru.terminal.KeyEvent) bool {
         },
         .start => accept(self),
         .cancel => {
-            if (!worthKeeping(self)) picker.clear();
+            if (!worthKeeping(self)) {
+                picker.clear();
+                self.task_composer_state.history.clear();
+            }
             closed(self);
         },
     }
@@ -308,6 +392,10 @@ pub fn selectedText(self: *const AppSession) []const u8 {
 /// 글 칸에서 ⌥Enter 는 줄바꿈이다. 입력기는 같은 키로 한자를 찾으므로, 글을 골라 둔 동안에는 입력기에 양보한다.
 pub fn ownsChord(self: *const AppSession, event: maru.terminal.KeyEvent) bool {
     const mods = event.modifiers;
+    if (mods.command and !mods.option and !mods.control and event.key == .char) {
+        const cp = event.layout_codepoint orelse event.base_codepoint orelse event.key.char;
+        if (cp == 'z' or cp == 'Z') return true;
+    }
     return event.key == .enter and mods.option and !mods.command and !mods.control and self.chrome_host.task_composer.field.selection == null;
 }
 
@@ -369,6 +457,7 @@ pub fn accept(self: *AppSession) void {
         return;
     };
     picker.clear();
+    state.history.clear();
 }
 
 /// 이름이 잘못됐으면 창을 닫지 않고 그 자리에서 말한다 — 적은 글이 사라지지 않게.
@@ -397,7 +486,24 @@ fn refuse(self: *AppSession, key_: i18n.Key) void {
 
 fn launch(self: *AppSession, method: Method, text: []const u8) !void {
     if (builtin.is_test and testing.intercept) return testing.record(method, text);
-    if (method.target()) |t| return task_launch.start(self, .{ .prompt = text, .provider = t.provider, .place = t.place });
+    const state = &self.task_composer_state;
+    if (state.unresolved) return error.NoFolder;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const remote = try task_launch.currentRemote(self, a);
+    const now: ?u64 = if (remote) |target| @import("task_remote.zig").identity(target.dest, target.cwd) else null;
+    if (now != state.ssh_identity) return error.NoFolder;
+    if (method.target()) |t| return task_launch.start(self, .{ .prompt = text, .provider = t.provider, .place = t.place, .ssh = remote });
+    if (self.tabs.items.len > 0) {
+        const term = @import("pane.zig").activePane(self).activeTerm();
+        if (term.task.chief) {
+            if (@import("project_view.zig").filterOf(self)) |filter| return task_chief.start(self, filter, text);
+        } else if (task_list.isTask(term)) {
+            return task_chief.start(self, task_list.foldKey(try task_list.projectName(self, term, a)), text);
+        }
+    }
+    if (remote != null) return error.NoFolder;
     var folder_buf: [std.fs.max_path_bytes]u8 = undefined;
     const target = task_launch.project(self, &folder_buf) orelse return error.NoFolder;
     try task_chief.start(self, task_list.foldKey(target.name), text);

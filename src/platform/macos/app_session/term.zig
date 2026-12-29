@@ -799,6 +799,8 @@ fn destroyTermWithAbandonBackend(
     term: *Term,
     abandon_backend: ?*app_session_mod.session_host.remote_term_backend.RemoteTermBackend,
 ) void {
+    self.allocator.free(term.rt.pending_review);
+    term.rt.pending_review = "";
     const surface_id = term.surface.id;
     if (term.surface.remote == null) @import("../control_agent_messages.zig").runtimeEnded(surface_id);
     // 원격 tmux pane 슬롯도 이 Term 의 것이다(RA7 조각 2) — surface 가 죽으면 그 슬롯을 비운다(밀림으로 세지 않는다).

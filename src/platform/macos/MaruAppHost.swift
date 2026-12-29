@@ -335,13 +335,31 @@ final class MaruMetalTerminalView: NSView, @preconcurrency NSTextInputClient {
     // 베이스/결정: Ghostty 드롭 동작을 베이스로 한다(references/ghostty/.../SurfaceView_AppKit.swift) — 우선순위
     // URL > 파일 URL(각각 셸 이스케이프 후 공백으로 join) > 평문(이스케이프 안 함 — 실행할 명령일 수 있음). 코드
     // 표현은 옮기지 않고 maru 독립 구현이다. 이미지를 인라인으로 그리지는 않는다(경로만 — 그래픽 프로토콜은 별도).
-    static let dropTypes: Set<NSPasteboard.PasteboardType> = [.string, .fileURL, .URL, .png, .tiff, osrDragType]
+    static let dropTypes: Set<NSPasteboard.PasteboardType> = [.string, .fileURL, .URL, .png, .tiff, osrDragType, tabDragType]
     /// maru 의 Chromium 탭에서 시작한 끌기의 표지(W6d② — 값은 끌기 번호). 페이지가 사용자 정의 형식만 넣은 끌기도 maru 안에서는
     /// 받아야 해서 등록한다(터미널 드롭은 이것만 있으면 넣을 것이 없어 거절된다).
+    // 붙여넣기판에는 대화 내용이나 이동 권한을 담지 않는다. 같은 앱의 실제 원본 뷰를 다시 확인한다.
+    static let tabDragType = NSPasteboard.PasteboardType("org.maru.surface-tab")
+    fileprivate var movingTab: UInt64 = 0
+    private var tabHighlight: CALayer?
+    private func highlightTab(_ on: Bool) {
+        if !on {
+            tabHighlight?.removeFromSuperlayer()
+            tabHighlight = nil
+        } else if tabHighlight == nil {
+            let outline = CALayer()
+            outline.frame = bounds.insetBy(dx: 2, dy: 2)
+            outline.borderWidth = 3
+            outline.borderColor = NSColor.controlAccentColor.cgColor
+            layer?.addSublayer(outline)
+            tabHighlight = outline
+        }
+    }
     static let osrDragType = NSPasteboard.PasteboardType("org.maru.osr-drag")
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         // W6d①: 끌어 온 것을 한 번 싣는다 — 포인터가 Chromium 탭 본문에 들어가면 그 페이지에 넘긴다.
+        if sender.draggingPasteboard.types?.contains(Self.tabDragType) == true { return dragOperation(sender) }
         controller?.beginOsrDrag(sender, in: self)
         return dragOperation(sender)
     }
@@ -353,6 +371,11 @@ final class MaruMetalTerminalView: NSView, @preconcurrency NSTextInputClient {
     }
 
     private func dragOperation(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        if sender.draggingPasteboard.types?.contains(Self.tabDragType) == true {
+            let ok = controller?.transferTab(sender, into: self, commit: false) == true
+            highlightTab(ok)
+            return ok ? .move : []
+        }
         if let web = controller?.osrDragUpdate(sender, in: self) { return web }
         guard let types = sender.draggingPasteboard.types,
               !Set(types).isDisjoint(with: Self.dropTypes) else { return [] }
@@ -365,10 +388,14 @@ final class MaruMetalTerminalView: NSView, @preconcurrency NSTextInputClient {
     }
 
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        highlightTab(false)
+        if sender?.draggingPasteboard.types?.contains(Self.tabDragType) == true { return }
         controller?.osrDragExit(in: self)
     }
 
     override func draggingEnded(_ sender: any NSDraggingInfo) {
+        highlightTab(false)
+        if sender.draggingPasteboard.types?.contains(Self.tabDragType) == true { return }
         controller?.endOsrDrag(in: self)
     }
 
@@ -379,6 +406,10 @@ final class MaruMetalTerminalView: NSView, @preconcurrency NSTextInputClient {
         // 그 규칙에 드롭을 합류시킨다 — 확정은 삽입 **전**에 하므로 조합 글자가 드롭 내용보다 앞에 온다.
         guard commitMarkedTextIfComposing() else { return false }
         // W6d①: Chromium 탭 본문이면 그 페이지에 놓는다(받을지는 페이지가 정한다). 본문이 아니면 아래 터미널 드롭으로.
+        if sender.draggingPasteboard.types?.contains(Self.tabDragType) == true {
+            highlightTab(false)
+            return controller?.transferTab(sender, into: self, commit: true) ?? false
+        }
         if let web = controller?.osrDragDrop(sender, in: self) { return web }
         // 내용 추출·삽입은 paste 로직을 가진 controller에 위임한다(클립보드 paste와 같은 경로 재사용 — keyDown이
         // handleKeyDown에 위임하는 것과 동형). 세션/PTY 접근은 controller가 소유한다. 드롭 지점(창 좌표)과 **이 뷰**를
@@ -1051,6 +1082,9 @@ final class MaruMetalTerminalView: NSView, @preconcurrency NSTextInputClient {
     override func mouseDragged(with event: NSEvent) {
         lastLeftMouseEvent = event
         controller?.handleMouse(event, kind: 2, in: self)
+        if movingTab == 0, !bounds.contains(convert(event.locationInWindow, from: nil)) {
+            controller?.beginTabTransfer(event, from: self)
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -7377,7 +7411,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     /// 인덱스 → 실제 창 매핑을 만들어(M3e 활성 창 focus) 창별 spawn 실패로 windows 배열이 compact돼도 정확한 창을
     /// 고를 수 있게 한다.
     @discardableResult
-    private func createTerminalWindow(applyingWorkspace ws: (text: String, index: Int)?) -> TerminalSurface? {
+    private func createTerminalWindow(applyingWorkspace ws: (text: String, index: Int)?,
+                                      adopting: ((TerminalSurface) -> Bool)? = nil) -> TerminalSurface? {
         let surface = makeTerminalSurface()
         windows.append(surface)
         var ok = false
@@ -7389,10 +7424,13 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
             // 여러 창이 정확히 겹치지 않게 생성 순서대로 살짝 cascade.
             let offset = CGFloat((windows.count - 1) * 26)
             window.setFrameOrigin(NSPoint(x: window.frame.minX + offset, y: window.frame.minY - offset))
-            window.makeKeyAndOrderFront(nil)
-            focusTerminalView(window)
+            // 창 밖 드롭은 이동이 확정될 때까지 원본 창의 포커스와 제스처를 유지한다.
+            if adopting == nil {
+                window.makeKeyAndOrderFront(nil)
+                focusTerminalView(window)
+            }
             setupMetalRenderer()
-            guard createSessionForActiveSurface(smokeMode: false, deferInitialSurface: ws != nil) else {
+            guard createSessionForActiveSurface(smokeMode: false, deferInitialSurface: ws != nil || adopting != nil) else {
                 fputs("maru: window create failed at session bootstrap\n", stderr)
                 return
             }
@@ -7400,6 +7438,7 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
                let session = surface.appSession {
                 maru_macos_app_session_set_workspace_checkpoint_failure(session, workspaceCheckpointFailureNotice)
             }
+            if let adopting, !adopting(surface) { return }
             if let ws {
                 // 복원 적용 실패인데 default 셸 창을 성공으로 등록하면 persistent runtime 단절을 숨기고 다음 Quit에서
                 // 원래 checkpoint까지 덮는다. 실패 창은 즉시 teardown하고 caller가 incomplete로 기록한다.
@@ -9309,6 +9348,77 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
 
     // 마우스 좌표를 backing 픽셀(좌상단 원점)로 환산해 Zig 선택 모델에 넘긴다(kind 1=down/2=drag/3=up). 그 view 의 창 세션으로 —
     // 창이 뒤에 있을 때의 첫 누름(W6g)은 그 창이 아직 key 가 아닐 때 온다.
+    func beginTabTransfer(_ event: NSEvent, from view: MaruMetalTerminalView) {
+        guard !smokeMode, let session = surfaceForWindow(view.window)?.appSession else { return }
+        let id = maru_macos_app_session_drag_tab_id(session)
+        guard id != 0 else { return }
+        view.movingTab = id
+        let item = NSPasteboardItem()
+        item.setString("tab", forType: MaruMetalTerminalView.tabDragType)
+        let dragging = NSDraggingItem(pasteboardWriter: item)
+        let point = view.convert(event.locationInWindow, from: nil)
+        let size = NSSize(width: 112, height: 28)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.windowBackgroundColor.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).fill()
+            ("Maru" as NSString).draw(at: NSPoint(x: 40, y: 6), withAttributes: [.foregroundColor: NSColor.labelColor])
+            return true
+        }
+        dragging.setDraggingFrame(NSRect(x: point.x - 56, y: point.y - 14, width: 112, height: 28), contents: image)
+        let drag = view.beginDraggingSession(with: [dragging], event: event, source: view)
+        drag.animatesToStartingPositionsOnCancelOrFail = false
+    }
+
+    func transferTab(_ sender: any NSDraggingInfo, into view: MaruMetalTerminalView, commit: Bool) -> Bool {
+        guard let source = sender.draggingSource as? MaruMetalTerminalView, source.movingTab != 0,
+              let src = surfaceForWindow(source.window), let left = src.appSession,
+              let dst = surfaceForWindow(view.window), let right = dst.appSession,
+              maru_macos_app_session_drag_tab_id(left) == source.movingTab else { return false }
+        let p = backingPx(view.convert(sender.draggingLocation, from: nil), in: view)
+        guard maru_macos_app_session_tab_accepts(right, p.x, p.y) != 0 else { return false }
+        if !commit { return true }
+        var result = MaruAppHostMoveResult()
+        guard maru_macos_app_session_drop_tab(left, right, source.movingTab, p.x, p.y, &result) == 0 else { return false }
+        if src !== dst { finishCrossWindowMove(result, from: src, into: dst) }
+        return true
+    }
+
+    func finishTabTransfer(from view: MaruMetalTerminalView, at point: NSPoint, operation: NSDragOperation) {
+        let id = view.movingTab
+        view.movingTab = 0
+        guard operation.isEmpty, let src = surfaceForWindow(view.window), let left = src.appSession else { return }
+        var result = MaruAppHostMoveResult()
+        // AppKit은 Esc와 받는 뷰가 없는 곳 모두 빈 결과를 준다. 실제로 버튼을 놓았고
+        // 기존 창 영역 밖일 때만 새 창을 만든다. 거부된 드롭은 원래 탭을 그대로 둔다.
+        guard NSEvent.pressedMouseButtons & 1 == 0, NSApp.currentEvent?.type != .keyDown,
+              NSScreen.screens.contains(where: { $0.visibleFrame.contains(point) }),
+              !NSApp.windows.contains(where: { $0.isVisible && !$0.ignoresMouseEvents && $0.frame.contains(point) }),
+              maru_macos_app_session_drag_tab_id(left) == id else {
+            _ = maru_macos_app_session_drop_tab(left, nil, id, 0, 0, &result)
+            return
+        }
+        detachTab(id, from: src, at: point)
+    }
+
+    private func detachTab(_ id: UInt64, from src: TerminalSurface, at point: NSPoint) {
+        guard let left = src.appSession else { return }
+        var result = MaruAppHostMoveResult()
+        guard let dst = createTerminalWindow(applyingWorkspace: nil, adopting: { target in
+                  guard let right = target.appSession else { return false }
+                  return maru_macos_app_session_drop_tab(left, right, id, 0, 0, &result) == 0
+              }) else {
+            _ = maru_macos_app_session_drop_tab(left, nil, id, 0, 0, &result)
+            return
+        }
+        if let window = dst.window {
+            var frame = window.frame
+            frame.origin = NSPoint(x: point.x - frame.width / 2, y: point.y - frame.height + 18)
+            window.setFrame(clampFrameToVisibleScreens(frame), display: true)
+            focusTerminalView(window)
+        }
+        finishCrossWindowMove(result, from: src, into: dst)
+    }
+
     func handleMouse(_ event: NSEvent, kind: Int32, in view: NSView) {
         withSurface(surfaceForView(view)) { handleMouseInSurface(event, kind: kind, in: view) }
     }
@@ -9934,6 +10044,46 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
     private var assistiveObservers: [NSKeyValueObservation] = []
     private var testSurface: TerminalSurface?
 
+    // 격리 앱에서만 호출한다. 실제 탭을 눌러 분리하고 AppKit 목적지에 다시 놓는다.
+    // OS 포인터와 일반 붙여넣기판은 움직이지 않고 끌기 정보만 대신 만든다.
+    private func testTabTransfer() {
+        func press(_ owner: TerminalSurface) -> UInt64? {
+            var probe = MaruAppHostDividerSmokeProbe()
+            guard let session = owner.appSession, let view = owner.view, let window = owner.window,
+                  maru_macos_app_session_divider_smoke_probe(session, &probe) == Self.statusOK,
+                  probe.tab_bar_present != 0 else { return nil }
+            let scale = archiveSmokeRenderScale(window)
+            let local = NSPoint(x: CGFloat(probe.tab_first_x_px) / scale, y: view.bounds.height - CGFloat(probe.tab_bar_y_px) / scale)
+            guard let down = NSEvent.mouseEvent(with: .leftMouseDown, location: view.convert(local, to: nil), modifierFlags: [],
+                                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return nil }
+            view.mouseDown(with: down)
+            let id = maru_macos_app_session_drag_tab_id(session)
+            return id == 0 ? nil : id
+        }
+        guard let original = primary, let originalView = original.view, let window = original.window,
+              let session = original.appSession, let id = press(original) else { return Self.testReport("transfer no-source") }
+        detachTab(id, from: original, at: NSPoint(x: window.frame.midX, y: window.frame.midY))
+        guard let detached = windows.last, detached !== original, let source = detached.view,
+              press(detached) == id else { return Self.testReport("transfer no-detach") }
+        source.movingTab = id
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+        pb.setString("tab", forType: MaruMetalTerminalView.tabDragType)
+        let info = TestDraggingInfo(window: window, pasteboard: pb)
+        var probe = MaruAppHostDividerSmokeProbe()
+        guard maru_macos_app_session_divider_smoke_probe(session, &probe) == Self.statusOK else { return }
+        let scale = archiveSmokeRenderScale(window)
+        let point = NSPoint(x: CGFloat(probe.tab_first_x_px) / scale, y: originalView.bounds.height - CGFloat(probe.tab_bar_y_px) / scale)
+        info.location = originalView.convert(point, to: nil)
+        guard originalView.draggingEntered(info).isEmpty else { return Self.testReport("transfer foreign-source") }
+        info.source = source
+        let dropped = originalView.draggingUpdated(info) == .move && originalView.prepareForDragOperation(info) && originalView.performDragOperation(info)
+        originalView.draggingEnded(info)
+        _ = maru_macos_app_session_divider_smoke_probe(session, &probe)
+        Self.testReport("transfer dropped=\(dropped) same=\(probe.tab_model_first_id == id) windows=\(windows.count) tabs=\(probe.tab_count)")
+    }
+
     private func runOsrTestInput(_ lines: [[String]], _ index: Int) {
         guard index < lines.count else { return }
         let line = lines[index]
@@ -9960,6 +10110,8 @@ final class MaruAppHostController: NSObject, NSApplicationDelegate, NSWindowDele
                 return ((fx * view.bounds.width + dx) * scale, (fy * view.bounds.height + dy) * scale)
             }
             switch line[0] {
+            case "tab-transfer":
+                if ProcessInfo.processInfo.environment["MARU_AGENT_HUB_APP_TEST"] == "1" { testTabTransfer() }
             case "inspect-main-capture" where line.count >= 2:
                 if let renderer = metalRenderer { _ = maru_metal_renderer_request_test_capture(renderer, line[1]); metalNeedsRedraw = true; drawMetalFrame() }
             case "inspect-drag" where line.count >= 3:
@@ -18460,10 +18612,15 @@ final class OsrImagePromiseDelegate: NSObject, NSFilePromiseProviderDelegate {
 // W6d②: Chromium 탭에서 시작한 끌기의 소스 — 허용 동작은 페이지가 정했고, 끝나면 controller 가 sidecar 에 답한다.
 extension MaruMetalTerminalView: NSDraggingSource {
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        controller?.osrDragOutMask() ?? []
+        if movingTab != 0 { return context == .withinApplication ? .move : [] }
+        return controller?.osrDragOutMask() ?? []
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        if movingTab != 0 {
+            controller?.finishTabTransfer(from: self, at: screenPoint, operation: operation)
+            return
+        }
         controller?.osrDragOutEnded(at: screenPoint, operation: operation)
     }
 }

@@ -87,6 +87,7 @@ pub const Prepared = struct {
         term.rt.editorDocument().opened.?.disk_hash = editor.contentHash(self.bytes);
         session.metal_dirty = true;
         _ = lsp.noteSaved(session, term, self.content());
+        @import("../task_chief.zig").noteSaved(self.path);
         if (maru.session.editor.conflict.hasUnresolved(term.rt.editor_lines)) {
             if (late) session.showResponseNotice(.editor_conflict_markers_remain, &.{}) else session.showNoticeKey(.editor_conflict_markers_remain);
         }

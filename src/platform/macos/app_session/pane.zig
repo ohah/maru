@@ -298,6 +298,20 @@ pub fn createRestoredTerm(self: *AppSession, sm: maru.session.workspace.Surface)
     // RB2: 저장 파일이 알던 이어갈 에이전트를 **보류 신원**으로 옮긴다(재접속·부활 모두). 묘비는 그 안에서 도는 것이 없다.
     if (!term.rt.ended_placeholder) {
         agent_ops.rememberSavedResume(term, sm.agent_resume);
+        term.rt.task_link = sm.task_link;
+        term.rt.restore_orders = sm.task_link != 0 and sm.agent_resume != null;
+        // 호스트가 없던 칸은 재접속 없이 새 셸만 뜬다. 그 셸에서 나중에 띄운 AI에
+        // 전 대화의 부탁이 가지 않게 하고, 총괄은 사용자가 직접 누르면 이을 수 있게 둔다.
+        const shell_only = !hasRuntimeIdentity(sm) and !self.restore_reboot_proven;
+        if (shell_only) term.rt.restore_orders = false;
+        const previous = sm.task_ended orelse if (shell_only) sm.agent_resume else null;
+        if (sm.task != null and sm.task.?.chief and (sm.agent_resume == null or shell_only)) {
+            if (previous) |ended| if (ended.valid()) {
+                term.rt.ended_talk_provider = ended.provider;
+                term.rt.ended_talk_len = @intCast(ended.session_id.len);
+                @memcpy(term.rt.ended_talk_buf[0..ended.session_id.len], ended.session_id);
+            };
+        }
         if (sm.task) |mark| term.task.restore(mark); // 앱을 꺼 둔 사이에 끝난 일도 안 본 결과로 뜬다
     }
     return term;

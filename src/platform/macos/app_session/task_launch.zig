@@ -315,6 +315,7 @@ pub fn noteTermExited(self: *AppSession, term: *Term) void {
 /// `pump` 가 정한다.
 pub fn noteTermClosing(self: *AppSession, term: *Term) void {
     if (term.kind != .terminal or quitting()) return;
+    task_chief.forgetClosed(self, term);
     var buf: PathBuf = undefined;
     const folder = taskFolder(self, term, &buf) orelse return;
     for (cleanups.items) |item| if (item.surface == term.surface.id) return;

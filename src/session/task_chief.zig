@@ -58,7 +58,7 @@ pub const Notes = struct {
 /// 지침이나 기억 하나의 크기(글자로 16,000 자쯤).
 pub const max_notes_bytes = 48 * 1024;
 
-fn notesText(a: std.mem.Allocator, notes: Notes) ![]const u8 {
+pub fn notesText(a: std.mem.Allocator, notes: Notes) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     const rules = std.mem.trim(u8, notes.instructions, " \t\r\n");
     const facts = std.mem.trim(u8, notes.memory, " \t\r\n");

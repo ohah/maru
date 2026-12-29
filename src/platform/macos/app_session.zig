@@ -370,7 +370,7 @@ fn navButtonAt(x_px: f64, band_x: u32, cw: u32) ?NavButton {
 // v264: browser.permission — maru_macos_app_session_take_osr_agent_allow (an agent-allowed permission request; Swift answers it through the same path as the sheet's Allow button).
 // v265: site permissions window — maru_macos_site_permissions_{refresh,generation,state,count,row,reset,text,footer}.
 // v274: maru_macos_app_session_open_clicked_path (a clicked file link opens at its `:line`).
-pub const abi_version: u32 = 274;
+pub const abi_version: u32 = 275;
 // 166: CIM4b — MaruAppHostDividerSmokeProbe 끝에 탭 드래그 관측 8필드(tab_bar_present/tab_count/tab_first_x_px/
 // tab_slot_w_px/tab_bar_y_px/tab_drag_active/tab_visible_first_id/tab_model_first_id) 추가. 기존 필드 offset과
 // export 시그니처는 불변이지만 **레코드가 40바이트 커진다** — Swift는 이 구조체를 자기 스택에 잡고 Zig가 채우므로,
@@ -2588,6 +2588,12 @@ const TermRuntime = struct {
     ended_talk_provider: ?maru.session.agent_session_archive.Provider = null,
     ended_talk_buf: [maru.session.agent_session_archive.max_session_id_bytes]u8 = undefined,
     ended_talk_len: u8 = 0,
+    /// Surface 번호는 앱을 다시 켜면 달라진다. 창을 옮겨도 유지되는 임의의 번호로 부탁을 잇는다.
+    task_link: u64 = 0,
+    registered_lead: u64 = 0,
+    restore_orders: bool = false,
+    orders_on_disk: bool = false,
+    project_changed: bool = false,
     /// **커널 cwd 폴백 캐시(Term별)** — OSC 7이 빈 Term의 cwd를 `proc_pidinfo`로 물어본 결과
     /// (docs/editor-surface-dock.md §3.5). `proc_pidinfo`는 syscall이라 매 프레임 부를 수 없어 저주기로만
     /// 갱신하고 그 사이에는 이 값을 그대로 쓴다. 경로 길이는 `PATH_MAX`로 정해져 있으므로 인라인 배열이다 —
@@ -62201,6 +62207,68 @@ const LeadStage = struct {
     }
 };
 
+test "agent hub native lead conversation: 대화 신원을 확인하고 기다리던 말과 후속 지시만 한 번 복원한다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var stage = try LeadStage.init(a);
+    defer stage.deinit(a);
+    const s = stage.session;
+    var buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (s.config_path_buffer) |old| a.free(old);
+    s.config_path_buffer = try std.fmt.allocPrint(a, "{s}/config", .{buf[0..try tmp.dir.realPath(std.testing.io, &buf)]});
+    const t = stage.task;
+    const id = t.surface.id;
+    const chief = task_chief_ops;
+    stage.become(t, .running);
+    const talk = maru.session.workspace.AgentResume{ .provider = .claude, .session_id = "local-task" };
+    agent_ops.rememberSavedResume(t, talk);
+    _ = try stage.call(stage.chief, "tasks.send", .{ .id = id, .text = "continue" });
+    _ = try stage.call(stage.chief, "tasks.followUp", .{ .id = id, .note = "verify" });
+    chief.mergeLater(t);
+    const lead_talk = maru.session.workspace.AgentResume{ .provider = .codex, .session_id = "lead-thread" };
+    _ = try chief.saveOrders(s, stage.chief, lead_talk);
+    try std.testing.expectEqual(@as(?u32, 0), chief.savedBundle(s, lead_talk));
+    try std.testing.expect(chief.savedBundle(s, .{ .provider = .claude, .session_id = "lead-thread" }) == null);
+    try std.testing.expect(try chief.saveOrders(s, t, talk) != 0);
+    chief.clearForTest();
+    t.task.wrap = .none;
+    try chief.restoreOrders(s, t);
+    try std.testing.expect(t.task.wrap == .merge);
+    chief.mergeLater(t);
+    try std.testing.expect(std.mem.endsWith(u8, chief.pendingFor(id).?, "continue"));
+    stage.become(t, .idle);
+    chief.pump(s);
+    stage.become(t, .running);
+    chief.pump(s);
+    stage.become(t, .idle);
+    chief.pump(s);
+    try std.testing.expect(std.mem.endsWith(u8, chief.pendingFor(stage.chief.surface.id).?, "verify"));
+    chief.clearForTest();
+    try chief.restoreOrders(s, t);
+    try std.testing.expect(chief.pendingFor(id) == null and t.task.wrap == .none);
+
+    // 다른 대화를 띄운 같은 터미널에는 보내지 않는다.
+    stage.become(t, .running);
+    _ = try stage.call(stage.chief, "tasks.send", .{ .id = id, .text = "secret" });
+    _ = try chief.saveOrders(s, t, .{ .provider = .claude, .session_id = "different" });
+    chief.clearForTest();
+    try chief.restoreOrders(s, t);
+    try std.testing.expect(chief.pendingFor(id) == null);
+
+    // 사용자가 꺼 둔 총괄은 새 앱에서도 꺼져 있으며 그 대화만 명시적으로 이을 수 있다.
+    const stopped = try pane_ops.createRestoredTerm(s, .{
+        .cols = 80,
+        .rows = 25,
+        .task_ended = lead_talk,
+        .task = .{ .launched = true, .ran = true, .chief = true, .provider = .codex },
+    });
+    defer term_ops.destroyTerm(s, stopped);
+    try std.testing.expectEqualStrings("lead-thread", agent_ops.endedTalk(stopped, .codex));
+    try std.testing.expect(agent_ops.endedTalk(stopped, .claude).len == 0 and stopped.agent_kind == .none);
+}
+
 test "agent hub native lead conversation: 맨 위 한 줄에서 열고, 프로젝트 이름은 같은 대화에 그 프로젝트만 보인다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;
@@ -62760,6 +62828,18 @@ test "agent hub native lead conversation: 폴더들을 모아 프로젝트를 �
     try std.testing.expectEqualStrings("plan.md", changed.get("files").?.array.items[0].string);
     const api = try std.fmt.allocPrint(arena, "{s}/api", .{dir});
     const given = task_chief_ops.notes(session, arena, api);
+    stage.task.task.launched = true;
+    stage.become(stage.task, .blocked);
+    try made.edit(session, id, .{ .goal = "잠깐" });
+    try made.edit(session, id, .{ .goal = "연말까지" });
+    try std.testing.expect(stage.task.rt.project_changed and lead.rt.project_changed and !other.rt.project_changed);
+    task_chief_ops.pump(session);
+    try std.testing.expect(task_chief_ops.pendingFor(stage.task.surface.id) == null);
+    stage.become(stage.task, .idle);
+    task_chief_ops.pump(session);
+    const update = task_chief_ops.pendingFor(stage.task.surface.id).?;
+    try std.testing.expect(std.mem.indexOf(u8, update, "연말까지") != null and std.mem.indexOf(u8, update, "잠깐") == null);
+    try std.testing.expect(!stage.task.rt.project_changed);
     try std.testing.expectEqualStrings("한국어로", given.instructions);
     for ([_][]const u8{ "회사 일", "연말까지", "plan.md" }) |part| try std.testing.expect(std.mem.indexOf(u8, given.about, part) != null);
     try std.testing.expect(given.files_dir.len > 0 and task_chief_ops.notes(session, arena, dir).about.len == 0);
@@ -77841,6 +77921,63 @@ fn addMoveTestWorkspace(session: *AppSession, title: []const u8) !void {
         title,
         "sh",
     );
+}
+
+test "agent hub native 탭 이동: 밖에 놓으면 셸을 더 띄우지 않고 창을 만들고, 탭 막대와 분할도 PTY를 보존한다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const transfer = @import("app_session/tab_transfer.zig");
+    const helper = struct {
+        fn drag(s: *AppSession) !void {
+            const pane = pane_ops.activePane(s);
+            s.beginPointerGesture(.{ .terminal_tab = .{ .pane = pane, .index = pane.active_term } });
+            try std.testing.expect(tab_ops.beginTabDragOrder(s, pane, pane.active_term));
+        }
+    };
+    const a = std.testing.allocator;
+    const src = try initSmokeSessionSized(a);
+    defer a.destroy(src);
+    defer src.deinit();
+    const dst = try initSmokeSessionSized(a);
+    defer a.destroy(dst);
+    defer dst.deinit();
+    const empty = try a.create(AppSession);
+    defer a.destroy(empty);
+    try empty.init(std.Io.Threaded.global_single_threaded.io(), a, .{
+        .abi_version = abi_version,
+        .cols = 20,
+        .rows = 5,
+        .queue_capacity = 16,
+        .command_kind = @backingInt(CommandKind.controlled_smoke),
+        .defer_initial_surface = 1,
+    });
+    defer empty.deinit();
+    try addMoveTestWorkspace(src, "moving");
+    const term = pane_ops.activePane(src).activeTerm();
+    const id = term.surface.id;
+    const slot = src.live_registry.findBySurface(id).?;
+    const count = src.live_registry.entries.items.len;
+    const bar = (pane_ops.paneBarForLeaf(dst, pane_ops.activePane(dst)) orelse return error.NoTabBar).tabs;
+    var ids: [1]u64 = undefined;
+    try helper.drag(src);
+    try std.testing.expectEqual(id, transfer.dragging(src));
+    try std.testing.expectError(error.InvalidCoordinate, transfer.move(src, dst, id, -1, -1, &ids));
+    try std.testing.expectError(error.UnsupportedMove, transfer.move(src, dst, id + 1, 0, 0, &ids));
+    try std.testing.expect(src.ownsSurface(id) and !dst.ownsSurface(id));
+    const first = try transfer.move(src, dst, id, @floatFromInt(bar.x + 2), @floatFromInt(bar.y + 2), &ids);
+    try std.testing.expect(!first.source_window_closed and !src.ownsSurface(id));
+    try std.testing.expect(pane_ops.activePane(dst).terms.items.len == 2 and pane_ops.activePane(dst).activeTerm() == term);
+    try helper.drag(dst);
+    const body = src.termRect();
+    _ = try transfer.move(dst, src, id, @floatFromInt(body.x + 2), @floatFromInt(body.y + body.h / 2), &ids);
+    try std.testing.expect(tab_ops.activeTab(src).panes.items.len == 2 and pane_ops.activePane(src).activeTerm() == term);
+    try helper.drag(src);
+    _ = try transfer.move(src, empty, id, 0, 0, &ids);
+    try std.testing.expect(empty.surface_initialized and empty.totalSurfaceCount() == 1);
+    try std.testing.expect(tab_ops.activeTab(src).panes.items.len == 1);
+    try std.testing.expect(empty.live_registry.entries.items.len == count and empty.live_registry.findBySurface(id).? == slot);
+    try helper.drag(empty);
+    const last = try transfer.move(empty, dst, id, @floatFromInt(bar.x + 3), @floatFromInt(bar.y + 2), &ids);
+    try std.testing.expect(last.source_window_closed and empty.ended_seen and dst.ownsSurface(id));
 }
 
 test "M3d-2a-i moveWorkspaceToSession: cross-window 무재시작(동일 *LiveSurface·live_pty·surface·스크롤백·재시작0) + 양창 정합 + outcome" {

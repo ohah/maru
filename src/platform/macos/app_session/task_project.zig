@@ -99,6 +99,7 @@ pub fn create(self: *AppSession, name: []const u8, goal: []const u8, folders: []
     try next.appendSlice(a, now.items);
     try next.append(a, .{ .id = id, .name = name, .goal = goal, .folders = folders });
     try put(self, id + 1, next.items);
+    task_chief.projectChanged(id, &.{});
     for ([_]task_chief.Note{ .instructions, .memory }) |note| {
         var text: std.ArrayList(u8) = .empty;
         for (old.items) |one| if (one[0] == note) try text.print(a, "{s}{s}", .{ if (text.items.len > 0) "\n\n" else "", std.mem.trim(u8, one[1], "\n") });
@@ -151,8 +152,20 @@ pub fn edit(self: *AppSession, id: u32, to: Edit) !void {
     }
     // `put` 이 앞의 글을 놓으므로 새 이름도 여기 옮겨 둔다.
     const name = try a.dupe(u8, e.name);
+    // 저장하면 앞의 캐시가 사라진다. 빠진 폴더에도 이전 지침을 지우라고 알려야 한다.
+    const before = get(self, id).?;
+    const changed = !std.mem.eql(u8, before.name, e.name) or !std.mem.eql(u8, before.goal, e.goal) or
+        before.archived != e.archived or !sameFolders(before.folders, e.folders);
+    var old: std.ArrayList([]const u8) = .empty;
+    if (changed) for (before.folders) |folder| try old.append(a, try a.dupe(u8, folder));
     try put(self, now.next_id, next);
+    if (changed) task_chief.projectChanged(id, old.items);
     if (was.len > 0 and !std.mem.eql(u8, was, name)) try @import("task_schedule.zig").renameProject(self, was, name);
+}
+fn sameFolders(x: []const []const u8, y: []const []const u8) bool {
+    if (x.len != y.len) return false;
+    for (x, y) |left, right| if (!std.mem.eql(u8, left, right)) return false;
+    return true;
 }
 /// 폴더를 넣거나(없으면) 뺀다(있으면).
 pub fn toggleFolder(self: *AppSession, id: u32, folder: []const u8) !void {
@@ -179,11 +192,13 @@ pub fn addFile(self: *AppSession, a: std.mem.Allocator, id: u32, path: []const u
     const at = try filesDir(self, a, id);
     try std.Io.Dir.cwd().createDirPath(self.io, at);
     try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/{s}", .{ at, name }), .data = text });
+    task_chief.projectChanged(id, &.{});
     self.metal_dirty = true;
 }
 pub fn removeFile(self: *AppSession, a: std.mem.Allocator, id: u32, name: []const u8) !void {
     if (name.len == 0 or name[0] == '.' or std.mem.indexOfScalar(u8, name, '/') != null) return error.NoSuchFile;
     std.Io.Dir.cwd().deleteFile(self.io, try std.fmt.allocPrint(a, "{s}/{s}", .{ try filesDir(self, a, id), name })) catch return error.NoSuchFile;
+    task_chief.projectChanged(id, &.{});
     self.metal_dirty = true;
 }
 

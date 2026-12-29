@@ -158,6 +158,11 @@ pub fn shellSupportsResumeWrap(shell: []const u8) bool {
 /// 않고, 사용자 로그인 셸에 **인용된 provider argv 한 줄**을 넘긴다(조립은 `AgentResumeLaunch`).
 /// 그 argv는 세션 id뿐 아니라 **기록된 권한 모드**까지 싣는다 — 규칙은 OS-중립 층의 `resumeArgv`가 소유한다.
 pub fn resumeAgentSessionInNewTerm(self: *AppSession, record: *const agent_session_archive_backend.Record) !void {
+    const role = @import("task_chief.zig");
+    const talk = maru.session.workspace.AgentResume{ .provider = record.parsed.provider, .session_id = record.parsed.session_id };
+    if (role.savedBundle(self, talk)) |bundle| {
+        return role.openArchived(self, bundle, .{ .provider = talk.provider, .session_id = talk.session_id, .permission = record.parsed.permission, .model = record.parsed.model });
+    }
     const pane = pane_ops.activePane(self);
     const size = layout_math.gridFromRectPx(self.cell_width_px, self.cell_height_px, self.active_pane_rect.w, self.active_pane_rect.h);
     var cfg = self.new_tab_config;
@@ -647,6 +652,7 @@ pub fn noteAgentKind(self: *AppSession, term: *Term, kind: AgentKind, displayed:
     // 판정보다 먼저 올 수 있어, 지우면 방금 받은 새 신원을 잃는다.
     if (prev != .none) {
         rememberEndedTalk(term, if (prev == .codex) .codex else .claude);
+        @import("task_chief.zig").agentEnded(self, term);
         term.hook.transcript.setIdentity("");
         forgetSavedResume(term);
     }

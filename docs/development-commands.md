@@ -99,6 +99,16 @@ semantic·inlay·symbols·fold·highlight의 auxiliary/primary 종료, 재시작
 실제 fake subprocess의 두 root 요청 충돌, Save As 선행 저장과 닫힌 원본의 알림을 검사하며,
 직접 응답 주입·기존 방어의 소스 감사·미검증 경계는 [감사 계획](plans/lsp-save-and-response-audit.md)을 따른다.
 
+### 총괄 대화와 창 이동 검증
+
+`zig build macos-app-build`로 앱을 빌드한 뒤 아래 명령을 각각 실행한다. 출력 경로는 매번 새 디렉터리로 정한다.
+
+- `python3 tools/test-tab-transfer-app.py --output /tmp/maru-tab-run`은 격리한 앱의 탭을 새 창으로 분리하고 원래 창으로 되돌린다. 실제 AppKit 창과 PTY를 쓰고 드래그 정보는 시험에서 만든다.
+- `zig build macos-tab-drag-smoke`는 창 안의 재정렬과 취소를 확인한다.
+- `python3 tools/test-task-chief-live.py --lead codex --worker claude --output /tmp/maru-lead-run`은 **실제 계정과 모델 사용량**을 쓰는 선택 시험이다.
+  각 역할에 `claude` 또는 `codex`를 지정한다. 격리한 앱에서 총괄을 열고 비대화형 CLI로 프로젝트 생성, 예약 등록·조회·취소, 작업 실행과 목표 전달을 확인한다.
+  결과 로그에 대화와 로컬 경로가 있으므로 공개하지 않는다. 대화형 CLI의 승인 화면이나 키 입력은 이 시험이 확인하지 않는다.
+
 ### 원격 pane 대표 선택
 
 `mise exec -- zig build test-remote-pane-selection-contract test-remote-pane-selection -j2`와

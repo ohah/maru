@@ -1505,7 +1505,22 @@ pub fn captureWorkspaceTabWithEditors(self: *AppSession, arena: std.mem.Allocato
                 runtime_host_id = try std.fmt.allocPrint(arena, "{x:0>32}", .{runtime_host});
                 runtime_id = try arena.dupe(u8, &rid);
             }
+            // 복원 직후 프로세스를 아직 확인하지 못한 첫 체크포인트가 대화 번호를 지우지 않게 한다.
+            const active_talk: ?maru.session.workspace.AgentResume = if (term.rt.restore_orders and term.agent_kind == .none and term.rt.saved_resume_provider != null)
+                .{ .provider = term.rt.saved_resume_provider.?, .session_id = term.rt.saved_resume_id_buf[0..term.rt.saved_resume_id_len] }
+            else
+                agent_ops.resumableAgentOf(self, term);
+            const chief = @import("task_chief.zig");
+            const link = chief.saveOrders(self, term, active_talk) catch |err| blk: {
+                std.log.warn("task continuity: {s}", .{@errorName(err)});
+                break :blk term.rt.task_link;
+            };
             try surfaces.append(arena, .{
+                .task_link = link,
+                .task_ended = if (term.task.chief and term.agent_kind == .none and term.rt.ended_talk_len > 0) .{
+                    .provider = term.rt.ended_talk_provider.?,
+                    .session_id = try arena.dupe(u8, term.rt.ended_talk_buf[0..term.rt.ended_talk_len]),
+                } else null,
                 // custom_name = 사용자 rename(owned, 없으면 ""), title = 자동 제목(OSC). 둘은 별도 필드로 저장한다.
                 .custom_name = try arena.dupe(u8, term.surface.custom_name orelse ""),
                 .title = try arena.dupe(u8, if (term.rt.observation.availability != .unavailable) term.rt.observation.window_title.items else ""),
@@ -1522,7 +1537,7 @@ pub fn captureWorkspaceTabWithEditors(self: *AppSession, arena: std.mem.Allocato
                 .agent_record = if (tab.agent_view == null) term.agent_record else null,
                 // RB2: 로컬 에이전트가 돌고 있으면 그 provider·세션 id(조건은 `resumableAgentOf`). 신원은 Term 버퍼를
                 // 빌리므로 arena 로 복사한다 — checkpoint 는 캡처 뒤 백그라운드에서 직렬화한다.
-                .agent_resume = if (agent_ops.resumableAgentOf(self, term)) |ar| .{
+                .agent_resume = if (active_talk) |ar| .{
                     .provider = ar.provider,
                     .session_id = try arena.dupe(u8, ar.session_id),
                 } else null,

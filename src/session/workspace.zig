@@ -115,6 +115,9 @@ pub const Surface = struct {
     /// P1 이 지운 옛 `agent-kind`·`agent-session` 과는 **다른 키**다 — 이름이 비슷해도 그 값은 몇 달 전 파일에 남은
     /// 다른 계약의 것이라, 읽으면 그때의 세션을 지금 이어가게 된다.
     agent_resume: ?AgentResume = null,
+    /// 끝난 총괄은 사용자가 누를 때만 잇는다. 실행 중인 대화의 자동 부활과 구분한다.
+    task_ended: ?AgentResume = null,
+    task_link: u64 = 0,
     /// 「작업」 목록의 표식(docs/task-list.md) — 안 본 결과·일하던 중·치움·「새 작업」으로 띄움과 제목. 표시에만 쓴다.
     task: ?@import("task_board.zig").Saved = null,
     /// Transcript association when the enclosing tab is an ordinary workspace.
@@ -845,6 +848,12 @@ fn writeSurface(w: *std.Io.Writer, s: Surface) !void {
         try writeEscaped(w, ar.session_id);
         try w.writeByte('"');
     };
+    if (s.task_ended) |ar| if (ar.valid() and s.agent_resume == null) {
+        try w.print(" task-ended=\"{s}:", .{@tagName(ar.provider)});
+        try writeEscaped(w, ar.session_id);
+        try w.writeByte('"');
+    };
+    if (s.task_link != 0) try w.print(" task-link={d}", .{s.task_link});
     if (s.task) |mark| {
         var flags: @import("task_board.zig").Saved.Flags = undefined;
         try w.print(" task=\"{s}:", .{mark.flags(&flags)});
@@ -1526,7 +1535,9 @@ fn parseSurface(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Pa
         .runtime_host_id = runtime_host_id,
         .runtime_id = runtime_id,
         .runtime_state = runtime_state,
-        .agent_resume = try parseAgentResume(a, f),
+        .agent_resume = try parseAgentResume(a, f, "agent-resume"),
+        .task_ended = try parseAgentResume(a, f, "task-ended"),
+        .task_link = if (f.count("task-link") == 1) f.getUint("task-link", u64, 0) catch 0 else 0,
         .task = try parseTaskMark(a, f),
         .agent_record = try parseAgentView(a, f),
         .cols = cols,
@@ -1537,10 +1548,10 @@ fn parseSurface(a: std.mem.Allocator, lines: *LineIter, limits: *ParseLimits) Pa
 /// `agent-resume="<provider>:<session-id>"`(RB2). **못 읽으면 없는 것**이다 — 따옴표 없음·중복·모르는 provider·
 /// 토큰 규칙 위반 모두. `runtime-state` 처럼 checkpoint 를 거부하지 않는 이유는 이 키가 동작을 켜기만 하기
 /// 때문이다: 없으면 셸만 뜨고(지금 동작), BadLine 을 올리면 그 **창 전체**를 잃는다.
-fn parseAgentResume(a: std.mem.Allocator, f: LineFields) std.mem.Allocator.Error!?AgentResume {
-    const field = f.find("agent-resume") orelse return null;
-    if (!field.is_quoted or f.count("agent-resume") != 1) return null;
-    const value = f.getQuoted(a, "agent-resume", "") catch |err| switch (err) {
+fn parseAgentResume(a: std.mem.Allocator, f: LineFields, key: []const u8) std.mem.Allocator.Error!?AgentResume {
+    const field = f.find(key) orelse return null;
+    if (!field.is_quoted or f.count(key) != 1) return null;
+    const value = f.getQuoted(a, key, "") catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
     };
@@ -3544,7 +3555,7 @@ test "RB2-1 surface 줄의 agent-resume: 형식이 맞으면 provider·id 를 �
         // 인자 파서가 플래그로 읽는 모양·빈 값 — 쓰지 않는다.
         .{ .cwd = "/repo", .command = "/bin/zsh", .cols = 80, .rows = 24, .agent_resume = .{ .provider = .claude, .session_id = "-x" } },
         .{ .cwd = "/repo", .command = "/bin/zsh", .cols = 80, .rows = 24, .agent_resume = .{ .provider = .claude, .session_id = "" } },
-        .{ .cwd = "/repo", .command = "/bin/zsh", .cols = 80, .rows = 24 },
+        .{ .cwd = "/repo", .command = "/bin/zsh", .cols = 80, .rows = 24, .task_link = 42, .task_ended = .{ .provider = .codex, .session_id = "old" } },
     };
     const panes = [_]Pane{.{ .surfaces = &surfaces }};
     const tree = [_]TreeNode{.{ .leaf = 0 }};
@@ -3563,6 +3574,8 @@ test "RB2-1 surface 줄의 agent-resume: 형식이 맞으면 provider·id 를 �
     try std.testing.expectEqual(agent_session_archive.Provider.codex, got[1].agent_resume.?.provider);
     try std.testing.expectEqualStrings("rollout.name_2", got[1].agent_resume.?.session_id);
     for (got[2..]) |s| try std.testing.expect(s.agent_resume == null);
+    try std.testing.expectEqual(42, got[4].task_link);
+    try std.testing.expectEqualStrings("old", got[4].task_ended.?.session_id);
 }
 
 test "task board: 작업 표식은 surface 줄로 왕복하고 깨진 값은 그 표식만 잃는다" {

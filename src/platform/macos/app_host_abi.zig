@@ -192,7 +192,7 @@ test "BI1: 못 읽어도 줄은 만든다 — 부재가 같은 혼동을 만들�
 }
 
 test "ABI v192 early app log redirect and pre-session exports match the C header" {
-    try std.testing.expectEqual(@as(u32, 274), abi_version);
+    try std.testing.expectEqual(@as(u32, 275), abi_version);
     const Location = session_mod.web_ops.LocationStatus;
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_POSITION), @backingInt(Location.position));
     try std.testing.expectEqual(@as(u32, c.MARU_OSR_LOCATION_UNAVAILABLE), @backingInt(Location.unavailable));
@@ -515,7 +515,7 @@ test "LW1 마지막 창 정책: 앱을 끝내는 갈래 셋이 설정을 보고,
     try std.testing.expect(std.mem.indexOf(u8, final_begin, "workspaceFinalQuitAllowsFailure = maru_macos_app_quit_end_all() != 0 || windows.isEmpty") != null);
 
     // 새 창: **성공한 뒤에만** 창 0 개 상태를 끈다(실패하면 그대로 남아 Dock 클릭으로 다시 시도한다).
-    const create = try swiftFunctionBody(source, "    private func createTerminalWindow(applyingWorkspace ws: (text: String, index: Int)?) -> TerminalSurface? {");
+    const create = try swiftFunctionBody(source, "    private func createTerminalWindow(applyingWorkspace ws: (text: String, index: Int)?,");
     const cr_fail = std.mem.indexOf(u8, create, "if !ok {") orelse return error.MissingFailBranch;
     const cr_clear = std.mem.indexOf(u8, create, "openWithoutWindows = false") orelse return error.MissingClear;
     try std.testing.expect(cr_fail < cr_clear);
@@ -2176,6 +2176,30 @@ fn moveResultOk(out: *MoveResult, outcome: maru.session.MoveOutcome, moved_count
         .moved_count = @intCast(moved_count),
     };
     return @backingInt(Status.ok);
+}
+
+const tab_transfer = @import("app_session/tab_transfer.zig");
+pub export fn maru_macos_app_session_drag_tab_id(session: ?*AppSession) u64 {
+    return tab_transfer.dragging(session orelse return 0);
+}
+pub export fn maru_macos_app_session_tab_accepts(dst: ?*AppSession, x: f64, y: f64) u32 {
+    return @intFromBool(tab_transfer.accepts(dst orelse return 0, x, y));
+}
+/// 같은 창으로 돌아오면 기존 드롭 경로를 쓴다. 목적지 없음은 Esc나 거부된 드롭이다.
+pub export fn maru_macos_app_session_drop_tab(src: ?*AppSession, dst: ?*AppSession, id: u64, x: f64, y: f64, out: ?*MoveResult) c_int {
+    const s = src orelse return @backingInt(Status.null_out);
+    const o = out orelse return @backingInt(Status.null_out);
+    if (id == 0 or tab_transfer.dragging(s) != id) return moveResultError(o);
+    defer s.cancelPointerGesture();
+    const d = dst orelse return moveResultError(o);
+    if (s == d) {
+        @import("app_session/tab.zig").dropTabAt(s, x, y);
+        o.* = .{ .status = 0, .source_window_closed = 0, .moved_count = 1 };
+        return 0;
+    }
+    var ids: [1]u64 = undefined;
+    const result = tab_transfer.move(s, d, id, x, y, &ids) catch return moveResultError(o);
+    return moveResultOk(o, result, 1);
 }
 
 /// M3d-2a-i cross-window workspace 이동(docs/window-surface-mobility.md §8A.8) — src 세션의 src_index 워크스페이스를 dst

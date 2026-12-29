@@ -621,7 +621,7 @@ pub fn pump(self: *AppSession) void {
     var h = std.hash.Wyhash.init(0);
     for (self.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
         if (term.task.launched and term.agent_kind != .none) term.task.ran = true;
-        if (term.agent_kind == .none) term.task.draft = .{}; // 셸에 친 것이다
+        if (term.agent_kind == .none and !term.rt.restore_orders) term.task.draft = .{}; // 셸에 친 것이다
         const mark = term.task.saved() orelse continue;
         var flags: board.Saved.Flags = undefined;
         h.update(std.mem.asBytes(&term.surface.id));

@@ -337,6 +337,7 @@ pub fn writeNote(self: *AppSession, a: std.mem.Allocator, dir: []const u8, note:
     try cwd.writeFile(self.io, .{ .sub_path = part, .data = text });
     if (task_launch.kindOf(self, path) == .file) try cwd.rename(path, cwd, try std.fmt.allocPrint(a, "{s}.bak", .{path}), self.io);
     try cwd.rename(part, cwd, path, self.io);
+    noteSaved(path);
 }
 /// 총괄 화면의 「고치기」 — 편집기로 연다. 없으면 빈 파일을 만든다.
 pub fn openNote(self: *AppSession, project: u64, note: Note) void {
@@ -520,6 +521,7 @@ fn waitingFor(key: u64) ?*Delivery {
 }
 
 fn queue(key: u64, text: []const u8, from: From) !void {
+    if (windowOf(key)) |f| f.owner.workspaceChanged(.agent_session);
     if (waitingFor(key)) |item| if (item.from == from) {
         if (item.text.len + text.len > max_waiting_bytes) return error.MessageTooLong;
         const joined = try std.mem.concat(gpa, u8, &.{ item.text, "\n", text });
@@ -567,6 +569,13 @@ fn pick(self: *AppSession, term: *Term, item: *Picking) bool {
 
 /// 창의 tick 이 부른다. 자기 창의 터미널에게 갈 것만 나른다.
 pub fn pump(self: *AppSession) void {
+    // 복원이 실패해 버린 창의 부탁을 실행하지 않도록, 창이 등록된 뒤에만 읽는다.
+    for (self.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
+        if (term.rt.restore_orders and term.agent_kind != .none) restoreOrders(self, term) catch {
+            term.rt.restore_orders = false;
+        };
+        if (term.rt.project_changed) refreshProject(self, term) catch {};
+    };
     var p: usize = 0;
     while (p < pickings.items.len) {
         const item = &pickings.items[p];
@@ -596,6 +605,7 @@ fn step(self: *AppSession, term: *Term, item: *Delivery) bool {
             // 같은 터미널에는 한 번에 하나만.
             for (deliveries.items) |*other| if (other != item and other.key == item.key and other.phase != .waiting) return false;
             // AI 가 끝났으면 버린다 — 그 자리에 다시 뜬 AI 는 다른 대화다. 아직 안 뜬 새 작업은 기다린다.
+            if (term.rt.restore_orders) return false;
             if (holds(self, term)) |why| return why == .gone and !(term.task.launched and !term.task.ran);
             const multiline = term_ops.bracketedPasteFor(self, item.key) orelse return true;
             const text = pure.deliverable(self.allocator, item.text, multiline) catch return false;
@@ -603,6 +613,7 @@ fn step(self: *AppSession, term: *Term, item: *Delivery) bool {
             if (text.len == 0) return true;
             // 글과 Enter 를 **한 번에** 보낸다. 사이를 두면 그 틈에 사용자가 친 글이 우리 글 뒤에 붙어 함께 간다(진짜 Claude 에서 겪었다,
             // 2026-12-26). 붙여넣기의 끝은 따로 표시되므로 Enter 가 글의 줄바꿈으로 읽히지 않는다.
+            if (!retire(self, term)) return false;
             term_ops.submitPasteShaped(self, text, true, item.key, multiline);
             _ = self.enqueueInputBytes(item.key, "\r", false);
             term.task.draft = .{}; // 우리가 넣은 글이다
@@ -649,6 +660,7 @@ fn pumpWraps(self: *AppSession) void {
             return; // 목록이 바뀌었다 — 나머지는 다음에
         }
         if (term.task.wrap == .none or term.task.wrap_busy or !finished(self, term)) continue;
+        if (!retire(self, term)) continue;
         task_merge.order(self, term.surface.id, if (term.task.wrap == .merge) .merge else .pull_request, term.task.wrap_close) catch |err| switch (err) {
             error.AnotherTaskIsBeingMerged => return,
             else => {
@@ -731,6 +743,10 @@ fn pruneOutcomes() void {
 pub fn mergeLater(term: *Term) void {
     const on = term.task.wrap == .merge;
     if (on and term.task.wrap_busy) return;
+    if (windowOf(term.surface.id)) |f| {
+        if (!retire(f.owner, term)) return;
+        f.owner.workspaceChanged(.agent_session);
+    }
     term.task.wrap = if (on) .none else .merge;
     term.task.wrap_close = false;
     term.task.wrap_busy = false;
@@ -762,8 +778,15 @@ fn followUpOf(key: u64) ?usize {
     return null;
 }
 fn setFollowUp(key: u64, lead: u64, send_to: u64, text: []const u8) !void {
+    if (windowOf(key)) |f| {
+        if (!retire(f.owner, f.term)) return error.CannotSaveOrder;
+        f.owner.workspaceChanged(.agent_session);
+    }
     if (followUpOf(key)) |i| gpa.free(follow_ups.orderedRemove(i).text);
     if (text.len == 0) return;
+    // 상대 창이 먼저 저장되어도 연결 번호가 들어 있도록 지금 발급한다.
+    _ = peerLink(lead);
+    _ = peerLink(send_to);
     const owned = try gpa.dupe(u8, text);
     errdefer gpa.free(owned);
     try follow_ups.append(gpa, .{ .key = key, .lead = lead, .send_to = send_to, .text = owned });
@@ -777,6 +800,7 @@ fn pumpFollowUps(self: *AppSession) void {
             const found = task_list.findTerm(self, item.key) orelse break :done false; // 다른 창이 본다
             // 합치기까지 맡겼으면 그 결과가 먼저다.
             if (found.term.task.wrap != .none or !finished(self, found.term)) break :done false;
+            if (!retire(self, found.term)) break :done false;
             wake(self, found.term, item) catch {};
             break :done true;
         };
@@ -812,6 +836,8 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
     if (!caller.term.task.chief) return error.NotALeadConversation;
     // 만든 프로젝트의 총괄은 제 프로젝트의 작업만 안다.
     const mine = task_project.get(caller.owner, caller.term.task.bundle);
+    // 보관했거나 복원하지 못한 프로젝트의 총괄이 전체 프로젝트 권한을 얻지 않게 한다.
+    if (caller.term.task.bundle != 0 and (mine == null or mine.?.archived)) return error.NoSuchProject;
     const all = try members(if (mine) |e| e.name else null, a);
     const viewing: ?[]const u8 = if (mine) |e| e.name else if (caller.owner.project_view.filter) |wanted| try nameOf(wanted, a) else null;
     if (std.mem.eql(u8, method, "tasks.list")) return json(a, .{
@@ -822,8 +848,11 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
     });
     if (std.mem.eql(u8, method, "tasks.project")) {
         try asked(caller, .command);
+        // 고친 총괄은 응답으로 이미 읽는다. 같은 내용을 새 턴으로 돌려주지 않는다.
+        const was_pending = caller.term.rt.project_changed;
+        defer caller.term.rt.project_changed = was_pending;
         const e = task_project.get(caller.owner, try task_project.apply(caller.owner, a, caller.term.task.bundle, params.object)) orelse return error.NoSuchProject;
-        return json(a, .{ .project = e.name, .goal = e.goal, .folders = e.folders, .files = try task_project.files(caller.owner, a, e.id), .notifications = !e.muted, .archived = e.archived, .applies_to = "tasks started from now on" });
+        return json(a, .{ .project = e.name, .goal = e.goal, .folders = e.folders, .files = try task_project.files(caller.owner, a, e.id), .notifications = !e.muted, .archived = e.archived, .applies_to = "new tasks and running local Maru tasks when idle" });
     }
     const notes_read = std.mem.eql(u8, method, "tasks.notes");
     if (notes_read or std.mem.eql(u8, method, "tasks.writeNotes") or std.mem.eql(u8, method, "tasks.new")) {
@@ -843,10 +872,12 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
         if (!notes_read) {
             try asked(caller, .command);
             const which = std.meta.stringToEnum(Note, params.object.get("which").?.string).?;
+            const was_pending = caller.term.rt.project_changed;
+            defer caller.term.rt.project_changed = was_pending;
             try writeNote(caller.owner, a, dir, which, params.object.get("text").?.string);
         }
         const now = notesAt(caller.owner, a, dir);
-        return json(a, .{ .project = project, .instructions = now.instructions, .memory = now.memory, .applies_to = "tasks started from now on" });
+        return json(a, .{ .project = project, .instructions = now.instructions, .memory = now.memory, .applies_to = "new tasks and running local Maru tasks when idle" });
     }
     if (std.mem.eql(u8, method, "tasks.schedule") or std.mem.eql(u8, method, "tasks.unschedule")) {
         // 예약은 사용자만 만든다 — 예약된 턴이 예약을 늘려 가지 않게.
@@ -934,10 +965,13 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
         const ready = finished(target.owner, term);
         const later = if (p.get("when")) |v| std.mem.eql(u8, v.string, "when_done") else false;
         if (!ready and !later) return error.TaskIsStillWorking;
+        if (!retire(target.owner, term)) return error.CannotSaveOrder;
+        target.owner.workspaceChanged(.agent_session);
         term.task.wrap = if (std.mem.eql(u8, p.get("how").?.string, "merge")) .merge else .pull_request;
         term.task.wrap_close = flag(p, "close", false);
         term.task.wrap_busy = false;
         term.task.wrap_lead = source;
+        _ = peerLink(source);
         return json(a, .{ .id = key, .status = if (ready) "started" else "waiting_for_the_task_to_stop" });
     }
     if (std.mem.eql(u8, method, "tasks.close")) {
@@ -988,6 +1022,7 @@ fn sendTo(target: Found, said: []const u8, a: std.mem.Allocator) !Sent {
 
 /// 하던 일을 멈추게 한다(Esc). 맡아 둔 마무리도 거둔다 — 멈춘 것을 다 한 것으로 보고 합치지 않게.
 pub fn stop(self: *AppSession, term: *Term) bool {
+    if (!retire(self, term)) return false;
     term.task.wrap = .none;
     return self.enqueueInputBytes(term.surface.id, "\x1b", false);
 }
@@ -1219,4 +1254,271 @@ pub fn clearForTest() void {
     for (outcomes.items) |item| gpa.free(item.text);
     outcomes.clearAndFree(gpa);
     follow_ups.clearAndFree(gpa);
+}
+
+// ── 앱을 껐다 켜도 이어지는 부탁 ──
+// 본문은 워크스페이스의 여러 백업에 복제하지 않는다. 사용 직전에 원본을 지우므로
+// 옛 체크포인트를 다시 열어도 이미 전달한 말이나 시작한 합치기가 두 번 실행되지 않는다.
+const Resume = maru.session.workspace.AgentResume;
+const Letter = struct { text: []const u8, from: From };
+const Orders = struct {
+    talk: Resume,
+    letters: []const Letter,
+    after: ?struct { lead: u64, to: u64, text: []const u8 } = null,
+    finish: ?struct { lead: u64, how: board.Wrap, close: bool } = null,
+    refresh: bool = false,
+};
+fn ordersPath(self: *AppSession, buf: *PathBuf, id: u64) ![]const u8 {
+    const base = std.fs.path.dirname(self.configPath()) orelse return error.NoConfigFolder;
+    return std.fmt.bufPrint(buf, "{s}/task-orders/{x}.json", .{ base, id });
+}
+fn linkOf(owner: *AppSession, term: *Term) u64 {
+    if (term.rt.task_link == 0) {
+        owner.io.random(std.mem.asBytes(&term.rt.task_link));
+        owner.workspaceChanged(.agent_session);
+    }
+    return term.rt.task_link;
+}
+fn peerLink(key: u64) ?u64 {
+    if (key == 0) return 0;
+    const f = windowOf(key) orelse return null;
+    return linkOf(f.owner, f.term);
+}
+fn peerKey(link: u64, lead: bool) ?u64 {
+    if (link == 0) return 0;
+    var key: ?u64 = null;
+    for (root.liveWindows()) |window| for (window.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
+        if (term.rt.task_link != link) continue;
+        if (key != null or term.task.chief != lead or term.rt.ended_placeholder) return null;
+        key = term.surface.id;
+    };
+    return key;
+}
+fn retire(self: *AppSession, term: *Term) bool {
+    if (!term.rt.orders_on_disk) return true;
+    var path: PathBuf = undefined;
+    const at = ordersPath(self, &path, term.rt.task_link) catch return false;
+    std.Io.Dir.cwd().deleteFile(self.io, at) catch |err| if (err != error.FileNotFound) return false;
+    term.rt.orders_on_disk = false;
+    self.workspaceChanged(.agent_session);
+    return true;
+}
+pub fn agentEnded(self: *AppSession, term: *Term) void {
+    if (term.task.chief and term.rt.ended_talk_len > 0) rememberRole(self, term, .{
+        .provider = term.rt.ended_talk_provider.?,
+        .session_id = term.rt.ended_talk_buf[0..term.rt.ended_talk_len],
+    });
+    _ = retire(self, term);
+    term.rt.task_link = 0;
+    term.rt.restore_orders = false;
+    term.rt.project_changed = false;
+}
+pub fn saveOrders(self: *AppSession, term: *Term, active_talk: ?Resume) !u64 {
+    if (term.rt.restore_orders) return term.rt.task_link;
+    const talk = active_talk orelse return term.rt.task_link;
+    if (term.task.chief) rememberRole(self, term, talk);
+    if (term.rt.task_link == 0 and waitingFor(term.surface.id) == null and followUpOf(term.surface.id) == null and term.task.wrap == .none and !term.rt.project_changed) return 0;
+    const link = linkOf(self, term);
+    const key = term.surface.id;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var letters: std.ArrayList(Letter) = .empty;
+    for (deliveries.items) |d| if (d.key == key and d.phase == .waiting)
+        try letters.append(a, .{ .text = d.text, .from = d.from });
+    var saved = Orders{ .talk = talk, .letters = letters.items, .refresh = term.rt.project_changed };
+    if (followUpOf(key)) |i| {
+        const f = follow_ups.items[i];
+        if (peerLink(f.lead)) |lead| if (peerLink(f.send_to)) |to| {
+            saved.after = .{ .lead = lead, .to = to, .text = f.text };
+        };
+    }
+    const t = &term.task;
+    if (!t.wrap_busy and (t.wrap == .merge or t.wrap == .pull_request)) {
+        if (peerLink(t.wrap_lead)) |lead| saved.finish = .{ .lead = lead, .how = t.wrap, .close = t.wrap_close };
+    }
+    if (letters.items.len == 0 and saved.after == null and saved.finish == null and !saved.refresh) {
+        if (!retire(self, term)) return error.CannotSaveOrder;
+        return link;
+    }
+    const text = try std.json.Stringify.valueAlloc(a, saved, .{});
+    if (text.len > 1024 * 1024) return error.MessageTooLong;
+    var buf: PathBuf = undefined;
+    const path = try ordersPath(self, &buf, link);
+    try writePrivate(self, path, text);
+    term.rt.orders_on_disk = true;
+    return link;
+}
+fn writePrivate(self: *AppSession, path: []const u8, text: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(self.io, std.fs.path.dirname(path).?);
+    var af = try cwd.createFileAtomic(self.io, path, .{ .replace = true, .permissions = @fromBackingInt(@intCast(0o600)) });
+    defer af.deinit(self.io);
+    var bytes: [4096]u8 = undefined;
+    var writer = af.file.writer(self.io, &bytes);
+    try writer.interface.writeAll(text);
+    try writer.interface.flush();
+    try af.replace(self.io);
+}
+pub fn restoreOrders(self: *AppSession, term: *Term) !void {
+    const current = agent_ops.resumableAgentOf(self, term) orelse return;
+    term.rt.restore_orders = false;
+    const key = term.surface.id;
+    if (term.rt.task_link == 0 or peerKey(term.rt.task_link, term.task.chief) != key) return;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var path: PathBuf = undefined;
+    const text = task_launch.readFile(self, a, try ordersPath(self, &path, term.rt.task_link), 1024 * 1024) orelse return;
+    term.rt.orders_on_disk = true;
+    const saved = try std.json.parseFromSliceLeaky(Orders, a, text, .{});
+    if (current.provider != saved.talk.provider or !std.mem.eql(u8, current.session_id, saved.talk.session_id)) {
+        // 같은 칸에 다른 대화가 먼저 열렸다면 다른 작업이 여기에 전달할 말도 끊는다.
+        var i: usize = 0;
+        while (i < follow_ups.items.len) {
+            const item = follow_ups.items[i];
+            if (item.send_to == key or item.lead == key) {
+                gpa.free(follow_ups.orderedRemove(i).text);
+            } else i += 1;
+        }
+        _ = retire(self, term);
+        return;
+    }
+    if (saved.after) |f| {
+        if (peerKey(f.lead, true)) |lead| if (peerKey(f.to, false)) |to| {
+            if (lead != 0 and followUpOf(key) == null) {
+                const copy = try gpa.dupe(u8, f.text);
+                errdefer gpa.free(copy);
+                try follow_ups.append(gpa, .{ .key = key, .lead = lead, .send_to = to, .text = copy });
+            }
+        };
+    }
+    if (saved.finish) |w| {
+        if ((w.how == .merge or w.how == .pull_request) and term.task.wrap == .none) {
+            if (peerKey(w.lead, true)) |lead| {
+                term.task.wrap = w.how;
+                term.task.wrap_lead = lead;
+                term.task.wrap_close = w.close;
+            }
+        }
+    }
+    if (saved.refresh) term.rt.project_changed = true;
+    for (saved.letters) |letter| try queue(key, letter.text, letter.from);
+}
+
+// 수정한 순간에는 대상만 표시한다. 승인·입력이 끝나면 현재 소속을 다시 확인해
+// 마지막 내용만 보낸다. 탈퇴한 작업에 옛 프로젝트의 비공개 지침이 가지 않는다.
+pub fn projectChanged(id: u32, old_folders: []const []const u8) void {
+    for (root.liveWindows()) |window| for (window.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
+        if (!receivesUpdates(term)) continue;
+        if (term.task.chief) {
+            if (term.task.bundle != id) continue;
+        } else {
+            var buf: PathBuf = undefined;
+            const folder = localFolder(window, term, &buf) orelse continue;
+            const e = task_project.forFolder(window, folder, false);
+            if (e == null or e.?.id != id) {
+                for (old_folders) |old| {
+                    if (std.mem.eql(u8, old, folder)) break;
+                } else continue;
+            }
+        }
+        term.rt.project_changed = true;
+        window.workspaceChanged(.agent_session);
+    };
+}
+fn receivesUpdates(term: *Term) bool {
+    return (term.task.chief or term.task.launched) and term.agent_kind != .none and !root.termCwdIsRemote(term);
+}
+pub fn noteSaved(path: []const u8) void {
+    const name = std.fs.path.basename(path);
+    if (!std.mem.eql(u8, name, Note.instructions.file()) and !std.mem.eql(u8, name, Note.memory.file())) return;
+    const dir = std.fs.path.dirname(path) orelse return;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    for (root.liveWindows()) |window| for (window.tabs.items) |tab| for (tab.panes.items) |pane| for (pane.terms.items) |term| {
+        if (!receivesUpdates(term)) continue;
+        var buf: PathBuf = undefined;
+        const own = if (term.task.chief)
+            task_project.dir(window, a, term.task.bundle) catch continue
+        else
+            noteDir(window, a, localFolder(window, term, &buf) orelse continue) catch continue;
+        if (!std.mem.eql(u8, own, dir)) continue;
+        term.rt.project_changed = true;
+        window.workspaceChanged(.agent_session);
+    };
+}
+fn refreshProject(self: *AppSession, term: *Term) !void {
+    if (followUpOf(term.surface.id) != null or holds(self, term) != null or crowded(.{ .owner = self, .term = term }) or term.task.wrap != .none) return;
+    for (deliveries.items) |d| if (d.key == term.surface.id) return;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var buf: PathBuf = undefined;
+    const context = if (term.task.chief) blk: {
+        const e = task_project.get(self, term.task.bundle) orelse return;
+        if (e.archived) return;
+        var data = notesAt(self, a, try task_project.dir(self, a, e.id));
+        data.about = try task_project.about(self, a, e, true);
+        break :blk data;
+    } else notes(self, a, localFolder(self, term, &buf) orelse return);
+    const text = try std.mem.concat(a, u8, &.{ pure.app_tag, "Project context changed. Replace previous project details with the following snapshot. Omitted fields have been cleared. No action or tools requested.\n", try pure.notesText(a, context) });
+    try queue(term.surface.id, text, .app);
+    term.rt.project_changed = false;
+}
+
+/// 예전 대화의 cwd와 제목은 임의의 값이다. 앱이 직접 총괄로 띄운 기록이 있는
+/// 공급자와 대화 번호에만 도구를 돌려준다. 본문이나 실행 인자는 적지 않는다.
+fn rolePath(self: *AppSession, buf: *PathBuf, talk: Resume) ![]const u8 {
+    if (!talk.valid()) return error.InvalidSession;
+    const base = std.fs.path.dirname(self.configPath()) orelse return error.NoConfigFolder;
+    return std.fmt.bufPrint(buf, "{s}/lead-sessions/{s}-{s}.json", .{ base, @tagName(talk.provider), talk.session_id });
+}
+const Role = struct { talk: Resume, bundle: u32 };
+fn rememberRole(self: *AppSession, term: *Term, talk: Resume) void {
+    if (root.termCwdIsRemote(term)) return;
+    var buf: PathBuf = undefined;
+    const path = rolePath(self, &buf, talk) catch return;
+    const stamp = std.hash.Wyhash.hash(term.task.bundle, path);
+    if (term.rt.registered_lead == stamp) return;
+    const data = std.json.Stringify.valueAlloc(self.allocator, Role{ .talk = talk, .bundle = term.task.bundle }, .{}) catch return;
+    defer self.allocator.free(data);
+    writePrivate(self, path, data) catch return;
+    term.rt.registered_lead = stamp;
+}
+pub fn savedBundle(self: *AppSession, talk: Resume) ?u32 {
+    var buf: PathBuf = undefined;
+    const path = rolePath(self, &buf, talk) catch return null;
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const data = task_launch.readFile(self, a, path, 2048) orelse return null;
+    const role = std.json.parseFromSliceLeaky(Role, a, data, .{}) catch return null;
+    if (role.talk.provider != talk.provider or !std.mem.eql(u8, role.talk.session_id, talk.session_id)) return null;
+    if (role.bundle != 0 and (task_project.get(self, role.bundle) orelse return null).archived) return null;
+    return role.bundle;
+}
+pub fn openArchived(self: *AppSession, bundle: u32, target: archive.ResumeTarget) !void {
+    const provider: task_launch.Provider = if (target.provider == .codex) .codex else .claude;
+    if (find(bundle)) |lead| {
+        // 프로젝트 하나에 총괄 한 명. 다른 대화가 일하는 중이면 그 자리를 빼앗지 않는다.
+        if (lead.term.agent_kind != .none) {
+            if (!std.mem.eql(u8, agent_ops.liveTalk(lead.term, target.provider), target.session_id)) return error.LeadAlreadyOpen;
+            if (!task_list.openTask(self, lead.term.surface.id)) return error.TargetClosed;
+            return;
+        }
+        if (!lead.term.task.ran) return error.LeadAlreadyOpen;
+        return relaunch(lead.owner, lead.term.surface.id, provider, target.session_id, "");
+    }
+    var arena = std.heap.ArenaAllocator.init(self.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var argv: [archive.max_resume_argv][]const u8 = undefined;
+    _ = try launch(self, a, try leadFolder(self, a, bundle), provider, archive.resumeArgvFor(talkOf(self, provider, target), &argv)[1..], "", bundle);
+}
+pub fn forgetClosed(self: *AppSession, term: *Term) void {
+    if (term.task.chief) if (agent_ops.resumableAgentOf(self, term)) |talk| rememberRole(self, term, talk);
+    if (term.rt.restore_orders) term.rt.orders_on_disk = true;
+    _ = retire(self, term);
 }

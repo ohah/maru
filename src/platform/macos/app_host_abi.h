@@ -39,7 +39,7 @@ uint32_t maru_macos_editor_url_drain(struct MaruAppHostSession *session, uint8_t
 /* v269: DevTools in its own window — maru_macos_devtools_windows / _page / _take_raise / _close and maru_macos_app_session_attach_devtools. */
 /* v270: MARU_WEB_KEY_ROUTE_TO_PAGE — keys the DevTools screen owns (zoom, find, open file …) skip the menu bar. */
 /* v271: maru_macos_app_set_assistive_technology — browser.engine = auto. */
-#define MARU_MACOS_APP_HOST_ABI_VERSION 274u
+#define MARU_MACOS_APP_HOST_ABI_VERSION 275u
 
 /* A request notification carries no borrowed state and may run on a connection thread.
    Register after start; enqueue work on the main queue, never call app operations inline. */
@@ -878,6 +878,11 @@ typedef struct MaruAppHostMoveResult {
     uint32_t source_window_closed;
     uint32_t moved_count;
 } MaruAppHostMoveResult;
+/* 탭을 창 사이로 옮길 때 AppKit은 좌표만 넘긴다. 0은 외부로 옮길 탭이 없다는 뜻. */
+uint64_t maru_macos_app_session_drag_tab_id(MaruAppHostSession *session);
+uint32_t maru_macos_app_session_tab_accepts(MaruAppHostSession *dst, double x, double y);
+int32_t maru_macos_app_session_drop_tab(MaruAppHostSession *src, MaruAppHostSession *dst,
+    uint64_t id, double x, double y, MaruAppHostMoveResult *out);
 /* M3d-2a-i cross-window workspace 이동(docs/window-surface-mobility.md §8A.8) — src 세션의 src_index 워크스페이스를
    dst 세션으로 옮긴다(registry/routing 무변경 → surface 재시작 없음). *out.source_window_closed=1이면 src 창이 비어
    Swift가 닫아야 한다. src/dst/out NULL이면 NullOut, 잘못된 인덱스·OOM·범위 밖(그룹/pinned) 워크스페이스면 MoveFailed

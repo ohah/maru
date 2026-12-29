@@ -33,7 +33,7 @@
 │                                                  │
 │ (남는 공간)                                       │
 ├──────────────────────────────────────────────────┤
-│ ⑂ payhere-pos-pc / fix/mqtt-…      [Fetch ∨]     │ ← 브랜치·원격 줄
+│ ⑂ acme-store-web / fix/mqtt-…      [Fetch ∨]     │ ← 브랜치·원격 줄
 └──────────────────────────────────────────────────┘
 ```
 
@@ -93,7 +93,7 @@ workspace에 영속한다(탐색기로 되돌아오는 재시작을 강요하지
 | 항목 | 내용 | 출처 | v1 |
 |---|---|---|---|
 | 리뷰 대상(PR 번호·제목) | **로컬 git 밖** — GitHub API/`gh` 필요 | **범위 밖**(§10.12) | 자리도 두지 않는다 — 히스토리 탭이 로컬 커밋을 보여 준다 |
-| 원격 / 현재 브랜치 | `git symbolic-ref --short HEAD` + 원격 이름 | 포함(`payhere-pos-pc / fix/…` 형태) | |
+| 원격 / 현재 브랜치 | `git symbolic-ref --short HEAD` + 원격 이름 | 포함(`acme-store-web / fix/…` 형태) | |
 | ahead/behind | `git rev-parse --abbrev-ref origin/HEAD` → `git rev-list --count --left-right <base>...HEAD` | 포함 | |
 | `Fetch ∨` | 원격 갱신 + 보조 메뉴(`push`·`pull`은 터미널 주입) | 포함 — [쓰기·원격](editor-surface-dock-write.md) §4 | 갱신 P6a · `∨` 보조 메뉴 P6b(둘 다 2026-08-18 완료) |
 
@@ -364,7 +364,7 @@ diff가 대상 저장소로 쓰는 것이고, 화면에서 지워야 하는 것�
 Changes                                        [+]
  › ⑂ maru3              ⑂ main        ⟳ ⌫ ⇱ ⑂ ✓ …
  › ⑂ maru3/wt-review    ⑂ review-wt   ⟳ ⌫ ⇱ ⑂ ✓ …
- ⌄ ⑂ payhere-pos-pc     ⑂ refactor/…  ⟳ ⌫ ⇱ ⑂ ✓ …
+ ⌄ ⑂ acme-store-web     ⑂ refactor/…  ⟳ ⌫ ⇱ ⑂ ✓ …
      커밋 메시지…
      [ 커밋 ∨ ]
      스테이지된 변경 (2)

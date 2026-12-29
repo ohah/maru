@@ -449,8 +449,8 @@ test "codex 데몬 귀속: 표식은 codex 에서만 믿고, 프롬프트 비교
     try testing.expect(!longEnough(compact(&pb, "계속 진행해 주세요")));
     try testing.expect(!longEnough(compact(&pb, "ok")));
 
-    try testing.expect(sameDir("/w/payhere-homepage", "/w/payhere-homepage/"));
-    try testing.expect(!sameDir("/w/payhere-homepage", "/w/payhere"));
+    try testing.expect(sameDir("/w/acme-homepage", "/w/acme-homepage/"));
+    try testing.expect(!sameDir("/w/acme-homepage", "/w/acme"));
 }
 
 test "codex 데몬 귀속: 묶음은 세션마다 하나, Term 이 떠나면 풀리고, 가득 차면 오래된 것부터 밀린다" {
@@ -578,10 +578,10 @@ test "codex 데몬 귀속: 후보 자격은 로컬 codex 터미널만, 같은 cw
     try testing.expect(!eligible(.{ .terminal = true, .codex = false, .remote = false }));
     try testing.expect(!eligible(.{ .terminal = false, .codex = true, .remote = false }));
 
-    try testing.expect(sameCwdCandidate("/w/payhere-homepage", "/w/payhere-homepage/"));
-    try testing.expect(!sameCwdCandidate("/w/payhere-homepage", "/w/other"));
-    try testing.expect(!sameCwdCandidate(null, "/w/payhere-homepage"));
-    try testing.expect(!sameCwdCandidate("/w/payhere-homepage", ""));
+    try testing.expect(sameCwdCandidate("/w/acme-homepage", "/w/acme-homepage/"));
+    try testing.expect(!sameCwdCandidate("/w/acme-homepage", "/w/other"));
+    try testing.expect(!sameCwdCandidate(null, "/w/acme-homepage"));
+    try testing.expect(!sameCwdCandidate("/w/acme-homepage", ""));
 
     var log: DropLog = .{};
     const a = dropKey("S1", .ambiguous_before_prompt);

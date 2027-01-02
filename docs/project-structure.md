@@ -187,8 +187,9 @@ src/
                         지난 대화를 고르는 창은 여기가 아니라 past_sessions.zig 소유다), task_chief.zig(프로젝트의 총괄 대화 —
                         띄우기 · 말 전하기 · 소식 · 총괄의 도구, docs/task-chief.md), project_view.zig(프로젝트 화면 —
                         이름 줄과 「한눈에 보기」, 그림은 chrome/components/project_overview.zig),
-                        lead_menu.zig(총괄 화면의 목록들 — 볼 프로젝트 · 모델 · effort), task_schedule.zig(예약해 둔 일), task_project.zig(사용자가 만든 프로젝트),
-                        task_usage.zig(작업별 사용량), service_view.zig(사이드바 위 아이콘으로 여는 Slack·Notion·Jira·GitHub 화면, docs/service-views.md), json_store.zig(설정 폴더의 작은 JSON 파일), git.zig(git·SCM — 저장소 탐지,
+                        lead_menu.zig(총괄 화면의 목록들 — 볼 프로젝트 · 모델 · effort), task_project.zig(사용자가 만든 프로젝트),
+                        task_wiring.zig(작업 기능 `src/app/feature/task`를 이 앱에 잇는 조립 코드 — 포트 구현과 앱에 하나인 상태),
+                        task_usage.zig(작업별 사용량), service_view.zig(사이드바 위 아이콘으로 여는 Slack·Notion·Jira·GitHub 화면, docs/service-views.md), git.zig(git·SCM — 저장소 탐지,
                         브랜치·상태 갱신, SCM 뷰 행, diff term, F15), term.zig(term·surface — 생성/파괴·등록·
                         조회·포커스·종료, F16. `Term`/`Surface`가 거의 모든 도메인에 걸리므로 경계를 이름이 아니라
                         내용으로 잡았다), debug_fixtures.zig(`MARU_*` 환경변수 게이트로 사이드바 접힘·가짜 브랜치·
@@ -234,7 +235,9 @@ src/
                         SurfaceRuntime을 감쌈)를 둔다. GUI layout 정책과 session-host transport(P3 session_host/)를 한
                         파일에 섞지 않는다. P2 배선은 완료되어 app_session이 opaque handle과 backend 계약만 사용한다.
     feature/<기능>/     응용 계층: 기능의 상태와 흐름. 배럴은 옆의 `feature/<기능>.zig`다. 새 기능은 여기 만든다
+                        task/ — schedule.zig(예약해 둔 일), json_store.zig(설정 폴더의 작은 JSON 파일)
     port/               기능이 바깥에 시킬 일을 적은 인터페이스. 구현은 platform 쪽 어댑터가 갖는다
+                        notices.zig(사용자에게 알리기), settings.zig(설정 폴더), windows.zig(열린 창들에 시킬 일)
                         두 폴더의 규칙은 docs/layering-and-portability.md §2.1이 갖고 `tests/boundary/app_feature_axis.zig`가 지킨다.
                         `src/app` 아래에 다른 폴더를 만들면 그 판정자가 막는다.
   chrome/               플랫폼 중립 디자인 시스템 구현 — draw/tokens/props/input/state/host + text_layout(셀 텍스트 배치 규율 — L3, OS-중립)·file_tree_icon(filesystem 비의존 아이콘 분류)

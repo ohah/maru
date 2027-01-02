@@ -231,7 +231,8 @@ Codex의 비동기 질문은 등록 즉시 호출이 끝난다. 활성 도구 �
 
 - 순수 규칙은 `src/session/task_chief.zig`(지침 · 인자 · 글의 모양)와 `agent_draft.zig`, 도구를 붙이는 인자는 `agent_tools.zig`(컨트롤 허브와 함께 쓴다),
   앱과 잇는 일은 `src/platform/macos/app_session/task_chief.zig` 다. 총괄 화면의 그림은 `src/chrome/components/project_overview.zig`, 앱과 잇는 일은
-  `app_session/project_view.zig`(이름 줄의 목록들은 `lead_menu.zig`, 예약은 `task_schedule.zig`)다.
+  `app_session/project_view.zig`(이름 줄의 목록들은 `lead_menu.zig`)다.
+- 예약을 남기고 때가 되면 깨우는 일은 `src/app/feature/task/schedule.zig`, 그것을 앱과 잇는 일은 `app_session/task_wiring.zig` 다([응용 계층](layering-and-portability.md) §2.1).
 - [컨트롤 허브](agent-control-hub.md)(`maru hub`)는 따로 있다 — 총괄이 대화할 수 없는 실행을 큐로 띄우는 층이고, 화면에서 시작하는 길은 이제 없다.
 
 ## 남은 것

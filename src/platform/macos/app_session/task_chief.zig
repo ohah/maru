@@ -18,11 +18,12 @@ const remote_task = @import("task_remote.zig");
 const task_list = @import("task_list.zig");
 const task_merge = @import("task_merge.zig");
 const task_project = @import("task_project.zig");
-const task_schedule = @import("task_schedule.zig");
+const task_wiring = @import("task_wiring.zig");
 const term_ops = @import("term.zig");
 const pure = maru.session.task_chief;
 const board = maru.session.task_board;
 const archive = maru.session.agent_session_archive;
+const schedule = maru.app.feature.task.schedule;
 const i18n = maru.i18n;
 const AppSession = root.AppSession;
 const Term = root.Term;
@@ -695,7 +696,7 @@ pub fn pump(self: *AppSession) void {
     }
     pumpWraps(self);
     pumpFollowUps(self);
-    task_schedule.pump(self);
+    task_wiring.pumpSchedules(self);
     pruneOutcomes();
 }
 
@@ -996,7 +997,7 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
     if (std.mem.eql(u8, method, "tasks.list")) return json(a, .{
         .viewing = viewing,
         .news = try newsFor(a, source),
-        .schedules = if (task_schedule.items(caller.owner).len > 0) try schedules(a, caller.owner, if (mine) |e| e.name else null) else null,
+        .schedules = if (task_wiring.schedules.items(task_wiring.disk(caller.owner)).len > 0) try schedules(a, caller.owner, if (mine) |e| e.name else null) else null,
         .projects = try byProject(a, all),
     });
     if (std.mem.eql(u8, method, "tasks.project")) {
@@ -1043,10 +1044,10 @@ pub fn execute(a: std.mem.Allocator, source: u64, method: []const u8, params: st
         if (pure.Opened.of(agent_ops.primaryHookSlot(caller.owner, caller.term).transcript.prompt()) != .user) return error.AskTheUserFirst;
         if (std.mem.eql(u8, method, "tasks.unschedule")) {
             const id = ops.integer(params.object.get("id").?);
-            try task_schedule.remove(caller.owner, id);
+            try task_wiring.schedules.remove(task_wiring.scheduleEnv(caller.owner), id);
             return json(a, .{ .id = id, .status = "removed" });
         }
-        const id = try task_schedule.set(caller.owner, a, params.object, if (mine) |e| e.name else null);
+        const id = try task_wiring.schedules.set(task_wiring.scheduleEnv(caller.owner), scheduleDraft(params.object, if (mine) |e| e.name else null));
         for (try schedules(a, caller.owner, null)) |entry| if (entry.id == id) return json(a, entry);
         return error.NoSuchSchedule;
     }
@@ -1253,17 +1254,39 @@ fn onlyProject(a: std.mem.Allocator, all: []const Found) !?[]const u8 {
     return only;
 }
 
+/// `tasks.schedule` 의 인자를 예약의 내용으로. `own` 은 부른 총괄이 맡은 프로젝트다 — 때가 되면 그 총괄이 깨어난다.
+fn scheduleDraft(p: std.json.ObjectMap, own: ?[]const u8) schedule.Draft {
+    const ops = @import("../control_automation.zig");
+    const text = struct {
+        fn f(map: std.json.ObjectMap, name: []const u8) ?[]const u8 {
+            return if (map.get(name)) |v| std.mem.trim(u8, v.string, " \t\r\n") else null;
+        }
+    }.f;
+    return .{
+        .id = if (p.get("id")) |v| ops.integer(v) else null,
+        .title = text(p, "title"),
+        .note = text(p, "note"),
+        .project = own orelse text(p, "project"),
+        .on = if (p.get("on")) |v| v.bool else null,
+        .time = text(p, "time"),
+        .days = text(p, "days"),
+        .date = text(p, "date"),
+        .every_minutes = if (p.get("every_minutes")) |v| @intCast(ops.integer(v)) else null,
+    };
+}
+
 const Scheduled = struct { id: u64, title: []const u8, note: []const u8, project: ?[]const u8, when: []const u8, next: []const u8, on: bool };
 /// `own` 이 있으면 그 프로젝트의 것만.
 fn schedules(a: std.mem.Allocator, self: *AppSession, own: ?[]const u8) ![]const Scheduled {
     var out: std.ArrayList(Scheduled) = .empty;
-    for (task_schedule.items(self)) |*e| if (own == null or std.mem.eql(u8, e.project, own.?)) try out.append(a, .{
+    const env = task_wiring.scheduleEnv(self);
+    for (task_wiring.schedules.items(env.disk)) |*e| if (own == null or std.mem.eql(u8, e.project, own.?)) try out.append(a, .{
         .id = e.id,
         .title = try a.dupe(u8, e.title),
         .note = try pure.quote(a, e.note, 200),
         .project = if (e.project.len > 0) try a.dupe(u8, e.project) else null,
-        .when = try task_schedule.when(a, e),
-        .next = try task_schedule.nextText(self, a, e),
+        .when = try schedule.when(a, e),
+        .next = try schedule.nextText(a, e, env.offset, env.now_ms),
         .on = e.on,
     });
     return out.items;

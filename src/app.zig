@@ -27,6 +27,17 @@ pub const trace_recorder = @import("app/trace_recorder.zig");
 pub const smoke_drain = @import("app/smoke_drain.zig");
 pub const shutdown_wire_contract = @import("shutdown_wire_contract.zig");
 
+/// 응용 계층 — 기능의 상태와 흐름(docs/layering-and-portability.md §2.1).
+pub const feature = struct {
+    pub const task = @import("app/feature/task.zig");
+};
+/// 기능이 바깥에 시킬 일. 구현은 플랫폼 쪽 어댑터가 갖는다.
+pub const port = struct {
+    pub const notices = @import("app/port/notices.zig");
+    pub const settings = @import("app/port/settings.zig");
+    pub const windows = @import("app/port/windows.zig");
+};
+
 pub const AppRuntime = app_runtime.AppRuntime;
 pub const AppHostFrame = host.AppHostFrame;
 pub const AppHostError = host.HostError;
@@ -99,4 +110,6 @@ test {
     // shallow and does not recurse through the maru barrel, so without this
     // block the unit tests in app/* never compile into `zig build test`.
     @import("std").testing.refAllDecls(@This());
+    @import("std").testing.refAllDecls(feature.task);
+    @import("std").testing.refAllDecls(port);
 }

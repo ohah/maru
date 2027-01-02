@@ -63038,12 +63038,13 @@ test "agent hub native lead conversation: 폴더들을 모아 프로젝트를 �
     _ = try stage.call(lead, "tasks.project", .{ .notifications = false });
     try std.testing.expect(made.muted(session, stage.task) and !made.muted(session, other));
     // 제 총괄이 건 예약은 제 프로젝트의 것이고, 이름을 바꿔도 따라온다.
-    const schedule = @import("app_session/task_schedule.zig");
-    schedule.clearForTest();
-    defer schedule.clearForTest();
+    const wiring = @import("app_session/task_wiring.zig");
+    wiring.schedules.deinit();
+    defer wiring.schedules.deinit();
     _ = try stage.call(lead, "tasks.schedule", .{ .title = "정리", .note = "정리해 줘", .time = "09:00" });
     _ = try stage.call(lead, "tasks.project", .{ .project = "회사 일", .name = "새 이름" });
-    try std.testing.expect(schedule.items(session).len == 1 and std.mem.eql(u8, schedule.items(session)[0].project, "새 이름"));
+    const kept = wiring.schedules.items(wiring.disk(session));
+    try std.testing.expect(kept.len == 1 and std.mem.eql(u8, kept[0].project, "새 이름"));
     try std.testing.expectEqualStrings("새 이름", try task_list.projectName(session, stage.task, arena));
     _ = try stage.call(lead, "tasks.project", .{ .archived = true });
     try std.testing.expectEqualStrings("api", try task_list.projectName(session, stage.task, arena));
@@ -63081,23 +63082,47 @@ test "agent hub native lead conversation: 사용량은 작업과 총괄의 대�
     try std.testing.expectEqualStrings("999", try usage.text(arena, 999));
 }
 
+test "agent hub native lead conversation: 예약과 프로젝트를 보는 일은 설정 경로를 창에 기억시키지 않는다 — 시험이 사용자의 설정을 쓰지 못하게 막는 가드가 풀린다" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const wiring = @import("app_session/task_wiring.zig");
+    const made = @import("app_session/task_project.zig");
+    const session = try initSmokeSessionSized(a);
+    defer {
+        session.deinit();
+        a.destroy(session);
+    }
+    for ([_]bool{ true, false }) |fresh| {
+        if (fresh) {
+            wiring.schedules.deinit();
+            made.clearForTest();
+        }
+        try std.testing.expectEqual(null, session.config_path_buffer);
+        wiring.pumpSchedules(session);
+        _ = wiring.schedules.items(wiring.disk(session));
+        _ = made.items(session);
+        try std.testing.expectEqual(null, session.config_path_buffer);
+    }
+    try std.testing.expectError(error.NoConfigFolder, wiring.schedules.set(wiring.scheduleEnv(session), .{ .title = "t", .note = "n", .every_minutes = 30 }));
+}
+
 test "agent hub native lead conversation: 예약해 둔 일은 때가 되면 한 번 총괄에게 가고, 앱을 껐다 켜도 남는다" {
     if (builtin.os.tag != .macos) return error.SkipZigTest;
     const a = std.testing.allocator;
-    const schedule = @import("app_session/task_schedule.zig");
+    const wiring = @import("app_session/task_wiring.zig");
     const pure = maru.session.task_schedule;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var stage = try LeadStage.init(a);
     defer stage.deinit(a);
-    schedule.clearForTest();
-    defer schedule.clearForTest();
+    wiring.schedules.deinit();
+    defer wiring.schedules.deinit();
     const session = stage.session;
     const lead = stage.chief;
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
     if (session.config_path_buffer) |old| a.free(old);
     session.config_path_buffer = try std.fmt.allocPrint(a, "{s}/config", .{dir_buf[0..try tmp.dir.realPath(std.testing.io, &dir_buf)]});
-    const now = @import("app_session/task_list.zig").wallMs(session);
+    var env = wiring.scheduleEnv(session);
 
     try std.testing.expectError(error.TitleAndNoteAreRequired, stage.call(lead, "tasks.schedule", .{ .time = "17:00" }));
     try std.testing.expectError(error.TimeMustBeHHMMAndDateYYYYMMDD, stage.call(lead, "tasks.schedule", .{ .title = "x", .note = "y" }));
@@ -63109,13 +63134,16 @@ test "agent hub native lead conversation: 예약해 둔 일은 때가 되면 한
     try std.testing.expectEqual(@as(usize, 2), (try stage.call(lead, "tasks.list", .{})).object.get("schedules").?.array.items.len);
 
     // 때가 되기 전에는 조용하고, 되면 총괄의 입력창에 한 번 들어간다. 껐다 켠 앱도 파일에서 다시 안다.
-    schedule.clearForTest();
-    const due = pure.next(&schedule.items(session)[0], schedule.offset, now).?;
-    try schedule.check(session, @min(due - 1, now + 1));
+    wiring.schedules.deinit();
+    const due = pure.next(&wiring.schedules.items(env.disk)[0], env.offset, env.now_ms).?;
+    env.now_ms = @min(due - 1, env.now_ms + 1);
+    try wiring.schedules.check(env);
     try std.testing.expect(task_chief_ops.pendingFor(lead.surface.id) == null);
     _ = try stage.call(lead, "tasks.unschedule", .{ .id = id + 1 });
-    try schedule.check(session, due);
-    try schedule.check(session, due + 1);
+    for ([_]i64{ due, due + 1 }) |at| {
+        env.now_ms = at;
+        try wiring.schedules.check(env);
+    }
     const text = task_chief_ops.pendingFor(lead.surface.id).?;
     try std.testing.expect(std.mem.startsWith(u8, text, maru.session.task_chief.schedule_tag) and std.mem.endsWith(u8, text, ": 이번 주에 끝난 것을 정리해 줘"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "주간 정리"));
@@ -63139,9 +63167,9 @@ test "agent hub native lead conversation: 예약해 둔 일은 때가 되면 한
     };
     try std.testing.expectEqual(@as(usize, 3), seen);
     @import("app_session/task_list.zig").run(session, .{ .schedule_toggle = @intCast(id) });
-    try std.testing.expect(!schedule.items(session)[0].on);
+    try std.testing.expect(!wiring.schedules.items(env.disk)[0].on);
     @import("app_session/task_list.zig").run(session, .{ .schedule_remove = @intCast(id) });
-    try std.testing.expectEqual(@as(usize, 0), schedule.items(session).len);
+    try std.testing.expectEqual(@as(usize, 0), wiring.schedules.items(env.disk).len);
 
     // 총괄이 없으면 보던 화면은 그대로 두고 띄운다.
     lead.task.chief = false;

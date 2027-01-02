@@ -13,6 +13,8 @@ comptime {
     _ = @import("session/agent_usage.zig");
     _ = @import("session/task_project.zig");
     _ = @import("session/task_schedule.zig");
+    _ = @import("app/feature/task/json_store.zig");
+    _ = @import("app/feature/task/schedule.zig");
     _ = @import("session/service_view.zig");
     _ = @import("session/agent_hook_event.zig");
 }

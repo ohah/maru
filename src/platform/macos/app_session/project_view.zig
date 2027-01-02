@@ -13,11 +13,12 @@ const task_chief = @import("task_chief.zig");
 const task_list = @import("task_list.zig");
 const task_merge = @import("task_merge.zig");
 const task_project = @import("task_project.zig");
-const task_schedule = @import("task_schedule.zig");
 const task_usage = @import("task_usage.zig");
+const task_wiring = @import("task_wiring.zig");
 const list = maru.chrome.components.task_list;
 const view = maru.chrome.components.project_overview;
 const board = maru.session.task_board;
+const schedule = maru.app.feature.task.schedule;
 const i18n = maru.i18n;
 const AppSession = root.AppSession;
 const Term = root.Term;
@@ -425,7 +426,8 @@ fn build(self: *AppSession, a: std.mem.Allocator, term: *Term) !view.Props {
 /// 예약해 둔 일. 프로젝트 하나를 볼 때는 그 프로젝트의 것만이다.
 fn scheduleCards(self: *AppSession, a: std.mem.Allocator, project: ?[]const u8) ![]view.Card {
     var out: std.ArrayList(view.Card) = .empty;
-    for (task_schedule.items(self)) |*e| {
+    const env = task_wiring.scheduleEnv(self);
+    for (task_wiring.schedules.items(env.disk)) |*e| {
         if (project) |name| if (!std.mem.eql(u8, e.project, name)) continue;
         try out.append(a, .{
             .key = e.id,
@@ -434,7 +436,7 @@ fn scheduleCards(self: *AppSession, a: std.mem.Allocator, project: ?[]const u8) 
             .project = if (project == null) try a.dupe(u8, e.project) else "",
             .said = try a.dupe(u8, e.note),
             // 한 번만 할 것은 그때가 곧 다음이다.
-            .meta = if (e.on and e.date.len > 0) try task_schedule.when(a, e) else try std.fmt.allocPrint(a, "{s} · {s}", .{ try task_schedule.when(a, e), try task_schedule.nextText(self, a, e) }),
+            .meta = if (e.on and e.date.len > 0) try schedule.when(a, e) else try std.fmt.allocPrint(a, "{s} · {s}", .{ try schedule.when(a, e), try schedule.nextText(a, e, env.offset, env.now_ms) }),
             .presses = try a.dupe(view.Press, &.{
                 .{ .label = i18n.t(.schedule_run), .intent = .{ .schedule_run = e.id } },
                 .{ .label = i18n.t(if (e.on) .schedule_pause else .schedule_resume), .intent = .{ .schedule_toggle = e.id } },

@@ -1,6 +1,6 @@
 # 헥사고날 전환 계획
 
-상태: 진행 중. HX0 완료, 다음은 HX1a다.
+상태: 진행 중. HX0과 HX1a 완료, 다음은 HX1b다.
 
 ## 결정
 
@@ -55,7 +55,8 @@ OS 코드는 적다. 유지보수를 어렵게 하는 것은 모든 기능이 `*
 
 1. **상태를 모은다.** `AppSession` 필드, 파일의 전역 `var`, `Term`에 얹어 둔 필드 가운데 그 기능의 것을 참조로 골라 기능의 상태 구조체로 묶는다.
    앱 전체에 하나인 것과 창마다 있는 것을 가른다.
-2. **포트를 정한다.** 기능이 바깥으로 부르는 것을 모두 적고 포트로 묶는다. macOS 구현은 기존 함수를 부르기만 한다.
+2. **포트를 정한다.** 기능이 바깥으로 부르는 것을 모두 적고 포트로 묶는다. macOS 구현은 기존 함수를 부르기만 한다. 값으로 미리 읽어 넘기려면 그 함수가
+   흔적을 남기지 않는지(캐시·지연 초기화) 먼저 본다.
 3. **제자리에서 끊는다.** 그 자리에서 `*AppSession`을 상태와 포트로 바꾼다. 남은 `*AppSession`이 0이 될 때까지 반복한다.
 4. **옮긴다.** 폴더째 `src/app/feature/`로 옮기고 부르는 쪽을 같은 커밋에서 바꾼다. 경계 검사는 그 폴더를 직접 훑으므로 따로 등록하지 않는다.
 5. **시험을 더한다.** 가짜 포트로 도는 시험을 기능 폴더에 쓴다. 허브에 있는 기존 시험은 그대로 두어 동작이 바뀌지 않았음을 지킨다.
@@ -69,7 +70,7 @@ OS 코드는 적다. 유지보수를 어렵게 하는 것은 모든 기능이 `*
 | 단계 | 대상 | 파일 | 줄 | 상태 |
 |---|---|---|---|---|
 | HX0 | 계약·경계 검사·측정 도구 | — | — | 완료 |
-| HX1 | 작업: `task_*`·`project_view`·`lead_menu`·`json_store` | 15 | 7,303 | 미착수 |
+| HX1 | 작업: `task_*`·`project_view`·`lead_menu`·`json_store` | 15 | 7,303 | 진행 중(HX1a 완료) |
 | HX2 | 소스 컨트롤: `git`·`scm_dock`·`review_pane`·`scm_commit_ime` | 4 | 6,947 | 미착수 |
 | HX3 | 에이전트와 원격: `agent`·`agent_view`·`remote_agent`·`past_sessions` | 4 | 4,612 | 미착수 |
 | HX4 | 파일 패널과 트리: `file_panel`·`file_tree_dock` | 2 | 6,191 | 미착수 |
@@ -123,14 +124,22 @@ HX7의 줄 수에는 판정자 파일이 섞여 있다. `debug_fixtures.zig`(2,2
 
 | 조각 | 내용 | 끝난 상태 |
 |---|---|---|
-| HX1a | 예약 하나로 길을 낸다: `task_schedule`과 `json_store` | 예약을 만들고 고치고 때가 되어 실행하는 시험이 `AppSession` 없이 돈다 |
+| HX1a (완료) | 예약 하나로 길을 낸다: `task_schedule`과 `json_store` | 예약을 만들고 고치고 때가 되어 실행하는 시험이 `AppSession` 없이 돈다 |
 | HX1b | 상태 모으기 | 작업 파일의 전역 `var`(시험용 가로채기 제외)와 `Term.rt`의 작업용 필드가 0개 |
 | HX1c | 띄우기와 합치기를 포트로: `task_launch`·`task_merge`·`task_setup`·`task_remote`·`task_leftover` | 이 파일들의 `*AppSession`이 0개 |
 | HX1d | 총괄과 화면을 포트로: `task_chief`·`task_project`·`task_usage`·`task_list`·`task_composer`·`project_view`·`lead_menu` | 작업 파일 전체의 `*AppSession`이 347에서 0개, 시험용 가로채기도 0개 |
 | HX1e | `src/app/feature/task/`로 이동, 부르는 쪽 변경 | `app_session/task_*`가 없다 |
 
-HX1a를 예약으로 고른 까닭은 바깥으로 부르는 것이 적기 때문이다. 시각과 시간대는 인자로, 설정 폴더와 알림은 포트로 받는다. 남는 것은 총괄 깨우기
-(`task_chief.wakeQuietly`) 하나인데 `task_chief`는 HX1d에서 끊으므로, 그때까지만 함수 하나로 받고 HX1d에서 직접 부르게 바꾼다.
+HX1a를 예약으로 고른 까닭은 바깥으로 부르는 것이 적기 때문이다. 끊고 나니 서로 import하는 파일이 남지 않아 이동까지 마쳤다
+(`src/app/feature/task/schedule.zig`·`json_store.zig`). HX1a에서 정한 모양을 뒤의 조각이 따른다.
+
+- 상태는 앱에 하나인 `Schedules`이고, 부르는 순간의 바깥은 `Env`로 받는다. 조립 코드 `app_session/task_wiring.zig`가 둘을 갖고 잇는다.
+- 포트는 `Notices`·`Windows`·`Settings` 셋이다. 시각과 시간대는 값으로 받는다.
+- 설정 폴더를 값으로 미리 읽어 넘겼다가 포트로 되돌렸다. `configPath()`는 처음 부를 때 경로를 창에 캐시하고, 캐시가 서면 시험이 사용자의 설정을
+  쓰지 못하게 막는 가드가 풀린다. tick마다 부르게 되자 허브 시험 하나(`SB1`)가 깨졌다. 지금은 읽거나 쓸 때만 묻고, 조립 코드는 `configWritePath`를 거친다.
+- 총괄 깨우기(`task_chief.wakeQuietly`)는 `Env.lead` 함수 하나로 받는다. `task_chief`를 끊는 HX1d에서 직접 부르게 바꾼다.
+- CLI·MCP 인자를 읽는 일은 부르는 쪽(`task_chief.scheduleDraft`)에 두었다. 기능은 타입이 있는 `Draft`만 받는다.
+- 소스를 글자로 읽는 판정자는 깨지지 않았다. 고친 기존 시험은 허브의 2개이고 모두 부르는 이름만 바뀌었다. 가짜 포트로 도는 시험은 11개다.
 
 가짜 포트로 꼭 시험할 흐름은 다섯이다.
 

@@ -8,12 +8,13 @@ const root = @import("../app_session.zig");
 const task_chief = @import("task_chief.zig");
 const task_launch = @import("task_launch.zig");
 const task_list = @import("task_list.zig");
+const task_wiring = @import("task_wiring.zig");
 const pure = maru.session.task_project;
 const AppSession = root.AppSession;
-const store = @import("json_store.zig").Store(pure, "projects.json");
+var store: maru.app.feature.task.json_store.Store(pure, "projects.json") = .init(std.heap.smp_allocator);
 
 pub fn items(self: *AppSession) []const pure.Entry {
-    return store.get(self).items;
+    return store.get(task_wiring.disk(self)).items;
 }
 pub fn get(self: *AppSession, id: u32) ?*const pure.Entry {
     return pure.byId(items(self), id);
@@ -81,7 +82,7 @@ pub fn about(self: *AppSession, a: std.mem.Allocator, e: *const pure.Entry, lead
 // ── 바꾸기 ──
 
 fn put(self: *AppSession, next_id: u32, wanted: []const pure.Entry) !void {
-    try store.put(self, .{ .next_id = next_id, .items = wanted });
+    try store.put(task_wiring.disk(self), .{ .next_id = next_id, .items = wanted });
     // 묶음의 이름을 다시 정하게 한다. 이름은 남겨 둔다 — 폴더를 아직 모르는 터미널이 잠깐 「그 밖」으로 갔다 오지 않게.
     for (root.liveWindows()) |window| {
         var it = window.task_list.projects.valueIterator();
@@ -94,7 +95,7 @@ pub fn create(self: *AppSession, name: []const u8, goal: []const u8, folders: []
     if (!pure.validName(name)) return error.BadProjectName;
     if (goal.len > pure.max_goal_bytes) return error.GoalTooLong;
     if (byName(self, name) != null) return error.ProjectNameIsTaken;
-    const now = store.get(self);
+    const now = store.get(task_wiring.disk(self));
     if (now.items.len >= pure.max_entries) return error.TooManyProjects;
     var arena: std.heap.ArenaAllocator = .init(self.allocator);
     defer arena.deinit();
@@ -121,7 +122,7 @@ pub fn create(self: *AppSession, name: []const u8, goal: []const u8, folders: []
 }
 pub const Edit = struct { name: ?[]const u8 = null, goal: ?[]const u8 = null, folders: ?[]const []const u8 = null, muted: ?bool = null, archived: ?bool = null };
 pub fn edit(self: *AppSession, id: u32, to: Edit) !void {
-    const now = store.get(self);
+    const now = store.get(task_wiring.disk(self));
     var arena: std.heap.ArenaAllocator = .init(self.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -172,7 +173,7 @@ pub fn edit(self: *AppSession, id: u32, to: Edit) !void {
     if (changed) for (before.folders) |folder| try old.append(a, try a.dupe(u8, folder));
     try put(self, now.next_id, next);
     if (changed) task_chief.projectChanged(id, old.items);
-    if (was.len > 0 and !std.mem.eql(u8, was, name)) try @import("task_schedule.zig").renameProject(self, was, name);
+    if (was.len > 0 and !std.mem.eql(u8, was, name)) try task_wiring.schedules.renameProject(task_wiring.scheduleEnv(self), was, name);
 }
 fn sameFolders(x: []const []const u8, y: []const []const u8) bool {
     if (x.len != y.len) return false;
@@ -285,5 +286,5 @@ fn matchFolder(match: *?[]const u8, one: []const u8, word: []const u8) !void {
 }
 
 pub fn clearForTest() void {
-    store.clearForTest();
+    store.deinit();
 }

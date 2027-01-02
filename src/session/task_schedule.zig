@@ -1,5 +1,5 @@
 //! 예약해 둔 일(순수) — 정해 둔 때마다 총괄에게 할 말. 때를 읽고, 다음 때를 세고, 파일로 남긴다. 시간대는 부르는 쪽이 준 `Offset` 하나로만 안다.
-//! 총괄을 깨우는 일은 `platform/macos/app_session/task_schedule.zig` 가 한다. 계약: docs/task-chief.md.
+//! 파일로 남기고 때가 되면 총괄을 깨우는 일은 `app/feature/task/schedule.zig` 가 한다. 계약: docs/task-chief.md.
 const std = @import("std");
 const testing = std.testing;
 

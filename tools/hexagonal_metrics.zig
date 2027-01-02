@@ -14,7 +14,7 @@ const default_since = "2026-10-01";
 
 // ── 단계 배정 ───────────────────────────────────────────────────────────────
 
-const Stage = enum { hx1, hx2, hx3, hx4, hx5, hx6, hx7, hx8, fixtures };
+const Stage = enum { hx1, hx2, hx3, hx4, hx5, hx6, hx7, hx8, fixtures, wiring };
 
 fn stageLabel(stage: Stage) []const u8 {
     return switch (stage) {
@@ -27,11 +27,12 @@ fn stageLabel(stage: Stage) []const u8 {
         .hx7 => "HX7 편집기",
         .hx8 => "HX8 터미널·허브",
         .fixtures => "시험 지원(debug_fixtures)",
+        .wiring => "조립 코드(합계에서 뺌)",
     };
 }
 
 const assignment = [_]struct { Stage, []const []const u8 }{
-    .{ .hx1, &.{ "task_chief", "task_composer", "task_composer_ime", "task_launch", "task_leftover", "task_list", "task_merge", "task_project", "task_remote", "task_schedule", "task_setup", "task_usage", "project_view", "lead_menu", "json_store" } },
+    .{ .hx1, &.{ "task_chief", "task_composer", "task_composer_ime", "task_launch", "task_leftover", "task_list", "task_merge", "task_project", "task_remote", "task_setup", "task_usage", "project_view", "lead_menu" } },
     .{ .hx2, &.{ "git", "scm_dock", "review_pane", "scm_commit_ime" } },
     .{ .hx3, &.{ "agent", "agent_view", "remote_agent", "past_sessions" } },
     .{ .hx4, &.{ "file_panel", "file_tree_dock" } },
@@ -40,6 +41,8 @@ const assignment = [_]struct { Stage, []const []const u8 }{
     .{ .hx7, &.{ "editor_ime", "editor_preedit_view", "reference_picker_ime", "symbol_picker_ime", "recovery_picker_ime", "trust_picker_ime" } },
     .{ .hx8, &.{ "tab", "pane", "term", "input", "scroll", "workspace", "tab_transfer", "session_host_window", "chrome_ime", "field_ime" } },
     .{ .fixtures, &.{"debug_fixtures"} },
+    // 기능을 앱에 잇는 자리라 `*AppSession` 을 쓰는 것이 일이다.
+    .{ .wiring, &.{"task_wiring"} },
 };
 
 /// `rel` 은 `app_session/` 아래의 경로. 폴더는 지금 `editor/` 하나다.
@@ -258,10 +261,12 @@ pub fn main(init: std.process.Init) !void {
     const hub_text = try readZ(arena, io, root, hub_path);
     const hub = try measureHub(arena, hub_text);
     const hub_file = try measure(arena, hub_text);
-    const links = try countLinks(arena, groups.items);
+    var features: std.ArrayList(Group) = .empty;
+    for (groups.items) |g| if (g.stage != .wiring) try features.append(arena, g);
+    const links = try countLinks(arena, features.items);
 
     var total: FileStats = .{};
-    for (groups.items) |g| {
+    for (features.items) |g| {
         total.lines += g.stats.lines;
         total.app_session_pointers += g.stats.app_session_pointers;
         total.globals += g.stats.globals;
@@ -382,7 +387,8 @@ test "배정표에 같은 파일이 두 번 없고, 모르는 파일은 배정�
             try std.testing.expect(!std.mem.eql(u8, name, again));
         };
     };
-    try std.testing.expectEqual(Stage.hx1, stageOf("task_schedule.zig").?);
+    try std.testing.expectEqual(Stage.hx1, stageOf("task_chief.zig").?);
+    try std.testing.expectEqual(Stage.wiring, stageOf("task_wiring.zig").?);
     try std.testing.expectEqual(Stage.hx7, stageOf("editor/search/batch/ui.zig").?);
     try std.testing.expectEqual(null, stageOf("brand_new.zig"));
     try std.testing.expectEqual(null, stageOf("newdir/task_list.zig"));

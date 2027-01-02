@@ -54,7 +54,7 @@ flowchart TD
 | 포트 | `src/app/port/` | 응용이 바깥에 바라는 일을 적은 인터페이스 |
 | 들어오는 어댑터 | `app_host_abi.zig`, Swift host, `control_*.zig` | 클릭·키·CLI·MCP 요청을 기능 호출로 바꾼다 |
 | 나가는 어댑터 | `git_backend.zig`·`format_process.zig`·CoreText·세션 호스트 클라이언트 등 | 포트를 실제 OS 호출로 구현한다 |
-| 조립 | `AppSession` | 기능과 어댑터를 만들어 잇는다 |
+| 조립 | `AppSession`, `app_session/<기능>_wiring.zig` | 기능과 어댑터를 만들어 잇는다 |
 
 규칙은 다음과 같다.
 

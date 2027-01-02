@@ -150,6 +150,8 @@ pub fn findNext(self: *AppSession) void { find.nextMatch(self); }
 | ~~E2 ime·E3 tab UI·E6 scroll·clipboard·command·notification~~ | (b)서 스킵했으나 **(c)에서 부활** — 아래 F 시리즈에 흡수 | — | orchestration | — | — |
 
 > **2026-10 결정(사용자 2026-10-11) — 편집기의 편집 판정은 지금부터 단계를 세워 차례로 계약의 자리(대개 L2, L3 타입을 읽거나 내는 순수 계산은 최상위 잎)로 옮긴다. 그 단계는 [native-editor.md](native-editor.md) 의 「다중 커서·여러 블록 편집 연산 결함과 계약 이탈」 절이 갖는다 — 이 문서의 분해 단계와 별개로, 편집기 계약을 따르는 이동이라서다. 클라이언트 정책(계산 클라이언트 제외)은 그 의미를 바꾸는 PR 이나 다른 호스트가 그 함수를 필요로 하는 PR 에서 옮긴다. 계기가 오지 않은 클라이언트 정책과 계산 클라이언트, OS 결합은 `platform/macos` 에 남는다. 배선·허브도 `platform/macos` 에 둔다 — 지금의 W8 전략으로는 다른 호스트가 함께 쓰지 않고, 바꾸려면 사용자 결정이다. 사유·예외: [app-session-portability.md](app-session-portability.md) §1.3·§4.**
+>
+> 2027-01-02 결정(사용자): 위 결정 가운데 「배선·허브도 `platform/macos`에 둔다」를 [헥사고날 전환 계획](hexagonal-architecture.md)이 대신한다. 편집 판정을 옮기는 단계는 그대로다.
 
 ### 4.1 F 시리즈 — (c) orchestration 그룹 분해 (2026-08-08~)
 

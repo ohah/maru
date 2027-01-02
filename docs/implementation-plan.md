@@ -52,6 +52,7 @@ macOS 로컬 shell 1개 surface
 - [ScrollArea 이관 구현 계획](plans/scroll-area.md)
 - [`app_session.zig` 분해 실행 계획·완료 이력](plans/app-session-decomposition.md)
 - [AppSession 이식 — 편집기 코드를 macOS 밖으로](plans/app-session-portability.md)
+- [헥사고날 전환](plans/hexagonal-architecture.md) — 기능의 상태와 흐름을 `src/app/feature`로, 바깥 일은 포트로(HX0~HX9, 첫 기능은 작업)
 - [세션 컨트롤 플레인 Phase·검증·코드 위치](plans/control-plane.md)
 - [로컬 Slack 봇과 기존 에이전트 pane 연동](plans/slack-pane-integration.md)
 - [CLI·MCP의 터미널·pane·앱 전체 제어](plans/cli-mcp-app-control.md)

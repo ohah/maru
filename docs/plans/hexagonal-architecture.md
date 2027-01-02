@@ -1,6 +1,6 @@
 # 헥사고날 전환 계획
 
-상태: 미착수. HX0부터 시작한다.
+상태: 진행 중. HX0 완료, 다음은 HX1a다.
 
 ## 결정
 
@@ -14,7 +14,7 @@
 
 ## 지금 구조
 
-2027-01-02, `b65563e42`에서 쟀다. 제품 줄은 최상위 `test` 블록을 뺀 줄이고, 정규식으로 센 값이라 실제와 조금 다를 수 있다.
+`b65563e42`에서 `mise run hexagonal-metrics`로 쟀다. Zig 문법으로 세고, 제품 줄은 최상위 `test` 블록을 뺀 줄이다. OS를 직접 부르는 줄만 일회용 스크립트로 셌다.
 
 안쪽은 이미 헥사고날에 가깝다. `src/terminal`·`src/renderer`·`src/session`·`src/chrome`은 OS 코드를 import하지 못하고
 `tests/boundary/imports.zig`가 이를 강제한다. `PtyIo`·`InputOwner`·`TermRuntimeBackend`는 이미 포트 모양이다.
@@ -23,11 +23,12 @@
 
 | 항목 | 값 |
 |---|---|
-| `AppSession` 구조체 | 20,613줄, 필드 858개, 메서드 574개 |
-| 기능 파일(`app_session/**`)에서 `*AppSession`을 적은 자리 | 3,053곳 |
-| `app_session/**` 파일 사이의 import | 863개, 서로 import하는 쌍 190개 |
+| `AppSession` 구조체 | 20,614줄, 필드 858개, 메서드 574개 |
+| 기능 파일(`app_session/**`)에서 `*AppSession`을 적은 자리 | 3,195곳 |
+| `app_session/**` 파일 사이의 import | 863개, 서로 import하는 쌍 190개(단계가 다른 쌍은 78개) |
+| `app_session/**`의 전역 `var` | 102개(시험용 가로채기 포함) |
 | `app_session.zig` 제품 코드 중 OS를 직접 부르는 줄 | 약 31,000줄 중 153줄 |
-| 2026-10-01 이후 `src` 커밋 중 `app_session.zig`를 건드린 것 | 1,131개 중 402개(36%) |
+| 2026-10-01 이후 `src` 커밋 중 `app_session.zig`를 건드린 것 | 1,155개 중 413개(36%) |
 
 OS 코드는 적다. 유지보수를 어렵게 하는 것은 모든 기능이 `*AppSession` 하나를 함께 쓰는 점이다.
 
@@ -43,35 +44,10 @@ OS 코드는 적다. 유지보수를 어렵게 하는 것은 모든 기능이 `*
 
 ## 목표 구조
 
-| 헥사고날 용어 | maru의 자리 | 하는 일 |
-|---|---|---|
-| 도메인 | `src/session`·`src/terminal` | 규칙과 모델. 지금 그대로다 |
-| 화면 모델 | `src/chrome`·`src/renderer` | 그릴 것과 누를 자리. 지금 그대로다 |
-| 응용 | `src/app/feature/<기능>/` (새로 만든다) | 기능의 상태와 흐름. 포트만 부른다 |
-| 포트 | `src/app/port/` (새로 만든다) | 응용이 바깥에 바라는 일을 적은 인터페이스 |
-| 들어오는 어댑터 | `app_host_abi.zig`, Swift host, `control_*.zig` | 클릭·키·CLI·MCP 요청을 기능 호출로 바꾼다 |
-| 나가는 어댑터 | `git_backend.zig`·`format_process.zig`·CoreText·세션 호스트 클라이언트 등 | 포트를 실제 OS 호출로 구현한다 |
-| 조립 | `AppSession` | 기능과 어댑터를 만들어 잇는다. 기능의 상태와 정책은 갖지 않는다 |
-
+목표 구조와 규칙은 [레이어링](../layering-and-portability.md) §2.1, 포트를 적는 법은 [Facade 계약](../facade-contracts.md)의 「기능과 포트」가 정한다.
 `src/app`에 지금 있는 공통 런타임(`live_pty.zig`·`runtime.zig` 등)은 자리를 옮기지 않는다.
 
-### 규칙
-
-1. **의존은 안쪽으로만 향한다.** `src/app/feature`와 `src/app/port`는 `platform`·`pty`를 import하지 않고 `std.c`·`std.posix`·`extern`을 쓰지 않는다.
-2. **기능은 자기 상태와 포트만 받는다.** `*AppSession`·`Term`·`Pane`·`Tab`을 받지 않는다. 이 세 타입은 macOS 쪽 `TermRuntime`에 묶여 있으므로, 터미널은
-   번호(`u64`)로 가리키고 내용은 포트가 준 값으로 읽는다.
-3. **기능끼리 import하지 않는다.** 다른 기능이 필요하면 쓰는 쪽이 포트를 정하고 `AppSession`이 잇는다. 서로 import하는 190쌍을 없애는 규칙이다.
-4. **포트는 필요할 때만 만든다.** 테스트에서 가짜로 바꿔야 하거나 구현이 둘 이상일 때다. 파일은 `std.Io`를 그대로 받는다(이미 주입되는 인터페이스다).
-   시각은 포트가 아니라 인자로 받는다.
-5. **자주 도는 길에는 함수 포인터를 넣지 않는다.** 바이트·셀·행마다 도는 파서·렌더·PTY 읽기는 지금처럼 직접 부르거나 `comptime`으로 잇는다.
-   포트는 사용자 동작과 tick마다 정해진 횟수만 부르는 자리에 쓴다.
-6. **기능 코드는 메인 스레드에서만 돈다.** 오래 걸리는 일은 포트가 작업 번호를 돌려주고 기능이 tick에서 결과를 가져간다
-   (`format_process.start`·`take`와 같은 모양).
-7. **옛 길을 남기지 않는다.** 기능을 옮기는 커밋에서 `app_session` 쪽 파일과 호출 자리를 함께 걷어낸다.
-8. **그리기는 값으로 돌려준다.** 기능은 `src/chrome`의 입력값과 「다시 그려야 한다」만 내고, 글자 측정과 Metal 변환은 어댑터가 한다.
-
-포트의 모양은 `TermRuntimeBackend`를 따른다(`ctx`와 함수 표). 이름은 OS가 아니라 기능의 말로 짓는다. 기능이 갈라서 다뤄야 하는 실패는 정해진 오류 집합으로
-적고, 돌려준 메모리를 누가 해제하는지 주석에 적는다.
+전환에만 적용하는 규칙이 하나 더 있다. **옛 길을 남기지 않는다.** 기능을 옮기는 커밋에서 `app_session` 쪽 파일과 호출 자리를 함께 걷어낸다.
 
 ## 기능 하나를 옮기는 순서
 
@@ -81,7 +57,7 @@ OS 코드는 적다. 유지보수를 어렵게 하는 것은 모든 기능이 `*
    앱 전체에 하나인 것과 창마다 있는 것을 가른다.
 2. **포트를 정한다.** 기능이 바깥으로 부르는 것을 모두 적고 포트로 묶는다. macOS 구현은 기존 함수를 부르기만 한다.
 3. **제자리에서 끊는다.** 그 자리에서 `*AppSession`을 상태와 포트로 바꾼다. 남은 `*AppSession`이 0이 될 때까지 반복한다.
-4. **옮긴다.** 폴더째 `src/app/feature/`로 옮기고 부르는 쪽을 같은 커밋에서 바꾼다. 경계 검사 대상에 넣는다.
+4. **옮긴다.** 폴더째 `src/app/feature/`로 옮기고 부르는 쪽을 같은 커밋에서 바꾼다. 경계 검사는 그 폴더를 직접 훑으므로 따로 등록하지 않는다.
 5. **시험을 더한다.** 가짜 포트로 도는 시험을 기능 폴더에 쓴다. 허브에 있는 기존 시험은 그대로 두어 동작이 바뀌지 않았음을 지킨다.
 
 4번이 마지막인 까닭은 빌드 제약이다. 한 파일이 두 모듈에 걸리면 컴파일되지 않으므로, 서로 import하는 파일은 한꺼번에 옮겨야 한다.
@@ -92,7 +68,7 @@ OS 코드는 적다. 유지보수를 어렵게 하는 것은 모든 기능이 `*
 
 | 단계 | 대상 | 파일 | 줄 | 상태 |
 |---|---|---|---|---|
-| HX0 | 계약·경계 검사·측정 도구 | — | — | 미착수 |
+| HX0 | 계약·경계 검사·측정 도구 | — | — | 완료 |
 | HX1 | 작업: `task_*`·`project_view`·`lead_menu`·`json_store` | 15 | 7,303 | 미착수 |
 | HX2 | 소스 컨트롤: `git`·`scm_dock`·`review_pane`·`scm_commit_ime` | 4 | 6,947 | 미착수 |
 | HX3 | 에이전트와 원격: `agent`·`agent_view`·`remote_agent`·`past_sessions` | 4 | 4,612 | 미착수 |
@@ -100,28 +76,29 @@ OS 코드는 적다. 유지보수를 어렵게 하는 것은 모든 기능이 `*
 | HX5 | 웹과 서비스 화면: `web`·`service_view` | 2 | 4,449 | 미착수 |
 | HX6 | 설정·사이드바·알림·상태줄·찾기·도크 틀·검사기와 그 입력기 | 21 | 13,324 | 미착수 |
 | HX7 | 편집기: `editor/**`, `editor_ime`·`editor_preedit_view`와 고르기 창 입력기 넷 | 96 | 46,408 | 미착수 |
-| HX8 | 터미널과 허브: `tab`·`pane`·`term`·`input`·`scroll`·`workspace`·`tab_transfer`·`session_host_window`·`chrome_ime`·`field_ime`, `AppSession` 본체 | 11 | 11,611 + 본체 | 미착수 |
+| HX8 | 터미널과 허브: `tab`·`pane`·`term`·`input`·`scroll`·`workspace`·`tab_transfer`·`session_host_window`·`chrome_ime`·`field_ime`, `AppSession` 본체 | 10 | 11,611 + 본체 | 미착수 |
 | HX9 | 세션 호스트: `platform/macos/session_host/**` | 410 | 265,751 | 미착수 |
 
 HX7의 줄 수에는 판정자 파일이 섞여 있다. `debug_fixtures.zig`(2,252줄)는 시험 지원 코드라 해당 기능을 따라 나눈다.
 
 ### HX0 — 계약과 검사
 
-- [레이어링](../layering-and-portability.md) §2·§3.3, [Facade 계약](../facade-contracts.md), [파일 구조](../project-structure.md)에 응용 계층과 위 규칙을 적는다.
-- `tests/boundary/imports.zig`에 `src/app/feature`와 `src/app/port`의 규칙 1·3을 넣는다. 지금 `src/app`에는 import 규칙이 없다.
-  일부러 어긴 예시로 검사가 실제로 잡는지 확인한다.
-- 「완료 기준」의 수를 재는 도구를 `tools/`에 둔다. 이 문서의 값은 일회용 스크립트로 쟀으므로 도구로 다시 재어 기준선을 확정한다.
+- 레이어링 §2.1과 Facade 계약의 「기능과 포트」에 규칙을 적었다. [파일 구조](../project-structure.md)에 두 폴더의 자리를 적었다.
+- 경계 검사는 `tests/boundary/app_feature_axis.zig`다. 층끼리의 금지 목록만 보는 `imports.zig`로는 기능끼리의 import와 전역 `var`를 가릴 수 없어
+  따로 두었다. `src/app` 아래를 직접 훑으므로 새 파일이 자동으로 규칙을 받는다.
+- 측정 도구는 `tools/hexagonal_metrics.zig`다. 파일마다 단계를 배정하는 표를 갖고, 배정하지 않은 파일이 있으면 실패한다.
 
 ### HX1 — 작업
 
 작업 기능은 15개 파일이 서로 얽혀 있어(안에서 서로 import하는 쌍 21개) 일부만 떼어 낼 수 없다. 대신 바깥과의 결합은 적은 편이고 OS를 직접 부르는 줄이 거의 없다.
 
-상태는 네 군데에 흩어져 있다.
+상태는 다섯 군데에 흩어져 있다.
 
 | 지금 자리 | 내용 | 갈 곳 |
 |---|---|---|
 | `AppSession` 필드 6개 | 목록·입력창·입력기·총괄 화면·고르기 창·합치기 | 창마다 하나인 상태 |
 | 파일 전역 `var` 20개 | 전할 말, 고르는 중인 답, 결과, 부탁, 폴더 예약과 정리, 남은 폴더, 사용량 | 앱에 하나인 상태 |
+| 시험용 가로채기 구조체의 `var` 19개 | 실행을 가로채 인자를 적어 둔다 | 가짜 포트가 대신한다 |
 | `Term.rt`의 작업용 필드 | `task_link`·`restore_orders`·`orders_on_disk`·`notes_*`·`project_changed`·`registered_lead` | 터미널 번호로 찾는, 앱에 하나인 상태 |
 | `projects.json`·`schedules.json` 저장소 | 프로젝트와 예약 | 앱에 하나인 상태 |
 
@@ -147,10 +124,10 @@ HX7의 줄 수에는 판정자 파일이 섞여 있다. `debug_fixtures.zig`(2,2
 | 조각 | 내용 | 끝난 상태 |
 |---|---|---|
 | HX1a | 예약 하나로 길을 낸다: `task_schedule`과 `json_store` | 예약을 만들고 고치고 때가 되어 실행하는 시험이 `AppSession` 없이 돈다 |
-| HX1b | 상태 모으기 | 작업 파일의 전역 `var`와 `Term.rt`의 작업용 필드가 0개 |
+| HX1b | 상태 모으기 | 작업 파일의 전역 `var`(시험용 가로채기 제외)와 `Term.rt`의 작업용 필드가 0개 |
 | HX1c | 띄우기와 합치기를 포트로: `task_launch`·`task_merge`·`task_setup`·`task_remote`·`task_leftover` | 이 파일들의 `*AppSession`이 0개 |
-| HX1d | 총괄과 화면을 포트로: `task_chief`·`task_project`·`task_usage`·`task_list`·`task_composer`·`project_view`·`lead_menu` | 작업 파일 전체의 `*AppSession`이 343에서 0개 |
-| HX1e | `src/app/feature/task/`로 이동, 부르는 쪽 변경, 경계 검사 등록 | `app_session/task_*`가 없다 |
+| HX1d | 총괄과 화면을 포트로: `task_chief`·`task_project`·`task_usage`·`task_list`·`task_composer`·`project_view`·`lead_menu` | 작업 파일 전체의 `*AppSession`이 347에서 0개, 시험용 가로채기도 0개 |
+| HX1e | `src/app/feature/task/`로 이동, 부르는 쪽 변경 | `app_session/task_*`가 없다 |
 
 HX1a를 예약으로 고른 까닭은 바깥으로 부르는 것이 적기 때문이다. 시각과 시간대는 인자로, 설정 폴더와 알림은 포트로 받는다. 남는 것은 총괄 깨우기
 (`task_chief.wakeQuietly`) 하나인데 `task_chief`는 HX1d에서 끊으므로, 그때까지만 함수 하나로 받고 HX1d에서 직접 부르게 바꾼다.
@@ -193,7 +170,7 @@ HX1a를 예약으로 고른 까닭은 바깥으로 부르는 것이 적기 때�
 
 | 잴 것 | 지금 | 전환이 끝났을 때 |
 |---|---|---|
-| 기능 파일의 `*AppSession` | 3,053곳 | 0곳(조립 코드만 쓴다) |
+| 기능 파일의 `*AppSession` | 3,195곳 | 0곳(조립 코드만 쓴다) |
 | 서로 import하는 기능 파일 쌍 | 190쌍 | 기능 사이 0쌍 |
 | `AppSession`의 기능 상태 필드 | 858개에 섞여 있음 | 기능마다 하나 |
 | 기능 시험 | `AppSession`을 세워야 돈다 | 가짜 포트만으로 돈다 |

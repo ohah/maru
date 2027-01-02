@@ -32,7 +32,7 @@ L3  src/chrome/components/editor_view/    표시 — 모델을 props로 읽음
 L4  src/platform/macos/          셀·quad lowering · 입력 이벤트 · IME(§11)
 ```
 
-> 2026-10: `app_session` 의 배선·허브, 계기가 오지 않은 클라이언트 정책, 계산 클라이언트는 L4 에 남는다 — [decomposition](plans/app-session-decomposition.md) §4 의 2026-10 블록. 편집 판정은 계약의 자리(대개 위 L2 자리)로 차례로 옮긴다([plans/app-session-portability.md](plans/app-session-portability.md) §4).
+> `app_session` 의 배선·허브, 계기가 오지 않은 클라이언트 정책, 계산 클라이언트는 [헥사고날 전환 계획](plans/hexagonal-architecture.md)의 HX7 이 응용 계층([layering](layering-and-portability.md) §2.1)으로 옮길 때까지 L4 에 둔다. 편집 판정은 계약의 자리(대개 위 L2 자리)로 차례로 옮긴다([plans/app-session-portability.md](plans/app-session-portability.md) §4).
 
 **기존 컴포넌트 두 계열 중 어느 쪽인지 명시한다.** `chrome/components/` 아래에는 성격이 다른 둘이 있다 — `session_dock/`·`archive_detail/`은 **새 typed tree 계열**로 `ui/tree.zig`·`ui/layout.zig`를 쓰고 `build.zig`(UiNode 조립)·`ids.zig`(UiActionId)·`types.zig`·`view.zig` 규약을 따른다([metal-ui-layout.md](metal-ui-layout.md) §2). 나머지 다수(`tabbar`·`sidebar`·`find` 등)는 자체 레이아웃을 가진 단일 파일이다.
 

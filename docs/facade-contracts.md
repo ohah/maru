@@ -238,6 +238,32 @@ persistent-session P2의 seam이다. GUI layout(`session_model.Term`)이 termina
 - 원격 host transport(P3 `maru-sessiond`)와 snapshot/delta 스트림.
 - web surface를 이 계약으로 다루는 것(web arm은 PTY 없는 sentinel이라 대상 밖 — `live_registry` 직접 정리).
 
+## 기능과 포트
+
+응용 계층(`src/app/feature`)의 기능과, 기능이 바깥에 시킬 일을 적은 포트(`src/app/port`)의 계약이다. 층의 위치와 규칙은
+[레이어링](layering-and-portability.md) §2.1이 단일 출처이고, 여기서는 포트를 적는 법을 정한다.
+
+책임:
+
+- 기능은 자기 상태를 구조체 하나로 갖고, 사용자 동작과 tick을 받는 함수를 낸다. 창마다 있는 상태와 앱에 하나인 상태를 다른 구조체로 가른다.
+- 포트는 기능이 바라는 일을 기능의 말로 적는다(`openTerminal`이지 `createTab`이 아니다). 모양은 `TermRuntimeBackend`처럼 `ctx`와 함수 표다.
+- 기능이 갈라서 다뤄야 하는 실패는 포트가 정해진 오류 집합으로 적는다. 사용자에게 보일 까닭이 있으면 값으로 함께 돌려준다.
+- 돌려준 메모리를 누가 언제 해제하는지 함수마다 주석에 적는다. 적지 않은 것은 호출한 tick 안에서만 쓸 수 있는 빌린 값이다.
+- 조립 코드(`AppSession`)는 포트를 기존 함수에 잇고 기능을 부른다. 기능의 상태와 정책은 갖지 않는다.
+
+몰라야 하는 것:
+
+- 기능은 `AppSession`·`Term`·`Pane`·`Tab`과 다른 기능을 모른다.
+- 기능과 포트는 OS, PTY, Swift ABI를 모른다.
+- 포트는 기능을 모른다. 누가 부르는지에 따라 달라지는 인자를 두지 않는다.
+
+초기 테스트:
+
+- 기능의 주요 흐름을 가짜 포트만으로 끝까지 돌린다. 실패하는 포트도 넣어 본다.
+- `tests/boundary/app_feature_axis.zig`가 import·OS 호출·전역 상태를 막는다.
+
+포트 하나가 기존 함수를 그대로 늘어놓은 목록이 되면 경계를 잘못 그은 것이다. 포트를 더하기 전에 기능이 정말 바라는 일이 무엇인지 다시 적는다.
+
 ## `AppHost`
 
 책임:

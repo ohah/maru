@@ -429,6 +429,11 @@ description = "Run local performance budget harness"
 # 이 태스크만 예외였다.
 run = "zig build perf -Doptimize=ReleaseFast"
 
+[tasks.hexagonal-metrics]
+# 전환이 얼마나 왔는지 재는 도구라 게이트가 아니다. 세는 법이 틀리면 수가 조용히 거짓이 되므로 자기 시험을 먼저 돌린다.
+description = "Measure the hexagonal migration (docs/plans/hexagonal-architecture.md)"
+run = ["zig test tools/hexagonal_metrics.zig", "zig run -OReleaseSafe tools/hexagonal_metrics.zig"]
+
 [tasks.fmt]
 description = "Format Zig sources"
 run = "zig fmt build.zig build src tests tools"

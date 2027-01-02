@@ -18,6 +18,9 @@ flowchart TD
     contract["L1 renderer 중립 계약 (src/renderer): DrawList·Glyph*Frame"]
     adapter["L4 platform adapter (platform/macos · platform/{mobile,ios,android} · 후속 platform/linux…): CoreText·render projection·GPU 백엔드·ABI·OS host"]
     adapter -.->|"OS만 담당, 위 3층을 구현/투영"| contract
+    adapter -->|"포트를 구현하고 기능을 부른다"| feature["응용 (src/app/feature · src/app/port): 기능의 상태와 흐름"]
+    feature --> chrome
+    feature --> session
     boundary["check-boundaries: 의존은 아래로만. L1~L3에 OS 타입(Metal·CoreText·AppKit) 0"] -.-> session
 ```
 
@@ -34,7 +37,45 @@ flowchart TD
 
 **L4의 2단(D0 명문화 — [app-layer-decomposition.md](app-layer-decomposition.md) §2):** L4는 **OS 어댑터**(`platform/macos`·`pty/macos` — CoreText·Metal·ABI·OS host·PTY syscall, **타깃별 재작성**)와 **OS-중립 공통 런타임**(`src/app` — `live_pty`·`runtime`·`frame_loop` 본문; OS 호출은 어댑터로 위임, **이식 시 재사용**)으로 갈린다. `src/app`을 이 'L4 공통 런타임'으로 규정한다(옵션 A — 개명 0). 물리 개명(`src/runtime/`)은 `runtime/runtime.zig` 이름 중복 + `app`의 직관성 때문에 순이득이 없어 **보류**(app-layer-decomposition.md §2).
 
+**응용 계층은 `src/app/feature`와 `src/app/port`다.** L3 위, 어댑터 아래에 있고 규칙은 §2.1이 정한다. `src/app` 바로 아래 파일은 위의 공통 런타임이다.
+
 **창 chrome 분해 예시(사이드바 헤더·신호등)**: 네이티브 타이틀바를 숨기고 신호등(traffic lights)만 남기는 **창 스타일 inset은 L4 macOS 전용**이다(AppKit `titlebarAppearsTransparent`/`.fullSizeContentView` — `platform/macos`의 Swift host, [macos-app-host-boundary.md](macos-app-host-boundary.md)). 반면 **헤더 레이아웃(검색바·view options·새 워크스페이스 아이콘의 위치·hit-test)은 L3 chrome**(`chrome/components/sidebar.zig` `headerHit`)이라 OS-중립으로 **재사용**된다 — 이식 시 타깃별로 새로 짜는 건 "신호등을 남기는 창 chrome" 한 조각뿐이고(Linux/Win/web은 각자의 창 데코레이션 모델), 그 위에 그려지는 헤더는 같은 L3 코드가 투영된다. 신호등 영역만큼 헤더를 아래로 미는 좌표 시프트(`sidebar_header_height_px`)는 Zig 가 셀 `origin_y`에 이미 반영해 L4 에 넘긴다 — GPU 백엔드는 받은 자리에 그릴 뿐이다(예전에는 렌더러 인자로 넘겨 백엔드가 더했다. 2026-10-12, ABI 227 에서 그 인자를 뺐다). 같은 분해가 **창 이동/확대**에도: '어디가 드래그/더블클릭-확대 영역인가'(헤더·타이틀바 띠의 빈 곳) hit-test는 **L3 chrome**(`isWindowDragRegion`)이라 OS-중립이고, 실제 창 이동/확대 호출(performDrag/zoom)만 **L4 platform**(AppKit) — 이식 시 타깃별 창 API로 그 한 줄만 바꾼다. 숨긴 타이틀바 높이만큼 터미널을 아래로 내리는 **타이틀바 띠**(`titlebar_strip_px`)는 L2/L3 레이아웃 수치(termRect inset)라 OS-중립으로 재사용된다.
+
+### 2.1 응용 계층과 포트 (사용자 결정 2027-01-02)
+
+기능의 상태와 「무엇을 언제 할지」는 응용 계층이 갖는다. 바깥에 시킬 일은 포트로 적고 어댑터가 구현한다. 목적은 유지보수다. 기능 하나를 그 기능의
+상태와 포트만 보고 고칠 수 있고, 앱을 띄우지 않고 시험할 수 있어야 한다.
+
+| 헥사고날 용어 | maru의 자리 | 하는 일 |
+|---|---|---|
+| 도메인 | `src/session`·`src/terminal` | 규칙과 모델 |
+| 화면 모델 | `src/chrome`·`src/renderer` | 그릴 것과 누를 자리 |
+| 응용 | `src/app/feature/<기능>/` | 기능의 상태와 흐름. 포트만 부른다 |
+| 포트 | `src/app/port/` | 응용이 바깥에 바라는 일을 적은 인터페이스 |
+| 들어오는 어댑터 | `app_host_abi.zig`, Swift host, `control_*.zig` | 클릭·키·CLI·MCP 요청을 기능 호출로 바꾼다 |
+| 나가는 어댑터 | `git_backend.zig`·`format_process.zig`·CoreText·세션 호스트 클라이언트 등 | 포트를 실제 OS 호출로 구현한다 |
+| 조립 | `AppSession` | 기능과 어댑터를 만들어 잇는다 |
+
+규칙은 다음과 같다.
+
+1. **의존은 안쪽으로만 향한다.** 기능과 포트는 `session`·`chrome`·`terminal`과 최상위 잎, 그리고 포트만 import한다. `platform`·`pty`와 `src/app`의
+   공통 런타임은 import하지 않는다. `std.c`·`std.posix`·`extern`도 쓰지 않는다.
+2. **기능은 자기 상태와 포트만 받는다.** `*AppSession`·`Term`·`Pane`·`Tab`을 받지 않는다. 이 세 타입은 macOS 쪽 `TermRuntime`에 묶여 있으므로 터미널은
+   번호(`u64`)로 가리키고 내용은 포트가 준 값으로 읽는다. 이름을 숨긴 채 받게 되는 `anytype` 인자와 전역 `var`도 쓰지 않는다.
+3. **기능끼리 import하지 않는다.** 다른 기능이 필요하면 쓰는 쪽이 포트를 정하고 `AppSession`이 잇는다.
+4. **포트는 필요할 때만 만든다.** 시험에서 가짜로 바꿔야 하거나 구현이 둘 이상일 때다. 파일은 `std.Io`를 그대로 받는다(이미 주입되는 인터페이스다).
+   시각과 할당자는 인자로 받는다.
+5. **자주 도는 길에는 함수 포인터를 넣지 않는다.** 바이트·셀·행마다 도는 파서·렌더·PTY 읽기는 직접 부르거나 `comptime`으로 잇는다.
+   포트는 사용자 동작과 tick마다 정해진 횟수만 부르는 자리에 쓴다.
+6. **기능 코드는 메인 스레드에서만 돈다.** 오래 걸리는 일은 포트가 작업 번호를 돌려주고 기능이 tick에서 결과를 가져간다
+   (`format_process.start`·`take`와 같은 모양).
+7. **그리기는 값으로 돌려준다.** 기능은 `src/chrome`의 입력값과 「다시 그려야 한다」만 내고, 글자 측정과 Metal 변환은 어댑터가 한다.
+
+규칙 1~3은 `tests/boundary/app_feature_axis.zig`가 지킨다. 나머지는 리뷰가 본다. 포트를 적는 법은 [Facade 계약](facade-contracts.md)의
+「기능과 포트」가 정한다.
+
+새 기능은 이 자리에 만든다. `platform/macos/app_session/`에 있는 기능을 옮기는 순서는 [전환 계획](plans/hexagonal-architecture.md)이 갖고, 옮기기 전의
+기능은 지금 자리에서 고친다.
 
 ## 3. 두 번의 추출
 
@@ -52,7 +93,7 @@ flowchart TD
 
 추출 후 `platform/macos`엔 **L4 어댑터만** 남는다: CoreText 프레임 빌드, render projection, Metal 렌더러, ABI, Swift host. (`split_tree.zig`는 이미 `src/app`에 generic·platform 무참조로 있어 2차의 선례다.)
 
-> 2026-10: `app_session` 의 배선·허브, 계기가 오지 않은 클라이언트 정책, 계산 클라이언트는 남는다 — [decomposition](plans/app-session-decomposition.md) §4 의 2026-10 블록.
+> 기능의 상태와 흐름은 응용 계층(§2.1)으로 옮긴다. 순서는 [헥사고날 전환 계획](plans/hexagonal-architecture.md)이 갖는다. 남는 것은 어댑터와, 그것을 기능에 잇는 조립 코드다.
 
 ### 3.1 S2 추출 설계 (Term 모델/런타임 분리 — 측정 후 재개)
 
@@ -115,7 +156,7 @@ flowchart TD
 위 S2·3차는 **L1~L3을 이식 가능하게** 정리하는 추출이다. 반면 L4 어댑터 자체의 거대 단일 파일(`platform/macos/app_session.zig` — 2026-08-08 실측 **72,317줄**)을 목적별로 가르는 정리는 **이식과 무관한 가독성·테스트 격리** 작업이라 별도 문서 [app-session-decomposition.md](plans/app-session-decomposition.md)를 단일 출처로 둔다(L4는 재작성 대상이라 위상엔 영향 없음). 그 문서의 두 축을 구분한다:
 
 - **(b) 이식 기여 축** — 안에 섞인 OS-중립 순수 로직(좌표 변환 기하)을 `src/session`(L2)으로 뺀다. **b1·b2 `session/layout_math.zig`(grid·hit-test·drop-zone·pt→px·px↔cell)로 일단락**했고, 이 축이 위상에 영향을 주는 유일한 부분이다(find·sidebar·workspace는 실측 결과 각각 `chrome`·`metal_frame`·PTY 결합 orchestration이라 제외). 편집기 코드에 대해 재개했다 — [decomposition](plans/app-session-decomposition.md) §4 의 2026-10 블록.
-- **(c) 읽기·편집 비용 축(2026-08-08 추가)** — 남은 orchestration을 `platform/macos/app_session/<group>.zig`로 가른다. **위상 기여 0**이며(L4 안에서만 이동), 근거·단계·리스크는 전적으로 위 문서가 소유한다. 이 문서는 그것을 이식 성과로 계상하지 않는다.
+- **(c) 읽기·편집 비용 축(2026-08-08 추가)** — 남은 orchestration을 `platform/macos/app_session/<group>.zig`로 가른다. **위상 기여 0**이며(L4 안에서만 이동), 근거·단계·리스크는 전적으로 위 문서가 소유한다. 이 문서는 그것을 이식 성과로 계상하지 않는다. 가른 그룹을 응용 계층(§2.1)으로 옮기는 일은 [헥사고날 전환 계획](plans/hexagonal-architecture.md)이 이어받는다.
 
 ### 3.4 공용 코드에 새 폴더를 만들지 않는다 (실측 2026-08-23, Windows 포팅 중)
 
@@ -400,5 +441,5 @@ Windows PID를 이 신뢰 도메인에 넣는 것은 **세션 호스트 이식�
 
 ## 8. neutrality 가드 + topological note
 
-- **가드 테스트**(B) ✅: `NativeMetalCell`·`MetalFrame`·CoreText/CoreGraphics/AppKit/Metal 타입명이 중립 레이어(**terminal·renderer·session·chrome**)에 **식별자로 등장하면 빌드 실패**(`tests/boundary/imports.zig`의 `scanForbiddenIdentifiers` — `std.zig.Tokenizer`로 .identifier 토큰만 검사해 중립 계약을 설명하는 주석·문자열 속 "Metal"/"CoreText" 언급은 오탐 0). cross-layer `@import` 금지(1차)에 더한 **2차 re-export 가드**(import이 막혀도 타입명이 새는 경로 차단). `app`은 의도적 혼합 레이어(runtime+중립 모델)라 비범위 — 컨벤션으로 다룬다. = [renderer-strategy.md] WebGPU 조건 1("중립 frame만 소비함을 테스트로 증명")의 실제 충족.
+- **가드 테스트**(B) ✅: `NativeMetalCell`·`MetalFrame`·CoreText/CoreGraphics/AppKit/Metal 타입명이 중립 레이어(**terminal·renderer·session·chrome**)에 **식별자로 등장하면 빌드 실패**(`tests/boundary/imports.zig`의 `scanForbiddenIdentifiers` — `std.zig.Tokenizer`로 .identifier 토큰만 검사해 중립 계약을 설명하는 주석·문자열 속 "Metal"/"CoreText" 언급은 오탐 0). cross-layer `@import` 금지(1차)에 더한 **2차 re-export 가드**(import이 막혀도 타입명이 새는 경로 차단). `src/app` 바로 아래의 공통 런타임은 PTY를 알아야 해서 비범위이고 컨벤션으로 다룬다. 그 아래 `feature`·`port`는 `tests/boundary/app_feature_axis.zig`가 본다(§2.1). = [renderer-strategy.md] WebGPU 조건 1("중립 frame만 소비함을 테스트로 증명")의 실제 충족.
 - **topological note**: `metal_frame.zig`(중립 투영 + `replace` Z-합성)는 B에서 **renderer로 이주 완료** — 이름만 "Metal"인 중립 frame 계약(NativeMetalCell·MetalFrame extern DTO, OS 의존 0)을 renderer가 소유해 백엔드(Metal/WebGPU)가 공유한다. 가드는 이제 **이름이 아니라 의존성** 기준이다(frame DTO는 중립, 실제 OS 런타임 `MetalRenderer`·CT*/CG*/NS*/MTL*만 platform 가드). S2 모델 추출 **완료**(§3.1: `Term`을 모델/런타임 분리, 모델을 `session_model.Model(Rt)`로). 추가로 `src/app`에 남은 중립 모델(`surface`·`split_tree`·`workspace`·`window` 등)을 session으로 마저 모아 `session→app` 의존을 없애는 정리는 §3.2(3차 추출, 계획).

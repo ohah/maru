@@ -233,6 +233,10 @@ src/
                         관용구)와 그 in-process 구현 `in_process_term_backend.zig`(기존 LiveSurfaceRegistry+LivePtySession+
                         SurfaceRuntime을 감쌈)를 둔다. GUI layout 정책과 session-host transport(P3 session_host/)를 한
                         파일에 섞지 않는다. P2 배선은 완료되어 app_session이 opaque handle과 backend 계약만 사용한다.
+    feature/<기능>/     응용 계층: 기능의 상태와 흐름. 배럴은 옆의 `feature/<기능>.zig`다. 새 기능은 여기 만든다
+    port/               기능이 바깥에 시킬 일을 적은 인터페이스. 구현은 platform 쪽 어댑터가 갖는다
+                        두 폴더의 규칙은 docs/layering-and-portability.md §2.1이 갖고 `tests/boundary/app_feature_axis.zig`가 지킨다.
+                        `src/app` 아래에 다른 폴더를 만들면 그 판정자가 막는다.
   chrome/               플랫폼 중립 디자인 시스템 구현 — draw/tokens/props/input/state/host + text_layout(셀 텍스트 배치 규율 — L3, OS-중립)·file_tree_icon(filesystem 비의존 아이콘 분류)
     ui/                 새 rich/Metal typed component tree. style(닫힌 prop 어휘)·layout(typed flex)·tree(identity/rect snapshot)·interaction(pointer-local state)·paint_style(token/state resolver)·paint(pixel snap→ChromeDraw)를 책임별로 둔다. `chrome.zig`는 `chrome.ui.*` namespace로만 re-export한다.
     components/         sidebar/published.zig와 tabbar/published.zig는 facade 승격이 아닌 paint·입력·Inspector의 발행 geometry 하위 seam이다.
@@ -355,7 +359,7 @@ npm 라이브러리(`@maru/*`)는 루트 `packages/`에 둔다. `web/`과 분리
 tests/
   unit/                 facade 밖에 둘 단위 테스트
   boundary/             facade/import 책임 경계를 자동으로 확인하는 테스트
-                        (imports·icon_literals·chrome_text_clusters·cwd_axis·cli_purity — 주석에만 있던 규율을 실행 가능한 게이트로 굳힌다)
+                        (imports·app_feature_axis·icon_literals·chrome_text_clusters·cwd_axis·cli_purity — 주석에만 있던 규율을 실행 가능한 게이트로 굳힌다)
   oracle/               recorded reference terminal snapshot 비교 + 외부 오라클(libvterm·Alacritty·Ghostty, opt-in)
   stress/               대량 출력, 반복 resize, hot path 안정성 테스트
   integration/
@@ -596,6 +600,7 @@ graph.rows                                                               // 필�
 ```text
 tools/
   perf/                 로컬 성능 예산 측정 harness
+  hexagonal_metrics.zig 헥사고날 전환이 얼마나 왔는지 잰다(`mise run hexagonal-metrics`). 파일마다 단계를 배정하는 표를 갖고, 배정하지 않은 파일이 있으면 실패한다
   cef-sdk-fetch.sh      웹 OSR sidecar 의 CEF SDK 를 받아 sha256 확인 뒤 캐시에 푼다(opt-in)
   web_sidecar_judge/    실제 `maru-web-host` 를 maru 처럼 띄워 W1b·W1c·W2·W4 완료 판정을 잰다(`mise run web-sidecar-judge` — 로컬 HTTP 서버·창 수·크래시 보고 포함). W9 판정은 기능마다 파일 하나(`network_*_check.zig` … W9e① `emulation_check.zig` — `--emulation`, W9e② `perf_check.zig` — `--trace` 와 `--emulation` 의 CPU·네트워크 조건, 거르기를 부르는 보조 실행 파일 `trace_filter_main.zig` → `maru-web-trace-filter`, P0-2 `find_check.zig` — `--find` 페이지 찾기, `screenshot_check.zig` — `--screenshot` 스크린샷의 내용)
   ci/                   CI 파이프라인 헬퍼. `changed-areas.sh`가 "이 diff는 어떤 CI 축을 실행해야 하는가"의 단일 출처이고 `changed-areas.test.sh`(=`mise run ci:changed-areas-check`)가 그 분류를 실제 git diff로 고정한다
